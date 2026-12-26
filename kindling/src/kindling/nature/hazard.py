@@ -86,17 +86,18 @@ def crust(w, stress, weeks, cfg):
     slip, squeeze = faults(w, cfg)
     # one point strained to its limit is enough to start a rupture
     was = stress.reshape(6, m, k, m, k).max((2, 4)).reshape(-1)
-    now, broke, lab = slip_all(jnp.clip(was + weeks * load_rate(slip, w.causes.tectonics), 0, 1), slip, _strength(w.causes.seed, m), m)
+    now, broke, lab = slip_all(jnp.clip(was + weeks * load_rate(slip, w.causes.tectonics), 0, 1), slip, _strength(w.causes.seed, m), cfg)
     lab = jnp.where(broke, jnp.asarray(_middle(n))[jnp.clip(lab, 0)], -1)
     up = lambda x: _onto(x, n)
     return jnp.clip(jnp.where(up(broke), up(now), stress + up(now - was)), 0, 1), up(broke), up(lab), up(slip), up(squeeze)
 
 
-def slip_all(stress, slip, strength, n, most=200):
-    """Cells past their strength give way. The tip of the crack pries at the next cells, which join if they were loaded
+def slip_all(stress, slip, strength, cfg, most=200):
+    """Crust blocks past their strength give way. The tip of the crack pries at the next cells, which join if they were loaded
     enough, and ground that slipped not long ago is slack and stops it. Quake sizes are not drawn from any table: they
     are how far that happens to run. Part of the strain moves onto the neighbours, which is why quakes breed quakes.
-    Returns (stress left, gave way bool, label of the cell each rupture began at)."""
+    Returns (stress left, gave way bool, label of the block each rupture began at)."""
+    n = crust_n(cfg.n_face)
     _, km = _sizes(n)
     C = stress.shape[0]
     me = jnp.arange(C, dtype=jnp.int32)
@@ -182,7 +183,7 @@ def shaking(w, cells):
     return jnp.where((w.ev.kind == EV["quake"]) & (w.ev.a < 0), i, 0).max(-1)
 
 
-def biggest(lab, done, area, C, care):
+def biggest(lab, done, area, C, care=0.0):
     """The rupture of the week most worth telling, by size and by how near people it began: (its label, km2)."""
     best = jnp.argmax(segcount(lab, C, done) * (.15 + care))
     _, km = _sizes(crust_n(round((C / 6) ** .5)))

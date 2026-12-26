@@ -285,13 +285,13 @@ def step(w, cfg, g, key):
     yd = mem["yard"]
     tried = jax.ops.segment_sum(jnp.ones(P, jnp.int32), jnp.where(base >= 0, base, yd["q"].size), num_segments=yd["q"].size + 1)[:-1]
     yd = {**yd, "tries": yd["tries"] + tried.reshape(yd["tries"].shape)}
-    yd, won = yard.bring(yd, s, q, n, dict(blocks=yard.pack(made["blocks"]), g=g_, heat=heat, run=run, make=make, parent=made["parent"], who=who,
+    yd, won, gain = yard.bring(yd, s, q, n, dict(blocks=yard.pack(made["blocks"]), g=g_, heat=heat, run=run, make=make, parent=made["parent"], who=who,
                                            who_uid=w.ppl.uid[jnp.clip(who, 0)]))
     mem_shown = {**mem, "yard": mem["yard"]}
     won = won.any(1)
     arm = jnp.where(made["guided"], 1, 0)
     count = lambda x: jnp.stack([(x & (arm == j) & (s >= 0)).sum() for j in (0, 1)]).astype(jnp.int32)
-    h = hunch.remember(mem["hunch"], made["looks"].reshape(-1, made["looks"].shape[-1]), jnp.repeat(won, edits.MOST),
+    h = hunch.remember(mem["hunch"], made["looks"].reshape(-1, made["looks"].shape[-1]), jnp.repeat(1 - (1 - gain).prod(1), edits.MOST),
                        (made["did"] & (s >= 0)[:, None]).reshape(-1))
     h = hunch.study(h, k[3])
 

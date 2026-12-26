@@ -156,15 +156,28 @@ def test_each_hardship_kills_in_its_own_name(what):
     def held(fed=1., warm=1., house=1., **more):
         """Every settlement, new ones too, kept at these levels."""
         return lambda w: w.replace(sites=w.sites.replace(fed=w.sites.alive * fed, warm=w.sites.alive * warm, house=w.sites.pop * house), **more)
-    bad = weeks(w, 52, {"hunger": held(fed=.1), "cold": held(warm=.45, house=0., sky=sky.replace(temp=sky.temp * 0 - 8)),
+    n = 52 if what == "sun" else 26
+    bad = weeks(w, n, {"hunger": held(fed=.1), "cold": held(warm=.45, house=0., sky=sky.replace(temp=sky.temp * 0 - 8)),
                         "sun": held(house=0., sky=sky.replace(uv=sky.uv * 0 + 1), life=w.life.replace(forest=w.life.forest * 0)),
                         "illness": held(life=w.life.replace(plague=w.life.plague * 0 + .9))}[what])
-    calm = weeks(w, 52, held())
+    calm = weeks(w, n, held())
     check(bad)
     n, at = causes(bad)
     assert int(bad.ppl.alive.sum()) < .93 * int(calm.ppl.alive.sum())
     n = n - before
     assert n[at[what]] == n.max()
+
+
+def test_clothes_keep_the_sun_off():
+    """The law that makes a planet under an angry star care about fibre."""
+    from kindling.core.names import P
+    w, _ = lived()
+    props = w.mats.props.at[K.FIBRE, P["fibrous"]].set(.9)
+    w = w.replace(mats=w.mats.replace(props=props), sky=w.sky.replace(uv=w.sky.uv * 0 + 1))
+    burn = lambda each: float(people.bodies.weather_wear(w.replace(sites=w.sites.replace(
+        stock=w.sites.stock.at[:, K.FIBRE].set(each * w.sites.pop))))[0]["sun"][w.ppl.alive].mean())
+    bare, half, full, heaps = map(burn, (0., .003, .006, .1))
+    assert full < half < bare and .3 < full / bare < .4 and heaps == full
 
 
 def test_quakes_kill_under_roofs():

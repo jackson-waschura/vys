@@ -1,7 +1,7 @@
 """A feeling for what is worth trying, learned from every prototype anybody ever tested.
 
-A small network looks at one change (which part goes where, beside what, lying how) and guesses the odds that the prototype
-will beat what stood in the yard before. It starts knowing nothing, sees only `edits.look`, and learns from a memory of
+A small network looks at one change (which part goes where, beside what, lying how) and guesses how much the
+prototype will gain on what stood in the yard before (0 nothing .. 1 a new sort of thing). It starts knowing nothing, sees only `edits.look`, and learns from a memory of
 past trials with a few Adam steps a week.
 """
 import jax
@@ -13,7 +13,7 @@ from .edits import LOOKS
 HID = 24
 SEEN = 2048               # trials kept in memory
 BATCH = 64
-RATE = .004
+RATE = .015
 _N = np.array(list(LOOKS.values()))
 _OFF = np.concatenate([[0], np.cumsum(_N)[:-1]])
 _WIDE = 3                 # the `joint` table feeds the answer directly; it is too big and sparse for the hidden layer
@@ -26,7 +26,7 @@ def fresh(key):
     net = {"embed": .1 * jax.random.normal(k[0], (n, HID)), "table": jnp.zeros(n), "out": .1 * jax.random.normal(k[1], (HID,)), "bias": jnp.float32(-3.)}
     zero = jax.tree.map(jnp.zeros_like, net)
     return {"net": net, "m": zero, "v": zero, "t": jnp.int32(0), "looks": jnp.zeros((SEEN, len(_N)), jnp.int16),
-            "won": jnp.zeros(SEEN, jnp.int8), "n": jnp.int32(0)}
+            "gain": jnp.zeros(SEEN, jnp.float32), "n": jnp.int32(0)}
 
 
 def odds(net, looks):
@@ -36,14 +36,14 @@ def odds(net, looks):
     return net["bias"] + net["table"][i].sum(-1) + (jnp.maximum(h, 0) @ net["out"])
 
 
-def remember(st, looks, won, valid):
+def remember(st, looks, gain, valid):
     """Put trials [n] into the ring; those not `valid` are skipped."""
     at = jnp.where(valid, (st["n"] + jnp.cumsum(valid) - 1) % SEEN, SEEN)
     return {**st, "looks": st["looks"].at[at].set(looks.astype(jnp.int16), mode="drop"),
-            "won": st["won"].at[at].set(won.astype(jnp.int8), mode="drop"), "n": st["n"] + valid.sum()}
+            "gain": st["gain"].at[at].set(gain, mode="drop"), "n": st["n"] + valid.sum()}
 
 
-def study(st, key, rounds=2):
+def study(st, key, rounds=4):
     """A few steps of Adam on trials drawn from memory; half of each draw is from the latest quarter."""
     n = jnp.minimum(st["n"], SEEN)
 
@@ -55,7 +55,7 @@ def study(st, key, rounds=2):
         u = jax.random.uniform(k, (BATCH,))
         i = (u * jnp.where(jnp.arange(BATCH) % 2 == 0, n, jnp.maximum(n // 4, 1))).astype(jnp.int32)
         i = (st["n"] - 1 - i) % SEEN
-        g = jax.grad(loss)(st["net"], st["looks"][i], st["won"][i].astype(jnp.float32))
+        g = jax.grad(loss)(st["net"], st["looks"][i], st["gain"][i])
         t = st["t"] + 1
         m = jax.tree.map(lambda a, b: .9 * a + .1 * b, st["m"], g)
         v = jax.tree.map(lambda a, b: .999 * a + .001 * b * b, st["v"], g)

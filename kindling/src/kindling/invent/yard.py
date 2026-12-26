@@ -95,7 +95,7 @@ def clear(yard, gone):
 
 def bring(yard, site, q, niche, row):
     """Let new contraptions [P] compete for their places. q, niche [P, 9]; row: dict of [P, ...] to store.
-    -> (yard, won [P, 9])."""
+    -> (yard, won [P, 9], gain [P, 9] 0..1: a better mill by a tenth is .1, a kind of thing never seen here .86)."""
     S, P = yard["q"].shape[0], q.shape[0]
     seg = jnp.where((site[:, None] >= 0) & (q > 0), site[:, None] * N_NICHE + niche, S * N_NICHE).reshape(-1)
     x, i = q.reshape(-1), jnp.arange(P * N_CH)
@@ -108,4 +108,5 @@ def bring(yard, site, q, niche, row):
     for k, v in yard.items():
         src = x if k == "q" else jnp.zeros(P * N_CH, jnp.int32) if k == "tries" else jnp.repeat(row[k], N_CH, 0)
         new[k] = v.reshape(S * N_NICHE, *v.shape[2:]).at[to].set(src.astype(v.dtype), mode="drop").reshape(v.shape)
-    return new, won.reshape(P, N_CH)
+    gain = 1 - jnp.exp(-jnp.clip(jnp.log(jnp.maximum(x, 1e-6) / jnp.maximum(old[seg], 1e-6)), 0, 2))
+    return new, won.reshape(P, N_CH), jnp.where(won, gain, 0.).reshape(P, N_CH)

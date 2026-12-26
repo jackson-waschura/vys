@@ -3,7 +3,7 @@
   python tools/valley.py run --stuff clay --seed 1 --years 300 --out runs/valley [--seconds 50]     stops when time is up; the same
                                                                                                    command carries on from there
   python tools/valley.py report --out runs/valley      result.json, and lineage.png: every kind of machine that was found
-  python tools/valley.py warm --part economy           compile one package into the cache
+  python tools/valley.py run ... --seconds 1           compiles everything into the cache (about two minutes) and little else
 
 People, their needs, economy and leaders are the real packages; only weather and ground are made up here, the same in every
 run, so that runs differ by nothing but the minerals in the valley and the dice. All minerals come from one fixed table.
@@ -102,26 +102,18 @@ def plain(w):
     return jax.tree.map(lambda x: x if jnp.issubdtype(x.dtype, jax.dtypes.prng_key) else jnp.asarray(x, x.dtype), w)
 
 
-def _week(m, salt):
-    return jax.jit(lambda w: plain(m.step(w, CFG, G, jax.random.fold_in(jax.random.fold_in(w.key, w.step), salt))))
+def _season(w):
+    def week(w, _):
+        w0, w = w, weather(w.replace(ev=events.clear(w.ev)), w.key)
+        for salt, m in enumerate((people, economy, lead, invent)):
+            w = m.step(w, CFG, G, jax.random.fold_in(jax.random.fold_in(w.key, w.step), salt))
+        w = jax.tree.map(lambda x, y: x if jnp.issubdtype(y.dtype, jax.dtypes.prng_key) else jnp.asarray(x, y.dtype), w.replace(step=w.step + 1), w0)
+        return w, w.ev
+    return jax.lax.scan(week, w, length=13)
 
 
-PARTS_ = dict(weather=jax.jit(lambda w: plain(weather(w.replace(ev=events.clear(w.ev)), w.key))), people=_week(people, 1), economy=_week(economy, 2),
-              lead=_week(lead, 3), invent=_week(invent, 4))
-tick = jax.jit(lambda w: plain(w.replace(step=w.step + 1)))
+season = jax.jit(_season)
 _take = jax.jit(lambda w, d: jax.tree.map(lambda x: x[d], (w.lib.design, w.lib.prof, w.lib.parent, w.lib.maker_uid, w.lib.site, w.lib.step)))
-
-
-def season(w):
-    evs = []
-    for _ in range(13):
-        for k, f in PARTS_.items():
-            w = f(w)
-            if f._cache_size() > 1:
-                raise RuntimeError(f"{k} was compiled twice")
-        evs.append(w.ev)
-        w = tick(w)
-    return w, jax.device_get(evs)
 
 
 _glance = jax.jit(lambda w: dict(pop=w.ppl.alive.sum(), sites=w.sites.alive.sum(), fed=w.sites.fed, warm=w.sites.warm, alive=w.sites.alive, npop=w.sites.pop,
@@ -141,7 +133,8 @@ def run(stuff, seed, years, out, seconds):
     t0 = time.time()
     while int(w.step) < years * YEAR and time.time() - t0 < seconds:
         w, evs = season(w)
-        for e in evs:
+        evs = jax.device_get(evs)
+        for e in (jax.tree.map(lambda x: x[t], evs) for t in range(13)):
             for i in range(int(e.n)):
                 k, a = int(e.kind[i]), int(e.a[i])
                 if k in (EV["invention"], EV["first_of_kind"]):
@@ -181,19 +174,12 @@ def run(stuff, seed, years, out, seconds):
 
 if __name__ == "__main__":
     a = argparse.ArgumentParser()
-    a.add_argument("what", choices=["run", "report", "warm"])
+    a.add_argument("what", choices=["run", "report"])
     a.add_argument("--stuff", default="clay", choices=list(STUFF))
     a.add_argument("--seed", type=int, default=1)
     a.add_argument("--years", type=int, default=300)
     a.add_argument("--seconds", type=float, default=1e9)
     a.add_argument("--out", default="runs/valley")
-    a.add_argument("--part", nargs="*", default=list(PARTS_))
     n = a.parse_args()
     if n.what == "run":
         run(n.stuff, n.seed, n.years, n.out, n.seconds)
-    elif n.what == "warm":
-        w = start(n.stuff, n.seed)
-        for k in n.part:
-            t = time.time()
-            jax.block_until_ready(PARTS_[k](w))
-            print(k, f"{time.time() - t:.0f}s", flush=True)

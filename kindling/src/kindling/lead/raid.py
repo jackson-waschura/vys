@@ -98,7 +98,7 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     meals = (heap * w.mats.props[:, P["food"]] * 1000).sum(-1) / heavy     # person-weeks in a tonne of loot
     # Worth of a meal: more when life has been bad here, most when the stores will not see out the month.
     need = .4 + jnp.maximum(4 * (1 - mem["fare"]), 1.8 * jnp.clip(1 - food_weeks(w) / 4, 0, 1))
-    blood = .5 * pos(2 * kin(p.folk[h][:, None], p.folk[h[v]]) - 1)
+    blood = .35 * (1 + .7 * t("loyal")) * pos(2 * kin(p.folk[h][:, None], p.folk[h[v]]) - 1)      # the disloyal rob their cousins
     lure = .35 * (1 + t("greedy")) * pop[v] / (pop[v] + pop[:, None])
 
     def weigh(att, nf):
