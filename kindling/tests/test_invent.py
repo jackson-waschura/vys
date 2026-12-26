@@ -1,0 +1,201 @@
+import functools
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from kindling import invent
+from kindling.core import config as K, events, know as kn
+from kindling.core.config import Cfg
+from kindling.core.names import EV, J, PART, PARTS
+from kindling.core.state import Design, empty_world
+from kindling.invent import library, means, yard
+from kindling.workshop import evaluate, testbed
+
+CFG = Cfg(16, 256, 6, 64, 32, 4)
+STOCK = jnp.array([0, 1, 4, 5, 6, 8])                # wood, fibre, granite, limestone, clay, coal in the raw testbed
+
+
+def world(seed=0, tinker=6.):
+    """Four villages of 40 on a river with wind, enough stuff in store, and nothing invented yet."""
+    S, Q, n = CFG.max_sites, CFG.max_people, 160
+    s, q = jnp.arange(S), jnp.arange(Q)
+    on, al = s < 4, q < n
+    w = empty_world(CFG, jax.random.key(seed))
+    w = w.replace(
+        step=jnp.int32(2000), next_uid=jnp.int32(n), mats=testbed.mats(True), water=w.water.replace(speed=w.water.speed + 1.8),
+        sky=w.sky.replace(wind=w.sky.wind + 6, temp=w.sky.temp + 9),
+        ppl=w.ppl.replace(alive=al, uid=jnp.where(al, q, -1), site=jnp.where(al, q % 4, -1), health=al * 1., job=jnp.where(q % 12 < 4, J["invent"], J["work"]),
+                          temper=jax.random.uniform(jax.random.key(3), (Q, 8), minval=-1)),
+        sites=w.sites.replace(alive=on, uid=jnp.where(on, s, -1), cell=s * 3, pop=on * 40, labour=(on[:, None] * jnp.ones((S, 10))).at[:, J["invent"]].mul(tinker),
+                              want=on[:, None] * jnp.ones((S, 8)) * .5, stock=jnp.zeros((S, K.N_MATS)).at[:4, STOCK].set(5.)))
+    return invent.init(w, CFG, None)
+
+
+@jax.jit
+def weeks(w):
+    def one(w, _):
+        w = invent.step(w.replace(ev=events.clear(w.ev)), CFG, None, jax.random.fold_in(w.key, w.step))
+        return w.replace(step=w.step + 1), w.ev
+    return jax.lax.scan(one, w, length=8)
+
+
+def years(w, n):
+    out = []
+    for _ in range(int(n * 6.5)):
+        w, ev = weeks(w)
+        ev = jax.device_get(ev)
+        out += [(int(ev.kind[t, i]), int(ev.a[t, i]), int(ev.b[t, i])) for t in range(8) for i in range(int(ev.n[t]))]
+    return w, out
+
+
+@functools.lru_cache
+def seven_years():
+    return years(world(), 7)
+
+
+def quern():
+    """A crank handle and a millstone on one axle, held by a beam."""
+    part, ori, mat = (np.zeros(K.DESIGN_SHAPE, np.int32) for _ in range(3))
+    for x, p, m in ((0, "handle", 0), (1, "stone", 4)):
+        part[x, 0, 1], ori[x, 0, 1], mat[x, 0, 1] = PART[p], 0, m
+    return Design(jnp.asarray(part), jnp.asarray(ori), jnp.asarray(mat))
+
+
+@functools.lru_cache
+def measured():
+    return jax.jit(evaluate)(quern(), testbed.mats(True), world().causes)
+
+
+def plant(w, slot, **row):
+    lib, p = w.lib, measured()
+    put = lambda x, v: x.at[slot].set(v)
+    row = dict(alive=True, maker=0, maker_uid=0, site=0, step=w.step, knowers=1) | row
+    return w.replace(lib=lib.replace(design=jax.tree.map(put, lib.design, quern()), prof=jax.tree.map(put, lib.prof, p), **{k: put(getattr(lib, k), v) for k, v in row.items()}))
+
+
+def teach(w, row, slot):
+    return w.replace(ppl=w.ppl.replace(know=w.ppl.know.at[row].set(kn.bit(jnp.int32(slot), w.ppl.know.shape[1]))))
+
+
+def knows(w, slot):
+    return np.asarray(kn.has(w.ppl.know, jnp.full(w.ppl.know.shape[0], slot)) & w.ppl.alive)
+
+
+def test_people_invent_working_machines_from_what_they_have():
+    w, ev = seven_years()
+    made = [e for e in ev if e[0] in (EV["invention"], EV["first_of_kind"])]
+    lib = jax.device_get(w.lib)
+    assert len(made) >= 3 and made[0][0] == EV["first_of_kind"]
+    assert len(made) == invent.report(w)["inventions"]
+    fits = np.asarray(means.fit(w.mats.props))
+    fame, uid = np.asarray(w.ppl.fame), np.asarray(w.ppl.uid)
+    for _, d, who in made:
+        assert who in uid and fame[uid == who][0] > 0
+        if not lib.alive[d]:
+            continue
+        part, mat = lib.design.part[d], lib.design.mat[d]
+        assert lib.prof.ok[d] and lib.prof.effect[d].max() > 0
+        assert set(np.unique(mat[part > 0])) <= set(np.asarray(STOCK).tolist())
+        # every sort of part is either primitive or something in store is fit for it
+        assert all(means.PRIMITIVE[p] or fits[p][np.asarray(STOCK)].any() for p in np.unique(part[part > 0]))
+    alive = np.flatnonzero(lib.alive)
+    assert (lib.knowers[alive] > 0).any()
+    for d in alive:
+        assert lib.maker_uid[d] >= 0 and all(p == -1 or (lib.alive[p] and p != d) for p in lib.parent[d])
+
+
+def test_same_seed_same_history_and_other_seed_another():
+    a, b, c = (years(world(s), 1)[0] for s in (1, 1, 2))
+    raw = lambda w: [np.asarray(x) for x in jax.tree.leaves(w.replace(key=0))]
+    assert all(np.array_equal(x, y) for x, y in zip(raw(a), raw(b)))
+    assert not all(np.array_equal(x, y) for x, y in zip(raw(a), raw(c)))
+    for x in raw(seven_years()[0]):
+        assert not np.issubdtype(x.dtype, np.floating) or np.isfinite(x).all()
+
+
+def test_nobody_there_nothing_invented_and_more_hands_more_tries():
+    w = world()
+    empty = w.replace(ppl=w.ppl.replace(alive=w.ppl.alive & False, site=w.ppl.site * 0 - 1))
+    assert invent.report(years(empty, 1)[0])["prototypes"] == 0
+    few, many = (invent.report(years(world(tinker=t), 1)[0])["prototypes"] for t in (.05, 6.))
+    assert many > 2 * few > 0                                                           # the bench has only so many places a week
+
+
+def idle(w):
+    """Nobody has time for inventing, so what is known can only be passed on."""
+    return w.replace(sites=w.sites.replace(labour=w.sites.labour * 0, want=w.sites.want * 0 + .02))
+
+
+def test_know_how_dies_with_the_last_who_had_it_and_is_worked_out_from_machines_and_gifts():
+    slot, gift = 5, 7
+    w = plant(idle(world()), gift, maker=-1, maker_uid=-1, site=2, knowers=0)
+    w = teach(plant(w, slot), 1, slot)                                      # person 1 lives at site 1
+    si = w.sites
+    w = w.replace(sites=si.replace(machine=si.machine.at[1, 0].set(slot), count=si.count.at[1, 0].set(3.)))
+    w, ev = years(w, .5)
+    assert not any(k == EV["knowhow_lost"] for k, *_ in ev) and knows(w, slot).any()
+    w = w.replace(ppl=w.ppl.replace(alive=w.ppl.alive & ~jnp.asarray(knows(w, slot))))
+    w, ev = years(w, .5)
+    assert (EV["knowhow_lost"], slot) in [e[:2] for e in ev]
+    assert bool(w.lib.alive[slot])                                                      # it still stands there
+    w, _ = years(w, 16)
+    got = knows(w, slot)
+    assert got.any() and invent.report(w)["by_study"] >= 2
+    assert set(np.asarray(w.ppl.site)[knows(w, gift)]) == {2}                           # and what a god left in a field at site 2
+    # with the machine gone as well as the people, the blueprint is gone for good
+    w = w.replace(ppl=w.ppl.replace(alive=w.ppl.alive & ~jnp.asarray(got)), sites=w.sites.replace(machine=w.sites.machine * 0 - 1, count=w.sites.count * 0))
+    w, _ = years(w, .5)
+    assert not w.lib.alive[slot]
+
+
+def test_know_how_travels_with_trade():
+    slot = 9
+    w = idle(world())
+    w = plant(w, slot)
+    w = teach(w, jnp.arange(0, 160, 4), slot)                                           # all of site 0 can make it
+    si = w.sites
+    link = si.link.at[1, 0].set(0)
+    w = w.replace(sites=si.replace(link=link, traded=si.traded.at[1, 0].set(20.), machine=si.machine.at[0, 0].set(slot), count=si.count.at[0, 0].set(3.),
+                                   want=si.want.at[:2].set(.5)))
+    w, _ = years(w, 9)
+    at = set(np.asarray(w.ppl.site)[knows(w, slot)])
+    assert 1 in at and not at & {2, 3} and invent.report(w)["by_trade"] >= 1
+
+
+def test_only_dead_or_useless_blueprints_go_and_leave_no_trace():
+    D = CFG.max_designs
+    w = world()
+    w = w.replace(step=w.step + 500, lib=w.lib.replace(alive=w.lib.alive | True, step=w.lib.step * 0 + 10, maker=w.lib.maker * 0, maker_uid=w.lib.maker_uid * 0,
+                                                      parent=jnp.stack([jnp.arange(D) - 1, jnp.arange(D) * 0 - 1], 1)))
+    knowers, live, tops = jnp.full(D, 5).at[3].set(0).at[4].set(0).at[10].set(1), jnp.zeros(D, jnp.int32).at[4].set(2), jnp.ones(D, jnp.int32).at[10].set(0)
+    gone, _ = library.give_up(w, knowers, live, live * 0, tops, 2)
+    assert set(np.flatnonzero(gone)) == {3, 10}                                         # 4 is unknown but stands; 10 serves nowhere
+    w = w.replace(ppl=w.ppl.replace(know=~w.ppl.know))
+    v = library.strike(w, gone)
+    bits = np.asarray(kn.unpack(v.ppl.know, D))
+    assert not bits[:, [3, 10]].any() and bits[:, 4].all()
+    assert not np.isin(np.asarray(v.lib.parent), [3, 10]).any() and v.lib.parent[6, 0] == 5
+
+
+def test_kinds_and_names_come_from_what_was_measured():
+    p = measured()
+    assert bool(p.ok)
+    kind = invent.kind_text(int(invent.kind_of(p, yard.has_handle(quern()))))
+    assert kind.startswith("hand ")
+    assert invent.name_design(quern(), p, "Oru", "Tamby").startswith("Oru's ") and invent.name_design(quern(), p, "Oru", "Tamby").endswith(" of Tamby")
+    # an unhandled thing that runs the same in still air on fuel is driven by fire
+    assert int(yard.source_of(p.replace(fuel=p.fuel + 100), jnp.bool_(False))[0]) in (yard.FIRE,)
+
+
+def test_changes_keep_to_the_parts_and_stuffs_on_hand():
+    open_ = jnp.asarray(means.PRIMITIVE)
+    stuff = jnp.zeros((len(PARTS), K.N_MATS)).at[:, jnp.array([0, 4])].set(1.)
+    go = jax.jit(jax.vmap(lambda k: invent.mutate(k, quern(), open_, stuff)))
+    d = jax.device_get(go(jax.random.split(jax.random.key(0), 200)))
+    full = d.part > 0
+    assert full.any((1, 2, 3)).all() and (d.part < len(PARTS)).all() and (d.orient[full] < 6).all()
+    assert set(np.unique(d.part)) <= set(np.flatnonzero(means.PRIMITIVE)) | {0, PART["stone"]}
+    assert set(np.unique(d.mat[full])) <= {0, 4}
+    assert (np.asarray([(d.part[i] != np.asarray(quern().part)).any() or (d.mat[i] != np.asarray(quern().mat)).any() or (d.orient[i] != np.asarray(quern().orient)).any()
+                        for i in range(200)])).mean() > .8
