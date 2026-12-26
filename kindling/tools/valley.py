@@ -377,14 +377,20 @@ def _flows(a, mats, causes):
     y = jnp.arange(K.N_BLOCKS) // 4 % 5
     rho_v3 = jnp.where((y == 0) & (temp > 0), 1000 * speed ** 3, jnp.where(y >= 2, causes.air * wind ** 3, 0.))
     one = i["steam"] / jnp.maximum(i["same"].sum(1), 1)                      # several cylinders may share a boiler
-    return dict(ok=p.ok, work=i["work"].sum(1), hands=i["hands_w"], flow=i["flow_w"], steam=i["steam_w"], pulse=i["pulse_w"], burned=i["heat_w"],
-                heat_out=i["charge_w"] + i["warm_w"], boiler=(i["boil_w"] * one).sum(1), betz=.593 * .5 * ((a[0] == PART["paddle"]) * rho_v3 * _lanes(a[0]) ** 3).sum(1),
+    boiler = (i["boil_w"] * one).sum(1) * (i["heat_w"] > 0)                  # nothing is counted where it breaks
+    # cylinders that draw in flame can use no more hot gas than the fires make: m3/s of it, times the bench's own .12 of an atmosphere
+    hot = i["t_fire"].max(-1)
+    gas = 1.25 * i["heat_w"] / 3e6 / causes.air * (hot + 273) / 288
+    flame = .12 * 1e5 * causes.air / 1.2 * gas * jnp.maximum(hot - 150, 0) / (hot + 273)
+    return dict(flame=flame, engine=i["steam_w"], ok=p.ok, work=i["work"].sum(1), hands=i["hands_w"], flow=i["flow_w"], steam=jnp.where(boiler > 1, i["steam_w"], 0.), pulse=i["pulse_w"], burned=i["heat_w"],
+                heat_out=i["charge_w"] + i["warm_w"], boiler=boiler, betz=.593 * .5 * ((a[0] == PART["paddle"]) * rho_v3 * _lanes(a[0]) ** 3).sum(1),
                 arms=75. * jnp.minimum((a[0] == PART["handle"]).sum(), 8))
 
 
 def audit(out):
     """Every blueprint and every contraption standing in a yard at the end, checked for watts from nowhere."""
     flows, worst, n = jax.jit(jax.vmap(_flows, (0, None, None))), {}, 0
+    over_drawn = []
     for path in sorted(Path(out).glob("*_*.pkl")):
         w, log = pickle.loads(path.read_bytes())
         y = w.learn.invent["yard"]
@@ -395,12 +401,19 @@ def audit(out):
             b[:len(a[i:i + 400])] = a[i:i + 400]
             f = jax.device_get(flows(jnp.asarray(b), jax.tree.map(jnp.asarray, w.mats), jax.tree.map(jnp.asarray, w.causes)))
             over = lambda x, y: float((x / (y + 1) * f["ok"][:, None]).max())
-            for k, v in dict(work_from_all_that_drives_it=over(f["work"], f["hands"] + f["flow"] + f["steam"] + f["pulse"]), hands_from_75_watts_each=over(f["hands"], f["arms"][:, None]),
+            for k, v in dict(work_from_all_that_drives_it=over(f["work"], f["hands"] + f["flow"] + f["engine"] + f["pulse"]), hands_from_75_watts_each=over(f["hands"], f["arms"][:, None]),
                              flow_from_what_betz_allows=over(f["flow"], f["betz"]), work_of_steam_from_boiler_heat=over(f["steam"], f["boiler"]),
                              heat_out_from_fuel_burned=over(f["heat_out"] + f["boiler"], f["burned"])).items():
                 worst[k] = max(worst.get(k, 0.), v)
+            # which blueprints pull harder than their fire's gas allows (the yards come first in `a`, the blueprints last)
+            draw = np.where(f["boiler"] > 1, 0, f["engine"] / (f["flame"] + 1)).max(1) * f["ok"]
+            worst["flame_engines_from_the_gas_of_their_fires"] = max(worst.get("flame_engines_from_the_gas_of_their_fires", 0.), float(draw.max()))
+            for j in np.flatnonzero(draw[:len(a[i:i + 400])] > 1.02):
+                if i + j >= len(a) - len(log["designs"]):
+                    r = log["designs"][i + j - len(a) + len(log["designs"])]
+                    over_drawn.append(dict(run=path.stem, id=r["id"], year=r["step"] // YEAR + 1, times=round(float(draw[j]), 1), seasons_in_use=r["use"]))
         n += len(a)
-    res = dict(designs=n, largest_share={k: round(v, 3) for k, v in worst.items()})
+    res = dict(designs=n, largest_share={k: round(v, 3) for k, v in worst.items()}, flame_engines_with_more_pull_than_gas=over_drawn)
     (Path(out) / "audit.json").write_text(json.dumps(res))
     print(json.dumps(res))
 
