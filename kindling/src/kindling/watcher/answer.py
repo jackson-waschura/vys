@@ -52,7 +52,7 @@ def tell(d, who=""):
         counts = f"In {_of(away, n)} reruns {without} {d['never']} {within}; {other}, that was so in {_of(missed, n)}."
         if d["early"]:
             counts += f" In {d['early']} of those {away} it had come months earlier instead."
-    if d["fresh_trials"]:
+    if d["fresh_trials"] and v == "needed":
         k, m = d["fresh"], d["fresh_trials"]
         luck = f"with nobody lost but other luck in the months before, it came in {_of(k, m)} reruns."
         counts += (" It took luck as well: " if 2 * k < m else " It did not take much luck: ") + luck
@@ -78,7 +78,10 @@ def tell(d, who=""):
         if abs(wide - near) < gap / 3 and _alike(wide, near):
             rows.append(f"Within 100 km about as many people lived either way: {_n(wide)} and {_n(near)}.")
     elif v == "thread":
-        head = f"This hung by a thread, so it cannot be put down to {he}: it came in {_of(k0, n)} reruns {without}; {other}, it came in {_of(k1, n)}."
+        if k0 < k1:
+            head = f"This hung on {he}, but not on {he} alone: it came in {_of(k0, n)} reruns {without}, and {other}, it failed to come in {_of(missed, n)}."
+        else:
+            head = f"This hung by a thread: it came in {_of(k0, n)} reruns {without}, and {other}, in {_of(k1, n)}."
     elif v == "sooner":
         head = f"{if_not}, this would have come sooner, not later."
         rows.append(counts)

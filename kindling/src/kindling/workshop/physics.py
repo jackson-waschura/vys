@@ -422,16 +422,19 @@ def measure(design: Design, mats: Mats, causes: Causes):
     sips = sips & (piston & ~steam & ~bellows & ~wet)[:, None]
     shut = jnp.where((drains & vair_out).any(-1), 1., .4)             # without a way out half the old gas stays
 
-    def flame_pull(t):
-        """N m at rest on each cylinder's train, from fires at t [p, g]."""
+    def flame_pull(t, kg):
+        """(N m at rest on each cylinder's train, m3/s of hot gas to be had), from fires at t [p, g] drawing kg/s of air."""
         drop = jnp.where(burns, jnp.maximum(t - 150, 0.) / (t + 273), 0.)
-        return .12 * press0 * sweep * shut * (drop[:, None] * sips).max(-1)
+        return .12 * press0 * sweep * shut * (drop[:, None] * sips).max(-1), 1.25 * kg / air * (t + 273) / 288
 
     def torques(w, heat, hold_on):
         """w [p, e]: speed of each part's train. heat: (steam made kg/s, pull of cooling flame N m), both [p, e].
         -> pushes and loads as torque at the part, and steam pressure."""
-        m_steam, suck = heat
+        m_steam, (suck, gas) = heat
         we = w * ag
+        # all cylinders on one fire share its gas: past that they draw cold air
+        drawn = (we * sweep) @ sips.astype(jnp.float32)                  # [p, g]
+        suck = suck * (jnp.minimum(1, gas / (drawn + 1e-9))[:, None] * sips).max(-1)
         th = hand * jnp.maximum(0., 1 - we / 10)
         rel = vdir - we * arm
         tp = push * rel * jnp.abs(rel)
@@ -491,18 +494,18 @@ def measure(design: Design, mats: Mats, causes: Causes):
     p = jnp.zeros((K.N_PROBES, N_ACT))
     zero = jnp.zeros((K.N_PROBES, N_ACT))
     hold_on = zero + 1.
-    t_fire, boil, *_ = fire(zero, p)
-    w = settle(zero - 8., zero + 9., (boil, flame_pull(t_fire)), hold_on, 13)
+    t_fire, boil, made, *_ = fire(zero, p)
+    w = settle(zero - 8., zero + 9., (boil, flame_pull(t_fire, made / 3e6)), hold_on, 13)
     for n in (9, 9):
         rate = jnp.exp2(w)
-        p = torques(rate, (boil, 0.), hold_on)[4]
+        p = torques(rate, (boil, (0., jnp.zeros_like(t_fire))), hold_on)[4]
         # a crank pushed only half the time needs turning mass to carry it past the dead points
         spin = inertia * rate ** 2
         carry = spin / (spin + .15 * p * Q.CYLINDER + 1e-3)
         hold_on = jnp.where(has_crank, .3 + .7 * carry, 1.)
-        t_fire, new, *_ = fire(rate, p)
+        t_fire, new, made, *_ = fire(rate, p)
         boil = jnp.sqrt(boil * new)                                   # damped: steam and speed chase each other
-        warm_gas = (boil, flame_pull(t_fire))
+        warm_gas = (boil, flame_pull(t_fire, made / 3e6))
         w = settle(jnp.maximum(w - 1.5, -8.), jnp.minimum(w + 1.5, 9.), warm_gas, hold_on, n)
     speed = jnp.where((w > -7.) & alive, jnp.exp2(w), 0.)
     th, tp, ts, tl, p = torques(speed, warm_gas, hold_on)

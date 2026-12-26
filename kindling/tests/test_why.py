@@ -85,7 +85,7 @@ def test_plain_words():
     assert "about as large" not in tell(p_people=1., raw_p_people=.4)[1] and "about as large" in tell(p_people=1., raw_p_people=.4, people=45.)[1]
     assert tell(verdict="sooner", early=15, p_people=1.)[1].startswith("Without Aatlac, this would have come sooner, not later. In 15 of 16 reruns")
     assert "It took luck as well: with nobody lost but other luck in the months before, it came in 1 of 8" in tell(fresh=1, fresh_trials=8)[1]
-    assert tell(verdict="thread", p_people=1., same=0, with_same=9)[0].startswith("This hung by a thread")
+    assert tell(verdict="thread", p_people=1., same=0, with_same=14)[0].startswith("This hung on Aatlac, but not on Aatlac alone: it came in none of 16 reruns without Aatlac")
     assert "In 3 of those 14 it had come months earlier instead" in tell(early=3)[1]
     assert "of the same people" in tell(whence="of the same people")[1]
     assert tell(verdict="unclear", comes_back=False, p_people=1.)[1].startswith("The reruns cannot answer this")
