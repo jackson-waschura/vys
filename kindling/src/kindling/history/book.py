@@ -89,6 +89,7 @@ class Book:
         self.describe_action = describe_action
         self.teller = teller                          # finds stories in the frames and says which events are too small to tell
         self.notices = []
+        self.answered = set()            # when retelling: old ids of events whose cause was found, which keep an entry of their own
         self.cast, self.sites, self.designs, self.peoples = {}, {}, {}, {}
         self.events, self.mats, self.waiting = [], [], []
         self.enc = {"cast": {}, "sites": {}, "designs": {}, "events": {}, "notices": {}}   # encoded lines, rebuilt only when changed
@@ -421,6 +422,8 @@ class Book:
             self._place(e)
             self._introduce(e)
             self._word(e)
+            if e.get("_old", -1) in self.answered:
+                e.pop("_fold", None)
         told, self.waiting = self.waiting, []
         tell = [i for i, e in enumerate(told) if not e.get("_fold")]
         if len(tell) > self.cap:

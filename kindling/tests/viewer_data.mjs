@@ -9,9 +9,10 @@ import { Grid, locate, dirs, faceCoords } from '../viewer/js/grid.js';
 import { Bus } from '../viewer/js/bus.js';
 
 const dir = process.argv[2], sha = a => createHash('sha256').update(new Uint8Array(a.buffer, a.byteOffset, a.byteLength)).digest('hex');
-let slow = 0, aborted = 0, encode = false;
+let slow = 0, aborted = 0, encode = false, lose = null;
 const server = http.createServer((q, r) => {
   const f = path.join(dir, q.url);
+  if (lose?.test(q.url)) { q.socket.destroy(); return; }
   if (!fs.existsSync(f)) { r.writeHead(404).end(); return; }
   if (encode && f.endsWith('.bin')) r.setHeader('content-encoding', 'gzip');     // a server that lets the browser unzip
   r.on('close', () => { if (!r.writableFinished) aborted++; });
@@ -129,6 +130,18 @@ encode = false;
   assert.equal(d.frame(P + 8), null);
   d.dispose();
   fs.rmSync(tmp, { recursive: true });
+}
+// a part that cannot be fetched is known to be gone, so that playing passes over it, and comes back when it can be had again
+{
+  lose = /chunk_00001|events/;
+  const d = await open(), P = d.perChunk;
+  await until(() => { d.focus(P + 2, 1, 0); d.frame(P + 2); return d.gone(P + 2); });
+  assert.ok(!d.gone(0) && d.frame(P + 2) === null && d.nearest(P + 2), 'the rest is still there');
+  lose = null;
+  assert.equal((await get(d, P + 2)).i, P + 2);
+  assert.ok(!d.gone(P + 2));
+  await until(() => d.events.length > 0);                 // a side file lost to a broken connection is asked for again
+  d.dispose();
 }
 console.log('viewer data path ok');
 server.close(); server.closeAllConnections();

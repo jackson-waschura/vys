@@ -12,7 +12,7 @@ const TINT = ['#6f8a5c', '#c2a35a', '#a8643f', '#8fb0c6'];
 export function create(ctx) {
   const { clock, bus, data, view } = ctx, w = world(ctx), D = desk(ctx);
   const playb = h('button.btn.playb', { 'aria-label': 'Play', onclick: () => press() });
-  const pace = h('button.btn.quiet.pace', { onclick: () => clock.setSpeed(clock.speed >= 8 ? .25 : clock.speed * 2), title: 'How fast time passes' });
+  const pace = h('button.btn.quiet.pace', { onclick: () => clock.setSpeed(clock.speed >= 64 ? .25 : clock.speed * 2), title: 'How fast time passes' });
   const cloth = h('canvas'), tapeC = h('canvas'), ghost = h('i.ghost', { hidden: true }), head = h('i.head');
   const weave = h('div.weave', { role: 'slider', tabIndex: 0, 'aria-label': 'Time', 'aria-valuemin': 0 }, cloth, ghost, head);
   const tape = h('div.tape', { 'aria-hidden': 'true' }, tapeC);

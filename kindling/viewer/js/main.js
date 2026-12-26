@@ -36,7 +36,7 @@ const kept = { get() { try { const v = JSON.parse(localStorage.getItem(KEY)); lo
   set(v) { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch { /* not allowed here; the page works without */ } } };
 
 if (log) log.begun = true;
-let app = null, timer = 0, lost = 0, home = null, left = {};          // left: where the recording was when a planet of one's own took over
+let app = null, timer = 0, lost = [], home = null, left = {};          // left: where the recording was when a planet of one's own took over
 /** Cover text while bytes arrive. */
 function progress({ got, need, what }) {
   if (!cover.isConnected || cover.classList.contains('gone')) return;
@@ -53,15 +53,21 @@ function lift() {
 function drop() { cover.classList.remove('gone', 'failed'); document.body.append(cover); }
 
 /** Take down what is there and begin again on a fresh canvas. */
-async function again(place, opts) {
+async function again(place, opts, tries = 0) {
   clearInterval(timer);
+  window.__kindling.ready = () => false;
   drop(); progress({ need: 0, what: place === 'sim:' ? 'simulation' : 'planet' });
   await new Promise(r => setTimeout(r, 60));                  // let the cover be seen before the work starts
   const old = document.getElementById('view'), canvas = old.cloneNode(false), ui = document.getElementById('ui');
   app?.close();
   old.replaceWith(canvas);
   for (const s of [...ui.children]) if (s.dataset.slot) s.replaceChildren(); else s.remove();
-  try { await start(place, opts); } catch (e) { fail(e); }
+  try { await start(place, opts); } catch (e) {
+    // a chip that has just dropped the page may need a moment before it takes it back
+    if (opts.quality !== 0 || tries >= 4 || !/WebGL context/.test(e.message)) return fail(e);
+    await new Promise(r => setTimeout(r, 500 * 2 ** tries));
+    return again(place, opts, tries + 1);
+  }
 }
 
 window.__kindling = { ready: () => false };
@@ -86,11 +92,14 @@ async function start(place, more = {}) {
     again(url === 'sim:' ? url : home, url === 'sim:' ? { seed: seed ?? Math.floor(Math.random() * 1e6), causes } : { view: left });
   });
   bus.on('contextlost', () => {
-    console.error(`The graphics chip dropped the page (${++lost}). Starting the picture again at the lowest quality.`);
-    if (lost > 3) return fail(new Error('The graphics chip has dropped the page four times. Close other tabs, then open it again.'));
+    // a phone does this to pages left in the background, so only losses close together mean that something is wrong
+    const now = performance.now();
+    lost = [...lost.filter(t => now - t < 180000), now];
+    console.error(`The graphics chip dropped the page (${lost.length} in three minutes). Starting the picture again at the lowest quality.`);
+    if (lost.length > 3) return fail(new Error('The graphics chip has dropped the page four times. Close other tabs, then open it again.'));
     // a simulated planet lives in a worker that goes with the page's data, so it starts over from its causes
     const m = app.data?.manifest;
-    again(place, { view: where(app), quality: 0, seed: more.seed, causes: sim ? m?.causes : undefined });
+    again(place, { view: where(app), quality: 0, time: { playing: app.clock?.playing, speed: app.clock?.speed || 1 }, seed: more.seed, causes: sim ? m?.causes : undefined });
   });
   const mine = app, ctx = await app.open(place, { live: q.has('live'), seed: more.seed ?? num('seed'), causes: more.causes });
   if (!ctx || mine !== app) return;
@@ -129,6 +138,7 @@ async function start(place, more = {}) {
   });
   app.run();
   if (data.nearest(clock.t)) first();
+  if (more.time) { clock.setSpeed(more.time.speed); if (more.time.playing) clock.play(); }
   if (sim) { data.send({ pause: false }); clock.play(); }
   if (location.hash === '#debug') debug(ctx);
   if (!shot && !sim) timer = setInterval(() => {

@@ -35,6 +35,7 @@ def retell(run_dir, stories=True):
     m = r.manifest
     cfg = K.Cfg(**store.read_json(r.dir / "run.json")["cfg"])
     b = Book(m["seed"], cfg, describe=describe_event, teller=Teller() if stories else None)
+    b.answered = {int(k) for k, v in (r.why or {}).items() if v.get("verdict") not in (None, "luck", "unclear")}
     b.old_ids, was = {}, {e["id"]: e for e in r.events}
     b.mats, said = [], {}
     everyone, sites, designs, peoples = r.cast, r.sites, r.designs, r.peoples
@@ -147,6 +148,11 @@ def write(book, run_dir, out=None):
     ids = lambda xs: [new[i] for i in xs if i in new]
     why = {str(new[int(k)]): {**v, "chain": ids(v.get("chain", [])), **({"cause": new.get(v["cause"], -1)} if "cause" in v else {})} for k, v in why.items() if int(k) in new}
     store.write_atomic(run_dir / "why.json", store.dumps(why))
+    for k, v in why.items():                                   # an event whose cause was found is news, however small it looked
+        e = book.events[int(k)]
+        if v.get("verdict") not in (None, "luck", "unclear") and v.get("headline"):
+            e["score"] = max(e["score"], .75 if "would have had" in v["headline"] else .6)
+            e["text"] += " " + v["headline"]
     m = store.read_json(run_dir / "manifest.json")
     m["mats"] = book.mats
     book.changed = {"events", "notices", "cast", "designs"}

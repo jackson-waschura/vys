@@ -160,7 +160,7 @@ export class Data {
   }
 
   /** The side files. Each lands on its own; a missing one is noted, not fatal. */
-  side(names = ['events', 'designs', 'cast', 'sites', 'why']) {
+  side(names = ['events', 'designs', 'cast', 'sites', 'why'], tries = 0) {
     return Promise.all(names.map(async name => {
       const file = this.manifest[name] === undefined ? name + '.json' : this.manifest[name];
       if (!file) return;
@@ -170,7 +170,11 @@ export class Data {
         if (name === 'events') this.eventById = new Map(v.map(e => [e.id, e]));
         if (name === 'designs') this.designById = new Map(v.map(d => [d.id, d]));
         this.bus?.emit('data', { name });
-      } catch (e) { console.info(`recording has no ${file} (${e.message})`); }
+      } catch (e) {
+        console.info(`could not read ${file} (${e.message})`);
+        // not there is an answer; a connection that broke off is not
+        if (!this.live && !this.closed && tries < 4 && !/: 40\d$|: none$/.test(e.message)) setTimeout(() => this.closed || this.side([name], tries + 1), 2000 * 3 ** tries);
+      }
     }));
   }
 
@@ -206,6 +210,12 @@ export class Data {
     }
     for (const f of this.keys.values()) look(f);
     return best;
+  }
+
+  /** Has the part with frame i been asked for in vain, twice or more? It is still tried again, less and less often. */
+  gone(i) {
+    const k = Math.floor(i / this.perChunk);
+    return !this.chunks.has(k) && (this.failed.get('c' + k)?.tries || 0) > 1;
   }
 
   /** Called every rendered frame with the playhead, which moves `rate` frames a second. Plans what to load and starts it.

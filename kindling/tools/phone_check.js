@@ -330,10 +330,10 @@ const RUNS = {
     T.check('and back to the recording', await T.until(() => !window.__kindling.ctx.data.sim && window.__kindling.ready())); await T.shot('back');
   }],
   loss: [{ expectErrors: true }, async T => {
-    await begin(T); await T.f.evaluate(() => window.__kindling.ctx.clock.seek(100)); await wait(500);
+    await begin(T); await greet(T); await T.f.evaluate(() => { const { clock, bus } = window.__kindling.ctx; clock.seek(100); bus.emit('speed', .5); bus.emit('play'); }); await wait(500);
     await T.f.evaluate(() => { window.__was = window.__kindling.app; window.__kindling.app.renderer.getContext().getExtension('WEBGL_lose_context').loseContext(); });
-    T.check('the picture comes back after the context is lost', await T.until(() => window.__kindling.app !== window.__was && window.__kindling.ready()));
-    const p = await T.pose(); T.check('at the same time', Math.abs(p.t - 100) < 1, p.t); await T.shot('back');
+    T.check('the picture comes back after the context is lost', await T.until(() => { const a = window.__kindling.app; return a !== window.__was && a.loaded && a.frames > 5 && a.view.exact && a.tex.ready; }));
+    const p = await T.pose(); T.check('at the same time', p.t > 99 && p.t < 200, p.t); T.check('time goes on as before', await T.f.evaluate(() => { const { clock } = window.__kindling.ctx; return clock.playing && clock.speed === .5; })); await T.shot('back');
     T.R.notes.push(await T.f.evaluate(() => window.__klog.rows.map(r => r.text.slice(0, 160)).join(' | ')));
   }]
 };

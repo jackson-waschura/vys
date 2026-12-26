@@ -398,7 +398,11 @@ export class App {
       const i = Math.floor(t / step) * step, j = Math.min(last, i + step);
       a = get(i); b = t > i ? get(j) : a;
       this.here = !!a && !!b;
-      if (!this.here) { a = data.nearest(t); b = a; }
+      if (!this.here) {
+        a = data.nearest(t); b = a;
+        // a part that cannot be fetched is passed over, showing the moments nearest to it, instead of time standing still
+        if (a && clock.playing && (data.gone(i) || data.gone(j))) { this.here = true; if (!this.gap) { this.gap = true; this.ui.toast('Part of this recording could not be loaded. The nearest moments are shown instead.'); } }
+      }
     }
     if (a && (a !== P.a || b !== P.b) && (!P.a || this.seen() || now - P.at > 330)) { P.a = a; P.b = b; P.at = now; }
     a = P.a; b = P.b;
@@ -415,15 +419,16 @@ export class App {
     const g = this.globe ||= this.layers.find(l => l.name === 'globe');
     return !g || g.off || !this.layers.includes(g) || !g.ready || g.ready();
   }
-  /** The terrain in force. New hills show at once. Rivers that only run a little differently, as they do every few years,
-   *  mean the same rebuilding of land, banks and town plans, so they wait until time stands still, or twenty seconds. */
+  /** The terrain in force. A new one means rebuilding land, banks and town plans in one go, so it waits until a finger
+   *  dragging through time comes to rest. While playing, new hills show at once; rivers that only run a little differently,
+   *  as they do every few years, wait until time stands still, or twenty seconds. */
   setLand(now) {
     const { data, view, clock } = this;
     if (this.headSpeed > 0) this.movedAt = now;
     const calm = now - (this.movedAt || -1e9) > 500, i = Math.min(data.frames - 1, Math.floor(clock.t));
-    if (view.land && !calm && !clock.playing && this.headSpeed > 14) return;
     const L = data.land(i);
-    if (!L || L === view.land) return;
+    this.landWaits = !!L && L !== view.land && !!view.land && !calm && !clock.playing;
+    if (!L || L === view.land || this.landWaits) return;
     if (view.land && !calm && now - (this.landAt || 0) < 20000 && (this.sameKey === L.key + view.land.key || sameGround(L, view.land))) { this.sameKey = L.key + view.land.key; return; }
     view.land = L; this.landAt = now;
   }
@@ -487,7 +492,7 @@ export class App {
     if (this.cold && !rig.dragging && !rig.flight && performance.now() - t0 < 8) { this.cold.length || this.gather ? this.heat() : this.cold = null; }
     this.frames++;
     P.gap[P.at] = ms; P.work[P.at] = this.lastWork = performance.now() - t0; P.at = (P.at + 1) % P.gap.length;
-    this.settled = view.exact && this.tex.settled && this.loaded && !rig.flight
+    this.settled = view.exact && !this.landWaits && this.tex.settled && this.loaded && !rig.flight
       && this.layers.every(l => l.off || !l.ready || l.ready()) ? (this.settled || 0) + 1 : 0;
   }
 

@@ -95,8 +95,15 @@ export function create(ctx) {
   }
   function verdict(e) {
     const box = h('div.verdict'), who = u => u >= 0 ? person(u) : 'its cause';
+    const marks = (n, of, what) => h('div.trials', { role: 'img', 'aria-label': `${what} it happened in ${n} of ${of} reruns` }, Array.from({ length: Math.min(48, of) }, (_, i) => h('i' + (i < Math.round(n * Math.min(48, of) / of) ? '.on' : ''))));
     const draw = y => {
-      if (y && y.trials > 0) {
+      if (y?.headline) {
+        const more = (y.text || '').startsWith(y.headline) ? y.text.slice(y.headline.length).trim() : y.text;
+        fill(box, h('p', h('b', y.headline)),
+          y.trials > 0 ? [h('p.dim', 'How often it happened without ', who(y.without_uid ?? -1), ':'), marks(y.same, y.trials, 'Without them')] : null,
+          y.trials > 0 && y.with_trials > 0 ? [h('p.dim', 'And without somebody else from the same place:'), marks(y.with_same, y.with_trials, 'Without somebody else')] : null,
+          more ? h('p.dim', more) : null);
+      } else if (y && y.trials > 0) {
         const p = y.same / y.trials, u = y.without_uid ?? -1, him = u >= 0 ? w.person(u) : 'that';
         fill(box, h('p', h('b', p <= .25 ? `Without ${him}, this would probably not have happened.` : p >= .7 ? `It would most likely have happened without ${him} too.` : `${upper(him)} made a difference, but not all of it.`)),
           h('div.trials', { role: 'img', 'aria-label': `It happened in ${y.same} of ${y.trials} reruns` }, Array.from({ length: Math.min(48, y.trials) }, (_, i) => h('i' + (i < Math.round(y.same * Math.min(48, y.trials) / y.trials) ? '.on' : '')))),
