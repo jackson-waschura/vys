@@ -181,3 +181,44 @@ four of six planets; almost no raids; deaths of infancy 21%, hunger 21%, illness
 - An event's `kind` may be a name or a number. `data.why[id].headline` marks a proven cause; `event.story` names a story's sort.
 - `why.json` entries may also have `headline`, `verdict` (needed, held_back, changed, anyway, luck, unclear), `reruns`, `with_same`,
   `with_trials`, `years`, `people`, `with_people`, `tries`. `trials` is 0 when the reruns bear out no claim about the event itself.
+
+## The laws of the picture (fourth round; these overrule every older note on the viewer)
+
+The first real review, on the Pixel 10, found: carts on roads that run under rivers; houses, trees and towns that
+change size and drift apart as the camera moves; rivers missing from afar, then present, then somewhere else, close
+up; and a camera that jams at the poles. Causes: `course.js larger()` enlarges things (and their distances from the
+town's middle) with camera distance; `shaders/globe-bake.js riverLines`, `course.js rivers` and `town.js` each work
+out a different river; drawn coasts and heights come from other formulas than those things stand on; roads never ask
+where water is; `camera.js` steers relative to north and clamps latitude. None is a detail to patch. The laws:
+
+1. **One place.** Everything on the planet has one position, worked out from the recording and the time shown. The
+   camera is never an input: not its distance, direction, quality tier, nor the order in which places were visited.
+2. **One size.** Everything is drawn in true metres at every height. `larger()` and every `K` like it go away. People
+   about 1.7 m, doors 2 m, cottages 4-6 m tall, a cart 3 m long, broad trees 8-18 m, roads 3-6 m, machine blocks as the
+   workshop has them. Heights of the *ground* keep the one constant exaggeration RELIEF. What is too small to see is not enlarged.
+   Only **map marks** may be sized in pixels, and must look like ink on a map, never like the object itself: town
+   marks, event marks, names, trade threads, and a least width for rivers and roads (a hairline exactly on the true
+   centre line, never wider than about 2 px unless the true width is wider).
+3. **Detail only refines.** Coming closer adds finer detail within what was visible; nothing larger than about 3 px
+   appears, vanishes or moves without a gradual change over at least a 1.5x range of distance. A coast, river, road, town or wood
+   seen from orbit is the same one, in the same place, that you land on. A wood seen as colour is the wood whose trees you then see.
+4. **One land.** One module (`viewer/js/land/`) owns heights, coasts, river lines and widths, water levels, where each
+   town stands, roads, crossings, fields and trees. All layers and shaders read it; none derives its own. What is drawn
+   as ground is what things stand on (0.3 m close up). Rivers run downhill in a bed, below their banks, into a sea or lake.
+5. **Water is respected.** A road meets water only at a bridge or ford (or ends at a ferry landing), the deck in line with the road and
+   clear of the water, its ends on dry banks. Travellers follow the deck. Nothing but boats, bridges, weirs, jetties and mill
+   wheels is in water. Solid things do not stand in roads or in each other.
+6. **No special place on a sphere.** The camera works the same everywhere, poles included.
+7. **Land stays put in time.** Land changes only when the simulation changed it (gods, quakes), and then visibly and gradually.
+8. **Old recordings work.** `down` (where each cell drains) is recorded from now on; without it one fallback in the land module derives it.
+9. **It must still be fast on a phone**: nothing over about 4 ms of work in a picture, long work in pieces or in a worker.
+
+**Being examined.** So that tests see what is *drawn* rather than what was intended, `ctx.probe` (`viewer/js/probe.js`)
+offers: `register(layer, {kinds, items(kind, visit), mask(kind | null)})`. `items` reports every thing now drawn: `{kind, id, dir (unit
+vector, doubles), up (m above the drawn ground), size [length, height, width] in m, yaw, alpha, mark (true for a map mark)}`,
+computed from the same numbers that go to the GPU. `mask(kind)` draws only that kind, flat white on black, no light, fog, or post
+processing, at its real place and opacity. Kinds: sea, river, road, bridge, cart, boat, person, house, works, tree, wood, field, machine,
+townmark, trade. It costs nothing when unused. Whoever owns a layer keeps this true.
+
+The exam is `tools/picture_exam.js` + `tests/picture/`. A flaw found by eye becomes a check there *before* it is fixed.
+Browsers run through `tools/look.sh` (two slots), whole planets through `tools/heavy.sh` (two slots); the machine has 4 cores.
