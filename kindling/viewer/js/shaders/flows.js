@@ -162,7 +162,9 @@ void main() {
   } else if (k == 3) {                          // flood
     float R = .30 + .55 * open, e = r + n * .32 + n2 * .10, w = smoothstep(R, R - .06, e), rip = .5 + .5 * sin(e * 46. - uTime * 3.); a = w * (.62 + .16 * rip) * (1. - age); c = mix(vec3(.22,.40,.47), vec3(.70,.82,.82), ring(e, R - .03, .025) + rip * .18);
   } else if (k == 4) {                          // drought: the ground opens
-    vec2 g = vQ * 6. + n * .8; float w = min(abs(noise(vec3(g * .55, seed * 5.)).w), abs(noise(vec3(g * .9, seed * 7. + 4.)).w)); a = (smoothstep(.05, .0, w) * .75 + .22) * smoothstep(1., .5, r + n * .2) * (1. - age); c = mix(vec3(.80,.56,.27), vec3(.36,.20,.12), smoothstep(.05, .0, w));
+    vec2 g = vQ * 9. + vec2(n2, n) * .5, id = floor(g); float d1 = 9., d2 = 9.;                // plates of dried mud; the cracks are where two are equally near
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { vec2 o = vec2(float(i), float(j)), q = id + o; float h = hash1(dot(q, vec2(1.7, 9.3)) + seed * 31.), l = length(o + .5 + (vec2(h, hash1(h * 91. + 3.)) - .5) * .8 - fract(g)); if (l < d1) { d2 = d1; d1 = l; } else d2 = min(d2, l); }
+    float w = smoothstep(.05 + aa * 9., .0, d2 - d1); a = (w * .42 + .26 + n3 * .05) * smoothstep(.95, .35, r + n * .3) * (1. - age) * smoothstep(-20., 20., vLand); c = mix(vec3(.84,.62,.34), vec3(.42,.26,.16), w);
   } else if (k == 5) {                          // frost: needles
     float R = .30 + .55 * open, e = r + n * .32, in0 = smoothstep(R, R - .30, e), v1 = abs(noise(vec3(vQ * 3.1 + n2 * .35, seed * 5.)).w), v2 = abs(noise(vec3(vQ * 7.3, seed * 9.)).w), fern = max(smoothstep(.055, .0, v1), smoothstep(.06, .0, v2) * .7);
     a = in0 * (.34 + .66 * fern + .2 * n3) * (1. - age * age); c = mix(vec3(.66,.79,.88), vec3(.98,.99,1.), sat(fern + in0 * .3)); glow = .25;

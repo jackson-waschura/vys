@@ -4,6 +4,7 @@
 // its colours are the peoples in their own dye, measured from every frame in memory. Stitches under it are events, as
 // long as they mattered. The tape below shows the few years around now, season by season, for exact steps.
 import { h, icon, world, desk, clamp, count, drawMap, folkCss, pencil, isLive, calm } from './kit.js';
+import { RADIUS_KM } from '../grid.js';
 
 const BINS = 16, PX = 12;                                  // hues told apart in the band; pixels per season on the tape
 const TINT = ['#6f8a5c', '#c2a35a', '#a8643f', '#8fb0c6'];
@@ -202,6 +203,14 @@ export function create(ctx) {
   };
   const lower = t => { let a = 0, b = order.length; while (a < b) { const m = a + b >> 1; clock.frameOfStep(order[m].step) <= t ? a = m + 1 : b = m; } return a; };
 
+  /** From low down, the settlement in the picture and how many live there. The label of whoever is followed says it already. */
+  function here() {
+    const km = ctx.rig.height_km, f = km < 24 && !ctx.follow?.now ? w.frame() : null; if (!f) return null;
+    const S = data.S, X = ctx.grid.xyz, p = ctx.rig.focus; let best = Math.cos((3 + km * .4) / RADIUS_KM), r0 = -1;
+    for (let r = 0; r < f.sites.n; r++) { const c = f.sites.at(r, S.cell) * 3, d = X[c] * p.x + X[c + 1] * p.y + X[c + 2] * p.z; if (d > best) { best = d; r0 = r; } }
+    return r0 < 0 ? null : [w.site(f.sites.at(r0, S.uid)), f.sites.at(r0, S.pop)];
+  }
+
   /** Next or previous event that mattered. */
   const jump = d => {
     const now = clock.step, L = data.events.filter(e => e.score >= .5), e = d > 0 ? L.find(e => e.step > now + 20) : L.findLast(e => e.step < now - 45);
@@ -242,7 +251,7 @@ export function create(ctx) {
         captions(now, t);
         if (bandDirty || (late && now - bandAt > 900)) { late = false; drawBand(); }
         const step = clock.step, i = Math.round(t), pop = data.manifest.summary?.pop?.[i], q = w.season(step).text;
-        const A = `Year ${count(w.year(step))}`, B = q ? q[0].toUpperCase() + q.slice(1) : '', C = pop === undefined ? '' : `${count(pop)} people`;
+        const A = `Year ${count(w.year(step))}`, B = q ? q[0].toUpperCase() + q.slice(1) : '', near = here(), C = near ? `${count(near[1])} at ${near[0]}, ${count(pop || 0)} in all` : pop === undefined ? '' : `${count(pop)} people`;
         if (A !== a) y.textContent = a = A;
         if (B !== b) s1.textContent = b = B;
         if (C !== c0) s2.textContent = c0 = C;

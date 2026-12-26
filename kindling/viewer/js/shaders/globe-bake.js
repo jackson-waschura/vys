@@ -269,7 +269,7 @@ export class TerrainBake {
     this.rivers = ribbon(Math.min(40000, ctx.grid.C));
     this.mRiver = new THREE.ShaderMaterial({
       uniforms: { ...u, uWidth: { value: new THREE.Vector4(.014, .12, .5, 1.1) } }, vertexShader: RIBBON_VERT,
-      fragmentShader: `in vec3 vW; in vec2 vAcross; void main() { float s = 1. - vAcross.x * vAcross.x; gl_FragColor = vec4(sqrt(s) * (.45 + .55 * vW.x), 0., 0., 0.); }`,
+      fragmentShader: `in vec3 vW; in vec2 vAcross; void main() { float s = 1. - vAcross.x * vAcross.x; gl_FragColor = vec4(sqrt(s) * (.45 + .55 * vW.x) * (1. - vW.y), 0., 0., 0.); }`,
       depthTest: false, depthWrite: false, side: THREE.DoubleSide, transparent: true,
       blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor
     });
@@ -345,7 +345,7 @@ export class TerrainBake {
       const to = next[i];
       if (to < 0) continue;
       const w = Math.max(0, river[i] - least) / (255 - least), w2 = h[to] <= 0 ? w : Math.max(0, river[to] - least) / (255 - least), o = k++ * STRIDE;
-      a[o + 6] = w; a[o + 7] = w2; a[o + 8] = a[o + 9] = 0;
+      a[o + 6] = w; a[o + 7] = w2; a[o + 8] = from[i] < 0 ? .9 : 0; a[o + 9] = next[to] < 0 && h[to] > 0 ? .9 : 0;   // springs and sinks taper off instead of ending in a stump
       const up = from[i] < 0 ? i : from[i], on = next[to] < 0 ? to : next[to];
       for (let d = 0; d < 3; d++) {
         a[o + d] = node[i * 3 + d]; a[o + 3 + d] = node[to * 3 + d];

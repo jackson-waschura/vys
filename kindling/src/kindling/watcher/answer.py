@@ -69,7 +69,8 @@ def tell(d, who=""):
     elif v == "anyway":
         head = f"This would have happened {'without ' + who if d['kind'] == 'person' else 'in any case'}{' too' if d['kind'] == 'person' else ''}: it did in {_of(k0, n)} reruns."
     elif v == "luck":
-        head = f"This was luck: it came in only {k0 + k1} of {2 * n} reruns of the same years, and {he} made no clear difference."
+        again = f"it came in only {k0 + k1} of {2 * n} reruns" if k0 + k1 else f"it never came again in {2 * n} reruns"
+        head = f"This was luck: {again} of the same years, with {he} or without."
     elif d["each_again"] is None:
         head = f"{if_not}, {place} would have fared about the same: {_people(a)} {later} later, against {_people(b)}."
         v = "anyway" if d["raw_p_people"] > .3 else "unclear"

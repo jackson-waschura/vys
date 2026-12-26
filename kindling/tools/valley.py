@@ -511,7 +511,7 @@ if __name__ == "__main__":
     a.add_argument("--seconds", type=float, default=1e9)
     a.add_argument("--out", default="runs/valley")
     a.add_argument("--without", choices=["hunch", "powers"])
-    a.add_argument("--set", nargs="*", default=[], help="for tuning, before anything is compiled: yard.PLAIN=.98")
+    a.add_argument("--set", nargs="*", default=[], help="for tuning, before anything is compiled: CHORE=.5")
     n = a.parse_args()
     without(n.without)
     for x in n.set:

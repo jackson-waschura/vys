@@ -127,8 +127,8 @@ def test_nobody_there_nothing_invented_and_more_hands_more_tries():
 
 
 def idle(w):
-    """Nobody has time for inventing, so what is known can only be passed on."""
-    return w.replace(sites=w.sites.replace(labour=w.sites.labour * 0, want=w.sites.want * 0 + .02))
+    """Nobody has time for inventing, so what is known can only be passed on. A few hands are free to mind machines."""
+    return w.replace(sites=w.sites.replace(labour=(w.sites.labour * 0).at[:, J["work"]].set(4. * w.sites.alive), want=w.sites.want * 0 + .02))
 
 
 def test_know_how_dies_with_the_last_who_had_it_and_is_worked_out_from_machines_and_gifts():

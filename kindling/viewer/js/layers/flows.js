@@ -16,6 +16,7 @@ import { courses, larger, hash } from '../course.js';
 import { shape } from '../props.js';
 import { BUILD_FRAG } from '../shaders/region.js';
 import * as G from '../shaders/flows.js';
+import { eased } from './ground.js';
 
 /** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
 const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
@@ -38,6 +39,7 @@ const MARCH = { 2: 0, 23: 1, 24: 2 }, MAXM = 48, MAXP = 40, MAXA = 400, MAXR = 2
 
 export function create(ctx) {
   const { scene, data, grid, view, rig, bus, tex, clock } = ctx, sh = shared(ctx), course = courses(ctx, sh.uniforms.uNoise.value), S = data.S, E = rig.eye;
+  const heightOf = eased(grid);
   try { course.flowMap = remap(data, 'flowgoods'); } catch { /* a recording without goods still has roads */ }
   const group = new THREE.Group(); group.name = 'flows'; scene.add(group);
   let T = TIER[ctx.opts.quality];
@@ -219,7 +221,7 @@ void main() {
             }
             if (inside < .02) continue; v.normalize();
             const cx = v.y * w.z - v.z * w.y, cy = v.z * w.x - v.x * w.z, cz = v.x * w.y - v.y * w.x, off = -1.5 * K * M; v.x += cx * off; v.y += cy * off; v.z += cz * off; v.normalize();
-            const r = 1 + Math.max(0, grid.sample(view.land.height, v.x, v.y, v.z)) * RELIEF * M, e = nc++ * 12, c = carts.a, col = sh.folkColor(dir ? p.hb : p.ha, rgb);
+            const r = 1 + Math.max(0, heightOf(view.land.height, v.x, v.y, v.z)) * RELIEF * M, e = nc++ * 12, c = carts.a, col = sh.folkColor(dir ? p.hb : p.ha, rgb);
             c[e] = v.x * r - E.x; c[e + 1] = v.y * r - E.y; c[e + 2] = v.z * r - E.z; c[e + 3] = K * size * inside * 1.12; c[e + 4] = w.x; c[e + 5] = w.y; c[e + 6] = w.z; c[e + 7] = (s / K) % 1000; c[e + 8] = col[0]; c[e + 9] = col[1]; c[e + 10] = col[2]; c[e + 11] = hash(j, p.a);
           }
         }
@@ -258,7 +260,7 @@ void main() {
         s *= clamp(smooth(.05, .3, (e.score ?? .5) + smooth(260, 60, km) * .4), 0, 1); if (age >= 1) continue;
         const metres = Math.max(0, view.land.height[e.cell]), r = 1 + metres * RELIEF * M, rx = ux * r - E.x, ry = uy * r - E.y, rz = uz * r - E.z, away = span3(rx, ry, rz), P1 = pxw * away / rig.dist;
         const K = U.uK.value, real = (m.km ? m.km * (.55 + .45 * (e.mag ?? .5)) : .20 * Math.min(K, 9) * (.7 + .5 * (e.mag ?? .5))) / RADIUS_KM, R = Math.max(real, m.px * P1 * (.7 + .6 * (e.mag ?? .5))), Rpx = R / P1;
-        const calm = m.km ? smooth(5, 1.6, Rpx / view.h) * .85 + .15 : smooth(.75, .4, Rpx / view.h) * smooth(.12, .5, km);
+        const calm = m.km ? smooth(5, 1.6, Rpx / view.h) * .85 + .15 : smooth(.75, .4, Rpx / view.h) * (m.s === 6 ? smooth(6, 30, km) : m.s === 8 || m.s === 9 ? smooth(2, 12, km) : smooth(.12, .5, km));   // signs for a map; on the grass a blot reads as dirt and a slash as paint
         if (m.c === 'folk') { if (x.hue === null) { const q = view.a.sites.find(e.site_uid), q2 = q < 0 ? view.b.sites.find(e.site_uid) : -1; if (q >= 0) x.hue = view.a.sites.at(q, S.folk); else if (q2 >= 0) x.hue = view.b.sites.at(q2, S.folk); } sh.folkColor(x.hue ?? .12, rgb); } else { rgb[0] = m.c[0]; rgb[1] = m.c[1]; rgb[2] = m.c[2]; }
         if (s * calm > .01 && nm < MAXM && dtE >= 0) {
           const o = nm++ * 16, a = marks.a; a[o] = rx; a[o + 1] = ry; a[o + 2] = rz; a[o + 3] = Math.min(R, .6); a[o + 4] = ux; a[o + 5] = uy; a[o + 6] = uz; a[o + 7] = metres; a[o + 8] = m.s; a[o + 9] = age; a[o + 10] = s * calm; a[o + 11] = x.seed; a[o + 12] = rgb[0]; a[o + 13] = rgb[1]; a[o + 14] = rgb[2]; a[o + 15] = Rpx;

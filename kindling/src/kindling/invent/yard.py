@@ -20,7 +20,6 @@ N_CH = K.N_EFFECTS + 1
 N_NICHE = N_CH * 4                      # niche = channel * 4 + source; for smelting the four are heat bands instead
 SMELT = E["smelt"]
 BANDS = np.array([800., 1000., 1200.])  # C
-BASE, SHARE, PLAIN = .25, 0., .965     # see quality
 
 
 def source_of(prof: Profile, handled):
@@ -65,16 +64,14 @@ def saving(g, heat, run, make, gap, hot, price, hands):
 
 
 def quality(g, heat, watts, run, make, pop, blocks, price, hands):
-    """[9] how good a contraption is at each output, wanted or not, for its cost. Only used to compare within a niche.
-    SHARE of all the work there is to do counts as cost whatever stands there, so that a trinket that costs next to nothing
-    does not hold the place against a mill that would feed everybody."""
+    """[9] how good a contraption is at each output, wanted or not, for its cost. Only used to compare within a niche."""
     most = 2 + .25 * pop                                                                 # more than a place can use counts little
     v = jnp.concatenate([g, .01 * watts[None]])
     v = v * most / (v + most)
     v = v.at[SMELT].set(jnp.where(heat > OPEN_FIRE, v[SMELT] / (v[SMELT] + .3) * (heat - 600) / 200, 0.))
     v = v * minded(run, hands)
     # of two that do the same, the plainer one
-    q = v / (run[0] + price * run[1] + make + BASE + SHARE * most) * PLAIN ** blocks.astype(jnp.float32)
+    q = v / (run[0] + price * run[1] + make + .25) * .965 ** blocks.astype(jnp.float32)
     return jnp.where(v > .004, q, 0.)
 
 

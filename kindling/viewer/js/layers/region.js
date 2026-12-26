@@ -23,6 +23,7 @@ import { courses, larger, hash, Course } from '../course.js';
 import { layout, homes, CAT, MAX, KIND, PAINT } from '../town.js';
 import { shape, SHAPES } from '../props.js';
 import * as G from '../shaders/region.js';
+import { eased } from './ground.js';
 
 /** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
 const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
@@ -50,7 +51,7 @@ export function kindOf(d) {
 }
 
 export function create(ctx) {
-  const { scene, data, grid, tex, view, rig, surface, bus } = ctx, sh = shared(ctx), course = courses(ctx, sh.uniforms.uNoise.value);
+  const { scene, data, grid, tex, view, rig, surface, bus } = ctx, sh = shared(ctx), course = courses(ctx, sh.uniforms.uNoise.value), ground = eased(grid);
   const cellKm = grid.cell_km, S = data.S, group = new THREE.Group(); group.name = 'region'; scene.add(group);
   const F = n => data.manifest.fields.find(x => x.name === n) || { lo: 0, hi: 1 }, lohi = n => { const f = F(n); return new THREE.Vector2(f.lo, f.hi); };
   let T = TIER[ctx.opts.quality];
@@ -246,7 +247,7 @@ export function create(ctx) {
     s.fade = Math.min(1, s.fade + dt * 1.6); const fade = s.fade * smooth(far, nearFade, dist);
     s.q = q; s.K = K * fade; s.radius = P.far[Math.min(MAX.home, Math.round(gone ? was * .6 : now))]; s.pop = pop;
     sh.folkColor(one(S.folk), rgb);
-    const metres = Math.max(0, grid.sample(view.land.height, s.dir.x, s.dir.y, s.dir.z)), R = 1 + metres * RELIEF * M;
+    const metres = Math.max(0, ground(view.land.height, s.dir.x, s.dir.y, s.dir.z)), R = 1 + metres * RELIEF * M;
     s.r = R; s.metres = metres;
     const w = (i, x, y, z, ww) => { const k = o + i * 4; rows[k] = x; rows[k + 1] = y; rows[k + 2] = z; rows[k + 3] = ww; };
     w(0, s.dir.x * R - E.x, s.dir.y * R - E.y, s.dir.z * R - E.z, s.K);
@@ -343,7 +344,7 @@ export function create(ctx) {
           if (Math.max(most < .04 ? 0 : most * 1.3 + .12, hedge) < (s3 * 7.31) % 1) continue;
         }
         dirs(J.f, ga, gb, O, 0);
-        const lat = Math.abs(O[2]), cold = lat * 1.25 + Math.max(0, grid.sample(view.land.height, O[0], O[1], O[2])) / 3800, k = this.kinds.length > 1 && (this.wild ? s1 < .018 : cold + (hash(I >> 5, Q >> 5, 7) - .5) * .5 + (s1 - .5) * .22 > .62) ? 1 : 0;
+        const lat = Math.abs(O[2]), cold = lat * 1.25 + Math.max(0, ground(view.land.height, O[0], O[1], O[2])) / 3800, k = this.kinds.length > 1 && (this.wild ? s1 < .018 : cold + (hash(I >> 5, Q >> 5, 7) - .5) * .5 + (s1 - .5) * .22 > .62) ? 1 : 0;
         const n = J.n[k]; if (n >= this.cap) continue;
         // the town whose clearing it might stand in
         let slot = -1, md = 1e9;

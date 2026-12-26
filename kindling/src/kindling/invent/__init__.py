@@ -8,9 +8,9 @@
 
 One week: `cfg.protos / cfg.invent_every` prototypes are shared out over all sites by the hours people spend inventing,
 their curiosity and how much is wanted there. Each starts from a machine someone there understands, from something
-standing in the yard, or from two or three blocks; gets one to four changes; and is put to the test (workshop.evaluate).
-What beats the yard's best of its niche takes its place. A contraption that has stopped improving and would serve the
-place clearly better than anything known there has its useless blocks taken off and is shown to everybody: it enters the library, and its maker understands it.
+standing in the yard or seen in the yard of a trading partner, or from two or three blocks; gets one to four changes; and is put to the test (workshop.evaluate).
+What beats the yard's best of its niche takes its place. A contraption that has stopped improving (the better it is, the
+less anybody waits for that) and would serve the place, with the hands it has to spare, clearly better than anything known there has its useless blocks taken off and is shown to everybody: it enters the library, and its maker understands it.
 Every cfg.invent_every weeks know-how goes round, fades, and lost blueprints are struck out.
 
 All memory lives in w.learn.invent, a dict of arrays with one row per site, plus the network of `hunch`.
@@ -36,7 +36,7 @@ CANDIDATES = 12           # changes a person turns over in mind before making on
 PER_HAND = 2.             # prototypes a worker-week of inventing is good for
 VISIT = .15               # share of ideas that come from a contraption seen on the road, where trade is brisk
 PATIENCE = 10             # fruitless tries before a contraption counts as finished
-CHORE = 1.                # weight of work that machines do already, against work still missed
+CHORE = .3                # weight of work that machines do already, against work still missed: nobody builds a second mill beside a good one
 TIDY = 16                 # then this many tries at leaving things off, before it is shown
 BETTER = 1.5              # a new machine must serve this much better than what is known, or
 LEAST = (.15, .008)       # at least by this many worker-weeks a week, and by this share of everybody's time

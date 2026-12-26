@@ -271,17 +271,16 @@ return a;
   }
 
   // ---- a people ----
-  const entryOf = root => { let best = null, on = -Infinity; for (const k in w.peoples) for (const [s, u] of w.peoples[k].roots || []) if (u === root && s <= clock.step && s > on) { best = w.peoples[k]; on = s; } return best; };
+  const entryOf = root => { let best = null, on = -Infinity, any = null; for (const k in w.peoples) for (const [s, u] of w.peoples[k].roots || []) if (u === root) { any ||= w.peoples[k]; if (s <= clock.step && s > on) { best = w.peoples[k]; on = s; } } return best || any; };
   /** The story of a people as recorded: whom they came from, who led them and for how long. */
-  function storyOf(root) {
-    const p = entryOf(root);
-    if (!p) return null;
+  function storyOf(p) {
+    if (!p || clock.step < p.founded_step) return null;
     const now = clock.step, mum = p.from != null ? w.peoples[p.from] : null, over = p.ended_step != null && now >= p.ended_step, years = Math.round(((over ? p.ended_step : now) - p.founded_step) / 52), span = years < 1 ? 'less than a year' : plural(years, 'year');
     return h('p.lead', p.founded_step <= 0 ? 'One of the first peoples' : mum ? ['Broke away from ', link(mum.name, 'people', p.from), ` in ${w.short(p.founded_step).toLowerCase()}`] : `A people since ${w.short(p.founded_step).toLowerCase()}`, over ? `, and gone by ${w.short(p.ended_step).toLowerCase()}. They lasted ${span}.` : `. They have lasted ${span} so far.`);
   }
   /** Who led them, one after another, up to now. */
-  function reigns(root) {
-    const p = entryOf(root), R = (p?.roots || []).filter(([s]) => s <= clock.step);
+  function reigns(p) {
+    const R = (p?.roots || []).filter(([s]) => s <= clock.step);
     if (R.length < 2) return null;
     const stop = Math.min(clock.step, p.ended_step ?? Infinity), long = R.map(([s, u], i) => [(R[i + 1]?.[0] ?? stop) - s, u]).sort((a, b) => b[0] - a[0])[0];
     return [h('h3', 'Led by, in turn'), h('p.dim', person(long[1]), ` led them longest at one stretch, for ${plural(Math.max(1, Math.round(long[0] / 52)), 'year')}.`), R.length > 6 ? h('p.dim', `The last six of ${R.length}:`) : null,
@@ -295,17 +294,19 @@ return a;
   }
   function peopleView(root) {
     title(w.people(root, clock.step));
-    const S = data.S, own = f => { let n = 0, p = 0, hue = 0; for (let r = 0; r < f.sites.n; r++) if (f.sites.at(r, S.root_uid) === root) { n++; p += f.sites.at(r, S.pop); hue = f.sites.at(r, S.folk); } return { n, p, hue }; };
-    return [live(() => storyOf(root)), followButton('people', root, 'Follow this people'), live(() => {
-      const f = w.frame(), o = f ? own(f) : { n: 0 };
-      if (!o.n) return h('p.lead', `${w.person(root)} leads nobody at this moment.`);
-      const t = drawTree(ctx, root, f, { width: Math.max(280, inner.clientWidth || 340), onpick: u => pick('person', u) }), box = h('div.treebox');
+    // a people outlives its leaders: the card stays with the people, whoever leads it at the moment on show
+    const P0 = entryOf(root), lead = (step = clock.step) => { let u = root; if (P0) { u = P0.roots[0][1]; for (const [s, x] of P0.roots) if (s <= step) u = x; } return u; };
+    const S = data.S, own = (f, u = lead(clock.step0 + f.i * clock.stepsPerFrame)) => { let n = 0, p = 0, hue = 0; for (let r = 0; r < f.sites.n; r++) if (f.sites.at(r, S.root_uid) === u) { n++; p += f.sites.at(r, S.pop); hue = f.sites.at(r, S.folk); } return { n, p, hue }; };
+    return [live(() => storyOf(P0)), followButton('people', root, 'Follow this people'), live(() => {
+      const f = w.frame(), u = lead(), o = f ? own(f, u) : { n: 0 };
+      if (!o.n) return h('p.lead', P0?.ended_step != null && clock.step >= P0.ended_step ? `No longer a people of their own since ${w.short(P0.ended_step).toLowerCase()}.` : P0 && clock.step < P0.founded_step ? 'Not yet a people of their own.' : `${w.person(u)} leads nobody at this moment.`);
+      const t = drawTree(ctx, u, f, { width: Math.max(280, inner.clientWidth || 340), onpick: u => pick('person', u) }), box = h('div.treebox');
       if (t) { box.append(t.svg); requestAnimationFrame(() => { box.scrollLeft = (box.scrollWidth - box.clientWidth) / 2; }); }
       const wide = t && t.n > 1 ? t.n / (t.depth + 1) : 0;
-      return [h('p', h('i.swatch', { style: `background:${folkCss(ctx, o.hue)}` }), 'Led by ', person(root), '.'), h('div.facts', h('div', h('b', count(o.p)), h('span', 'people')), h('div', h('b', count(o.n)), h('span', o.n === 1 ? 'settlement' : 'settlements')), t ? h('div', h('b', t.depth), h('span', t.depth === 1 ? 'layer of leaders below' : 'layers of leaders below')) : null),
+      return [h('p', h('i.swatch', { style: `background:${folkCss(ctx, o.hue)}` }), 'Led by ', person(u), '.'), h('div.facts', h('div', h('b', count(o.p)), h('span', 'people')), h('div', h('b', count(o.n)), h('span', o.n === 1 ? 'settlement' : 'settlements')), t ? h('div', h('b', t.depth), h('span', t.depth === 1 ? 'layer of leaders below' : 'layers of leaders below')) : null),
         t && t.n > 1 ? [box, h('p.dim', { style: 'margin-top:8px' }, `${t.depth >= 4 && wide < 12 ? 'A tall order: word passes through many hands.' : t.depth <= 2 ? 'A flat order: most answer to the top directly.' : 'Leaders of leaders, a few layers deep.'} Only well-known people are drawn; thicker threads carry more followers.`)] : h('p.dim', 'None of the followers are known by name.')];
-    }), keep(spark(ctx, w.samples(120).map(f => [f.i, own(f).p]), { label: `People led by ${w.person(root)}`, format: v => count(v) })),
-    live(() => reigns(root)), history(deeds(root), 'What they lived through')];
+    }), keep(spark(ctx, w.samples(120).map(f => [f.i, own(f).p]), { label: P0 ? 'How many they were' : `People led by ${w.person(root)}`, format: v => count(v) })),
+    live(() => reigns(P0)), history(deeds(root), 'What they lived through')];
   }
 
   let at = 0, drawnT = -9;

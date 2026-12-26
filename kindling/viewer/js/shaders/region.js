@@ -1,5 +1,5 @@
 // Towns, woods, rivers and their light. Everything is placed in the vertex shader from small numbers around an anchor,
-// so it is steady at any distance, and stands exactly on the ground the globe draws (the same bilinear heights).
+// so it is steady at any distance, and stands exactly on the ground the globe draws (the same heights, eased between cells).
 import { RELIEF, M } from '../grid.js';
 import { FIELD_GLSL } from '../textures.js';
 import { NOISE_GLSL, DYE_GLSL } from './globe-common.js';
@@ -12,7 +12,7 @@ export const GROUND_GLSL = /* glsl */`
 #define M ${f(M)}
 #define RELIEF ${f(RELIEF)}
 float metresAt(vec3 d) {
-  vec3 q = faceUV(d); vec2 p = q.xy * (uN + 2.) - .5, i = floor(p), t = p - i; int l = int(q.z + .5);
+  vec3 q = faceUV(d); vec2 p = q.xy * (uN + 2.) - .5, i = floor(p), t = p - i; t *= t * (3. - 2. * t); int l = int(q.z + .5);        // eased as in layers/ground.js
   ivec2 a = clamp(ivec2(i), ivec2(0), ivec2(int(uN)));
   float x = texelFetch(uLand, ivec3(a, l), 0).r, y = texelFetch(uLand, ivec3(a + ivec2(1, 0), l), 0).r, z = texelFetch(uLand, ivec3(a + ivec2(0, 1), l), 0).r, w = texelFetch(uLand, ivec3(a + 1, l), 0).r;
   return mix(mix(x, y, t.x), mix(z, w, t.x), t.y);

@@ -55,11 +55,17 @@ export function drawTree(ctx, root, f, { width = 340, marked = -1, onpick } = {}
     const g = s('g', { role: 'button', tabindex: i < 24 ? 0 : -1, 'aria-label': `${w.person(u)}, ${plural(n, 'follower')}` },
       s('circle', { cx: a, cy: b, r: Math.max(R + 6, 14), fill: 'transparent' }), s('circle', { class: 'dot', cx: a, cy: b, r: R.toFixed(1), fill: r >= 0 ? folkCss(ctx, hue) : '#50677c', stroke: u === marked ? '#efe7d6' : '#182431', 'stroke-width': u === marked ? 3 : 1.5 }));
     const pick = () => onpick?.(u);
-    g.addEventListener('click', pick); g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); pick(); } });
+    g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); pick(); } });
     dots.append(g);
     // name whoever there is room for, the weightiest first
     const name = w.person(u), half = name.length * 3.7 + 4, y = b - R - 7, bx = [a - half, y - 12, a + half, y + 4];
     if (n > 0 && i < 60 && !boxes.some(o => o[0] < bx[2] && o[2] > bx[0] && o[1] < bx[3] && o[3] > bx[1])) { boxes.push(bx); names.append(s('text', { x: a, y, 'text-anchor': 'middle', 'pointer-events': 'none', style: 'paint-order:stroke;stroke:#182431;stroke-width:4px;stroke-linejoin:round' }, name)); }
+  });
+  // small knots hang close together: a tap goes to the nearest one, however roughly it was aimed
+  svg.addEventListener('click', e => {
+    const b = svg.getBoundingClientRect(), k = W / b.width, x = (e.clientX - b.left) * k, y = (e.clientY - b.top) * k; let best = 26, who = -1;
+    for (const u of t.seen) { const [c, d] = at(u), l = Math.hypot(c - x, d - y) - size(u); if (l < best) { best = l; who = u; } }
+    if (who >= 0) onpick?.(who);
   });
   svg.append(threads, dots, names);
   return { svg, ...t };

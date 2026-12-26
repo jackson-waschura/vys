@@ -86,7 +86,7 @@ def main():
         print("in both top 20s:      ", len({e["id"] for e in ranked[:20]} & {e["id"] for e in rival[:20]}))
     if a.list or a.compare:
         return
-    ids = {e["id"]: e for e in events}
+    ids = {e["id"]: e for e in [*r.events, *events]}                 # today's words where an event has some
     if a.event:
         todo = [ids[i] if i in ids else p.error(f"there is no event {i}") for i in a.event]
     else:

@@ -20,7 +20,7 @@ export function create(ctx) {
   ctx.topright?.append(chip);
 
   /** A people keeps its name when its leader changes: the entry of peoples.json that this leader belongs to. */
-  const entry = (root, step = clock.step) => { let best = null, on = -Infinity; for (const k in w.peoples) for (const [s, u] of w.peoples[k].roots || []) if (u === root && s <= step + 13 && s > on) { best = w.peoples[k]; on = s; } return best; };
+  const entry = (root, step = clock.step) => { let best = null, on = -Infinity, any = null; for (const k in w.peoples) for (const [s, u] of w.peoples[k].roots || []) if (u === root) { any ||= w.peoples[k]; if (s <= step + 13 && s > on) { best = w.peoples[k]; on = s; } } return best || any; };
   const leaderOf = (p, step) => { let u = p.roots[0][1]; for (const [s, x] of p.roots) if (s <= step) u = x; return u; };
   const lead = () => who.kind === 'person' ? who.id : who.p ? leaderOf(who.p, clock.step) : who.id;
 
@@ -88,7 +88,7 @@ export function create(ctx) {
       if (rig.dragging) { held = true; return; }
       if (exact) ctx.crew?.where?.(who.id, goal);
       const off = rig.focus.distanceTo(goal);
-      if (held) { held = false; if (off > rig.dist * .45) { free = true; say(); return; } }          // they pulled away on purpose
+      if (held) { held = false; const px = off / rig.dist / (2 * Math.tan(rig.fov * Math.PI / 360)) * view.h; if (px > Math.min(view.w, view.h) * .3) { free = true; say(); return; } }          // they pulled away on purpose
       if (off > Math.max(rig.dist * 6, 2e-4)) { rig.flyTo({ dir: goal.clone(), height_km: height() }); return; }   // moved to another place
       if (off > rig.dist * 1e-4) rig.focus.lerp(goal, 1 - Math.exp(-dt * (1.2 + 2 * smooth(.1, .8, off / rig.dist)))).normalize();
     },

@@ -202,6 +202,17 @@ def test_peers_are_grown_and_from_the_same_place(recorded):
     assert 3 not in got and got == ask.peers(w, 3, 16, 7) and ask.peers(w, 99, 4, 7) == []
 
 
+def test_a_near_tie_counts_as_both():
+    """A mill that also spins is a mill, whichever use comes out a hair ahead."""
+    w = empty_world(CFG, jax.random.PRNGKey(0))
+    unit = 1 / np.asarray(rerun._WORTH)
+    eff = jnp.zeros_like(w.lib.prof.effect).at[0, 0, 0].set(1. * unit[0]).at[0, 1, 7].set(.99 * unit[7]).at[0, 2, 1].set(.2 * unit[1])
+    s = w.sites.replace(alive=jnp.arange(8) < 2, machine=w.sites.machine.at[1, 3].set(0), count=w.sites.count.at[1, 3].set(2.))
+    w = w.replace(lib=w.lib.replace(prof=w.lib.prof.replace(effect=eff)), sites=s)
+    x = rerun.carry_on(rerun.lane(w, rerun.change(), 1), CFG, 3, systems=SYSTEMS)
+    assert x.where[-1]["does"].tolist() == [0, 1 | 1 << 7, *[0] * 6]
+
+
 def test_changes_touch_one_thing(monkeypatch):
     monkeypatch.undo()
     w = empty_world(CFG, jax.random.PRNGKey(0))

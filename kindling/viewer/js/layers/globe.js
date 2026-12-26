@@ -13,6 +13,7 @@ import { M, RELIEF, RADIUS_KM, dirs } from '../grid.js';
 import { shared } from '../shaders/globe-common.js';
 import { Baker, TerrainBake, DyeBake } from '../shaders/globe-bake.js';
 import { VERT, FRAG } from '../shaders/globe-surface.js';
+import { eased } from './ground.js';
 
 /** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
 const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
@@ -38,6 +39,8 @@ export async function create(ctx) {
     uTemp: { value: lohi('temp') },
     uGrid: { value: 32 }, uDetail: { value: 4 }
   };
+  const metres = eased(ctx.grid), follow = p => metres(view.land.height, p.x, p.y, p.z);          // the camera, people and machines stand on what is drawn
+  if (ctx.surface) ctx.surface.detail = follow;
   const geo = new THREE.InstancedBufferGeometry(), patch = new Float32Array(MAX_PATCH * 6);
   const buf = new THREE.InstancedInterleavedBuffer(patch, 6).setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('aPatch', new THREE.InterleavedBufferAttribute(buf, 4, 0));
@@ -116,7 +119,7 @@ export async function create(ctx) {
     if (heights) {
       const l = Math.min(level, LV), K = 1 << l, i = Math.min(K - 1, Math.floor((a + size / 2 + 1) / 2 * K)), j = Math.min(K - 1, Math.floor((b + size / 2 + 1) / 2 * K)), o = ((f * K + j) * K + i) * 2;
       lo = pyr[l][o]; hi = pyr[l][o + 1];
-      if (level > LV) { const h = Math.max(0, ctx.grid.sample(heights, v[0], v[1], v[2])), w = (hi - lo) * size * n * .75; lo = Math.max(lo, h - w); hi = Math.min(hi, h + w); }
+      if (level > LV) { const h = Math.max(0, metres(heights, v[0], v[1], v[2])), w = (hi - lo) * size * n * 1.15; lo = Math.max(lo, h - w); hi = Math.min(hi, h + w); }
     }
     const half = size * .5556 * (level < 2 ? 1.12 : 1.02), mid = 1 + (lo + hi) * .5 * RELIEF * M;     // widest half diagonal, in radians
     const x = v[0] * mid - E.x, y = v[1] * mid - E.y, z = v[2] * mid - E.z, rad = span3(half * mid, (hi - lo) * .5 * RELIEF * M) + 1e-7;
@@ -220,6 +223,7 @@ export async function create(ctx) {
     ready() { return terrain.done && !!view.a && !!dye.has(view.a) && !!dye.has(view.b) && pair[0] === dye.has(view.a); },
     dispose() {
       offs.forEach(f => f()); scene.remove(mesh); geo.dispose(); mat.dispose(); terrain.dispose(); dye.dispose(); baker.dispose();
+      if (ctx.surface?.detail === follow) ctx.surface.detail = null;
       if (ctx.globe?.stats === stats) ctx.globe = null;
     }
   };

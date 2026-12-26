@@ -12,10 +12,11 @@ in vec4 aPatch;                          // a, b of the corner; size; face
 in vec2 aMorph;                          // distances where this patch starts and ends turning into the coarser one
 uniform vec3 uEyeHi, uEyeLo; uniform float uGrid, uEyeH;
 out vec3 vRel; out vec2 vAB; flat out float vFace; out float vMetres;
+vec2 eased(vec2 p) { vec2 i = floor(p), t = p - i; return i + t * t * (3. - 2. * t); }        // as in layers/ground.js: no crease through the towns
 vec3 place(vec2 g, out float m) {
   vec2 ab = aPatch.xy + g / uGrid * aPatch.z;
   vec3 d = faceDir(aPatch.w, ab);
-  m = landUV(vec3(((ab + 1.) * .5 * uN + 1.) / (uN + 2.), aPatch.w)).r;
+  m = landUV(vec3((eased((ab + 1.) * .5 * uN + .5) + .5) / (uN + 2.), aPatch.w)).r;
   // the rim of the whole planet is a clean curve; heights there would only look like dents in it
   float rim = mix(1., .22 + .78 * smoothstep(.10, .55, dot(d, normalize(uEyeHi - d))), smoothstep(260., 620., uEyeH));
   return ((d * (1. + max(m, 0.) * rim * ${f(RELIEF * M)})) - uEyeHi) - uEyeLo;
@@ -152,10 +153,10 @@ void main() {
   }
 
   // ---- standing on it: grass in clumps, dry patches, bare earth, the odd flower ----
-  float turf = smoothstep(13., 2., uEyeH);
+  float turf = smoothstep(34., 5., uEyeH);                                                       // slowly, or the land turns grey between the map and the meadow
   if (turf > 0.) {
     vec3 gd0 = d * ${f(1 / M)}; float mpp = fw * ${f(1 / M)};                                        // metres; metres per pixel
-    float g1 = noise(gd0 / 61.).w, g2 = noise(gd0.yzx / 17.).w, g3 = noise(gd0.zxy / 4.7).w * smoothstep(1.6, .5, mpp), g4 = noise(gd0 / 1.3).w * smoothstep(.45, .14, mpp);
+    float g1 = noise(gd0 / 61.).w * smoothstep(28., 12., mpp), g2 = noise(gd0.yzx / 17.).w * smoothstep(8., 3., mpp), g3 = noise(gd0.zxy / 4.7).w * smoothstep(1.6, .5, mpp), g4 = noise(gd0 / 1.3).w * smoothstep(.45, .14, mpp);
     if (mpp < .07) g4 = g4 * .7 + (noise(gd0.zxy * vec3(4.1, 9.7, 4.1)).w * .55 + noise(gd0 * vec3(13., 6., 13.)).w * .45 * smoothstep(.03, .012, mpp)) * smoothstep(.07, .03, mpp);          // blades
     float lush = sat(smoothstep(.10, .55, moist + g1 * .18 + g2 * .10) * smoothstep(-3., 7., temp)), clump = g3 * .55 + g4 * .55 + g2 * .30;
     vec3 grass = mix(vec3(.735,.655,.445), vec3(.475,.555,.310), lush); grass = mix(grass, vec3(.600,.560,.480), smoothstep(5., -6., temp) * .7);

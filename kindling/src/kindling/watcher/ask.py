@@ -249,7 +249,7 @@ def _sameness(past, event):
     if k in ("invention", "first_of_kind", "machine_built", "machine_burst", "machine_worn_out"):
         best = _best(past, event)
         thing = f"machine that {_DOES[best]}" if best >= 0 else "machine"
-        does = lambda e: best < 0 or e["does"] == best
+        does = lambda e: best < 0 or bool(e["does"] >> best & 1)
         if k in ("invention", "first_of_kind"):
             # any inventor will do, and whether the library calls it a new kind depends on what else is in it
             both = {EV["invention"], EV["first_of_kind"]}
@@ -288,7 +288,7 @@ def _sameness(past, event):
     noun, never = dict(
         famine=("a famine at", "there was no famine at"), cold_deaths=("deaths from cold at", "nobody froze at"),
         epidemic=("sickness at", "no sickness came to"), site_abandoned=("the end of", "people did not give up"),
-        mine_dry=("an ore running out at", "no ore ran out at"), collapse=("the fall of rule from", "rule did not fall apart from"),
+        mine_dry=("an ore running out at", "no ore ran out at"), collapse=("the fall of rule from", "rule held at"),
         leader_rises=("a leader rising at", "no new leader rose at")).get(k, (f"{k.replace('_', ' ')} at", f"there was no {k.replace('_', ' ')} at"))
     return lambda e: e["kind"] in kinds and here(1)(e), f"{noun} {place}", f"{never} {place}"
 
