@@ -6,7 +6,17 @@ any death nudges a world onto another path, and only what goes beyond that nudge
 
 Up to the week of the event the dice fall as they did in the recording, so the question is about this event and not about
 events of its sort; from then on every pair of reruns has dice of its own, so that one lucky future proves nothing. The
-person is lost in a different week in each pair, for the same reason.
+person is lost in a different week in each pair, for the same reason. So how often an event came again says how firmly it
+hung on somebody given the luck of those months, not how often it would come in a history with other luck before it.
+
+With the same dice before the event, losing one person ends much the same way each time. Sixteen reruns without somebody are
+therefore not sixteen witnesses: where losing half of the bystanders would also have undone the event, half of them look
+like its cause. So a person is named only if hardly any other loss did the same (`odds.bystander`).
+
+Some reruns lose nobody but have other luck from the start. They show how much luck it took besides.
+
+One more rerun has nothing changed at all. If the event does not come back even there, `sameness` fails to recognise it
+or the recording is from other code, and nothing is claimed about it.
 
 Three things are compared: did it happen again (see `sameness`), how many people lived there years later, and for machines,
 whether that place ever had one that does the same. The first is known soon after the event, so all reruns go that far;
@@ -24,7 +34,7 @@ from ..history import store
 from ..history.book import Book
 from . import answer, links, rerun, words
 from .chronicle import Chronicle
-from .odds import SURE, fisher, holm, judge, ranks, span
+from .odds import SURE, bystander, fisher, holm, judge, ranks, span
 from .rerun import change
 
 YEAR = K.STEPS_PER_YEAR
@@ -32,6 +42,7 @@ LEAD = YEAR // 2           # weeks before an event at which its people are taken
 FAR = 5 * YEAR             # a recorded cause older than this is not asked about: too much happens in between
 LOOKS = (6, 10)            # reruns per side taken the whole way after which an answer may already be clear
 AROUND_KM = 100.
+FRESH = 8                  # reruns with nobody lost and other luck all the way
 _ACTORS = {"leader_rises": "a", "split": "b", "merge": "b", "raid": "a", "conquest": "a", "invention": "b", "first_of_kind": "b"}
 _PLACE = {"site_founded", "site_abandoned", "famine", "cold_deaths", "epidemic", "mine_dry", "collapse", "pop_record",
           "trade_opened", "machine_built", "new_material"}
@@ -296,22 +307,22 @@ def _sameness(past, event):
 # --- the reruns ---------------------------------------------------------------------------------------------------------
 
 def peers(w, uid, n, seed):
-    """n people to lose instead of `uid`: grown, from the same place, the closest in age first in line. A place with too few
-    lends from the same people, then from anyone."""
+    """(n people to lose instead of `uid`, where they are from in words): grown, from the same place, the closest in age
+    first in line. A place with too few lends from the same people, then from anyone."""
     p = w.ppl
     alive, ids, site, born, root = (np.asarray(x) for x in (p.alive, p.uid, p.site, p.born, p.root))
     row = np.nonzero(alive & (ids == uid))[0]
     if not len(row):
-        return []
+        return [], ""
     r = row[0]
     ok = alive & (ids != uid) & (int(w.step) - born >= 15 * YEAR)
-    near = np.nonzero(ok & (site == site[r]))[0]
+    near, whence = np.nonzero(ok & (site == site[r]))[0], "from the same place"
     if len(near) < 4:
-        near = np.nonzero(ok & ((site == site[r]) | (root == root[r])))[0]
+        near, whence = np.nonzero(ok & ((site == site[r]) | (root == root[r])))[0], "of the same people"
     if len(near) < 4:
-        near = np.nonzero(ok)[0]
+        near, whence = np.nonzero(ok)[0], "from anywhere"
     pool = near[np.argsort(np.abs(born[near] - born[r]), kind="stable")][:max(n, 4)]
-    return ids[np.random.default_rng([abs(int(uid)), int(seed)]).permutation(pool)].tolist()
+    return ids[np.random.default_rng([abs(int(uid)), int(seed)]).permutation(pool)].tolist(), whence
 
 
 def _pair(event, t, worlds, others, salt, log):
@@ -320,7 +331,8 @@ def _pair(event, t, worlds, others, salt, log):
     a, b, new = dict(t.changed), {}, t.dice_from if t.dice_from >= 0 else None
     if t.kind == "person":
         # another week each time, from the start of the run-up to three quarters of the way through it
-        week = t.split + int((salt * 5 % 16) / 16 * .75 * (event["step"] - t.split))
+        shift = np.random.default_rng([int(event["id"]), salt]).random()
+        week = t.split + int((salt * 5 % 16 + shift) / 16 * .75 * (event["step"] - t.split))
         a["kill_step"], b["kill_step"] = week, week
     other = others[(salt - 1) % len(others)] if others else -1
     if t.kind == "spared":                       # somebody dies that week in either case
@@ -342,12 +354,18 @@ class _Tally:
         self.here, self.round = km(near), km(AROUND_KM)
         self.best = _best(past, event) if event["kind"] in _MACHINE else -1
         self.asks_again = not (event["kind"] == "leader_dies" and t.uid == event["a"])
-        self.again = [[], []]
+        self.again, self.early, self.people, self.machine = ([[], []] for _ in range(4))
         self.new_only = event["step"] - slack if event["kind"] == "site_founded" else None        # not its older neighbours
 
     def near(self, pairs):
         """How often it happened again. All pairs have passed the last week that counts."""
-        self.again = [[any(self.after < int(e["step"]) <= self.until and self.like(e) for e in p[side].seen) for p in pairs] for side in (0, 1)]
+        self.again = [[self.came(p[side]) for p in pairs] for side in (0, 1)]
+        # taking a leader out may bring the very thing on at once: it did not fail to happen then, it came sooner
+        self.early = [[any(max(int(p[side].ch.kill_step), 0) < int(e["step"]) <= self.after and self.like(e) for e in p[side].seen)
+                       for p in pairs] for side in (0, 1)]
+
+    def came(self, x):
+        return any(self.after < int(e["step"]) <= self.until and self.like(e) for e in x.seen)
 
     def far(self, pairs, at):
         """What the place was like at week `at`, for pairs that have come that far."""
@@ -363,6 +381,15 @@ class _Tally:
         self.around = both(lambda x: lived(last(x), self.round))
         self.machine = both(lambda x: any(has(w) for s, w in zip(x.steps, x.where, strict=True) if self.event["step"] <= s <= at))
 
+    def like_others(self, pairs, what):
+        """Chance that a random neighbour of the person would look as much like the cause, by what became of those lost instead."""
+        here, there = dict(again=self.again, people=self.people, machine=self.machine)[what]
+        mid, odd = float(np.median(here)), {}
+        side = np.sign(np.median(there) - mid) or np.sign(np.mean(there) - np.mean(here))
+        for p, x in zip(pairs, there, strict=False):                     # `far` covers fewer pairs than there are
+            odd.setdefault(int(p[1].ch.kill), []).append((x - mid) * side <= 0)
+        return bystander(int(np.ceil(sum(np.mean(v) for v in odd.values()) - 1e-9)), len(odd))
+
     def tests(self):
         """{what: raw chance that luck alone sets the two sides this far apart}"""
         n, m = len(self.again[0]), len(self.people[0])
@@ -376,9 +403,9 @@ class _Tally:
 
 def _ask(past, event, t, *, dice, trials, budget_s, years, slack, n_tries, log, step_fn, systems, tell):
     w = history.replay(past.dir, t.split, step_fn)
-    others = []
+    others, whence = [], ""
     if t.kind in ("person", "spared"):
-        others = peers(w, t.uid, trials, event["id"])
+        others, whence = peers(w, t.uid, trials, event["id"] + dice)
         if not others:
             return None
     worlds = w, history.replay(past.dir, t.split, step_fn, actions_at_step=False) if t.undo else w
@@ -388,8 +415,15 @@ def _ask(past, event, t, *, dice, trials, budget_s, years, slack, n_tries, log, 
     lanes = lambda k: [x for p in pairs[:k] for x in p]
     go = dict(apply_fn=apply_fn, systems=systems)
     said = f"{2 * trials} reruns, half of them {t.text[0].lower() + t.text[1:]}"
-    rerun.together(lanes(trials), past.cfg, sums.until, progress=lambda x: tell(.4 * x, f"{said}: up to the event"), **go)
+    plain = rerun.lane(w, change(), 0, None, log)
+    rerun.together([*lanes(trials), plain], past.cfg, sums.until, progress=lambda x: tell(.4 * x, f"{said}: up to the event"), **go)
     sums.near(pairs)
+    alone = t.kind == "person"
+    lone = sums.like_others(pairs, "again") if alone and sums.asks_again else 0.
+    clear = sums.asks_again and lone < SURE and fisher(sum(sums.again[0]), trials, sum(sums.again[1]), trials) < SURE / 3
+    fresh = [rerun.lane(w, change(), dice + 500 + i, None, log) for i in range(FRESH)] if alone and clear else []
+    if fresh:
+        rerun.together(fresh, past.cfg, sums.until, progress=lambda x: tell(.4, f"{said}: up to the event"), **go)
     looks = [k for k in LOOKS if k < trials] + [trials]
     until, m, t1, spent = max(event["step"] + years * YEAR, sums.until), 0, time.monotonic(), 0.
     budget_s = max(budget_s - (t1 - t0), 0.)
@@ -403,14 +437,28 @@ def _ask(past, event, t, *, dice, trials, budget_s, years, slack, n_tries, log, 
         m, spent, p = look, time.monotonic() - t1, sums.tests()
         # everything that could have been taken for a finding counts against each finding
         fair = holm(p, {k: n_tries * (1 if k == "again" else len(looks)) for k in p})
+        thread = sums.asks_again and fair["again"] < SURE <= lone
+        if alone:
+            fair = {k: v if k != "again" and clear else max(v, lone if k == "again" else sums.like_others(pairs, k)) for k, v in fair.items()}
         slow = [k for k in p if k != "again"]
         if any(fair[k] < SURE for k in slow) or min(p[k] for k in slow) > .5:
             break
     n, spent, fair = trials, time.monotonic() - t0, {k: float(f"{v:.3g}") for k, v in fair.items()}
     k0, k1 = sum(sums.again[0]), sum(sums.again[1])
-    v = judge(k1, n, k0, n, p=fair["again"]) if sums.asks_again else {"verdict": "unclear", "p": 1.}
+    e0, e1 = sum(sums.early[0]), sum(sums.early[1])
+    lost = sums.asks_again and not sums.came(plain)
+    v = judge(k1, n, k0, n, p=fair["again"]) if sums.asks_again and not lost else {"verdict": "unclear", "p": 1.}
+    if v["verdict"] == "needed" and e0:
+        ever = [sum(map(max, *x)) for x in zip(sums.again, sums.early, strict=True)]
+        if 2 * e0 > n or fisher(ever[0], n, ever[1], n) >= SURE:
+            v["verdict"] = "sooner" if fisher(e0, n, e1, n) < SURE else "unclear"
+    if thread and v["verdict"] == "unclear" and not lost:
+        v["verdict"] = "thread"
+    only_early = sum(b and not a for a, b in zip(sums.again[0], sums.early[0], strict=True))
     mid = lambda x: float(np.median(x))
     d = {"change": t.text, "kind": t.kind, "cause": t.cause, "without_uid": t.uid, "reruns": n, "reruns_far": m, "same": k0, "with_same": k1, **v,
+         "early": only_early, "with_early": sum(b and not a for a, b in zip(sums.again[1], sums.early[1], strict=True)), "comes_back": None if not sums.asks_again else not lost, "whence": whence, "window": slack,
+         "fresh": sum(map(sums.came, fresh)), "fresh_trials": len(fresh), "p_bystander": float(f"{lone:.3g}"),
          "outcome": sums.outcome, "never": sums.never, "place": sums.name, "years": round((until - event["step"]) / YEAR),
          "people": mid(sums.people[0]), "with_people": mid(sums.people[1]), "around": mid(sums.around[0]), "with_around": mid(sums.around[1]),
          "each_people": sums.people, "each_again": [[int(x) for x in s] for s in sums.again] if sums.asks_again else None,
@@ -435,7 +483,7 @@ def _text(event, name):
     return "No earlier event or person is recorded that could be taken away to test this, so nothing was rerun."
 
 
-def why(event, run_dir, *, trials=16, budget_s=240., max_tries=1, lead=LEAD, years=20, slack=None, dice=0, progress=None, save=True, only=None,
+def why(event, run_dir, *, trials=20, budget_s=240., max_tries=1, lead=LEAD, years=20, slack=None, dice=0, progress=None, save=True, only=None,
         systems=None, step_fn=None):
     """Counterfactual answer for one event (dict or id) of a recording.
 

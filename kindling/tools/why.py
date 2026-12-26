@@ -62,7 +62,7 @@ def main():
     p.add_argument("--compare", action="store_true")
     p.add_argument("--questions", type=int, metavar="N")
     p.add_argument("--hunt", type=int, metavar="N")
-    p.add_argument("--trials", type=int, default=16, help="reruns with and as many without the change, at most")
+    p.add_argument("--trials", type=int, default=20, help="reruns with and as many without the change, at most")
     p.add_argument("--years", type=int, default=20, help="how far past the event to look")
     p.add_argument("--budget", type=float, default=900, help="seconds of rerunning per event")
     p.add_argument("--tries", type=int, default=1, help="how many different changes to test per event")
@@ -72,6 +72,7 @@ def main():
 
     from kindling import watcher
     from kindling.history import Recording, store
+    from kindling.watcher.answer import CLEAR
     r = Recording(a.run)
     events = watcher.rerank(a.run)
     ranked = sorted(events, key=lambda e: (-e["score"], e["id"]))
@@ -110,18 +111,28 @@ def main():
             print(f"    {t['change']}: {t['same']} of {t['reruns']}, control {t['with_same']} of {t['reruns']}, p = {t['p']}; people {t['people']:.0f}, control "
                   f"{t['with_people']:.0f}, p = {t['p_people']}; within 100 km {t['around']:.0f}, control {t['with_around']:.0f}"
                   + (f"; machine {t['machine']}, control {t['with_machine']}, p = {t['p_machine']}" if "machine" in t else "")
+                  + (f"; came early {t['early']}, control {t['with_early']}" if t["early"] + t["with_early"] else "")
                   + f"; {t['verdict']}, {t['reruns_far']} each for {t['years']} years, {t['seconds']} s", flush=True)
         return w
-    clear = held = 0
+
+    def grows(w):
+        """1 or -1 when the answer claims more or fewer people without the change, else 0."""
+        return (w["p_people"] < .05) * (1 if w["people"] > w["with_people"] else -1)
+    clear = held = grew = stayed = 0
     for e in todo:
         print(f"\n[{e['id']}] {e['title']}. {e['text']}", flush=True)
-        if ask(e).get("verdict") not in ("needed", "held_back", "changed"):
+        first = ask(e)
+        if first.get("verdict") not in CLEAR:
             continue
         clear += 1
         if a.hunt:
-            print("  Again, with new luck:")
-            held += ask(e, dice=1)["verdict"] in ("needed", "held_back", "changed")
-    print(f"\n{len(todo)} asked, {clear} clear" + (f", {held} still clear with new luck" if a.hunt else ""))
+            print("  Again, with new luck after the event, other weeks for the loss and other people lost instead:")
+            second = ask(e, dice=1)
+            held += second["verdict"] == first["verdict"]
+            grew += grows(first) != 0
+            stayed += grows(first) != 0 and grows(first) == grows(second)
+    print(f"\n{len(todo)} asked, {clear} clear (up to one in twenty may look clear by luck)" + (
+        f"; asked again, {held} gave the same answer. {grew} said how many people there would have been, {stayed} of them both times" if a.hunt else ""))
 
     # the viewer reads why.json only if the manifest names it, which the recorder does not do by itself
     m = store.read_json(a.run / "manifest.json")

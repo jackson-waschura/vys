@@ -34,16 +34,25 @@ def test_rank_test_is_exact():
 
 def test_seldom_fooled_though_it_looks_three_times():
     """Both sides alike: how often is anything claimed, with every early look and both outcomes counted?"""
-    rng, wrong, n = np.random.default_rng(0), 0, 1500
-    looks = (*ask.LOOKS, 16)
+    rng, wrong, n = np.random.default_rng(0), 0, 700
+    looks = (*ask.LOOKS, 20)
     for _ in range(n):
-        hit, pop = rng.random((2, 16)) < rng.choice([.1, .5, .9]), rng.poisson(rng.choice([2, 40]), (2, 16)).tolist()
+        hit, pop = rng.random((2, 20)) < rng.choice([.1, .5, .9]), rng.poisson(rng.choice([2, 40]), (2, 20)).tolist()
         for m in looks:
-            p = {"again": J.fisher(int(hit[0].sum()), 16, int(hit[1].sum()), 16), "people": J.ranks(pop[0][:m], pop[1][:m])}
+            p = {"again": J.fisher(int(hit[0].sum()), 20, int(hit[1].sum()), 20), "people": J.ranks(pop[0][:m], pop[1][:m])}
             if min(J.holm(p, {"people": len(looks)}).values()) < J.SURE:
                 wrong += 1
                 break
     assert wrong / n <= .05
+
+
+def test_a_random_neighbour_seldom_passes_for_the_cause():
+    """Losing any one person undoes the event for good or never does. Whoever is asked about, the claim must be rare."""
+    rng = np.random.default_rng(1)
+    for share in (.02, .05, .1, .2, .3, .5):
+        undoes = rng.random((4000, 21)) < share
+        assert np.mean([u[0] and J.bystander(int(u[1:].sum()), 20) < J.SURE for u in undoes]) < .055
+    assert J.bystander(1, 20) < J.SURE < J.bystander(2, 20) and J.bystander(0, 7) < J.SURE < J.bystander(0, 6) and J.bystander(0, 0) == 1.
 
 
 def test_strong_finding_makes_room_for_the_next():
@@ -56,23 +65,35 @@ def test_strong_finding_makes_room_for_the_next():
 
 def found(**kw):
     d = dict(change="Without Aatlac", kind="person", reruns=16, reruns_far=16, same=2, with_same=15, verdict="needed", p=.001, never="nobody settled there",
-             place="Conope", years=20, people=10., with_people=50., around=100., with_around=150., p_people=.001, raw_p_people=.0001, each_again=[[], []])
+             place="Conope", years=20, people=10., with_people=50., around=100., with_around=150., p_people=.001, raw_p_people=.0001, each_again=[[], []],
+             window=52, whence="from the same place", early=0, with_early=0, comes_back=True, fresh=0, fresh_trials=0)
     return {**d, **kw}
 
 
 def test_plain_words():
     head, text, v = answer.tell(found(), "Aatlac")
     assert head == "Without Aatlac, Conope would have had about 40 fewer people 20 years later: 10 instead of 50." and v == "needed"
-    assert "In 14 of 16 reruns without Aatlac nobody settled there" in text and "in 1 of 16" in text
-    assert "elsewhere" in answer.tell(found(with_around=105.), "Aatlac")[1]
-    assert "20 years later nobody lived at Conope in most reruns either way" in answer.tell(found(people=0., with_people=0., p_people=1., never="people did not give up Conope"), "Aatlac")[1]
+    assert "In 14 of 16 reruns without Aatlac nobody settled there within a year" in text and "in 1 of 16" in text
+    assert "middle values of 6 reruns" in answer.tell(found(reruns_far=6), "Aatlac")[1]
+    round_about = lambda **k: "Within 100 km about as many" in answer.tell(found(**k), "Aatlac")[1]
+    assert round_about(with_around=105.) and not round_about() and not round_about(around=200., with_around=100.)
+    assert "20 years later nobody lived at Conope in most of the 16 reruns" in answer.tell(found(people=0., with_people=0., p_people=1., never="people did not give up Conope"), "Aatlac")[1]
     luck = answer.tell(found(same=0, with_same=1, verdict="luck", p=1., p_people=1., raw_p_people=1.), "Aatlac")[1]
     assert luck.startswith("This was luck") and luck.count(".") == 1
-    many = [answer.tell(found(verdict=v, p_people=p, people=a, kind=k, each_again=e, **m), who) for v in ("needed", "held_back", "anyway", "luck", "unclear")
+    tell = lambda **k: answer.tell(found(**k), "Aatlac")
+    assert tell(same=9, with_same=16, p_people=1.)[0] == "Without Aatlac, this would have been less likely."          # it still came more often than not
+    assert "about as large" not in tell(p_people=1., raw_p_people=.4)[1] and "about as large" in tell(p_people=1., raw_p_people=.4, people=45.)[1]
+    assert tell(verdict="sooner", early=15, p_people=1.)[1].startswith("Without Aatlac, this would have come sooner, not later. In 15 of 16 reruns")
+    assert "It took luck as well: with nobody lost but other luck in the months before, it came in 1 of 8" in tell(fresh=1, fresh_trials=8)[1]
+    assert tell(verdict="thread", p_people=1., same=0, with_same=9)[0].startswith("This hung by a thread")
+    assert "In 3 of those 14 it had come months earlier instead" in tell(early=3)[1]
+    assert "of the same people" in tell(whence="of the same people")[1]
+    assert tell(verdict="unclear", comes_back=False, p_people=1.)[1].startswith("The reruns cannot answer this")
+    many = [answer.tell(found(verdict=v, p_people=p, people=a, kind=k, each_again=e, **m), who) for v in ("needed", "held_back", "anyway", "luck", "unclear", "sooner", "thread")
             for p in (.001, 1.) for a in (0., 10., 90.) for k, who in (("person", "Aatlac"), ("spared", "Aatlac"), ("hazard", ""), ("design", ""))
             for e in (None, [[], []]) for m in ({}, dict(machine=1, with_machine=15, does="spins thread", p_machine=.001))]
     for head, text, v in many:
-        assert text.startswith(head) and v in ("needed", "held_back", "anyway", "luck", "unclear", "changed")
+        assert text.startswith(head) and v in ("needed", "held_back", "anyway", "luck", "unclear", "changed", "sooner", "thread")
         assert not re.search(r",,|  |\bNone\b|nan| ,|\.\.|_|statistic|p =", text), text
 
 
@@ -82,7 +103,7 @@ class Toy:
     """Person 3 founds a breakaway in week 45 if alive, and place 0 then grows from 10 people to about 60 (planted cause).
     Hunger strikes site 1 then too, whoever lives, and its head is person 5 (planted non-cause). Rule over person 0's place
     falls in week 45 if person 0 is alive, but also in the weeks right after they are taken away: the shock of the removal
-    itself, which must not pass for the event. Anybody's death anywhere changes later luck. A raid in week 45 is pure luck."""
+    itself, which must be told apart from the event. Anybody's death anywhere changes later luck. A raid in week 45 is pure luck."""
     __name__ = "toy"
 
     @staticmethod
@@ -93,7 +114,7 @@ class Toy:
         lives = lambda i: (w.ppl.alive & (w.ppl.uid == i)).any()
         ev = events.emit(w.ev, EV["split"], 0, 0, 3, .5, now & lives(3) & (u[0] < .95))
         ev = events.emit(ev, EV["famine"], 30, 1, -1, .4, now & (u[1] < .95))
-        ev = events.emit(ev, EV["collapse"], 0, 0, 0, .5, jnp.where(lives(0), now & (u[2] < .95), w.step < 32))
+        ev = events.emit(ev, EV["collapse"], 0, 0, 0, .5, jnp.where(lives(0), now & (u[2] < .95), w.step < 40))
         ev = events.emit(ev, EV["raid"], 30, 5, 6, .5, now & ((w.ppl.alive.sum() == 8) | (u[3] < .05)))
         grows = (w.step >= 44) & lives(3) & (w.sites.pop[0] < 60)
         pop = w.sites.pop.at[0].add(jnp.where(grows, (u[3] * 4).astype(jnp.int32), 0))
@@ -140,8 +161,8 @@ def ask_toy(recorded, kind, **kw):
 def test_planted_cause_is_found_early(recorded):
     seen = []
     e, a = ask_toy(recorded, "split", progress=lambda x, t: seen.append(x))
-    assert a["verdict"] == "needed" and a["without_uid"] == 3 and a["same"] == 0 and a["with_same"] >= 13
-    assert a["reruns"] == a["trials"] == 16 and a["reruns_far"] == 6         # clear at the first look, so it stopped there
+    assert a["verdict"] == "needed" and a["without_uid"] == 3 and a["same"] == 0 and a["with_same"] >= 16
+    assert a["reruns"] == a["trials"] == 20 and a["reruns_far"] == 6         # clear at the first look, so it stopped there
     assert a["people"] < 20 and a["with_people"] > 50 and "fewer people 2 years later" in a["headline"]
     assert seen == sorted(seen) and seen[-1] == 1.
     saved = history.Recording(recorded).why[e["id"]]
@@ -150,25 +171,41 @@ def test_planted_cause_is_found_early(recorded):
 
 def test_bystander_is_cleared(recorded):
     _, a = ask_toy(recorded, "famine")
-    assert a["without_uid"] == 5 and a["verdict"] == "anyway" and a["text"].startswith("This would have happened without") and a["same"] >= 13
+    assert a["without_uid"] == 5 and a["verdict"] == "anyway" and a["text"].startswith("This would have happened without") and a["same"] >= 16
 
 
 def test_shock_of_the_removal_is_not_counted(recorded):
     e, a = ask_toy(recorded, "collapse", save=False, only=[ask.Try("person", "Without the leader", 25, {"kill": 0}, uid=0, dice_from=45)])
-    assert a["split_step"] == 25 and a["from_step"] >= 32 and a["with_same"] >= 13 and a["same"] == 0
+    assert a["split_step"] == 25 and a["from_step"] >= 32 and a["with_same"] >= 16 and a["same"] == 0
+    assert a["early"] == 20 and a["with_early"] == 0 and a["verdict"] == "sooner" and "sooner" in a["headline"] and a["trials"] == 0
+
+
+def test_a_question_the_reruns_cannot_recognise(recorded, monkeypatch):
+    """The event must come back when nothing is changed; if it does not, no person may be credited or cleared."""
+    monkeypatch.setattr(ask, "sameness", lambda past, event: (lambda e: False, "nothing", "nothing happened"))
+    _, a = ask_toy(recorded, "famine", save=False)
+    assert a["comes_back"] is False and a["verdict"] == "unclear" and a["trials"] == 0 and "cannot answer" in a["text"]
+
+
+def test_asking_again_uses_other_deaths(recorded):
+    e = next(e for e in history.Recording(recorded).events if e["kind"] == "split")
+    t, w = ask.Try("person", "Without", 25, {"kill": 3}, uid=3, dice_from=45), history.replay(recorded, 25, toy_step)
+    lost = lambda dice: [(int(x.ch.kill), int(x.ch.kill_step)) for i in range(20)
+                         for x in [ask._pair(e, t, (w, w), ask.peers(w, 3, 20, e["id"] + dice)[0], dice + i + 1, [])[1]]]
+    assert lost(0) == lost(0) and set(lost(0)) != set(lost(1000))
 
 
 def test_a_death_undone(recorded):
     """Had person 3 not died that week there would have been a split; that somebody else dies instead changes nothing."""
     _, a = ask_toy(recorded, "split", save=False, only=[ask.Try("spared", "Had they not died that week", 43, {}, uid=3)])
-    assert a["same"] >= 13 and a["with_same"] == 0 and a["verdict"] == "held_back" and a["people"] > a["with_people"] + 20
+    assert a["same"] >= 16 and a["with_same"] == 0 and a["verdict"] == "held_back" and a["people"] > a["with_people"] + 20
     assert "more people 2 years later" in a["headline"]
 
 
 def test_a_nudge_is_not_a_cause(recorded):
     """The raid came only because the week's luck fell one way; any death undoes it. Nobody may be credited."""
     _, a = ask_toy(recorded, "raid", save=False)
-    assert a["without_uid"] == 5 and a["same"] <= 3 and a["verdict"] == "luck" and a["trials"] == 0 and a["reruns"] == 16
+    assert a["without_uid"] == 5 and a["same"] <= 3 and a["verdict"] == "luck" and a["trials"] == 0 and a["reruns"] == 20
     assert a["text"].startswith("This was luck")
 
 
@@ -197,9 +234,9 @@ def test_side_by_side_equals_one_by_one(recorded):
 
 def test_peers_are_grown_and_from_the_same_place(recorded):
     w = history.replay(recorded, 13, toy_step)
-    got = ask.peers(w, 3, 16, 7)
+    got, whence = ask.peers(w, 3, 16, 7)
     assert set(got) == {0, 1, 2, 4, 5, 6, 7} or set(got) <= {0, 1, 2}
-    assert 3 not in got and got == ask.peers(w, 3, 16, 7) and ask.peers(w, 99, 4, 7) == []
+    assert 3 not in got and got == ask.peers(w, 3, 16, 7)[0] and ask.peers(w, 99, 4, 7)[0] == [] and whence == "from anywhere"
 
 
 def test_a_near_tie_counts_as_both():

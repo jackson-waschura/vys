@@ -34,6 +34,16 @@ def ranks(a, b):
     return sum(c for t, c in ways[len(a)].items() if abs(t - mid) >= off) / math.comb(len(xs), len(a))
 
 
+def bystander(k, n):
+    """How often somebody picked at random would pass for the cause, at worst, if they pass whenever losing them does it and
+    at most k of n others do it too. With the recorded dice one loss ends much the same way however often it is rerun, so
+    any number of reruns without one person is one finding about one person: what counts is how rare such people are."""
+    if n < 1:
+        return 1.
+    few = lambda s: s * sum(math.comb(n, i) * s ** i * (1 - s) ** (n - i) for i in range(k + 1))
+    return max(few(i / 500) for i in range(1, 501))
+
+
 def above(rate, k, n):
     """How sure k of n makes us that the true rate is above `rate`, starting from no opinion (all rates equally likely)."""
     return sum(math.comb(n + 1, i) * rate ** i * (1 - rate) ** (n + 1 - i) for i in range(k + 1))
