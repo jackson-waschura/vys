@@ -36,7 +36,7 @@ const kept = { get() { try { const v = JSON.parse(localStorage.getItem(KEY)); lo
   set(v) { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch { /* not allowed here; the page works without */ } } };
 
 if (log) log.begun = true;
-let app = null, timer = 0, lost = 0, home = null;
+let app = null, timer = 0, lost = 0, home = null, left = {};          // left: where the recording was when a planet of one's own took over
 /** Cover text while bytes arrive. */
 function progress({ got, need, what }) {
   if (!cover.isConnected || cover.classList.contains('gone')) return;
@@ -81,7 +81,10 @@ async function start(place, more = {}) {
   let shown = false;
   const first = () => { if (!shown) { shown = true; lift(); } };
   bus.on('loaded', first);
-  bus.on('open', ({ url, seed, causes }) => { again(url === 'sim:' ? url : home, { seed: seed ?? Math.floor(Math.random() * 1e6), causes }); });
+  bus.on('open', ({ url, seed, causes }) => {
+    if (!sim) left = where(app);
+    again(url === 'sim:' ? url : home, url === 'sim:' ? { seed: seed ?? Math.floor(Math.random() * 1e6), causes } : { view: left });
+  });
   bus.on('contextlost', () => {
     console.error(`The graphics chip dropped the page (${++lost}). Starting the picture again at the lowest quality.`);
     if (lost > 3) return fail(new Error('The graphics chip has dropped the page four times. Close other tabs, then open it again.'));

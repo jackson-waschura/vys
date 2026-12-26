@@ -17,7 +17,7 @@ from ..history.book import Book
 from . import links
 from .chronicle import Chronicle
 from .odds import judge, say, span
-from .rerun import change, ensemble
+from .rerun import _runner, change, ensemble
 from .words import _years
 
 YEAR = K.STEPS_PER_YEAR
@@ -226,8 +226,9 @@ def why(event, run_dir, *, trials=12, budget_s=75., max_tries=2, lead=LEAD, slac
     only       a list of Try to test instead of the usual ones
     systems, step_fn   for recordings of another world than kindling.world: its systems (see rerun) and its w -> w
     Returns, and saves in why.json, {text, chain, trials, same, without_uid} plus what a reader needs to check it:
-    with_trials, with_same (reruns with nothing changed), change, p, verdict, split_step (where the
-    reruns part from the recording), from_step and until_step (when it had to happen to count), outcome, seconds, tries.
+    with_trials, with_same (reruns with nothing changed), flips (pairs with the same dice that ended differently), change, p,
+    verdict (see odds.judge), split_step (where the reruns part from the recording), from_step and until_step (when it had to
+    happen to count), outcome, seconds, tries (all changes tested).
     """
     t0 = time.monotonic()
     past = _Past(run_dir)
@@ -248,23 +249,25 @@ def why(event, run_dir, *, trials=12, budget_s=75., max_tries=2, lead=LEAD, slac
         # half of the run-up is therefore not counted, in either arm.
         after = t.split + gap // 2 if t.kind == "person" else t.split
         happened = functools.partial(lambda after, e: int(e["step"]) > after and like(e), after)
-        tell(i / len(tries), f"going back to year {t.split // YEAR + 1}")
+        first = "" if _runner.cache_info().currsize else "; the first question of a session also has to compile, which can take minutes"
+        tell(i / len(tries), f"going back to year {t.split // YEAR + 1}{first}")
         a, b = _worlds(past, t, step_fn)
         if t.changed.get("kill", -1) >= 0 and not bool((a.ppl.alive & (a.ppl.uid == t.changed["kill"])).any()):
             continue
         arms = [(a, change(**t.actual)), (b, change(**t.changed))]
         left = max(budget_s - sum(d["seconds"] for d in done), 0) / (len(tries) - i)
         said = functools.partial(lambda i, n, m, c: tell((i + n / m) / len(tries), f"{outcome}: {c[0]} of {n} reruns as it was, {c[1]} of {n} {t.text.rstrip(',')}"), i)
-        (k1, k0), n, sec = ensemble(arms, past.cfg, until, happened, trials=trials, budget_s=left, progress=said, actions=log,
+        (r1, r0), sec = ensemble(arms, past.cfg, until, happened, trials=trials, budget_s=left, progress=said, actions=log,
                                     apply_fn=apply_fn, dice_from=t.dice_from, systems=systems)
+        n, k1, k0 = len(r0), sum(r1), sum(r0)
         done.append({"change": t.text.rstrip(","), "kind": t.kind, "cause": t.cause, "without_uid": t.uid, "trials": n, "same": k0,
-                     "with_trials": n, "with_same": k1, "split_step": t.split, "from_step": after, "until_step": until, "seconds": round(sec, 1), "_text": t.text})
+                     "with_trials": n, "with_same": k1, "flips": sum(x != y for x, y in zip(r1, r0, strict=True)), "split_step": t.split, "from_step": after, "until_step": until, "seconds": round(sec, 1), "_text": t.text})
     if not done:
         return _save(past, event, {**base, "text": _text(event, past.book)}, save)
     for d in done:
-        d.update(judge(d["with_same"], d["with_trials"], d["same"], d["trials"], len(done)))
+        d.update(judge(d["with_same"], d["with_trials"], d["same"], d["trials"], len(done), d["flips"]))
         d["with_range"], d["without_range"] = ([round(x, 2) for x in span(d[a], d[b])] for a, b in (("with_same", "with_trials"), ("same", "trials")))
-        d["text"] = say(d["verdict"], outcome, d.pop("_text").rstrip(","), d["with_same"], d["with_trials"], d["same"], d["trials"])
+        d["text"] = say(d["verdict"], outcome, d.pop("_text").rstrip(","), d["with_same"], d["with_trials"], d["same"], d["trials"], d["p"])
     best = min(done, key=lambda d: (d["verdict"] not in ("needed", "held_back"), d["p"], done.index(d)))
     text = best["text"]
     if len(done) > 1:

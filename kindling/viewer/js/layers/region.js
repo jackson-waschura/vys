@@ -54,7 +54,7 @@ export function create(ctx) {
   const rows = new Float32Array(SLOTS * COLS * 4), siteTex = new THREE.DataTexture(rows, COLS, SLOTS, THREE.RGBAFormat, THREE.FloatType);
   siteTex.minFilter = siteTex.magFilter = THREE.NearestFilter; siteTex.needsUpdate = true;
   const U = {
-    ...tex.uniforms, ...sh.uniforms, uRight: { value: rig.right }, uUp: { value: rig.up }, uSite: { value: siteTex }, uTime: { value: 0 }, uEyeH: { value: 900 }, uPxM: { value: 1 }, uReal: { value: 0 },
+    ...tex.uniforms, ...sh.uniforms, uRight: { value: rig.right }, uUp: { value: rig.up }, uSite: { value: siteTex }, uTime: { value: 0 }, uEyeH: { value: 900 }, uPxM: { value: 1 },
     uTemp: { value: lohi('temp') }, uSnowR: { value: lohi('snow') }, uEyeHi: { value: new THREE.Vector3() }, uEyeLo: { value: new THREE.Vector3() }, uK: { value: 1 }, uCell: { value: cellKm * 1000 }, uShow: { value: 0 }
   };
   const stats = { towns: 0, items: 0, trees: 0, rebuilds: 0, layoutMs: 0, treeMs: 0 };
@@ -83,7 +83,7 @@ export function create(ctx) {
   const paintPool = new Pool(plane(3, 2), STEP, 1024), paintMesh = make(paintPool.geo, G.PAINT_VERT, G.PAINT_FRAG, 1.2, { ...soft, side: THREE.DoubleSide });
   const shadePool = new Pool(plane(1, 1), STEP, 1024), shadeMesh = make(shadePool.geo, G.SHADE_VERT, G.SHADE_FRAG, 1.6, { ...soft, side: THREE.DoubleSide });
   const glowGeo = plane(1, 1), glowMesh = make(glowGeo, G.GLOW_VERT, G.GLOW_FRAG, 5, { ...soft, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
-  const puff = new THREE.InstancedBufferGeometry(); { const p = [], ix = []; for (let i = 0; i < 7; i++) { p.push(-1, -1, i, 1, -1, i, 1, 1, i, -1, 1, i); ix.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4, i * 4 + 2, i * 4 + 3); } puff.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); puff.setIndex(ix); puff.instanceCount = 0; }
+  const puff = new THREE.InstancedBufferGeometry(); { const p = [], ix = []; for (let i = 0; i < 12; i++) { p.push(-1, -1, i, 1, -1, i, 1, 1, i, -1, 1, i); ix.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4, i * 4 + 2, i * 4 + 3); } puff.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); puff.setIndex(ix); puff.instanceCount = 0; }
   const smokePool = new Pool(puff, 16, 256), smokeMesh = make(puff, G.SMOKE_VERT, G.SMOKE_FRAG, 6, { ...soft, side: THREE.DoubleSide });
 
   // ---- every site there ever was -----------------------------------------------------------------------------------------
@@ -301,10 +301,10 @@ export function create(ctx) {
     work(budget) {
       const J = this.job; if (!J) return false;
       const g = grid.n, P = grid.padIndex, p = g + 2, fa = view.a.field('forest'), fb = view.b.field('forest'), at = J.set.at;
-      for (; J.j <= J.half * 2 && budget > 0; J.j++) for (let i = -J.half; i <= J.half; i++) {
+      const until = performance.now() + budget;
+      for (; J.j <= J.half * 2 && performance.now() < until; J.j++) for (let i = -J.half; i <= J.half; i++) {
         const jj = J.j & 1 ? (J.j + 1) >> 1 : -(J.j >> 1);                             // from the middle outwards
         if (i * i + jj * jj > J.half * J.half) continue;
-        budget--;
         let I = J.i0 + i, Q = J.j0 + jj, up = J.level + 1;
         const pick = hash(I >> 1, (Q >> 1) + J.f * 70001, up), stays = Math.floor(pick * 4) === (I & 1) + (Q & 1) * 2;
         for (let l = J.level; l > 0; l--) { const h = Math.floor(hash(I, Q + J.f * 70001, l) * 4); I = I * 2 + (h & 1); Q = Q * 2 + (h >> 1); }
@@ -316,11 +316,11 @@ export function create(ctx) {
           if (most < .04 || most * 1.3 + .12 < (s3 * 7.31) % 1) continue;
         }
         dirs(J.f, ga, gb, O, 0);
-        const lat = Math.abs(O[2]), cold = lat * 1.25 + Math.max(0, grid.sample(view.land.height, O[0], O[1], O[2])) / 3800, k = this.kinds.length > 1 && (this.wild ? s1 < .1 : cold + (hash(I >> 5, Q >> 5, 7) - .5) * .5 + (s1 - .5) * .22 > .62) ? 1 : 0;
+        const lat = Math.abs(O[2]), cold = lat * 1.25 + Math.max(0, grid.sample(view.land.height, O[0], O[1], O[2])) / 3800, k = this.kinds.length > 1 && (this.wild ? s1 < .018 : cold + (hash(I >> 5, Q >> 5, 7) - .5) * .5 + (s1 - .5) * .22 > .62) ? 1 : 0;
         const n = J.n[k]; if (n >= this.cap) continue;
         // the town whose clearing it might stand in
         let slot = -1, md = 1e9;
-        for (const s of slots) if (s.uid >= 0) { const d = Math.hypot(s.dir.x - O[0], s.dir.y - O[1], s.dir.z - O[2]) / M; if (d < md) { md = d; slot = s.slot; } }
+        for (const s of slots) if (s.uid >= 0) { const dx = s.dir.x - O[0], dy = s.dir.y - O[1], dz = s.dir.z - O[2], d = Math.sqrt(dx * dx + dy * dy + dz * dz) / M; if (d < md) { md = d; slot = s.slot; } }
         if (md > cellKm * 600) slot = -1;
         const A = this.kinds[k].buf[J.buf].array, o = n * 8;
         A[o] = O[0] - at.x; A[o + 1] = O[1] - at.y; A[o + 2] = O[2] - at.z; A[o + 3] = s3; A[o + 4] = slot; A[o + 5] = md; A[o + 6] = this.wild ? 1e4 : (stays ? 1 : -1) * waterside(O); A[o + 7] = s1 * 6.283;
@@ -357,7 +357,7 @@ export function create(ctx) {
       const job = woods.job, want = set.level !== level || moved > reach * .16 || Math.abs(set.t - view.t) > 3 || set.version !== dyn;
       if (want && (!job || job.level !== level || job.set.at.distanceTo(rig.focus) / M > reach * .4)) woods.start(level, reach * 1.22);
       const t0 = performance.now();
-      if (woods.job) { woods.work(ctx.app.opts.shot ? 1e9 : 2600); stats.treeMs = Math.max(stats.treeMs * .98, performance.now() - t0); }
+      if (woods.job) { woods.work(ctx.app.opts.shot ? 1e9 : 2); stats.treeMs = Math.max(stats.treeMs * .98, performance.now() - t0); }
       stats.trees = woods.sets[woods.live].n;
     }
     // while a coarser or finer set is still being gathered, the old one shows all it has
@@ -366,8 +366,8 @@ export function create(ctx) {
     const close = smooth(.42, .2, dist);
     if (close > 0) {
       const set = wild.sets[wild.live], moved = set.level > -99 ? set.at.distanceTo(rig.focus) / M : 1e9, r = 105 * Math.sqrt(T.reach);
-      if ((set.level < -50 || moved > 18 || set.version !== dyn) && !wild.job) wild.start(-2.4, r * 1.25);
-      if (wild.job) wild.work(ctx.app.opts.shot ? 1e9 : 1500);
+      if ((set.level < -50 || moved > 18 || set.version !== dyn) && !wild.job) wild.start(Math.log2(Math.sqrt(Math.PI * r * r * 1.5625 / (T.tufts * .97)) / 14.4), r * 1.25);
+      if (wild.job) wild.work(ctx.app.opts.shot ? 1e9 : 1.5);
       wild.show(1, 0, r, close);
     } else wild.show(1, 0, 1, 0);
   }
@@ -443,16 +443,22 @@ export function create(ctx) {
     bus.on('quality', q => { T = TIER[q]; woods.resize(T.trees); wild.resize(T.tufts); dirty = true; riverKey = null; })];
   const reset = () => { for (const s of slots) if (s.uid >= 0) release(s); riverKey = null; dyn++; };
   census(); ledger(); woods.resize(T.trees); wild.resize(T.tufts);
-  let hadTowns = 0;
+  let hadTowns = 0, early = 0;
+  /** While still high above: lay out the town nearest to the focus that has no plan yet, so that coming down does not have to. */
+  function prepare() {
+    const t = view.a.sites, x = grid.xyz, f = rig.focus; let best = -1, bd = .97;
+    for (let r = 0; r < t.n; r++) { const c = t.rows[r * t.stride + S.cell] * 3, d = x[c] * f.x + x[c + 1] * f.y + x[c + 2] * f.z; if (d > bd) { const p = plans.get(`${t.rows[r * t.stride]}:${c / 3}`); if (!p || p.land !== view.land.key) { bd = d; best = r; } } }
+    if (best >= 0) plan(t.at(best, S.uid), t.at(best, S.cell)); else course.rivers(view.land);
+  }
 
   return {
     update(vw, dt) {
       if (!view.a || !view.land || !tex.ready) { group.visible = false; return; }
       const dist = rig.dist * RADIUS_KM; group.visible = dist < Math.max(far, 26);
-      if (!group.visible) { api.K = larger(dist); return; }
+      if (!group.visible) { api.K = larger(dist); if (dist < 400 && ++early % 8 === 0) prepare(); return; }
       if (tick % 60 === 0) baked();
       U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km; U.uPxM.value = 2 * Math.tan(rig.fov * Math.PI / 360) / (view.h * view.dpr) / M;
-      const K = api.K = U.uK.value = larger(dist);
+      api.K = U.uK.value = larger(dist);
       const hi = U.uEyeHi.value, lo = U.uEyeLo.value; hi.set(Math.fround(E.x), Math.fround(E.y), Math.fround(E.z)); lo.set(E.x - hi.x, E.y - hi.y, E.z - hi.z);
       choose(dist);
       for (const s of slots) if (s.uid >= 0) {
@@ -468,7 +474,6 @@ export function create(ctx) {
       if (riverMesh.visible && (riverKey !== view.land.key || riverAt.distanceTo(rig.focus) * RADIUS_KM > Math.max(9, cellKm * .8)) && (riverKey === null || ctx.upload.take(500000))) rivers();
       smokeMesh.visible = smokeMesh.visible && smokePool.n > 0 && dist < 30; if (dist < 30 && smokePool.n) smokeMesh.visible = true;
       glowMesh.visible = shadePool.n > 0 && view.day < .98;
-      void K;
     },
     pick(ray) {
       const vw = ray.view, d = rig.dist * RADIUS_KM; if (d > 420 || !vw.a) return null;

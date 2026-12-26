@@ -1,7 +1,7 @@
-"""What recording costs, on the stand-in world: python -m kindling.history.bench small 10
+"""What recording costs: python -m kindling.history.bench <tier> <years> [1 for a profile] [world for the real planet]
 
-Compares the same seasons run bare and recorded, and says where the writer thread's time goes. The stand-in's fields
-are noisier in some ways and plainer in others than the real planet, so bytes per frame are a rough guide.
+Compares the same seasons run bare and recorded, and says where the writer thread's time goes. Without `world` it uses the
+stand-in, whose fields are noisier in some ways and plainer in others than the real planet's.
 """
 import cProfile
 import pstats
@@ -13,11 +13,16 @@ import jax
 from ..core.config import TIERS
 from . import Recorder, Recording, replay, standin
 from .observe import own
+from .recorder import default_step
 
 
-def main(tier="test", years=10, detail=0):
+def main(tier="test", years=10, detail=0, what="standin"):
     cfg, n = TIERS[tier], int(years) * 4
-    f, w = standin.step_fn(cfg), standin.create(cfg, 3, cfg.max_people // 2)
+    if what == "world":
+        from .. import world
+        f, w = default_step(cfg), world.create(cfg, 3)
+    else:
+        f, w = standin.step_fn(cfg), standin.create(cfg, 3, cfg.max_people // 2)
     bare = jax.jit(lambda w: jax.lax.scan(lambda w, _: (f(w), None), w, None, 13)[0], donate_argnums=0)
     x = jax.block_until_ready(bare(own(w)))
     clock = lambda: (time.perf_counter(), time.process_time())
@@ -52,7 +57,7 @@ def main(tier="test", years=10, detail=0):
     t_sim = diff(t)
     r.close()
     t_all = diff(t)
-    print(f"{tier}, {cfg.n_cells} cells, {n} frames, ms per frame (wall / cpu)")
+    print(f"{what} {tier}, {cfg.n_cells} cells, {n} frames, ms per frame (wall / cpu)")
     print("  bare %.1f / %.1f   recorded %.1f / %.1f   with final flush %.1f / %.1f" % (*t_bare, *t_sim, *t_all))
     print(f"  writer thread cpu {busy[0] / n * 1e3:.1f}   simulation held up by writer {r.stalled / n * 1e3:.1f}")
     R = Recording(out)

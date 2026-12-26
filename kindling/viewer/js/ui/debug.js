@@ -19,6 +19,7 @@ const CSS = `
 .dbg .graph { display: block; }
 .dbg .pick { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; } .dbg .pick > * { flex: 1 1 64px; min-width: 0; min-height: 44px; }
 .dbg .pick [aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+.dbg .pick.wide > * { flex-basis: 40%; }
 .dbg .field { font-size: 16px; }
 .dbg .one { display: block; width: 100%; text-align: left; background: var(--paper-2); color: var(--ink); border: 0; border-left: 4px solid var(--line); border-radius: var(--r); padding: 10px; margin-top: 6px; min-height: 44px; max-height: 9.5em; overflow: hidden;
   font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -132,7 +133,7 @@ export function create(ctx) {
   const run = b('Run', () => data.send({ pause: !data.simState.paused })), hit = b('Meteor here', () => {
     const f = ctx.view.focus; data.send({ god: { type: 'meteor', cell: ctx.grid.locate(f.x, f.y, f.z), amount: 800 }, at_step: ctx.clock.follow ? null : Math.round(ctx.clock.step) });
   }), home = b('Back to the recording', () => bus.emit('open', { url: null }));
-  const simRow = h('div.pick', seed, b('New planet', () => data.send({ new: { seed: Math.max(0, Math.floor(+seed.value || 0)), causes: {} } })), run, hit, home);
+  const simRow = h('div.pick.wide', seed, b('New planet', () => data.send({ new: { seed: Math.max(0, Math.floor(+seed.value || 0)), causes: {} } })), run, hit, home);
 
   const body = h('div.scroll', { tabIndex: -1 }, h('div.pad.dbg', h('div.top', copy), hand, graph, h('p.dim.small', 'Time between pictures, newest at the right; red took over 34 ms. Bright bars in front: our own work. Lines at 16.7 and 33.3 ms.'), dl.speed,
     h('h3', 'Quality'), picks, dl.quality, errHead, errs, more, h('h3', 'Layers'), h('p.dim.small', 'Off takes a layer down and frees its memory. On builds it anew.'), layers,

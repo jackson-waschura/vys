@@ -92,7 +92,7 @@ def sound(w, was=W):
         assert not np.issubdtype(x.dtype, np.floating) or np.isfinite(x).all(), path
     assert jax.tree.map(lambda x: (x.shape, x.dtype), w) == jax.tree.map(lambda x: (x.shape, x.dtype), was)
     for x in (w.land.stress, w.land.soil, w.sky.ash, w.sky.ice, w.water.moist, w.life.forest, w.life.game, w.life.farm, w.life.crop,
-              w.life.dirt, w.life.plague, w.road, w.ppl.health, w.ppl.trust, w.ppl.skill[:Q - S - 1][w.ppl.alive[:Q - S - 1]]):
+              w.life.dirt, w.life.plague, w.road, w.ppl.health, w.ppl.trust, w.ppl.skill[:Q - S - 1] * w.ppl.alive[:Q - S - 1, None]):
         assert float(x.min()) >= 0 and float(x.max()) <= 1
     assert float(jnp.abs(w.ppl.temper).max()) <= 1
     for x in (w.land.ore, w.water.lake, w.water.flow, w.sky.snow, w.sites.stock, w.sites.house, w.sites.count):
@@ -357,3 +357,133 @@ def test_clean_completes_clamps_and_reports():
     nested = np.array(DESIGN["part"]).reshape(6, 5, 4).tolist()
     assert god.clean({"type": "gift", "cell": 1, "design": {**DESIGN, "part": nested}}, C)["design"]["part"] == DESIGN["part"]
     assert {x["type"] for x in json.loads(json.dumps(god.catalogue()))} == set(god.KINDS)
+
+
+# --- attempts to break it -------------------------------------------------------------------------------------------------
+
+def test_every_action_on_an_empty_world_works_or_says_why():
+    bare = empty_world(CFG, jax.random.PRNGKey(3))                         # no land, no life, nobody, height 0 everywhere
+    dry = bare.replace(land=bare.land.replace(height=jnp.full(C, 50.)))    # and one without any sea
+    for w in (bare, dry):
+        for a in ALL:
+            try:
+                x = god.apply(w, CFG, G, a)
+            except BadAction as e:
+                assert str(e)
+                continue
+            assert all(np.isfinite(y).all() for y in map(np.asarray, jax.tree.leaves(x)) if np.issubdtype(y.dtype, np.floating))
+            assert events(x).count("god_act") == 1
+
+
+def test_long_random_abuse_keeps_the_world_sound():
+    r, w, done, refused = np.random.RandomState(5), W, 0, 0
+    for n in range(90):
+        if int(w.ppl.alive.sum()) < 20:                                    # few outlive forty disasters; begin again
+            w = make_world(n)
+        w = w.replace(step=w.step + 1, ev=w.ev.replace(kind=w.ev.kind * 0, n=jnp.int32(0)))
+        kind = god.KINDS[r.randint(len(god.KINDS))]
+        a = {"type": kind, "cell": int(r.randint(C)), "uid": int(r.choice(np.asarray(w.ppl.uid)[np.asarray(w.ppl.alive)])), "to_cell": int(r.randint(C)),
+             "party": int(r.randint(30)), "mineral": int(r.randint(12)), "design": DESIGN}
+        for k, (_, lo, hi, _) in god.ACTIONS[kind][1].items():
+            if k not in a and k not in ("temper", "water", "sea_m") and r.rand() < .6:
+                a[k] = float(r.choice([lo, hi, r.uniform(lo, hi)]))
+        if kind == "climate":
+            a["sea_m"] = float(r.uniform(-300, 300))
+        if kind in ("strike", "inspire") and r.rand() < .5:
+            del a["uid"]
+        try:
+            new = god.apply(w, CFG, G, a)
+        except BadAction:
+            refused += 1
+            continue
+        w, done = sound(new), done + 1
+    assert done > 60
+
+
+def test_a_quiet_deed_done_twice_in_a_week_differs():
+    a = dict(type="strike", cell=int(np.flatnonzero((H > 0) & (np.min([KM(int(c)) for c in SITES], 0) > 30))[0]), amount=0., radius_km=60)
+    w0 = W.replace(water=W.water.replace(moist=jnp.full(C, .33)), life=W.life.replace(forest=jnp.full(C, .3) * (H > 0)))
+    one = do(w0, **a)
+    twice = god.apply(w0.replace(ev=one.ev), CFG, G, a)                     # same world, but one deed later in the same week
+    assert int(one.ppl.alive.sum()) == 160
+    assert not np.array_equal(one.life.forest, twice.life.forest)
+
+
+def test_river_never_runs_uphill_and_never_bridges_the_sea():
+    top = do(type="raise", cell=AT, amount=3000, radius_km=60)
+    with pytest.raises(BadAction, match="uphill"):
+        do(type="river", cell=int(np.flatnonzero(H > 0)[np.argmin(H[H > 0])]), to_cell=PEAK)
+    w = do(top, type="river", cell=AT, to_cell=DEEP)                       # far out at sea: it ends at the coast
+    h, h0 = np.asarray(w.land.height), np.asarray(top.land.height)
+    assert np.array_equal(h[h0 <= 0], h0[h0 <= 0]), "a river built land in the sea"
+    drains(w)
+
+
+def island_world():
+    """Two peaks in a wide sea."""
+    a, b = 0, int(np.argmax(KM(0)))
+    h = np.where((KM(a) < 60) | (KM(b) < 60), 300., -500.)
+    w = W.replace(land=W.land.replace(height=jnp.array(h, jnp.float32)), sites=W.sites.replace(alive=W.sites.alive & False))
+    return a, b, w.replace(ppl=w.ppl.replace(alive=w.ppl.alive & False))
+
+
+def test_no_river_between_islands():
+    a, b, w = island_world()
+    w = do(w, type="raise", cell=a, amount=100)
+    with pytest.raises(BadAction, match="no way over land"):
+        do(w, type="river", cell=a, to_cell=b)
+
+
+def test_waves_go_round_land_and_not_through_it():
+    h = np.where(np.abs(np.degrees(np.asarray(G.lat))) < 12, 500., -1000.).astype(np.float32)      # a belt of land parts two seas
+    w = W.replace(land=W.land.replace(height=jnp.array(h)))
+    hand = god.Hand(w, CFG, G, {})
+    north = int(np.argmax(G.lat))
+    d = ground.sea_path(hand, north)
+    lat = np.asarray(G.lat)
+    assert np.isinf(d[(h > 0) | (lat < 0)]).all() and np.isfinite(d[(h <= 0) & (lat > 0)]).all()
+    assert np.allclose(d[(h <= 0) & (lat > 0)], hand.km(north)[(h <= 0) & (lat > 0)], rtol=.01)      # nothing in the way
+    # the edge search gives what sweeping the whole planet gives
+    h = H + 0
+    hand = god.Hand(W, CFG, G, {})
+    wave = np.where(h <= 0, 60 * np.exp(-KM(DEEP) / 200), 0)
+    level, sea, dist, nbr = np.where(h <= 0, 2 * wave, 0.), h <= 0, np.asarray(G.dist, np.float64), np.asarray(G.nbr)
+    for _ in range(80):
+        came = np.where(sea[nbr], level[nbr] - .5 * dist, level[nbr] - dist).max(1)
+        level = np.where(sea, level, np.where(came > h, np.maximum(level, came), level))
+    assert np.allclose(ground.run_up(hand, wave), np.where(sea, 0, np.clip(level - h, 0, 60) * (level > 0)), atol=1e-3)
+    assert ground.run_up(hand, wave).max() > 5
+
+
+def test_a_drowned_town_is_remembered_by_its_size():
+    w = do(type="climate", sea_m=float(H[AT]) + 20)
+    k = np.asarray(w.ev.kind)[:int(w.ev.n)] == EVENTS.index("site_abandoned")
+    assert k.any() and np.allclose(np.asarray(w.ev.mag)[:int(w.ev.n)][k], 20 / 80)
+
+
+def test_refugees_when_every_row_is_taken():
+    """More drowned places than rows to found new ones: they crowd together or die, and nobody is left in a dead place."""
+    n = S
+    cells = np.flatnonzero(H > 0)[:: max(1, (H > 0).sum() // n)][:n]
+    site = np.where(np.arange(Q) < n * 15, np.arange(Q) // 15, -1)
+    i = lambda x: jnp.array(x, jnp.int32)
+    w = W.replace(ppl=W.ppl.replace(alive=jnp.array(site >= 0), site=i(site), leader=i(np.full(Q, -1)), uid=i(np.arange(Q)), mum=i(np.full(Q, -1))),
+                  sites=W.sites.replace(alive=jnp.ones(S, bool), cell=i(cells), uid=i(np.arange(S)), pop=i(np.full(S, 15)), head=i(np.arange(S) * 15)))
+    for water in (.7, .9, .95):
+        x = sound(do(w, type="climate", water=water), w)
+        assert 0 < int(x.ppl.alive.sum()) <= S * 15
+
+
+def test_minerals_keep_their_habits_when_the_sky_changes():
+    planet, materials = pytest.importorskip("kindling.planet"), pytest.importorskip("kindling.materials")
+    from kindling.god import acts
+    drifted = 0
+    for seed in range(4):
+        c = planet.causes_from_seed(seed, tectonics=.9)                     # made with one cause fixed by hand
+        w = empty_world(CFG, planet.planet_key(seed)).replace(causes=c)
+        w = materials.init(w, CFG, G)
+        want = np.asarray(planet.mineral_habits(w))
+        now = w.replace(causes=c.replace(water=jnp.float32(.85)))           # and the sea raised since
+        assert np.array_equal(acts.habits(now), want)
+        drifted += not np.array_equal(np.asarray(planet.mineral_habits(now)), want)
+    assert drifted                                                          # it would have gone wrong otherwise

@@ -80,8 +80,10 @@ def _act(w, action, apply_fn):
     return own(apply_fn(w, action))
 
 
+@functools.lru_cache(maxsize=1)
 def _source():
-    """Short hash of the simulation's code and learned weights: tells why an old recording no longer replays."""
+    """Short hash of the simulation's code and learned weights: tells why an old recording no longer replays. Taken once
+    per process, because that is how often the code is loaded."""
     root, h = Path(__file__).parents[1], hashlib.sha256()
     for d in ("core", "economy", "god", "invent", "lead", "materials", "nature", "people", "planet", "workshop", "world"):
         for f in sorted((root / d).rglob("*")):

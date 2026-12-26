@@ -17,6 +17,8 @@ def material_kind(props) -> str:
         if p[FIB] > .5:
             return "cord" if p[STR] > 60 else "cloth" if p[TIT] > .3 else "fibre"
         if p[FIB] > .15:
+            if p[MLT] < 360:
+                return "tarred cloth"                # fibre soaked in something that melts sooner
             return "timber" if p[STR] > 15 else "pulp"
         if p[MLT] > 3000:
             return "coal"
@@ -29,7 +31,7 @@ def material_kind(props) -> str:
         if p[TGH] > .2:
             return "clay"
         return "ore powder" if ore > .5 else "ash" if p[D] < 950 and p[TOX] < .5 else "salt" if 500 < p[MLT] < 950 and p[TOX] < .5 else "powder"
-    if p[STR] > 150 and p[TGH] > .3:
+    if p[TGH] > .3 and (p[STR] > 150 or p[STR] > 6 and .12 < p[FIB] < .5):
         return "composite"
     if p[FIB] > .4:
         return "mineral fibre"
@@ -83,7 +85,7 @@ def describe_material(props) -> str:
             tail.append("burns very hot")
         elif p[ENR] > 21:
             tail.append("burns hot")
-        elif p[ENR] < 10 and p[FOO] < .02:
+        elif p[ENR] < (21 if kind == "coal" else 10) and p[FOO] < .02:
             tail.append("burns feebly")
         if p[IGN] < 200:
             tail.append("catches fire at a touch")
@@ -120,7 +122,7 @@ def describe_material(props) -> str:
         if p[D] < 1500 and kind != "ash" and rock_like and p[CON] < .05 and p[STR] > 3:
             tail.append("keeps heat in")
     head = " ".join([*adj, kind])
-    mass_noun = kind in ("glass", "slag glass", "timber", "grain", "meat", "burnable dust", "pulp", "cloth", "fibre", "coal", "cord", "wire",
+    mass_noun = kind in ("glass", "slag glass", "timber", "tarred cloth", "grain", "meat", "burnable dust", "pulp", "cloth", "fibre", "coal", "cord", "wire",
                          "mineral fibre", "ore powder", "ash", "drink", "spirit", "oil", "liquid fuel")
     text = head if mass_noun else ("an " if head[0] in "aeiou" else "a ") + head
     if tail:

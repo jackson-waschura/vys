@@ -251,7 +251,8 @@ class Book:
                 if acted and rows[0]["kind"] == "god_act" and k:
                     e["_from"] = rows[:1]
                 elif e["kind"] == "quake" and e["a"] >= 0:
-                    e["_from"] = [q for q in rows[:k] if q["kind"] == "quake" and q["a"] < 0]
+                    source = [q for q in rows if q["kind"] == "quake" and q["a"] < 0]
+                    e["_from"] = source if len(source) == 1 else []       # of two in one week, which one is not known
                 if e["kind"] == "god_act" and isinstance(acted, dict):
                     self._deed(e, acted, [int(i) for i in new["id"][t] if i >= 0])
             self.waiting += rows

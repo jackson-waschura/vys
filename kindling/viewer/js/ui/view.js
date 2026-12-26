@@ -41,7 +41,7 @@ export function create(ctx) {
       const f = w.frame(), by = new Map(), S = data.S;
       if (f) for (let r = 0; r < f.sites.n; r++) { const k = f.sites.at(r, S.root_uid), a = by.get(k) || by.set(k, { p: 0, hue: f.sites.at(r, S.folk), top: 0 }).get(k), p = f.sites.at(r, S.pop); a.p += p; if (p > a.top) { a.top = p; a.hue = f.sites.at(r, S.folk); } }
       peoplesAt = f ? f.i : -1;
-      fill(legend, head, [...by].sort((a, b) => b[1].p - a[1].p).slice(0, 5).map(([root, a]) => h('div', h('i.swatch', { style: `background:${folkCss(ctx, a.hue)}` }), h('button.lnk', { onclick: () => bus.emit('select', { kind: 'people', id: root }) }, w.people(root, clock.step)), h('span.dim', ` ${count(a.p)}`))));
+      fill(legend, head, [...by].sort((a, b) => b[1].p - a[1].p).slice(0, D.mode === 'wide' ? 6 : 3).map(([root, a]) => h('div', h('i.swatch', { style: `background:${folkCss(ctx, a.hue)}` }), h('button.lnk', { onclick: () => bus.emit('select', { kind: 'people', id: root }) }, w.people(root, clock.step)), h('span.dim', ` ${count(a.p)}`))));
     } else fill(legend, head, L ? h('div.scale', L.stops.map(([t, c]) => h('span', { style: `--c:${c}` }, t))) : null);
   }
   // panels hidden: a touch on the planet brings them back

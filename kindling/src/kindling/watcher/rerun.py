@@ -140,9 +140,9 @@ def rerun(w, cfg, salt, until, ch, *, dice_from=None, actions=(), happened=None,
 
 def ensemble(arms, cfg, until, happened, *, trials=12, budget_s=60., progress=None, actions=(), apply_fn=None, dice_from=None, systems=None):
     """Rerun each arm (world, Change) with the same `trials` sets of dice. happened(event) -> bool.
-    Arms take turns, so when the time runs out all have had the same number of tries. Returns ([times it happened per arm],
-    tries per arm, seconds). The first round is always finished and does not count towards the budget: it may compile."""
-    count, n, t0, start = [0] * len(arms), 0, time.monotonic(), None
+    Arms take turns, so when the time runs out all have had the same number of tries. Returns ([did it happen, per try] per arm,
+    seconds). The first round is always finished and does not count towards the budget: it may compile."""
+    out, n, t0, start = [[] for _ in arms], 0, time.monotonic(), None
     for salt in range(1, trials + 1):
         t = time.monotonic()
         if n > 1 and start is not None and t - start + (t - start) / (n - 1) > budget_s:
@@ -154,9 +154,9 @@ def ensemble(arms, cfg, until, happened, *, trials=12, budget_s=60., progress=No
                 hit[0] = hit[0] or bool(happened(e))
                 return hit[0]
             rerun(w, cfg, salt, until, ch, dice_from=dice_from, actions=actions, happened=test, apply_fn=apply_fn, systems=systems)
-            count[i] += hit[0]
+            out[i].append(hit[0])
         n += 1
         start = start or time.monotonic()
         if progress:
-            progress(n, trials, list(count))
-    return count, n, time.monotonic() - t0
+            progress(n, trials, [sum(x) for x in out])
+    return out, time.monotonic() - t0

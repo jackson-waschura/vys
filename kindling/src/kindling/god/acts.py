@@ -297,9 +297,9 @@ def _meteor(H, a):
     veil = impact.dust(E) * (.5 if sea else 1)
     H["sky.ash"] = np.clip(np.maximum(H["sky.ash"], np.exp(-km / (6 * radius + 20)) * min(1, 3 * veil + .2)) + veil, 0, 1)
 
-    # 5. The shaking loads every fault around; those near breaking go next week.
+    # 5. The shaking adds a little load to every fault around: only those already near breaking go next week.
     M = impact.magnitude(E)
-    H["land.stress"] = np.clip(H["land.stress"] + .5 * np.clip((M - 5) / 3, 0, 1) * np.exp(-km / (20 + 12 * max(M - 5, 0))), 0, 1)
+    H["land.stress"] = np.clip(H["land.stress"] + .2 * np.clip((M - 5) / 3, 0, 1) * np.exp(-km / (20 + 12 * max(M - 5, 0))), 0, 1)
     size = float(np.clip((np.log10(E) - 16) / 6, .1, 1))
     H.tell("meteor", c, size)
     return .4 + .6 * size, -1

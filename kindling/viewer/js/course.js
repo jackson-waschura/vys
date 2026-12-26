@@ -3,7 +3,6 @@
 // cart rolls along the very thread the globe has painted. Also route finding, since a recording says which sites
 // trade but not the way the loads take. No allocation in the hot paths.
 import { RADIUS_KM } from './grid.js';
-import { remap } from './shaders/globe-common.js';
 
 /** Towns, trees and carts are drawn larger than life from far away, and at true size below about 700 m.
  *  One shared factor keeps everything in proportion. dist_km: camera distance to the focus. */
@@ -24,18 +23,17 @@ export class Course {
     this.p = new Float64Array(3); this.q = new Float64Array(3);
     this.open = new Float64Array(0);
     const C = grid.C;
-    this.g = new Float32Array(C); this.from = new Int32Array(C); this.seen = new Int32Array(C); this.run_ = 0; this.flowMap = [1, 0];
+    this.g = new Float32Array(C); this.from = new Int32Array(C); this.seen = new Int32Array(C); this.run_ = 0; this.flowMap = [1, 0];          // how recorded bytes of `flowgoods` become 0..1; flows.js sets it
     this.heapK = new Float32Array(4096); this.heapC = new Int32Array(4096); this.size = 0;
   }
 
   /** Value of the globe's noise volume at lattice position x, y, z: -1..1. */
   noise(x, y, z) {
-    const f = v => { v = v * 4 - .5; const i = Math.floor(v); return [i & 63, (i + 1) & 63, v - i]; };
-    const [x0, x1, u] = f(x), [y0, y1, v] = f(y), [z0, z1, w] = f(z), t = this.vol;
-    const at = (a, b, c) => t[((c * 64 + b) * 64 + a) * 4 + 3];
-    const l = (a, b, s) => a + (b - a) * s;
-    return l(l(l(at(x0, y0, z0), at(x1, y0, z0), u), l(at(x0, y1, z0), at(x1, y1, z0), u), v),
-      l(l(at(x0, y0, z1), at(x1, y0, z1), u), l(at(x0, y1, z1), at(x1, y1, z1), u), v), w) / 127.5 - 1;
+    x = x * 4 - .5; y = y * 4 - .5; z = z * 4 - .5; const t = this.vol, i = Math.floor(x), j = Math.floor(y), k = Math.floor(z), u = x - i, v = y - j, w = z - k;
+    const x0 = (i & 63) * 4 + 3, x1 = (i + 1 & 63) * 4 + 3, y0 = (j & 63) * 256, y1 = (j + 1 & 63) * 256, z0 = (k & 63) * 16384, z1 = (k + 1 & 63) * 16384;
+    const a = t[z0 + y0 + x0], b = t[z0 + y0 + x1], c = t[z0 + y1 + x0], d = t[z0 + y1 + x1], e = t[z1 + y0 + x0], f = t[z1 + y0 + x1], g = t[z1 + y1 + x0], h = t[z1 + y1 + x1];
+    const p = a + (b - a) * u, q = c + (d - c) * u, r = e + (f - e) * u, s = g + (h - g) * u, m = p + (q - p) * v, n = r + (s - r) * v;
+    return (m + (n - m) * w) / 127.5 - 1;
   }
 
   /** Point of a thread through cell c: roads leave the middle of an empty cell, but meet in the middle of a town. */
@@ -224,6 +222,5 @@ export class Course {
 /** The one Course both layers use, so routes are found once. */
 export function courses(ctx, noise) {
   if (!ctx.app.course) { ctx.app.course = new Course(ctx.grid, noise); }
-  try { ctx.app.course.flowMap = remap(ctx.data, 'flowgoods'); } catch { /* a recording without goods still has roads */ }
   return ctx.app.course;
 }

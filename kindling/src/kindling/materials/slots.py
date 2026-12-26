@@ -72,23 +72,34 @@ def preview(mats, key, a, b, process, temp) -> Batch:
     return Batch(made[i], jnp.where(lone | (a == lo), share[i], 1 - share[i]), out[i], gain[i], src_a, src_b)
 
 
+def _misfiled(known, props, d):
+    """[M] how wrong it would be to call this stuff by a known name, beyond looking different.
+
+    Filing changes what the stuff can do next, so a bad match is worse than a gap: it must not be better at any use,
+    turn metal into ore, make food of what is not, or give back a raw mineral that has been used up."""
+    flatter = jnp.max(jnp.maximum(uses(known) - uses(props), 0.), -1)
+    kin = jnp.max(jnp.abs(jnp.stack(classes(known), -1) - jnp.stack(classes(props))), -1)
+    fed = jnp.maximum(sg(known[:, FOO], .02, .004) - sg(props[FOO], .02, .004), 0.)
+    raw = (jnp.arange(N_MATS) < N_RAW) * jnp.maximum(d - .1, 0.)
+    seen_off = sg(d, .1, .02)                         # stuff this alike is the same, whatever a class border says
+    return 1.5 * flatter + seen_off * (.6 * kin + fed) + 1.5 * raw
+
+
 def settle(mats, props, gain):
     """Which slot a new stuff belongs in. -> (slot, True if the slot is empty and should be filled)
 
     Anything hard to tell from a known stuff is that stuff. As slots run out, only things that are better than
-    all known stuff at something still earn one. The rest go to the nearest known stuff that does not flatter them.
+    all known stuff at something still earn one. The rest go to the nearest known stuff that would not mislead.
     """
     made = mats.alive & (jnp.arange(N_MATS) >= N_RAW)
     full = made.sum() / (N_MATS - N_RAW)
     d = distance(mats.props, props)
-    d = jnp.where(mats.alive, d, jnp.inf)
+    d = jnp.where(mats.alive, d + _misfiled(mats.props, props, d), jnp.inf)
     dull = jnp.exp(-jnp.maximum(gain, 0.) / .03)
-    blur = .05 + dull * (.19 + .75 * full ** 1.5)
+    blur = .05 + dull * (.19 + 1.3 * full ** 1.5)
     has_room = ~jnp.all(mats.alive)
     fresh = has_room & (jnp.min(d) > blur)
-    flatter = jnp.max(jnp.maximum(uses(mats.props) - uses(props), 0.), -1)
-    near = jnp.argmin(d + 1.5 * flatter)
-    return jnp.where(fresh, jnp.argmin(mats.alive), near).astype(jnp.int32), fresh
+    return jnp.where(fresh, jnp.argmin(mats.alive), jnp.argmin(d)).astype(jnp.int32), fresh
 
 
 def discover(w, a, b, process, temp, ok=True):

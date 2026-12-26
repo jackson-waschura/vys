@@ -120,7 +120,12 @@ export const MOVES = {
     stand(o); o[14] = -.16; o[17] = .17; o[16] = .14; o[19] = -.16;
     o[11] = a[3] + a[6] * .10; o[12] = a[4] + a[7] * .10; o[13] = a[5] + a[8] * .10; o[8] = a[3] - a[6] * .10; o[9] = a[4] - a[7] * .10; o[10] = a[5] - a[8] * .10;
     if (o[8] > o[11]) for (let i = 0; i < 3; i++) { const q = o[8 + i]; o[8 + i] = o[11 + i]; o[11 + i] = q; }
-    const low = 1.12 - a[4]; o[3] = .16 + .45 * cl(low, 0, .7) + .30 * cl(a[5] - .50, -.3, .45); o[1] -= .20 * cl(low, 0, .8) + .02; o[2] = cl(a[5] - .55, -.16, .22) * .6; o[4] = -.25 * cl(a[3], -.4, .4); o[6] = .12;
+    const low = 1.12 - a[4]; o[3] = .16 + .45 * cl(low, 0, .7) + .30 * cl(a[5] - .50, -.3, .45); o[1] -= .20 * cl(low, 0, .8) + .02; o[2] = cl(a[5] - .50, -.16, .42) * .75; o[4] = -.25 * cl(a[3], -.4, .4); o[6] = .12;
+    for (let i = 0; i < 3; i++) {                                                           // step and stoop until the grip is within reach
+      const y = o[1] + .43 * C(o[3]), z = o[2] + .43 * S(o[3]), dx = a[3] - o[0], dy = a[4] - y, dz = a[5] - z, d = Math.hypot(dx, dy, dz), q = Math.max(0, d - .43) / d;
+      o[0] += dx * q; o[2] += dz * q; o[1] = Math.max(.42, o[1] + dy * q); if (o[1] < .5) o[3] = Math.min(1.15, o[3] + .1);
+    }
+    o[14] += o[0]; o[17] += o[0]; o[16] += o[2] * .8; o[19] += o[2] * .8;
   },
   /** Walking a bar round: a[0] phase, a[4] height of the bar, a[5] how far ahead. */
   capstan(o, t, s, a) { MOVES.walk(o, t, s, a); o[3] = .30; o[8] = -.17; o[9] = a[4]; o[10] = a[5]; o[11] = .17; o[12] = a[4]; o[13] = a[5]; o[6] = -.12; },

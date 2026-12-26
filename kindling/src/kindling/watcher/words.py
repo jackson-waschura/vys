@@ -243,9 +243,9 @@ def _leader_dies(e, c, b, at, who, m, causes, here):
     rose = b.rose.get(e["uid"])
     since = e["step"] - b.events[rose]["step"] if rose is not None and rose < len(b.events) else None
     struck = "Lightning sent from outside killed them." if any(x["kind"] == "god_act" for x in causes) else \
-        "Raiders had come to the place that week." if any(x["kind"] == "raid" for x in causes) else ""
+        "Raiders had come to the place that week." if any(x["kind"] == "raid" for x in causes) else _after(causes, e, b)
     led = f"They rose to lead {_years(since)} earlier." if since else ""
-    weight = "Most of the place looked to them." if m > .85 else ""
+    weight = "More people followed them than live there now." if .75 < m else ""
     return f"{who} of {at} dies", f"{who}, a leader at {at}, dies{f' aged {age}' if age is not None else ''}.", led, weight, struck
 
 

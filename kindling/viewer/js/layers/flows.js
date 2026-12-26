@@ -11,7 +11,7 @@
 // ctx.flows            {stats, authority(uid|true|null), routeOf(uidA, uidB) -> {points: Float64Array unit vectors, n, km} | null}
 import * as THREE from 'three';
 import { M, RELIEF, RADIUS_KM } from '../grid.js';
-import { shared } from '../shaders/globe-common.js';
+import { shared, remap } from '../shaders/globe-common.js';
 import { courses, larger, hash } from '../course.js';
 import { shape } from '../props.js';
 import { BUILD_FRAG } from '../shaders/region.js';
@@ -34,7 +34,8 @@ const GOLD = [.90, .66, .24], INK = [.20, .13, .17], MARKS = {
 const MARCH = { 2: 0, 23: 1, 24: 2 }, MAXM = 48, MAXP = 40, MAXA = 400, MAXR = 24;
 
 export function create(ctx) {
-  const { scene, data, grid, view, rig, bus, tex, clock } = ctx, sh = shared(ctx), course = courses(ctx, sh.uniforms.uNoise.value), S = data.S, E = rig.eye, cellKm = grid.cell_km;
+  const { scene, data, grid, view, rig, bus, tex, clock } = ctx, sh = shared(ctx), course = courses(ctx, sh.uniforms.uNoise.value), S = data.S, E = rig.eye;
+  try { course.flowMap = remap(data, 'flowgoods'); } catch { /* a recording without goods still has roads */ }
   const group = new THREE.Group(); group.name = 'flows'; scene.add(group);
   let T = TIER[ctx.opts.quality];
   const LAYERS = Math.ceil((TIER[3].ways + MAXR + TIER[3].roads) / ROWS), ways = new Float32Array(P * 2 * ROWS * LAYERS * 4), wayTex = new THREE.DataArrayTexture(ways, P * 2, ROWS, LAYERS);
@@ -76,11 +77,16 @@ void main() {
   const free = Array.from({ length: TIER[3].ways + MAXR + TIER[3].roads }, (_, i) => TIER[3].ways + MAXR + TIER[3].roads - 1 - i);
   function store(row, pts) {
     const layer = (row / ROWS) | 0; let o = row * P * 8;
-    for (let i = 0; i < P; i++) for (let d = 0; d < 1; d++) { const x = pts[i * 3], y = pts[i * 3 + 1], z = pts[i * 3 + 2], hx = Math.fround(x), hy = Math.fround(y), hz = Math.fround(z); ways[o] = hx; ways[o + 1] = hy; ways[o + 2] = hz; ways[o + 4] = x - hx; ways[o + 5] = y - hy; ways[o + 6] = z - hz; o += 8; }
+    for (let i = 0; i < P; i++) { const x = pts[i * 3], y = pts[i * 3 + 1], z = pts[i * 3 + 2], hx = Math.fround(x), hy = Math.fround(y), hz = Math.fround(z); ways[o] = hx; ways[o + 1] = hy; ways[o + 2] = hz; ways[o + 4] = x - hx; ways[o + 5] = y - hy; ways[o + 6] = z - hz; o += 8; }
     wayTex.addLayerUpdate(layer); wayTex.needsUpdate = true;
   }
   const at = new Float64Array(3);
-  const web = () => course.graph(view.mix < .5 ? view.a : view.b, S.cell);
+  let held = null, heldT = 0;
+  /** The roads now. When years fly past they are looked at twice a second, not at every recorded frame. */
+  function web() {
+    if (held && clock.playing && Math.abs(view.t - heldT) < clock.rate * .5) return held;
+    heldT = view.t; return held = course.graph(view.mix < .5 ? view.a : view.b, S.cell);
+  }
   /** Along the roads if there is a way over land; otherwise a straight crossing. */
   function findWay(ca, cb) {
     const cells = ca === cb ? null : course.route(ca, cb, view.land, web(), 5000); if (cells && cells.length > 1) return course.way(cells, web(), P);
@@ -228,8 +234,7 @@ void main() {
     ev = []; for (const e of data.events) { const m = MARKS[e.kind]; if (!m || !(e.cell >= 0)) continue; ev.push({ e, t: Math.floor((e.step - data.step0) / data.stepsPerFrame + 1e-6), m, hue: null, seed: hash(e.id, 11), march: null, px: 0, py: 0, seen: 0 }); }
     ev.sort((a, b) => a.t - b.t);
   }
-  const LONGEST = 12;
-  const live = []; let marchRows = [];
+  const LONGEST = 12, live = [], marchRows = [];
   function origin(x) {                          // where the people of a march set out: the head town of the attackers, or for settlers the nearest older town of their dye
     const e = x.e, f = data.nearest(x.t) || view.a, t = f.sites, X = grid.xyz; let best = -1, bd = 1e9, bh = 0;
     const d2 = c => (X[c * 3] - X[e.cell * 3]) ** 2 + (X[c * 3 + 1] - X[e.cell * 3 + 1]) ** 2 + (X[c * 3 + 2] - X[e.cell * 3 + 2]) ** 2;
@@ -237,11 +242,10 @@ void main() {
     else { const me = t.find(e.site_uid), hue = me >= 0 ? t.at(me, S.folk) : null; for (let r = 0; r < t.n; r++) { const c = t.at(r, S.cell); if (c === e.cell || t.at(r, 0) === e.site_uid) continue; const h = t.at(r, S.folk), dh = hue === null ? 0 : Math.abs(((h - hue + 1.5) % 1) - .5); const d = d2(c) * (1 + dh * 60); if (d < bd) { bd = d; best = c; bh = h; } } }
     return best < 0 ? null : { cell: best, hue: bh };
   }
-  function events(dist, dt) {
+  function events(dist) {
     let nm = 0, np = 0, nr = 0; live.length = 0; const t = view.t, playing = clock.playing, rate = playing ? clock.rate : 0, slow = .55 + rate * 2.4, km = dist, pxw = view.px;
     if (ctx.opts.marks !== false && ev.length) {
       const span = Math.max(LONGEST, slow * 1.2); let lo = 0, hi = ev.length; while (lo < hi) { const m = (lo + hi) >> 1; if (ev[m].t < t - span) lo = m + 1; else hi = m; }
-      const seen = 1.35 / Math.max(1e-6, dist / RADIUS_KM);
       for (let i = lo; i < ev.length && ev[i].t < t + span; i++) {
         const x = ev[i], e = x.e, m = x.m, last = Math.max(m.f, slow), lead = Math.max(1.2, rate * 1.8), dtE = t - x.t, X = grid.xyz, c = e.cell * 3; if (dtE > last || dtE < -lead) continue;
         const ux = X[c], uy = X[c + 1], uz = X[c + 2]; if (ux * E.x + uy * E.y + uz * E.z < .985) continue;                             // beyond the horizon
@@ -274,7 +278,6 @@ void main() {
         }
       }
       for (let i = marchRows.length - 1; i >= 0; i--) { const x = marchRows[i]; if (view.time - x.seen > 6) { free.push(x.march.row); x.march = null; marchRows.splice(i, 1); } }
-      void seen; void dt;
     }
     marks.show(nm); plumes.show(np); marches.show(nr); stats.marks = nm;
   }
@@ -321,7 +324,7 @@ void main() {
       // from far away only the great routes, near by every one; the number of threads on screen stays about the same
       U.uLeast.value = .10 + 2.6 * Math.pow(dist / 500, 1.5); const gap = view.px * RADIUS_KM * 30; U.uGap.value = gap; U.uOff.value = (U.uOff.value + dt * gap * .85) % 4096;
       U.uStrength.value = ctx.opts.trade === false ? 0 : smooth(10, 27, dist) * .95; threads.mesh.visible = U.uStrength.value > .01 && threads.mesh.geometry.instanceCount > 0;
-      ground(dist, dt); events(dist, dt); authority(dt);
+      ground(dist, dt); events(dist); authority(dt);
     },
     pick(ray) {
       let best = null, bd = ray.radius; for (const x of live) { const d = Math.hypot(x.px - ray.x, x.py - ray.y); if (d < bd) { bd = d; best = x; } }

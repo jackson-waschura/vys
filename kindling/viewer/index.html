@@ -112,7 +112,10 @@ html, body { touch-action: pan-x pan-y; }      /* two fingers on a panel must no
     var Plain = window.Worker;
     window.Worker = function (url, o) {
       try { return new Plain(url, o); } catch (e) {
-        return new Plain(URL.createObjectURL(new Blob(['import ' + JSON.stringify(String(url)) + ';'], { type: 'text/javascript' })), o);
+        // Chromium refuses a module worker made this way, so it is a plain one that loads the module and keeps early messages for it
+        var text = 'var q = [], keep = function (e) { q.push(e.data); }; addEventListener("message", keep); import(' + JSON.stringify(String(url)) +
+          ').then(function () { removeEventListener("message", keep); q.forEach(function (d) { dispatchEvent(new MessageEvent("message", { data: d })); }); }, function (e) { setTimeout(function () { throw e; }); });';
+        return new Plain(URL.createObjectURL(new Blob([text], { type: 'text/javascript' })));
       }
     };
   }

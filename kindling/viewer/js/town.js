@@ -18,6 +18,16 @@ const sin = Math.sin, cos = Math.cos, PI = Math.PI;
 /** How many homes stand for `pop` people: about one for every five or six in a village, fewer drawn in a city. */
 export const homes = pop => { const h = pop / 5.5; return pop <= 0 ? 0 : Math.min(MAX.home, Math.max(1, h / Math.pow(1 + Math.pow(h / 330, 1.3), .5))); };
 
+/** Circles in a wrapped grid of 12 m squares, to ask quickly whether a spot is free. */
+class Near {
+  constructor(max) { this.head = new Int16Array(128 * 128).fill(-1); this.next = new Int16Array(max); this.c = new Float64Array(max * 3); this.n = 0; this.max = max; }
+  add(x, z, r) { if (this.n >= this.max) return; const i = this.n++, k = (Math.floor(x / 12) & 127) * 128 + (Math.floor(z / 12) & 127); this.c[i * 3] = x; this.c[i * 3 + 1] = z; this.c[i * 3 + 2] = r; this.next[i] = this.head[k]; this.head[k] = i; }
+  hit(x, z, r) {
+    const { head, next, c } = this, a = Math.floor(x / 12), b = Math.floor(z / 12);
+    for (let i = a - 2; i <= a + 2; i++) for (let j = b - 2; j <= b + 2; j++) for (let k = head[(i & 127) * 128 + (j & 127)]; k >= 0; k = next[k]) { const o = k * 3, dx = c[o] - x, dz = c[o + 1] - z, R = c[o + 2] + r; if (dx * dx + dz * dz < R * R) return true; }
+    return false;
+  }
+}
 /** arms: directions (radians, atan2(z, x)) in which roads leave. river: {angle, half} or null, through (0, 0). */
 export function layout(uid, arms, river) {
   const R = seeded(uid * 7919 + 13), items = [], paint = [], add = (...a) => items.push(a), lay = (...a) => paint.push(a);
@@ -28,13 +38,8 @@ export function layout(uid, arms, river) {
   const wet = (x, z, m) => river && Math.abs(across(x, z)) < half + m;
 
   // ---- who stands where: a coarse hash of circles --------------------------------------------------------------
-  const cells = new Map(), key = (x, z) => Math.floor(x / 12) * 4096 + Math.floor(z / 12);
-  const free = (x, z, r) => {
-    for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) for (const c of cells.get(key(x + i * 12, z + j * 12)) || [])
-      if ((c[0] - x) ** 2 + (c[1] - z) ** 2 < (c[2] + r) ** 2) return false;
-    return true;
-  };
-  const take = (x, z, r) => { const k = key(x, z); if (!cells.has(k)) cells.set(k, []); cells.get(k).push([x, z, r]); };
+  const taken = new Near(1200), lanes = new Near(1600);
+  const free = (x, z, r) => !taken.hit(x, z, r), take = (x, z, r) => taken.add(x, z, r);
   take(px, pz, 15);
 
   // ---- streets ------------------------------------------------------------------------------------------------
@@ -57,10 +62,10 @@ export function layout(uid, arms, river) {
         s += gap;
         continue;
       }
-      if (streets.some(st => st.pts.some((p, i) => i > 1 && Math.hypot(p[0] - qx, p[1] - qz) < 13)) && s > 20) { pts.push([qx, qz, from + s + 12]); break; }
+      if (s > 20 && lanes.hit(qx, qz, 13)) { pts.push([qx, qz, from + s + 12]); break; }
       x = qx; z = qz; pts.push([x, z, from + s + 12]);
     }
-    const st = { pts, main }; streets.push(st);
+    const st = { pts, main }; streets.push(st); for (let i = 2; i < pts.length; i++) lanes.add(pts[i][0], pts[i][1], 0);
     return st;
   };
   const ways = arms.slice(0, 6);

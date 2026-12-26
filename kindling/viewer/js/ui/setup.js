@@ -113,7 +113,7 @@ export function create(ctx) {
       c = mine();
       const m = data.manifest, facts = [['pop', 'people at its height', Math.max(0, ...(m.summary?.pop || []))], ['designs', 'machines invented', data.designs.length], ['events', 'moments recorded', data.events.length]];
       fill(inner, h('p.lead', m.planet_text || upper(sketch(c))), h('p.dim', m.title), h('div', { style: 'height:12px' }), pic,
-        h('div.commit', { style: 'position:static' }, h('button.btn', { onclick: () => { making = true; if (!drafts) more(); show(); D.open('planet', { size: 'full' }); } }, icon('planet'), 'Grow another planet')),
+        h('div.commit', { style: 'position:static;margin-bottom:0;box-shadow:none' }, h('button.btn', { onclick: () => { making = true; if (!drafts) more(); show(); D.open('planet', { size: 'full' }); } }, icon('planet'), 'Grow another planet')),
         data.inBrowser ? h('button.btn.line', { style: 'width:100%', onclick: () => goBack(ctx) }, 'Back to the recorded planet') : null,
         h('div.facts', facts.map(([, t, n]) => h('div', h('b', amount(n)), h('span', t)))),
         h('h3', 'What it was made from'), CAUSES.map(d => h('div.knob', h('label', d.label, h('output', d.f(c[d.k]))), h('p', d.say(c[d.k])))));

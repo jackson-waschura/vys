@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Workbench</title>
+<link rel="stylesheet" href="./style.css">
+<style>
+body { overflow: hidden; background: var(--paper); }
+#bench { position: fixed; inset: 0; height: 100dvh; display: grid; grid-template: "list stage facts" minmax(0, 1fr) / 292px minmax(0, 1fr) 408px; }
+#list { grid-area: list; overflow-y: auto; overscroll-behavior: contain; padding: var(--s4) 0 var(--s5) max(0px, env(safe-area-inset-left)); }
+#list h1 { font-size: var(--t2); padding: 0 var(--s4) var(--s1); }
+#list > p { padding: 0 var(--s4) var(--s3); color: var(--ink-2); font-size: var(--t-1); }
+.pick { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: var(--s3); align-items: center; width: 100%; min-height: 72px; padding: var(--s1) var(--s4) var(--s1) var(--s3); border: 0; background: none; text-align: left; cursor: pointer; }
+.pick:hover { background: var(--paper-3); }
+.pick[aria-current="true"] { background: var(--paper-2); }
+.pick[aria-current="true"] b { text-decoration: underline; text-decoration-color: var(--madder); text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.pick canvas, .kin canvas { width: 76px; height: 60px; border-radius: 3px; background: #dcd0ba; display: block; }
+.pick b, .kin b { display: block; font: 500 var(--t0)/1.2 var(--serif); }
+.pick span { color: var(--ink-2); font-size: var(--t-1); }
+#stage { grid-area: stage; position: relative; min-width: 0; min-height: 0; background: radial-gradient(120% 90% at 50% 40%, #e9dfcc, #cfc1a8); }
+#stage canvas { width: 100%; height: 100%; display: block; touch-action: pan-y; cursor: grab; outline-offset: -4px; }
+#stage canvas:active { cursor: grabbing; }
+#say { position: absolute; left: var(--s4); right: var(--s4); bottom: var(--s3); color: #3a3023; font-size: var(--t0); text-align: center; pointer-events: none; text-wrap: balance; }
+#say b { font-family: var(--serif); font-weight: 500; }
+#menu { display: none; }
+#facts { grid-area: facts; overflow-y: auto; overscroll-behavior: contain; padding: var(--s4) var(--s4) max(var(--s5), env(safe-area-inset-bottom)); }
+#facts h2 { font-size: 30px; }
+#facts h3 { font-size: var(--t1); margin: var(--s5) 0 var(--s2); padding-top: var(--s3); background: var(--stitch) top left / 100% 2px no-repeat; }
+#facts p { color: var(--ink-2); }
+#facts .lead { color: var(--ink); font-size: var(--t1); margin: var(--s1) 0 var(--s2); }
+.knob { display: grid; grid-template-columns: 1fr auto; align-items: baseline; margin-top: var(--s2); }
+.knob input { grid-column: 1 / -1; }
+.knob output { font-weight: 700; font-variant-numeric: tabular-nums; }
+#now { display: grid; grid-template-columns: 1fr auto; gap: 2px var(--s3); align-items: baseline; margin: var(--s2) 0 0; }
+#now b { font: 500 var(--t2)/1.1 var(--serif); }
+#now .bar { grid-column: 1 / -1; height: 8px; border-radius: 0 4px 4px 0; background: var(--paper-2); overflow: hidden; }
+#now .bar i { display: block; height: 100%; background: var(--gold); border-radius: 0 4px 4px 0; transform-origin: 0 50%; }
+table { width: 100%; border-collapse: collapse; font-size: var(--t-1); }
+caption { text-align: left; color: var(--ink-2); padding-bottom: var(--s2); }
+th { text-align: left; font-weight: 500; padding: 0; } td { padding: 0; }
+tr.row { cursor: pointer; } tr.row:hover { background: var(--paper-3); } tr.row[aria-selected="true"] { background: var(--paper-2); }
+tr.row button { width: 100%; min-height: var(--hit); border: 0; background: none; text-align: left; padding: var(--s1) var(--s2); cursor: pointer; font-weight: 500; }
+tr.row td:nth-child(2) { width: 34%; }
+tr.row td .bar { display: block; height: 8px; border-radius: 0 4px 4px 0; background: var(--gold); min-width: 1px; }
+tr.row td:last-child { text-align: right; padding-right: var(--s2); white-space: nowrap; font-variant-numeric: tabular-nums; width: 27%; }
+tr.more td { padding: 0 var(--s2) var(--s3); color: var(--ink-2); background: var(--paper-2); }
+.part { display: grid; grid-template-columns: 12px 1fr auto; gap: 0 var(--s2); width: 100%; min-height: var(--hit); padding: var(--s2) 0; border: 0; background: none; text-align: left; cursor: pointer; align-items: baseline; }
+.part i { width: 12px; height: 12px; border-radius: 2px; align-self: center; }
+.part em { grid-column: 2 / -1; font-style: normal; color: var(--ink-2); font-size: var(--t-1); }
+.part span { color: var(--ink-2); font-size: var(--t-1); font-variant-numeric: tabular-nums; }
+.part:hover { background: var(--paper-3); }
+.part[aria-pressed="true"] { background: var(--paper-2); box-shadow: inset 0 -2px var(--madder); }
+.strip { display: flex; align-items: flex-start; gap: var(--s2); overflow-x: auto; padding-bottom: var(--s2); overscroll-behavior-x: contain; }
+.kin { flex: 0 0 auto; width: 112px; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; }
+.kin canvas { width: 112px; height: 84px; margin-bottom: var(--s1); }
+.kin span { color: var(--ink-2); font-size: var(--t-1); line-height: 1.25; display: block; }
+.kin[aria-current="true"] canvas { outline: 2px solid var(--linen); outline-offset: -2px; }
+.gap { flex: 0 0 18px; height: 2px; background: var(--stitch); margin-top: 42px; }
+#oops { grid-column: 1 / -1; place-self: center; padding: var(--s5); max-width: 44ch; text-align: center; font-size: var(--t1); }
+@media (max-width: 1080px) { #bench { grid-template-columns: 0 minmax(0, 1fr) 380px; } #list { display: none; }
+  #menu { display: inline-flex; position: absolute; left: var(--s3); top: max(var(--s3), env(safe-area-inset-top)); }
+  .open #list { display: block; position: fixed; inset: 0 auto 0 0; width: min(330px, 88vw); z-index: 5; background: var(--paper); box-shadow: var(--shadow); padding-top: max(var(--s4), env(safe-area-inset-top)); } }
+@media (max-width: 760px) { #bench { grid-template: "stage" 44dvh "facts" minmax(0, 1fr) / minmax(0, 1fr); } #facts { padding-top: var(--s3); } #facts h2 { font-size: var(--t2); } #say { font-size: var(--t-1); bottom: var(--s2); } }
+</style>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+</head>
+<body>
+<main id="bench">
+  <nav id="list" aria-label="All machines"></nav>
+  <section id="stage"><canvas tabindex="0" aria-label="The machine on its turntable. Drag to turn it, tap a part to pick it out."></canvas><button class="btn" id="menu" aria-expanded="false">All machines</button><p id="say" aria-live="polite"></p></section>
+  <section id="facts" aria-label="About this machine"></section>
+</main>
+<script type="module" src="./js/machine/workbench.js"></script>
+</body>
+</html>

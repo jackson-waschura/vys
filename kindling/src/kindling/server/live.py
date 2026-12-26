@@ -35,6 +35,7 @@ class Live:
         self._side = ThreadPoolExecutor(1, "questions")
         self._asked = 0
         self._lock = threading.Lock()
+        self._moving = set()                                # sizes whose weekly step has been compiled in this process
         self._next, self._seen = 0., collections.deque(maxlen=12)
         self._past = collections.OrderedDict()              # (run, step) -> world, the last two looked at
         self._stop = threading.Event()
@@ -122,7 +123,7 @@ class Live:
         # a planet that cannot keep the pace does not try to make up for it later
         self._next = max(self._next, now - .5) + (0 if self.speed is None else 1 / self.speed)
         try:
-            self.rec.run_frames(1)
+            self._first_season() if self.cfg not in self._moving else self.rec.run_frames(1)
         except Exception as e:
             if not self.backend.is_bad_action(e):
                 return self._broken(e)
@@ -131,6 +132,16 @@ class Live:
             self._pause(True)
             self.say({"notice": "The planned time is over. Press play to go on."})
             self.until = None
+
+    def _first_season(self):
+        """Compiling can take minutes on a small machine, so say what is going on."""
+        self._work("Setting the planet in motion. The first time takes a minute or more")
+        try:
+            self.rec.run_frames(1)
+            self._moving.add(self.cfg)
+        finally:
+            self.busy = None
+            self._tell()
 
     def _broken(self, e):
         traceback.print_exc()

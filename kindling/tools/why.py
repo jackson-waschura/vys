@@ -24,16 +24,21 @@ os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", str(ROOT / ".jax_cache"))
 
 def by_population(r, events):
     """Score of each event under the rival rule: how far the head count of its place moved from the frame before the event
-    to a year after it. Events without a place get the change of the whole planet."""
+    to a year after it. An event of the land counts for the nearest settlement within 60 km."""
+    from kindling.core.config import RADIUS_KM
+    from kindling.core.grid import make_grid
+    xyz = make_grid(r.manifest["n_face"]).xyz
     pops = []
     for i in range(len(r)):
         f = r.frame(i)
         pops.append(dict(zip(f.site("uid").astype(int).tolist(), f.site("pop").tolist(), strict=True)))
     out = {}
     for e in events:
-        a, b = pops[max(e["frame"] - 1, 0)], pops[min(e["frame"] + 4, len(pops) - 1)]
-        u = e["site_uid"]
-        out[e["id"]] = abs(b.get(u, 0) - a.get(u, 0)) if u >= 0 else abs(sum(b.values()) - sum(a.values()))
+        a, b, u = pops[max(e["frame"] - 1, 0)], pops[min(e["frame"] + 4, len(pops) - 1)], e["site_uid"]
+        if u < 0 and a and e["cell"] >= 0:
+            d, u = max((float(xyz[r.sites[s]["cell"]] @ xyz[e["cell"]]), s) for s in a if s in r.sites)
+            u = u if d > math.cos(60 / RADIUS_KM) else -1
+        out[e["id"]] = abs(b.get(u, 0) - a.get(u, 0))
     return out
 
 

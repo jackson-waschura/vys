@@ -415,9 +415,10 @@ def _plumbing(ds, pr, gr, g, p0):
     # Pistons and screws: litres shifted per radian of their own cycle, and which mechanism works them.
     pc = cell[N_FL:]
     own = gr["H"][:, pc] * gr["r"].ravel()[pc][None] * on[N_FL:][None]
-    k0 = jnp.where(piston[N_FL:], K_PISTON, jnp.where(screw[N_FL:] & wet[N_FL:], K_SCREW, 0.))
+    k0 = jnp.where(piston[N_FL:], K_PISTON, jnp.where(screw[N_FL:] & ~dry[N_FL:], K_SCREW, 0.))
     F["k"], F["is_piston"] = own * k0[None], piston[N_FL:]
-    F["slip"] = jnp.where(screw[N_FL:], .15, 0.)
+    # Water slips back between the turns of a screw; steam slips past much more easily unless it fits tightly.
+    F["slip"] = jnp.where(screw[N_FL:], jnp.where(steam[N_FL:], .1 + 1.5 * gap[N_FL:], .15), 0.)
     # Jets: lever arm of the paddle in front of each nozzle, per mechanism.
     H_ext = jnp.concatenate([gr["H"] * (gr["r"] * gr["arm"]).ravel()[None], jnp.zeros((N_MECH, 2))], 1)
     F["jet"] = (H_ext[:, nb[e]] * nozzle[None]).sum(-1) / jnp.maximum(nozzle.sum(-1), 1)[None]

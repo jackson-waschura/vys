@@ -32,9 +32,9 @@ export class Ground {
           vec3 c = t.rgb / t.a; c = c * (c * (c * .305306011 + .682171111) + .012522878);
           float fw = length(fwidth(vP.xz)), fine = clamp(1.4 - fw * 14., 0., 1.);
           vec2 p = vP.xz; float a = noise(vec3(p * .9, 1.)), b = noise(vec3(p * 5.3, 2.)), d = noise(vec3(p * 27., 3.));
-          float edge = smoothstep(.0, .75, t.a + (a * .55 + b * .35 - .45) * (1. - t.a) * 1.6);
+          float edge = smoothstep(.05, .95, t.a + (a * .5 + b * .35 + d * .25 * fine - .55) * (1. - t.a) * 1.1) * .94;
           c *= .80 + .24 * a + .16 * b + .16 * (d - .5) * fine;
-          float peb = smoothstep(.79, .84, noise(vec3(p * 31., 7.))) * fine; c = mix(c, vec3(.42, .38, .33), peb * .7);
+          float peb = smoothstep(.79, .84, noise(vec3(p * 31., 7.))) * fine; c = mix(c, vec3(.19, .17, .145), peb * .6);
           vec3 N = normalize(vN + vec3(noise(vec3(p * 9., 4.)) - .5, 0., noise(vec3(p * 9., 9.)) - .5) * .5 * fine + vec3(b - .5, 0., a - .5) * .15);
           c = mix(c, vec3(.80, .84, .88), uSnow * smoothstep(.25, .6, a * .6 + b * .5 + .15) * .9);
           vec3 col = c * diffuseLight(vP, N, 1., sunlight(vP, vec3(0., 1., 0.)), .1);
@@ -78,6 +78,11 @@ export class Ground {
     const g = this.g; g.save(); g.lineCap = g.lineJoin = 'round';
     for (const [k, q] of [[1.7, .22], [1.25, .35], [.8, .6]]) { g.strokeStyle = `rgba(${rgb.join(',')},${a * q})`; g.lineWidth = w * k; g.beginPath(); g.moveTo(...pts[0]); for (let i = 1; i < pts.length - 1; i++) { const m = [(pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2]; g.quadraticCurveTo(...pts[i], ...m); } g.lineTo(...pts[pts.length - 1]); g.stroke(); }
     g.restore(); return this;
+  }
+  /** Rub out everything on the far side of a line: it passes at `dist` from (0, 0) along the unit normal (nx, nz). */
+  wipe(nx, nz, dist, soft = 1.6) {
+    const g = this.g; g.save(); g.rotate(Math.atan2(nz, nx)); g.globalCompositeOperation = 'destination-out';
+    const w = g.createLinearGradient(dist - soft, 0, dist, 0); w.addColorStop(0, '#0000'); w.addColorStop(1, '#000f'); g.fillStyle = w; g.fillRect(dist - soft, -this.size, this.size * 2, this.size * 2); g.restore(); return this;
   }
   end() { this.g.restore(); this.open = false; this.tex.needsUpdate = true; return this; }
   dispose() { this.mesh.parent?.remove(this.mesh); this.geo.dispose(); this.mat.dispose(); this.tex.dispose(); }

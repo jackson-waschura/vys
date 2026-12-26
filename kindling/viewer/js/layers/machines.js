@@ -123,15 +123,17 @@ export function create(ctx) {
   }
   const dyeRgb = [0, 0, 0];
   function add(L, part) {
-    const m = part.m, row = machines.length, c = Math.cos(L.yaw), s = Math.sin(L.yaw), mx = (m.core.lo[0] + m.core.hi[0]) / 2, mz = (m.core.lo[2] + m.core.hi[2]) / 2;
-    const flat = Math.max(FLAT, Math.hypot(m.core.hi[0] - m.core.lo[0], m.core.hi[2] - m.core.lo[2]) / 2 + 1.5), x = L.x - (c * mx + s * mz), z = L.z - (c * mz - s * mx);
+    const m = part.m, row = machines.length, c = Math.cos(L.yaw), s = Math.sin(L.yaw), w = m.water, b = [Math.min(m.core.lo[0], w ? w.xs - 1.2 : 9), Math.max(m.core.hi[0], w ? w.xe + .8 : -9), Math.min(m.core.lo[2], w ? w.z0 - .3 : 9), Math.max(m.core.hi[2], w ? w.z1 + .3 : -9)];
+    const mx = (b[0] + b[1]) / 2, mz = (b[2] + b[3]) / 2, flat = Math.max(FLAT, Math.hypot(b[1] - b[0], b[3] - b[2]) / 2 + .9), x = L.x - (c * mx + s * mz), z = L.z - (c * mz - s * mx);
     let y = -1e9; for (let i = 0; i < 9; i++) y = Math.max(y, bare(L.x + (i % 3 - 1) * flat * .7, L.z + (Math.floor(i / 3) - 1) * flat * .7));
-    const it = { design: L.design, m, kind: L.kind, x, y: y + .04, z, yaw: L.yaw, cx: L.x, cz: L.z, flat, r: Math.hypot(m.core.hi[0] - mx, m.core.hi[2] - mz) + .3, top: m.core.hi[1], row, T: row * 7.7, fast: -1, fire: 0, frost: 0, goal: 0, c, s, rows: null, part };
+    const it = { design: L.design, m, kind: L.kind, x, y: y + .04, z, yaw: L.yaw, cx: L.x, cz: L.z, flat, r: Math.hypot(b[1] - mx, b[3] - mz) * .92 + .2, top: m.core.hi[1], row, T: row * 7.7, fast: -1, fire: 0, frost: 0, goal: 0, c, s, rows: null, part }; it.lights = m.lights.map(l => ({ ...l, of: it, near: 0 }));
     machines.push(it);
     const p = part.place.array, q = part.misc.array, o = part.n * 4; p[o] = x; p[o + 1] = it.y; p[o + 2] = z; p[o + 3] = L.yaw; q[o] = row; q[o + 1] = 1; q[o + 2] = row * .37 % 1; q[o + 3] = 0;
     part.place.needsUpdate = part.misc.needsUpdate = true; part.count(++part.n);
     it.rows = m.emitters.map(e => puffs.add(e, x + c * e.at[0] + s * e.at[2], it.y + e.at[1], z + c * e.at[2] - s * e.at[0], c * e.dir[0] + s * e.dir[2], e.dir[1], c * e.dir[2] - s * e.dir[0]));
-    ground.begin(row); soil(ground, m, (a, b) => [x - L.x + c * a + s * b, z - L.z + c * b - s * a], L.yaw, row + uid * .1); ground.end();
+    ground.begin(row); soil(ground, m, (a, b) => [x - L.x + c * a + s * b, z - L.z + c * b - s * a], L.yaw, row + uid * .1);
+    const plan = ctx.region?.town(uid)?.plan; if (plan?.river) { const h = plan.bank, d = L.x * h.x + L.z * h.z, side = d < 0 ? -1 : 1; ground.wipe(-h.x * side, -h.z * side, Math.abs(d) - plan.river.half - .2); }
+    ground.end();
     for (let i = 0; i <= row; i++) if (i === row || Math.hypot(machines[i].cx - L.x, machines[i].cz - L.z) < 40) ground.shape(height, i, machines[i].cx, machines[i].cz);
     ground.count(machines.length); W.epoch = ++epoch;
     seat(it);
@@ -175,16 +177,16 @@ export function create(ctx) {
       inYard(rig.eye, W.eye); inYard(foot.copy(rig.focus).multiplyScalar(surface.radius(rig.focus)), W.focus); W.dist = dist * 1000;
       u.uEye.value.set(W.eye[0], W.eye[1], W.eye[2]); u.uTime.value = time; u.uSnow.value += (env.snow - u.uSnow.value) * Math.min(1, dt * 2);
       sun.set(view.sun.dot(ax[0]), view.sun.dot(ax[1]), view.sun.dot(ax[2])); yard.daylight(sun);
-      const e = 1 - Math.exp(-dt * 1.4), B = yard.bones; order.length = 0;
+      const e = 1 - Math.exp(-dt * 1.4), B = yard.bones, dark = 1 - smooth(.25, .6, yard.day); order.length = 0;
       for (const m of machines) {
         m.fast += (m.goal - m.fast) * e; m.fire += (m.goalFire - m.fire) * e; m.frost += (m.goalFrost - m.frost) * e; m.T += dt * m.fast;
         B.state(m.row, m.T, m.fast, .15 + .85 * m.fire, m.frost); m.m.pose(m.T, B.data, B.at(m.row));
-        drive(puffs, m.rows, m.m, m.T, time + m.row * 3.1, m.fast, m.fire, m.frost);
-        for (const l of m.m.lights) { l.near = Math.hypot(m.x - W.focus[0], m.z - W.focus[2]); l.of = m; order.push(l); }
+        drive(puffs, m.rows, m.m, m.T, time + m.row * 3.1, m.fast, m.fire, m.frost, dark);
+        for (const l of m.lights) { if (l.torch && dark < .02) continue; l.near = Math.hypot(m.x - W.focus[0], m.z - W.focus[2]); order.push(l); }
       }
       B.send();
       order.sort(byNear); const n = Math.min(order.length, T.lamps);
-      for (let i = 0; i < n; i++) { const l = order[i], m = l.of, q = lamps[i]; q.x = m.x + m.c * l.at[0] + m.s * l.at[2]; q.y = m.y + l.at[1]; q.z = m.z + m.c * l.at[2] - m.s * l.at[0]; q.power = l.power * m.fire * 1.6; }
+      for (let i = 0; i < n; i++) { const l = order[i], m = l.of, q = lamps[i]; q.x = m.x + m.c * l.at[0] + m.s * l.at[2]; q.y = m.y + l.at[1]; q.z = m.z + m.c * l.at[2] - m.s * l.at[0]; q.power = l.power * (l.torch ? dark : m.fire) * 1.6; }
       yard.fires(lamps, n, time);
       puffs.u.uRight.value.set(rig.right.dot(ax[0]), rig.right.dot(ax[1]), rig.right.dot(ax[2])); puffs.u.uUp.value.set(rig.up.dot(ax[0]), rig.up.dot(ax[1]), rig.up.dot(ax[2]));
       puffs.u.uWind.value.set(env.wind * .11, 0, env.wind * .05); puffs.send();

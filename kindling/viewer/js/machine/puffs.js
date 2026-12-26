@@ -117,6 +117,7 @@ export class Puffs {
 
 /** How hard an emitter works. fast: share of best speed 0..1, fire 0..1, frost 0..1. */
 export function vigour(e, fast, fire, frost) {
+  if (e.torch) return e.lit || 0;
   switch (e.kind) {
     case 'smoke': case 'fire': case 'embers': return fire;
     case 'steam': return fire * (e.beat ? Math.min(1, fast * 1.5) : 1);

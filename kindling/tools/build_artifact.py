@@ -28,7 +28,7 @@ KINDS = {".html", ".js", ".css", ".json", ".bin", ".woff2", ".txt", ".png", ".jp
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 HOSTS = {"cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com", "fonts.googleapis.com", "fonts.gstatic.com"}
 NOT_AN_ADDRESS = {"www.w3.org"}                              # names of XML dialects, never fetched
-LEAVE_OUT = {"sim/kindling.wasm", "sim/try.html"}             # the browser reads kindling.bin, the same program compressed
+LEAVE_OUT = {"sim/kindling.wasm", "sim/try.html", "workbench.html", "js/machine/workbench.js"}      # the browser reads kindling.bin, the same program compressed; the pages are for a desk
 SPARE = {"sim/kindling.wasm"}                                 # tried by simworker.js only when kindling.bin is not there
 SEARCH = ("A planet simulator to explore: a small invented world whose peoples settle, trade, quarrel and build machines nobody designed. "
           "Turn and pinch the globe from orbit down to a single workshop, scrub through centuries, and read what happened and why. "

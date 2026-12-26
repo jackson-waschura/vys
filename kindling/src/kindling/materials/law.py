@@ -99,6 +99,18 @@ def classes(p):
     return org, met, ore, (1 - org) * (1 - met) - ore
 
 
+def worked(p, met):
+    """Strength factor a metal owes to its present form: 1.7 when drawn to wire, down to .7 when full of holes.
+    It can be read back off the props, so drawing, melting and drawing again gains nothing."""
+    wire = sg(p[..., FIB], .4, .05)
+    return 1 + met * (.7 * wire - .3 * (1 - sg(p[..., TIT], .68, .04)) * (1 - wire))
+
+
+def metal_limit(hard):
+    """MPa. A metal is only as strong as it is hard, so no chain of treatments makes a soft metal strong."""
+    return 48 * jnp.exp(.5 * hard)
+
+
 def _hidden(key):
     k = jax.random.split(jax.random.fold_in(key, 0x4A7), 4)
     w = jax.random.normal(k[0], (N_WAVES, 6)) * 3.6
@@ -303,7 +315,8 @@ def react_full(pa, pb, frac, process, temp, key):
     m = m.at[TGH].set(lerp(m[TGH], .85, thread)).at[FIB].set(lerp(m[FIB], .95, .8 * thread)).at[D].set(
         lerp(m[D], jnp.maximum(m[D], 650.), thread))
     draw = align * (met * sg(m[TGH], .42, .015) + stone * sg(T, m[MLT] + 20, 25.) * sg(m[MLT], 780., 40.)) * (1 - sg(m[FIB], .4, .05))
-    m = m.at[STR].multiply(1 + .7 * draw * (1 - m[STR] / 3000)).at[FIB].set(lerp(m[FIB], .88, draw)).at[TIT].set(lerp(m[TIT], .1, draw)).at[
+    form = worked(m, met)
+    m = m.at[STR].multiply(1 + .7 * draw * stone).at[FIB].set(lerp(m[FIB], .88, draw)).at[TIT].set(lerp(m[TIT], .1, draw)).at[
         TGH].set(lerp(m[TGH], jnp.maximum(m[TGH], .8), draw)).at[D].multiply(1 - .55 * draw * stone)
 
     # cooking
@@ -349,12 +362,14 @@ def react_full(pa, pb, frac, process, temp, key):
     spongy = 1 - sg(m[TIT], .68, .04)
     wire = met * sg(m[FIB], .4, .05)
     forge = met * press * (1 - wire) * sg(m[TGH], .25, .04) * spongy * sg(T, .3 * m[MLT], 60.)
-    m = m.at[STR].multiply(1 + spongy * (1 - wire) * (.42 * cast * (1 - forge) + .85 * forge) * (1 - m[STR] / 3000)).at[TGH].add(
-        .5 * forge * (.95 - m[TGH]))
-    m = m.at[TIT].set(lerp(m[TIT], .92, jnp.maximum(cast, forge) * (1 - draw))).at[
-        FIB].multiply(1 - .97 * cast * (1 - draw)).at[STR].multiply(1 - .41 * wire * cast * (1 - draw))      # melting undoes drawing
+    m = m.at[TGH].add(.5 * forge * (.95 - m[TGH])).at[TIT].set(lerp(m[TIT], .92, jnp.maximum(cast, forge) * (1 - draw))).at[
+        FIB].multiply(1 - .97 * cast * (1 - draw))                      # melting undoes drawing
+    m = m.at[STR].multiply(worked(m, met) / form)
     soft = met * sg(T, .45 * m[MLT], 40.) * (1 - cast) * (1 - pair) * (1 - sg(m[TGH], .5, .04)) * (1 - press)
     m = m.at[TGH].add(soft * .5 * (.6 - m[TGH])).at[STR].multiply(1 - .15 * soft).at[HRD].multiply(1 - .12 * soft)
+    was = [p[STR] / worked(p, classes(p)[1]) for p in (pa, pb)]
+    limit = worked(m, met) * jnp.maximum(metal_limit(m[HRD]), jnp.maximum(*was))
+    m = m.at[STR].set(lerp(m[STR], jnp.minimum(m[STR], limit), met))
     rust = sg(met * sg(air, .45, .03) * sg(T, .6 * m[MLT] + 260, 40.), .5, .07)
     scaly = m.at[D].multiply(.68).at[STR].set(9.).at[TGH].set(.06).at[HRD].set(lerp(m[HRD], 5., .5)).at[MLT].set(
         jnp.clip(m[MLT] * .8 + 350, 600., 2600.)).at[CON].set(.11).at[TIT].set(.12).at[FIB].multiply(.1)      # scale: too far gone to smelt back

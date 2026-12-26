@@ -110,7 +110,7 @@ void main() {
 
 const FRAG = `${LIGHT}
 in vec3 vP, vN, vPat, vN0; in vec4 vCol, vCol2, vState; in vec3 vTag;
-uniform vec3 uDye; uniform float uSnow, uOnly, uGlow;
+uniform vec3 uDye; uniform float uSnow, uGlow; uniform int uOnly[5];
 out vec4 outColor;
 void main() {
   vec3 N = normalize(vN), V = normalize(uEye - vP), p = vPat, c = vCol.rgb, c2 = vCol2.rgb;
@@ -200,7 +200,7 @@ void main() {
 #ifdef PEOPLE
   if (vTag.z > 98.5) discard;
 #else
-  if (uOnly > .5) { float on = step(abs(vTag.z * 255. - uOnly), .5); vec3 g = vec3(dot(col, vec3(.3, .5, .2))); col = on > .5 ? col * 1.12 + vec3(.05, .03, .0) : mix(g, vec3(.62, .57, .48), .35) * .62; }
+  if (uOnly[0] != 0) { int q = int(vTag.z * 255. + .5); float on = q > 0 && ((uOnly[1 + (q - 1) / 30] >> ((q - 1) % 30)) & 1) == 1 ? 1. : 0.; vec3 g = vec3(dot(col, vec3(.3, .5, .2))); col = on > .5 ? mix(col * 1.15, vec3(dot(col, vec3(.4, .5, .3))) * vec3(2.3, .62, .30) + vec3(.10, .012, .0), .55) : mix(g, vec3(.62, .57, .48), .35) * .62; }
 #endif
   outColor = vec4(finish(col), 1.);
   #include <colorspace_fragment>
@@ -228,7 +228,7 @@ export class Yard {
       uSun: { value: new THREE.Vector3(.5, .7, .4) }, uSunCol: { value: new THREE.Color(2.2, 2.0, 1.7) }, uSky: { value: new THREE.Color(.45, .55, .7) }, uHaze: { value: new THREE.Color(.8, .8, .75) },
       uGround: { value: new THREE.Color(.3, .25, .18) }, uEye: { value: new THREE.Vector3(0, 2, 8) }, uFire: { value: Array.from({ length: lamps }, () => new THREE.Vector4(0, -99, 0, 0)) },
       uFireCol: { value: new THREE.Color(2.9, 1.22, .36) }, uShadow: { value: this.target?.depthTexture || null }, uShadowMat: { value: new THREE.Matrix4() }, uShadowOn: { value: shadow ? 1 : 0 }, uTime: { value: 0 },
-      uLooks: { value: lt }, uDye: { value: new THREE.Color(.5, .2, .12) }, uSnow: { value: 0 }, uOnly: { value: 0 }, uGlow: { value: 1 }
+      uLooks: { value: lt }, uDye: { value: new THREE.Color(.5, .2, .12) }, uSnow: { value: 0 }, uOnly: { value: new Int32Array(5) }, uGlow: { value: 1 }
     };
     this.shadowScene = new THREE.Scene(); this.shadowScene.matrixWorldAutoUpdate = false;
     this.shadowCam = new THREE.Camera();
@@ -281,11 +281,11 @@ export class Yard {
     const u = this.u, h = s.y, day = smooth(-.08, .16, h), low = 1 - smooth(.02, .5, h), sm = smooth(-.02, .10, h);
     if (h > .02) u.uSun.value.copy(s); else u.uSun.value.set(-s.x * .5, .75, -s.z * .5).normalize();                      // the moon, near enough
     if (h > .02) u.uSunCol.value.setRGB(2.05 * sm * clear, (1.86 - .66 * low) * sm * clear, (1.56 - 1.0 * low) * sm * clear);
-    else u.uSunCol.value.setRGB(.10, .14, .24);
+    else u.uSunCol.value.setRGB(.055, .08, .14);
     const w = low * day;
-    u.uSky.value.setRGB(.035 + .42 * day + .06 * w, .05 + .50 * day - .06 * w, .10 + .62 * day - .16 * w);
+    u.uSky.value.setRGB(.020 + .435 * day + .06 * w,   .028 + .522 * day - .06 * w, .058 + .662 * day - .16 * w);
     u.uHaze.value.setRGB(.05 + .80 * day + .15 * w, .07 + .76 * day - .10 * w, .13 + .66 * day - .30 * w);
-    u.uGround.value.setRGB(.022 + .30 * day, .024 + .235 * day, .035 + .15 * day);
+    u.uGround.value.setRGB(.012 + .31 * day, .013 + .246 * day, .020 + .165 * day);
     this.day = day;
   }
   /** Nearest fires become lamps. list: [{x, y, z, power}], chosen by the caller, brightest places first. */

@@ -63,7 +63,7 @@ def frames(d):
     return m, out
 
 
-@pytest.mark.parametrize("room,limit,count", [(18, None, 120), (99, 37, 37), (14, 101, 101)])
+@pytest.mark.parametrize("room,limit,count", [(15, None, 120), (99, 37, 37), (14, 101, 101)])
 def test_merging_and_cutting_keep_every_byte(rec, tmp_path, room, limit, count):
     m, sizes, k = B.recording(rec, tmp_path / "x", room, limit)
     a, b = frames(rec)[1], frames(tmp_path / "x")[1]
@@ -110,3 +110,35 @@ def test_leaves_other_folders_alone(rec, tmp_path):
     with pytest.raises(B.Wrong, match="other things"):
         B.build(rec, tmp_path, allow=True)
     assert (tmp_path / "mine.txt").read_text() == "keep"
+
+
+# ---- agreements that other work on viewer/ could break without noticing (end of docs/CONTRACTS.md) ----
+
+VIEWER = {p.relative_to(ROOT / "viewer/js").as_posix(): p.read_text() for p in (ROOT / "viewer/js").rglob("*.js")}
+
+
+def test_only_data_reads_a_simulated_planet():
+    code = {k: B.bare(s) for k, s in VIEWER.items()}
+    assert [k for k, s in code.items() if re.search(r"\bnew Sim\(|sim/client\.js", s)] == ["data.js"], "a second reader of the simulation; use bus 'open' {url: 'sim:'}"
+    assert not [k for k, s in code.items() if re.search(r"Data\.prototype|new Data\(", s) and k != "app.js"]
+    assert "'sim:'" in code["data.js"] and "bus.on('open'" in code["main.js"]
+
+
+def test_no_page_reload_from_panels():
+    """In the artifact frame a reload may fail, and it loses the planet. main.js swaps the app instead."""
+    n = {k: B.bare(s).count("location.reload") for k, s in VIEWER.items()}
+    assert n.pop("ui/setup.js") <= 1                     # after asking a live server for a new planet, never in the artifact
+    assert not any(n.values()), n
+
+
+def test_debug_panel_is_whole():
+    s, page = VIEWER["ui/debug.js"], (ROOT / "viewer/index.html").read_text()
+    for f in ("export function create", "export async function open", "export function report", "id: 'debug'", "__klog", "Copy report", "switchLayer", "setQuality", "app.pace", "data.times", "weigh(", "simState"):
+        assert f in s, f"ui/debug.js lost {f}"
+    assert "'debug'" in VIEWER["ui/timeline.js"] and "#debug" in VIEWER["main.js"]
+    # errors are caught before anything is loaded
+    first = page.index("window.__klog =")
+    assert first < page.index("js/main.js") and first < page.index("importmap")
+    for f in ("unhandledrejection", "addEventListener('error'", "'warn'", "K.fatal", "touch-action: pan-x pan-y"):
+        assert f in page, f"index.html lost {f}"
+    assert "onShaderError" in VIEWER["app.js"] and "contextlost" in VIEWER["app.js"]

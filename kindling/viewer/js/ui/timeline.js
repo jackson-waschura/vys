@@ -43,12 +43,12 @@ export function create(ctx) {
     if (clock.live && !clock.playing && clock.t >= clock.n - 1.01) { clock.play(); clock.follow = true; return; }
     clock.toggle();
   };
-  let running = true;
+  let running = true, busy = null;
   const liveToggle = () => { running = !running; data.send({ pause: !running }); chip(); };
   const chip = () => {
     live.hidden = !isLive(ctx);
     live.classList.toggle('rest', !running);
-    live.lastChild.textContent = running ? 'This planet is growing' : 'Growth is paused';
+    live.lastChild.textContent = busy ? busy.replace(' %', '%') : running ? 'This planet is growing' : 'Growth is paused';
     live.setAttribute('aria-label', running ? 'This planet is growing. Press to pause it.' : 'Growth is paused. Press to go on.');
   };
   const state = () => {
@@ -222,7 +222,7 @@ export function create(ctx) {
   const redo = () => { order = data.events.slice().sort((a, b) => a.step - b.step); oi = lower(clock.t); sortEvents(); bandDirty = true; tapeT = -1; };
   const offs = [bus.on('clock', state), bus.on('desk', sync), bus.on('grow', () => { bandDirty = true; }), bus.on('loaded', () => { if (performance.now() - bandAt > 400) bandDirty = true; else late = true; }),
     bus.on('data', ({ name }) => { if (name === 'events') redo(); }), bus.on('live', chip), bus.on('quality', () => { bandDirty = true; }),
-    bus.on('server', m => { if (m.status) { running = !m.status.paused; chip(); } })];
+    bus.on('server', m => { if (m.status) { running = !m.status.paused; busy = m.status.busy; chip(); } })];
   let late = false, tick = 0, a = '', b = '', c0 = '', headX = -1;
   const ro = new ResizeObserver(measure); ro.observe(dock); ro.observe(weave);
   document.fonts?.ready.then(() => { tapeT = -1; measure(); });

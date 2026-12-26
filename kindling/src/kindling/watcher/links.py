@@ -45,6 +45,18 @@ def _harm(c, e, weeks):
     return sorted(out, key=lambda x: -x["step"])
 
 
+def _killer(c, e):
+    """The disaster that week that gave people here at least a 2% chance to die of it (people.disaster), if any. An
+    ordinary week takes about one in two thousand."""
+    def risk(x):
+        km, m = c.km(x["cell"], e["cell"]), min(max(x["mag"], 0.), 1.)
+        if x["kind"] == "quake":
+            return .2 * m ** 2 if x["a"] >= 0 and km <= 1 and m > .4 else 0.
+        return {"eruption": .5, "flood": .1}[x["kind"]] * m * math.exp(-(km / {"eruption": 22, "flood": 8}[x["kind"]]) ** 2)
+    best = max(((risk(x), -x["step"], x["id"], x) for k in ("eruption", "flood", "quake") for x in _back(c, k, e, 1)), key=lambda t: t[:3], default=(0,))
+    return best[3] if best[0] > .02 else None
+
+
 def _predecessor(book, root, step, weeks):
     """Uid of the leader whose people `root` took over within the last few weeks."""
     for p in book.peoples.values():
@@ -106,6 +118,7 @@ def causes(e, c, book):
     # --- who leads
     elif k == "leader_dies":
         add(next((x for x in _back(c, "god_act", e, 1) if god_kind(x) == "strike" and x["b"] == e["a"]), None))
+        add(_killer(c, e))
         add(next((x for x in _back(c, "raid", e, 0) if x["cell"] == e["cell"]), None))       # that week, in that place
     elif k == "conquest":
         add(next((x for x in _back(c, "raid", e, 0) if (x["a"], x["b"], x["cell"]) == (e["a"], e["b"], e["cell"])), None))

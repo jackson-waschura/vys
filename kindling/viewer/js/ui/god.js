@@ -28,7 +28,7 @@ const ACTS = {
   move: ['Carry someone', 'Carries a person, and all they know, to another place.', 0, [{ k: 'party', label: 'Taking along', lo: 0, hi: 100, at: 0, whole: true, f: v => v ? plural(v, 'other') : 'nobody' }], 'person!'],
   gift: ['Leave a machine', 'Leaves a working machine in a field. Nobody understands it yet.', 0, []]
 };
-const GROUPS = [['The land', ['raise', 'lower', 'river', 'ore', 'fault']], ['The sky', ['climate', 'drought', 'flood', 'eruption', 'meteor']], ['The living', ['protect', 'inspire', 'move', 'gift', 'plague', 'strike', 'quake']]];
+const GROUPS = [['The land', ['raise', 'lower', 'river', 'ore']], ['The sky', ['climate', 'drought', 'flood', 'meteor']], ['The deep', ['fault', 'quake', 'eruption']], ['The living', ['protect', 'inspire', 'move', 'gift', 'plague', 'strike']]];
 const TRAITS = { curious: 'Curious', bold: 'Bold', greedy: 'Greedy', loyal: 'Loyal', patient: 'Patient', harsh: 'Harsh', wander: 'Restless', teach: 'Eager to teach' };
 
 export function create(ctx) {
@@ -75,7 +75,7 @@ export function create(ctx) {
     if (needsPlace()) out.push(whereEl = h('p.dim'));
     if (past()) out.push(h('div.notice', h('p', data.inBrowser ? `You are looking at ${w.short(clock.step).toLowerCase()}. Acting now takes the planet back to that moment, and what came after is forgotten.` : `You are looking at ${w.short(clock.step).toLowerCase()}. Acting now starts a new branch of history there. The old one is kept.`), h('button.btn.line', { onclick: () => { clock.seek(clock.n - 1); clock.play(); clock.follow = true; show(); } }, 'Go to the newest moment')));
     const danger = grave || (past() && data.inBrowser), ready = !(act === 'move' && !(target >= 0)) && !(act === 'gift' && !design);
-    const go = h('button.btn' + (danger ? '.grave.hold' : ''), { disabled: !ready }, h('span', danger ? `Hold to ${VERB[act] || 'do it'}` : 'Do it here'));
+    const go = h('button.btn' + (danger ? '.grave.hold' : ''), { disabled: !ready }, h('span', danger ? `Hold to ${VERB[act] || 'rewrite history from here'}` : 'Do it here'));
     if (danger) holdToDo(go, () => doIt(go)); else go.addEventListener('click', () => doIt(go));
     out.push(h('div.commit', go));
     return out;
@@ -162,10 +162,10 @@ function makeRing(ctx) {
   for (let i = 0; i < N; i++) { const o = i * 4; idx.push(o, o + 1, o + 2, o + 2, o + 1, o + 3); }
   const attr = new THREE.BufferAttribute(pos, 3); attr.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('position', attr); geo.setIndex(idx);
-  const mat = new THREE.MeshBasicMaterial({ color: '#efe7d6', side: THREE.DoubleSide, transparent: true, depthWrite: false }), mesh = new THREE.Mesh(geo, mat);
+  const mat = new THREE.MeshBasicMaterial({ color: '#efe7d6', side: THREE.DoubleSide, transparent: true, depthWrite: false, depthTest: false }), mesh = new THREE.Mesh(geo, mat);
   mesh.visible = false; mesh.frustumCulled = false; mesh.renderOrder = 20;
   ctx.scene.add(mesh);
-  const u = new THREE.Vector3(), v = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Vector3(), last = new THREE.Vector3();
+  const u = new THREE.Vector3(), v = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Vector3(), last = new THREE.Vector3(), eye = new THREE.Vector3();
   let lastR = 0, lastPx = 0, land = null, bright = 1;
   return {
     dirty: true,
@@ -173,16 +173,18 @@ function makeRing(ctx) {
     flash() { bright = 0; },
     set(dir, km, view) {
       if (bright < 1) { bright = Math.min(1, bright + .03); mat.opacity = .25 + .75 * Math.abs(Math.cos(bright * Math.PI * 3)); }
-      if (!this.dirty && last.distanceToSquared(dir) < 1e-16 && lastR === km && Math.abs(view.px / lastPx - 1) < .04 && land === view.land) return;
-      this.dirty = false; last.copy(dir); lastR = km; lastPx = view.px; land = view.land;
+      if (!this.dirty && last.distanceToSquared(dir) < 1e-16 && lastR === km && Math.abs(view.px / lastPx - 1) < .04 && land === view.land && eye.distanceToSquared(ctx.rig.eye) < (view.px * 4) ** 2) return;
+      this.dirty = false; eye.copy(ctx.rig.eye); last.copy(dir); lastR = km; lastPx = view.px; land = view.land;
       const a = Math.min(Math.max(km / 300, view.px * 16), 2.6), S = ctx.surface, wide = Math.max(view.px * 1.7, 1e-9), lift = view.px * 3 + 2 * M;
       c.copy(dir).multiplyScalar(S.radius(dir)); mesh.position.copy(c);
       u.set(-dir.y, dir.x, 0); if (u.lengthSq() < 1e-9) u.set(1, 0, 0); u.normalize(); v.crossVectors(dir, u);
       let o = 0;
+      let seen = true;
       for (let i = 0; i < N; i++) for (const e of [0, .62]) for (const s of [-1, 1]) {
         const t = (i + e) / N * Math.PI * 2, r = a + s * wide;
         p.copy(dir).multiplyScalar(Math.cos(r)).addScaledVector(u, Math.sin(r) * Math.cos(t)).addScaledVector(v, Math.sin(r) * Math.sin(t)).normalize();
-        p.multiplyScalar(S.radius(p) + lift).sub(c);
+        if (e === 0 && s < 0) seen = p.dot(eye) > 1.002;
+        if (!seen) p.set(0, 0, 0); else p.multiplyScalar(S.radius(p) + lift).sub(c);       // nothing beyond the horizon
         pos[o++] = p.x; pos[o++] = p.y; pos[o++] = p.z;
       }
       attr.needsUpdate = true;

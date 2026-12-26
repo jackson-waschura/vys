@@ -44,7 +44,7 @@ export function compile(design, looks, detail = 1, k = new Kit()) {
   const isWater = known ? water > .06 * topP : null, isWind = known ? wind > .06 * topP : null;
   const drive = { water: false, wind: false, fire: cells.some(c => c.part === 'grate'), crew: cells.some(c => c.part === 'handle') };
   const freeAround = c => across(c.ax).every(d => { const n = near(c, d); return !n || n.body === c.body && n.body; });
-  const tint = c => { k.mat = c.mat; k.seed = hash(c.i, c.mat); k.block = c.k + 1; k.heat = 0; };
+  const tint = c => { k.mat = c.mat; k.seed = hash(c.k, c.mat); k.block = c.k + 1; k.heat = 0; };
   const iron = m => kind(m) === 'metal' ? m : X.iron;
 
   // ---- heat spreads from grates ------------------------------------------------------------------------------
@@ -331,7 +331,7 @@ export function compile(design, looks, detail = 1, k = new Kit()) {
       if (kind(c.mat) !== 'wood') k.lathe([[.06, bed + .2], [R + .015, bed + .2], [R + .05, bed + .17], [R + .05, bed], [0, bed]], seg(26), { wob: .008 }); else k.push().move(0, bed + .1, 0).cyl(R + .04, .2, seg(24)).pop();
       if (c.y) { k.mat = X.plank; for (const q of [-1, 1]) k.push().move(q * R * .6, bed - .06, 0).box(.12, .12, R * 2.1, .02).pop(); k.push().move(0, bed - .06, 0).box(R * 2.1, .08, .12, .02).pop(); }
       k.mat = X.plank; k.push().move(0, bed * .5, 0); if (!c.y) k.tube(R + .2, R + .02, bed, seg(24)); k.pop();
-      k.mat = X.flour; k.seed = c.i; k.lathe([[R + .05, bed + .05], [R + .1, bed + .02], [R + .17, bed]], seg(26), { wob: .02 });
+      k.mat = X.flour; k.seed = c.k; k.lathe([[R + .05, bed + .05], [R + .1, bed + .02], [R + .17, bed]], seg(26), { wob: .02 });
       k.pop();
       tint(c); k.push().at([at[0], y + bed + .345, at[2]], a);
       k.lathe([[.1, .1], [.13, .12], [R - .05, .1], [R, .06], [R + .005, -.11], [.1, -.11], [.1, .1]], seg(28), { wob: .008 });
@@ -777,17 +777,17 @@ export function compile(design, looks, detail = 1, k = new Kit()) {
   }
 
   function props(c) {
-    if (carried.has(c) || c.ax === 1 && c.part === 'beam') return;
-    let y = 0; for (let q = c.y - 1; q >= 0; q--) if (net.get(c.x, q, c.z)) { y = q + 1; break; }
-    if (c.part === 'vessel' && y > 0 && net.get(c.x, y - 1, c.z)?.part === 'grate') {   // a pot over a fire stands on an iron trivet
+    if (c.part === 'vessel' && c.y > 0 && net.get(c.x, c.y - 1, c.z)?.part === 'grate') {   // a pot over a fire stands on an iron trivet
       k.push(); k.mat = X.iron; k.block = 0; const Y = c.at[1] - .40;
       k.push().at([c.at[0], Y, c.at[2]], UP).torus(.36, .022, seg(18), 6).pop();
       for (let i = 0; i < 3; i++) { const t = i * TAU / 3 + .52, s = Math.sin(t), q = Math.cos(t); k.hose([[c.at[0] + s * .62, 0, c.at[2] + q * .62], [c.at[0] + s * .36, Y, c.at[2] + q * .36]], .024, 6); }
       k.pop(); carried.add(c); return;
     }
+    if (carried.has(c) || c.ax === 1 && c.part === 'beam') return;
+    let y = 0; for (let q = c.y - 1; q >= 0; q--) if (net.get(c.x, q, c.z)) { y = q + 1; break; }
     const top = c.at[1] - (c.part === 'plate' && c.ax === 1 ? .04 : c.part === 'pipe' ? .12 : .46), w = y > 0 ? .56 : .42;
     k.push(); k.mat = X.plank; k.block = 0;
-    for (const p of [-1, 1]) for (const q of [-1, 1]) { k.seed = hash(c.i, p, q); k.bar([c.at[0] + p * w, 0, c.at[2] + q * w], [c.at[0] + p * .4, top, c.at[2] + q * .4], .075); }
+    for (const p of [-1, 1]) for (const q of [-1, 1]) { k.seed = hash(c.k, p, q); k.bar([c.at[0] + p * w, 0, c.at[2] + q * w], [c.at[0] + p * .4, top, c.at[2] + q * .4], .075); }
     for (const p of [-1, 1]) { k.bar([c.at[0] + p * .43, top - .03, c.at[2] - .46], [c.at[0] + p * .43, top - .03, c.at[2] + .46], .07); if (top > 1.2) k.bar([c.at[0] - w, top * .3, c.at[2] + p * w], [c.at[0] + w, top * .62, c.at[2] + p * .42], .05); }
     k.pop();
     for (const d of DIRS) { const n = near(c, d); if (n && still(n)) carried.add(n); } carried.add(c);
@@ -806,7 +806,7 @@ export function compile(design, looks, detail = 1, k = new Kit()) {
     const p0 = add(c.at, a, -reach(e0)), p1 = add(line[line.length - 1].at, a, reach(e1));
     if (c.ax === 1 && c.y === 0) p0[1] = 0;
     if (c.ax === 1 && c.y === 1 && e0 && e0.part === 'beam' && e0.ax !== 1 && lies(e0)) p0[1] = W * .4;
-    const jig = (hash(c.i, 9) - .5) * .012;
+    const jig = (hash(c.k, 9) - .5) * .012;
     const q0 = add(p0, basis(a)[0], jig), q1 = add(p1, basis(a)[0], -jig);
     if (lies(c)) { q0[1] = q1[1] = W * .5; }   // a sill lies on the ground
     c.low = q0[1];
@@ -834,7 +834,7 @@ export function compile(design, looks, detail = 1, k = new Kit()) {
       const lap = d => wall(d) ? .06 : 0, x0 = lap([-1, 0, 0]), x1 = lap([1, 0, 0]), z0 = lap([0, 0, -1]), z1 = lap([0, 0, 1]), yu = lap(UP), yd = lap([0, -1, 0]);
       const full = () => boxAt([c.at[0] + (x1 - x0) / 2, c.at[1] + (yu - yd) / 2, c.at[2] + (z1 - z0) / 2], 1 + x0 + x1, 1 + yu + yd, 1 + z0 + z1);
       const o = c.at, g = (w, y0, y1, dd, off = [0, 0, 0], ht = 0) => { k.heat = ht; k.push().at([0, 0, 0], UP, [1, 0, 0]); boxAt(add([o[0], o[1] - .5 + (y0 + y1) / 2, o[2]], off), w, y1 - y0, dd); k.pop(); k.heat = 0; };
-      if (c.anvil) { k.seed = hash(c.i); g(.74, 0, .82, .74); k.push().at([o[0], o[1] - .38, o[2]], UP).box(.9, .24, .9, .04).pop(); }
+      if (c.anvil) { k.seed = hash(c.k); g(.74, 0, .82, .74); k.push().at([o[0], o[1] - .38, o[2]], UP).box(.9, .24, .9, .04).pop(); }
       else if (c.mouth) {
         const m = c.mouth, lat = cross(m, UP), al = Math.abs(lat[0]) > .5;
         for (const q of [-1, 1]) g(al ? .24 : 1, 0, 1, al ? 1 : .24, mul(lat, q * .38), 0);
@@ -867,7 +867,7 @@ export function compile(design, looks, detail = 1, k = new Kit()) {
       } else if (kd === 'glass') { k.box(.86, .02, .86, .004); k.mat = X.plank; for (const q of [-1, 1]) { k.push().move(q * .46, 0, 0).box(.07, .07, .98, .01).pop(); k.push().move(0, 0, q * .46).box(.98, .07, .07, .01).pop(); } k.box(.03, .05, .9, .006); }
       else if (kd === 'cloth' || kd === 'leather') { k.sheet((p, q) => [(p - .5) * .88, -.05 * Math.sin(p * 3.1) * Math.sin(q * 3.1), (q - .5) * .88], 5, 5); k.mat = X.plank; for (const q of [-1, 1]) { k.push().move(q * .46, 0, 0).box(.05, .05, 1, .01).pop(); k.push().move(0, 0, q * .46).box(1, .05, .05, .01).pop(); } }
       else {
-        for (let i = 0; i < 4; i++) { k.push(); k.seed += i * .23; k.move((hash(c.i, i) - .5) * .02, (hash(i, c.i) - .5) * .012, (i - 1.5) * .247).box(1, .045, .236, .01, 0); k.pop(); }
+        for (let i = 0; i < 4; i++) { k.push(); k.seed += i * .23; k.move((hash(c.k, i) - .5) * .02, (hash(i, c.k) - .5) * .012, (i - 1.5) * .247).box(1, .045, .236, .01, 0); k.pop(); }
         for (const q of [-1, 1]) k.push().move(q * .34, -.045, 0).box(.09, .045, .98, .01).pop();
         k.mat = X.iron; for (const q of [-1, 1]) for (let i = 0; i < 4; i++) k.rivet(q * .34, .022, (i - 1.5) * .247, .014);
       }
@@ -1026,13 +1026,20 @@ export function compile(design, looks, detail = 1, k = new Kit()) {
     k.pop();
   }
 
+  // a torch at the corner, lit when it is dark
+  {
+    const X1 = Math.max(...cells.map(c => c.at[0])) + 1.05, Z1 = Math.max(...cells.map(c => c.at[2])) + 1.0, q = net.water && Z1 < net.water.z1 + .4 ? net.water.z1 + .5 : Z1;
+    k.push(); k.body = 0; k.block = 0; k.mat = X.plank; k.bar([X1, 0, q], [X1, 1.75, q], .075); k.mat = X.iron; k.push().move(X1, 1.78, q).lathe([[.05, 0], [.10, .16], [.085, .16], [.03, .02], [0, .02]], 8).pop(); k.pop();
+    emitters.push({ kind: 'fire', at: [X1, 1.92, q], dir: [0, 1, 0], size: .17, small: true, torch: true }); lights.push({ at: [X1, 2.15, q], power: .85, torch: true });
+  }
+
   // steps for a crew whose handles are out of reach
   for (const s of stations) if (s.kind === 'crank' || s.kind === 'push') placeCrew(s);
   function placeCrew(s) {
     const c = s.cell, h = s.centre[1]; let foot, face;
     if (s.kind === 'crank') {
       if (s.from) { foot = add([c.at[0], 0, c.at[2]], s.from, .05); face = mul(s.from, -1); if (s.vertical) foot = add([s.centre[0], 0, s.centre[2]], s.from, .95); }
-      else if (s.vertical) { const d = [[0, 0, 1], [1, 0, 0], [-1, 0, 0], [0, 0, -1]].find(d => !near(c, d) && !(c.y && net.get(c.x + d[0], c.y - 1, c.z + d[2]))) || [0, 0, 1]; foot = add([s.centre[0], 0, s.centre[2]], d, .74); face = mul(d, -1); }
+      else if (s.vertical) { const d = [[0, 0, 1], [1, 0, 0], [-1, 0, 0], [0, 0, -1]].find(d => !near(c, d) && !(c.y && net.get(c.x + d[0], c.y - 1, c.z + d[2]))) || [0, 0, 1]; foot = add([s.centre[0], 0, s.centre[2]], d, .60); face = mul(d, -1); }
       else { const f = cross(s.side, UP), g = near(c, f.map(Math.round)) ? -1 : 1; foot = add([s.centre[0], 0, s.centre[2]], f, g * .66); face = mul(f, -g); }
     } else {
       const d = s.d; if (Math.abs(d[1]) > .5) { const q = [[0, 0, 1], [0, 0, -1], [1, 0, 0], [-1, 0, 0]].find(d => !near(c, d) && !net.get(c.x + d[0], 0, c.z + d[2])) || [0, 0, 1]; foot = add([s.centre[0], 0, s.centre[2]], q, .52); face = mul(q, -1); } else { foot = add([s.centre[0], 0, s.centre[2]], d, -.5); face = d; }
@@ -1060,7 +1067,7 @@ export function compile(design, looks, detail = 1, k = new Kit()) {
   for (let i = 0; i < mesh.n; i++) for (let j = 0; j < 3; j++) { const v = mesh.pos[i * 3 + j]; if (v < lo[j]) lo[j] = v; if (v > hi[j]) hi[j] = v; }
   const core = { lo: [1e9, 0, 1e9], hi: [-1e9, 0, -1e9] };
   for (const c of cells) { for (const j of [0, 2]) { core.lo[j] = Math.min(core.lo[j], c.at[j] - .5); core.hi[j] = Math.max(core.hi[j], c.at[j] + .5); } core.hi[1] = Math.max(core.hi[1], c.at[1] + .5); }
-  for (const c of cells) blocks.push({ part: c.part, mat: c.mat, at: c.at, x: c.x, y: c.y, z: c.z, w: c.body ? c.body.w : c.w, grip: c.grip });
+  for (const c of cells) blocks.push({ cell: c.k, part: c.part, mat: c.mat, at: c.at, x: c.x, y: c.y, z: c.z, w: c.body ? c.body.w : c.w, grip: c.grip });
   /** Every body's matrix at machine time T, 12 floats each, into out from offset o. */
   const pose = (T, out, o = 0) => { for (let i = 0; i < motions.length; i++) motions[i](T, out, o + i * 12); };
   return { mesh, pose, bodies: motions.length, blocks, emitters, stations, lights, beats, drive, moving, pace, lo, hi, core, water: net.water, does, net };

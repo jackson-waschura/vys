@@ -81,7 +81,6 @@ in vec4 aA, aB, aC;           // x z yaw slot | size height category index | see
 in vec4 aPart;`;
 
 export const BUILD_VERT = `${FIELD_GLSL}${GROUND_GLSL}${SITE_GLSL}${BUILD_ATTR}
-uniform float uReal;
 out vec3 vRel, vN, vD, vObj; flat out vec3 vFolk; flat out vec4 vS, vT; out vec4 vP; flat out float vPart;
 void main() {
   Town t = town(aA.w);
@@ -251,21 +250,21 @@ out vec2 vQ; out float vA; flat out vec3 vD, vC; out vec3 vRel;
 void main() {
   Town t = town(aA.w); vec2 st = standing(t, aB.z, aB.w, aC.x); float hot = aV.w > 1. ? 1. : t.a.w, vis = st.x * (1. - st.y) * kept(aC.y, t.q) * hot;
   if (vis <= .01 || t.K <= 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
-  float n = position.z, big = aV.w, ph = fract(n / 7. + uTime * (.045 + .02 * aC.x) + aC.x * 7.), w = 1. - ph;
+  float n = position.z, big = aV.w, ph = fract(n / 12. + uTime * (.040 + .015 * aC.x) + aC.x * 7.), w = 1. - ph;
   float cy = cos(aA.z), sy = sin(aA.z); vec3 v = aV.xyz * vec3(aB.x, aB.y, aB.x); v.xz = vec2(cy * v.x + sy * v.z, -sy * v.x + cy * v.z);
-  float rise = (1. - w * w) * (11. + 15. * big) , drift = ph * ph * (13. + 16. * big);
+  float rise = (ph + .35 * ph * w) * (9. + 13. * big) , drift = ph * ph * (13. + 16. * big);
   vec2 wob = vec2(sin(ph * 7. + aC.x * 30. + uTime * .3), cos(ph * 5. + aC.x * 50.)) * ph * 1.8;
   vec3 at = stand(t, aA.xy * t.K, 0.) + (t.X * (v.x + t.d.x * drift + wob.x) + t.Z * (v.z + t.d.y * drift + wob.y) + t.Y * (v.y + rise)) * (t.q * t.K * M);
-  float size = (.55 + ph * (2.6 + 2.6 * big)) * mix(.75, 1.2, big * .5) * t.q * t.K * M, r = n + aC.x * 20.; mat2 turn = mat2(cos(r), sin(r), -sin(r), cos(r));
+  float size = (.55 + ph * (1.5 + 1.9 * big)) * mix(.75, 1.2, big * .5) * t.q * t.K * M, r = n + aC.x * 20.; mat2 turn = mat2(cos(r), sin(r), -sin(r), cos(r));
   vec2 q = turn * position.xy; vec3 R = vec3(viewMatrix[0].x, viewMatrix[1].x, viewMatrix[2].x), U = vec3(viewMatrix[0].y, viewMatrix[1].y, viewMatrix[2].y);
   vec3 rel = at + (R * q.x + U * q.y) * size;
-  vQ = position.xy; vRel = rel; vD = t.Y; vA = smoothstep(0., .05, ph) * pow(w, 1.25) * vis * mix(.42, .72, sat(big - 1.));
+  vQ = position.xy; vRel = rel; vD = t.Y; vA = smoothstep(0., .03, ph) * w * vis * mix(.50, .86, sat(big - 1.));
   vC = mix(vec3(.83,.81,.79), vec3(.36,.33,.34), sat((big - 1.) * .75 + t.d.z * .4));
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
 export const SMOKE_FRAG = `precision highp float; ${GROUND_GLSL.slice(GROUND_GLSL.indexOf('float sat'))}${LIGHT_GLSL}
 in vec2 vQ; in float vA; flat in vec3 vD, vC; in vec3 vRel;
-void main() { float r = length(vQ), a = smoothstep(1., .0, r); if (a * vA < .004) discard; vec3 N = normalize(vD * .7 - uRight * .4 + uUp * .3 + (uRight * vQ.x + uUp * vQ.y) * .7); gl_FragColor = vec4(haze(light(vC, N, vD, 1.), vRel, vD, 1.), a * vA); }`;
+void main() { float r = length(vQ), a = smoothstep(1., .25, r); if (a * vA < .004) discard; vec3 N = normalize(vD * .7 - uRight * .4 + uUp * .3 + (uRight * vQ.x + uUp * vQ.y) * .7); gl_FragColor = vec4(haze(light(vC, N, vD, 1.), vRel, vD, 1.), a * vA); }`;
 
 /** Lamplight spilling out of houses after dark. */
 export const GLOW_VERT = `${FIELD_GLSL}${GROUND_GLSL}${SITE_GLSL}${LIGHT_GLSL}
@@ -276,7 +275,7 @@ void main() {
   if (a <= .01 || t.K <= 0. || aC.w <= 2.) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float s = (8.5 + 9. * fire + aC.z) * (.92 + .08 * sin(uTime * (2. + aC.x * 3.) + aC.x * 40.));
   vec2 xz = aA.xy + position.xy * s * 2. * t.q + vec2(sin(aA.z), cos(aA.z)) * 3. * t.q;
-  vec3 rel = stand(t, xz * t.K, .3) * .997; vQ = position.xy * 2.; vC = mix(vec3(1.,.50,.18), vec3(1.,.72,.38), t.a.z * (1. - fire)) * a * .62;
+  vec3 rel = stand(t, xz * t.K, .3) * .997; vQ = position.xy * 2.; vC = mix(vec3(1.,.50,.18), vec3(1.,.72,.38), t.a.z * (1. - fire)) * a * mix(.62, 1.5, smoothstep(1.5, 10., t.K));
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
 export const GLOW_FRAG = `precision highp float; in vec2 vQ; in vec3 vC; void main() { float r = sat(1. - length(vQ)); gl_FragColor = vec4(vC * r * r, 1.); }`.replace('in vec2 vQ', 'float sat(float x) { return clamp(x, 0., 1.); } in vec2 vQ');

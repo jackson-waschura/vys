@@ -248,6 +248,18 @@ def test_pace_and_pause(tmp_path):
     visit(tmp_path, story)
 
 
+def test_the_first_slow_season_is_announced(tmp_path):
+    async def story(t, live, b):
+        assert "motion" in (await t.hear("status", ok=lambda m: "motion" in (m["status"]["busy"] or "")))["status"]["busy"]
+        await t.hear("status", ok=lambda m: m["status"]["busy"] is None)
+        n = len(t.seen)
+        await t.hear("frame", ok=lambda m: m["frame"] >= 6)
+        assert not any("motion" in str(m) for m in t.seen[n:])              # once only
+    gate = threading.Event()
+    threading.Timer(.5, gate.set).start()
+    visit(tmp_path, story, FakeBackend(gate))
+
+
 def test_stops_after_the_years_asked_for(tmp_path):
     async def story(t, live, b):
         await t.hear("notice")
@@ -329,6 +341,8 @@ def test_questions(tmp_path):
     async def story(t, live, b):
         await t.hear("frame", ok=lambda m: m["frame"] >= 5)
         await t.say(why=0, re=1)
+        m = await t.hear("thinking")
+        assert m["thinking"]["share"] == .5 and "re" not in m                 # a tag would look like the answer itself
         m = await t.hear("why")
         assert m["why"]["text"] == "because" and m["why"]["id"] == 0 and m["why"]["bad"] is None and m["re"] == 1
         await t.say(detail={"step": 20, "cell": 5, "radius_km": 12})
@@ -408,6 +422,69 @@ def test_command_line_says_no(capsys):
         with pytest.raises(SystemExit):
             main(bad)
     assert "nothing-here" in capsys.readouterr().err
+
+
+def test_a_recording_of_another_size_brings_its_own_cells(tmp_path):
+    big = Cfg(8, 64, 8, 8, 8, 4)
+
+    class Sized(FakeBackend):
+        def resume(self, d, **kw):
+            r = super().resume(d, **kw)
+            r.cfg = big
+            return r
+
+        def clean(self, a, n_cells):
+            return {**a, "of": n_cells}, []
+
+    async def story(t, live, b):
+        d = tmp_path / "runs" / "my-big-world"
+        d.mkdir()
+        FakeRecorder(d, 5, None, 20)
+        await t.hear("frame", ok=lambda m: m["frame"] >= 1)
+        await t.say(detail={"step": None, "cell": 300})
+        assert "0 to 95" in (await t.hear("error"))["error"]
+        await t.say(open="my-big-world")
+        await t.hear("opened")
+        await t.say(detail={"step": None, "cell": 300})
+        assert (await t.hear("detail"))["detail"]["cell"] == 300
+        await t.say(god={"type": "raise"}, at_step=13)
+        assert (await t.hear("branch"))["run"] == "my-big-world-b"           # not "my-b"
+        assert (await t.hear("god"))["god"]["of"] == big.n_cells
+        await t.say(new={"seed": 3})
+        await t.hear("new")
+        assert live.cfg == b.cfg                                              # new planets keep the size asked for at the start
+    visit(tmp_path, story, Sized())
+
+
+def test_a_branch_that_breaks_leaves_nothing_behind(tmp_path):
+    class Fragile(FakeBackend):
+        def branch(self, *a, **kw):
+            r = super().branch(*a, **kw)
+            r.run_frames = lambda n: 1 / 0
+            return r
+
+    async def story(t, live, b):
+        await t.hear("frame", ok=lambda m: m["frame"] >= 9)
+        await t.say(god={"type": "raise"}, at_step=30)
+        assert "ZeroDivision" in (await t.hear("error"))["error"]
+        assert b.recs[1].closed and not (tmp_path / "runs" / "seed7-b").exists() and live.run_dir.name == "seed7"
+        n = b.recs[0].n_frames
+        await t.hear("frame", ok=lambda m: m["frame"] > n)
+    visit(tmp_path, story, Fragile())
+
+
+def test_a_broken_planet_can_be_taken_back(tmp_path):
+    async def story(t, live, b):
+        await t.hear("frame", ok=lambda m: m["frame"] >= 9)
+        b.recs[0].run_frames = b.recs[0].flush = lambda *n: 1 / 0
+        await t.hear("error")
+        await t.say(god={"type": "raise"})
+        assert "stopped" in (await t.hear("error"))["error"]
+        await t.say(god={"type": "raise"}, at_step=30)
+        assert (await t.hear("branch"))["branch"]["frame"] == 2
+        await t.hear("frame", ok=lambda m: m["frame"] >= 5)
+        assert live.error is None
+    visit(tmp_path, story)
 
 
 # --- with the real recorder and real god actions, on a make-believe world ------------------------------------------------

@@ -44,7 +44,7 @@ export function create(ctx) {
     try { put(inner, [VIEWS[s.kind](s.id)]); } catch (e) { console.error(`cannot show ${s.kind} ${s.id}`, e); fill(inner, h('p', 'This could not be shown. The details are in the inner workings, under View.')); }
     if (!calm()) inner.animate?.([{ opacity: .2 }, { opacity: 1 }], 180);
   }
-  const title = t => D.title('look', t);
+  const title = t => D.title('look', upper(t));
   const when = step => h('button.lnk', { onclick: () => { clock.pause(); clock.seek(clock.frameOfStep(step)); } }, w.date(step));
 
   // ---- nothing chosen ----
@@ -78,7 +78,7 @@ export function create(ctx) {
     if (!e) return h('p.dim', 'This event is not in the recording.');
     const d = data.designById.get(e.design), out = [];
     out.push(h('p.dim', when(e.step), e.site_uid >= 0 ? [', at ', site(e.site_uid)] : null));
-    if (e.text) out.push(h('p.lead', { style: 'margin-top:8px' }, e.text));
+    if (e.text) out.push(h('p.lead', { style: 'margin-top:8px' }, e.text.replace(/^Year \d+\. /, '')));
     out.push(h('div.row', { style: 'margin-top:12px' }, button('Watch it happen', 'play', () => w.goEvent(e, { open: false }), 'primary'), w.cell(e) >= 0 ? button('Go there', 'go', () => { clock.pause(); clock.seek(clock.frameOfStep(e.step)); w.goCell(w.cell(e), w.height(e)); }) : null));
     out.push(d ? h('div', { style: 'margin-top:12px' }, machineItem(d)) : null, e.uid >= 0 ? item('leaders', w.person(e.uid), personLine(e.uid, e.step), () => pick('person', e.uid)) : null);
     // what led to it: back along the recorded causes, the weightiest first
@@ -137,7 +137,7 @@ export function create(ctx) {
       for (let k = 0; k < 6; k++) { const l = r.get('l' + k), t = r.get('t' + k); if (l >= 0 && data.sites[l]) links.push([t, l]); }
       links.sort((a, b) => b[0] - a[0]);
       return [h('h3', 'Machines at work'), out.length ? out : h('p.dim', 'None. Everything here is done by hand.'),
-        links.length ? [h('h3', 'Trades with'), links.map(([t, l]) => item('go', w.site(l), null, () => pick('site', l), t > .005 ? `${amount(t)} t a week` : 'a path, no goods'))] : null];
+        links.length ? [h('h3', 'Trades with'), links.map(([t, l]) => item('go', w.site(l), null, () => pick('site', l), t >= 1 ? `${amount(t)} t a week` : t > .001 ? `${amount(t * 1000)} kg a week` : 'a path, no goods'))] : null];
     }),
     stores(s.cell, uid),
     history(w.index().site.get(uid))];

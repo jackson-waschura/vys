@@ -52,7 +52,7 @@ async function run(name, opt, work) {
   const context = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true,
     userAgent: 'Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36' });
   const page = await context.newPage(), cdp = await context.newCDPSession(page);
-  page.on('console', m => { if (['error', 'warning'].includes(m.type()) && !/GPU stall|GL Driver Message/.test(m.text())) R.console.push(`[${m.type()}] ${m.text().slice(0, 700)}`); });
+  page.on('console', m => { if (['error', 'warning'].includes(m.type()) && !/GPU stall|GL Driver Message|Clipboard API has been blocked/.test(m.text())) R.console.push(`[${m.type()}] ${m.text().slice(0, 700)}`); });
   page.on('pageerror', e => R.console.push('[page error] ' + (e.stack || e.message).slice(0, 700)));
   page.on('requestfailed', q => { const why = q.failure()?.errorText; if (!/ERR_ABORTED/.test(why)) R.console.push(`[blocked] ${q.url()} ${why}`); });
   const T = {
@@ -222,6 +222,10 @@ const RUNS = {
     T.check('decoding still happens in workers', await T.f.evaluate(() => window.__kindling.ctx.data.workers.length > 0));
     await T.f.evaluate(() => { location.hash = '#debug'; }); T.check('#debug opens the panel', await T.until(() => document.querySelector('.dbg dl dd'), null, 10000));
     await wait(900); await T.shot('debug');
+    await T.f.evaluate(() => { window.__kindling.ctx.data.send({ new: { seed: 4, causes: {} } }); });
+    T.check('a planet can be simulated here too', await T.until(() => { const d = window.__kindling.ctx.data; return d.sim && d.simState.frame > 2; }));
+    await T.f.evaluate(() => { window.__kindling.app.bus.emit('open', { url: null }); });
+    T.check('and back to the recording, at the place it was left', await T.until(() => { const { ctx, app } = window.__kindling; return !ctx.data.sim && app === ctx.app && Math.abs(ctx.clock.t - 279) < 60; }), await T.f.evaluate(() => window.__kindling.ctx.clock.t.toFixed(1)));
   }],
   broken: [{ lose: /three\.module\.js$/, expectErrors: true }, async T => {
     T.check('a lost module is told in words', await T.until(() => document.querySelector('#trouble textarea')?.value.length > 50, null, 40000), await T.f.evaluate(() => document.querySelector('#trouble b')?.textContent || 'nothing'));

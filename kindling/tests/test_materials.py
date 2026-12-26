@@ -33,11 +33,11 @@ def one(a, b, frac, process, temp, key):
     return p[0], out[0]
 
 
-_find = jax.jit(M.discover)
+_find = jax.jit(lambda w, cfg, *how: M.discover(M.step(w, cfg, None, None), *how), static_argnums=1)
 
 
 def find(w, a, b, process, temp, ok=True):
-    return _find(w, jnp.int32(a), jnp.int32(b), jnp.int32(process), jnp.float32(temp), jnp.asarray(ok))
+    return _find(w, CFG, jnp.int32(a), jnp.int32(b), jnp.int32(process), jnp.float32(temp), jnp.asarray(ok))
 
 
 def stuff(**kw):
@@ -242,6 +242,99 @@ def test_when_full_nothing_is_overwritten(world):
     # What it is filed under is never clearly better at anything than what was truly made.
     made, _ = one(WOOD, WOOD, 1., SPIN, 20., full.key)
     assert float(jnp.max(M.uses(full.mats.props[s]) - M.uses(made))) < .12
+
+
+def test_nothing_comes_from_nothing(planets):
+    """Fire, ore, food and poison are never made out of stuff that had none, over two rounds of random work."""
+    r, n = np.random.default_rng(2), 6000
+    pool = np.concatenate([planets[0], np.broadcast_to(M.LIVING, (64, 4, N_PROPS))], 1)
+    keys = jax.random.split(jax.random.key(77), 64)
+    for _ in range(2):
+        on = np.sort(r.integers(0, 64, n))
+        a, b = (pool[on, r.integers(0, pool.shape[1], n)] for _ in "ab")
+        f = r.choice(np.array([1, .95, .7, .55, .3, .05], np.float32), n)
+        t = r.uniform(20, 2000, n).astype(np.float32)
+        p, out = many(a, b, f, r.integers(0, 7, n).astype(np.int32), t, keys[on])
+        assert np.isfinite(p).all() and np.isfinite(out).all() and out.max() <= 1
+        put_in = f[:, None] * a + (1 - f[:, None]) * b
+        assert (out * p[:, ENR] <= put_in[:, ENR] * 1.001 + .001).all()
+        assert (out * p[:, FOO] <= 1.4 * put_in[:, FOO] + .002).all()
+        assert (out * p[:, TOX] <= 1.1 * put_in[:, TOX] + .12).all()            # .12: ash is a little caustic
+        ore = lambda x: np.asarray(M.classes(jnp.asarray(x))[2])
+        b_in = np.where(f[:, None] < 1, b, a)
+        assert ((ore(p) > .6) & (np.maximum(ore(a), ore(b_in)) < .3)).mean() < 5e-4
+        first = np.searchsorted(on, np.arange(64))
+        pool = np.concatenate([pool, np.stack([p[first + i] for i in range(20)], 1)], 1)
+
+
+def test_working_metal_over_and_over_stops_paying():
+    wire1, _ = go(SOFT, SPIN)
+    assert 1.5 * SOFT[STR] < wire1[STR] < 1.8 * SOFT[STR]
+    p, best = SOFT, 0.
+    for i in range(12):                                      # draw, half melt, forge, draw again...
+        p = jnp.asarray(go(p, [SPIN, HEAT, PRESS][i % 3], [20., 1095., 700.][i % 3])[0])
+        best = max(best, float(p[STR]))
+    assert best < 1.1 * wire1[STR]
+    oily, _ = go(jnp.asarray(wire1), MIX, 20., b=OIL, frac=.55)
+    assert oily == pytest.approx(wire1, rel=.05, abs=.05)      # oil does not glue wire into a solid
+
+
+def test_weak_fuel_makes_weak_coal():
+    feeble = stuff(density=2000, strength=2.5, toughness=.05, hardness=1.6, melt=120, ignite=240, energy=9, conduct=.05, tight=.1)
+    coal, out = go(feeble, HEAT, 700.)
+    assert coal[ENR] < 18 and coal[ENR] * out <= 9.01
+
+
+@pytest.mark.parametrize("extreme", [dict(metal=0., water=.85, tectonics=1.), dict(metal=1., water=.1, tectonics=0.)])
+def test_extreme_causes_are_still_livable(extreme):
+    c = empty_world(CFG, KEY).causes.replace(**{k: jnp.float32(v) for k, v in extreme.items()})
+    for k in jax.random.split(jax.random.key(13), 60):
+        props, _, route = map(np.asarray, M.roll_minerals(k, c))
+        assert np.isfinite(props).all() and route.min() <= 1320 and ((props[:, HRD] > 5.4) & (props[:, STR] > 30)).any()
+
+
+def test_filing_never_misleads(world):
+    """Fill the table, then see what late, dull results are filed under."""
+    r, w = np.random.default_rng(11), world
+    before = jax.tree.map(lambda x: (x.shape, x.dtype), w)
+    kin = lambda p: int(np.argmax(M.classes(jnp.asarray(p))))
+    wrong = seen = 0
+    for i in range(700):
+        a, b = r.choice(np.flatnonzero(w.mats.alive), 2)
+        b, proc, t = (-1 if r.random() < .3 else b), r.integers(7), r.uniform(20, 1800)
+        old = w.mats
+        w, s = find(w, a, b, proc, t)
+        if i > 500 and old.alive[s] and b < 0:
+            made, _ = one(jnp.asarray(old.props[a]), jnp.asarray(old.props[a]), 1., proc, t, w.key)
+            seen += 1
+            wrong += kin(made) != kin(old.props[s])
+            assert not (old.props[s][FOO] > .02 and made[FOO] < .01)
+    assert seen > 30 and wrong / seen < .05
+    assert jax.tree.map(lambda x: (x.shape, x.dtype), w) == before
+
+
+def test_junk_input_is_harmless(world):
+    for a, b, t in [(-1, 0, 500.), (99, 0, 500.), (0, 99, 500.), (0, 40, 500.)]:
+        w, s = find(world, a, b, HEAT, t)
+        assert s == a and np.array_equal(w.mats.props, world.mats.props)
+    for t in (np.nan, np.inf, -np.inf):
+        w, s = find(world, 0, 5, HEAT, t)
+        assert np.isfinite(w.mats.props).all() and w.mats.alive[s]
+    none = world.replace(mats=world.mats.replace(alive=jnp.zeros(K.N_MATS, bool)))
+    w, s = find(none, 0, 1, HEAT, 800.)
+    assert s == 0 and not w.mats.alive.any()
+
+
+def test_long_runs_repeat_bit_for_bit(world):
+    def run():
+        r, w, slots = np.random.default_rng(6), world, []
+        for _ in range(250):
+            w, s = find(w, r.integers(0, K.N_MATS), r.integers(-1, K.N_MATS), r.integers(7), r.uniform(0, 2000))
+            slots.append(int(s))
+        return jax.device_get(w), slots
+    (w1, s1), (w2, s2) = run(), run()
+    assert s1 == s2 and w1.mats.props.tobytes() == w2.mats.props.tobytes() and w1.mats.src.tobytes() == w2.mats.src.tobytes()
+    assert np.isfinite(w1.mats.props).all() and np.array_equal(w1.mats.props[:K.N_RAW], world.mats.props[:K.N_RAW])
 
 
 def test_words_and_colours(world, planets):

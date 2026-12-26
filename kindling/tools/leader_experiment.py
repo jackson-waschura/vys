@@ -208,6 +208,7 @@ if __name__ == "__main__":
     a.add_argument("--compare", action="store_true")
     a.add_argument("--world", choices=["toy", "lean", "real"], default="toy")
     a.add_argument("--planets", type=int, default=24)
+    a.add_argument("--batch", type=int, default=4, help="planets run side by side")
     a.add_argument("--out", default=None, help="write per-settlement rows as JSON")
     a = a.parse_args()
     if a.train:
@@ -215,4 +216,4 @@ if __name__ == "__main__":
     elif a.compare:
         compare()
     else:
-        experiment(a.world, a.planets, out=a.out)
+        experiment(a.world, a.planets, a.batch, out=a.out)

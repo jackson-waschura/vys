@@ -135,6 +135,7 @@ def test_verdicts():
     v = lambda *a, **k: J.judge(*a, **k)["verdict"]
     assert v(12, 12, 0, 12) == "needed" and v(1, 12, 11, 12) == "held_back"
     assert v(12, 12, 11, 12) == "anyway" and v(1, 12, 0, 12) == "luck" and v(6, 12, 4, 12) == "unclear"
+    assert v(5, 12, 5, 12, flips=0) == "untouched" and v(5, 12, 5, 12, flips=4) == "unclear" and v(12, 12, 0, 12, flips=12) == "needed"
     assert v(1, 1, 0, 1) == "unclear" and v(0, 0, 0, 0) == "unclear"
     assert v(8, 12, 2, 12) == "needed" and v(8, 12, 2, 12, tests=3) != "needed"
     assert math.isclose(J.fisher(3, 4, 1, 4), 34 / 70)

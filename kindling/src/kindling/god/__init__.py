@@ -57,7 +57,8 @@ def prepare(cfg):
     from . import acts, ground
     w = empty_world(cfg, jax.random.PRNGKey(0))
     H = Hand(w, cfg, make_grid(cfg.n_face), {})
-    H["land.height"][0] = 1                     # a world with some land and somebody on it
+    H["land.height"][:] = -1000                 # one island with somebody on it: a flat world would take minutes to drain
+    H["land.height"][0] = 1
     H["ppl.alive"][0], H["sites.alive"][0], H["sites.cell"][0] = True, True, 0
     ground.reroute(H)
     H.kill(H["ppl.alive"].copy(), "accident")
