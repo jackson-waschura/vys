@@ -87,7 +87,7 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     foes = (s.alive[:, None] & (s.link >= 0) & (v != me[:, None]) & s.alive[v] & (head[v] >= 0) & (head[:, None] >= 0)
             & (top[v] != top[:, None]) & ready[:, None] & (s.pop[v] > 0))
     # What the leader thinks: boldness flatters the odds, and nobody knows the other side's strength exactly.
-    guess = dfn[v] * jnp.exp(.5 * (unit(me[:, None] * K.LINKS + jnp.arange(K.LINKS), step // 4, seed + 72) - .5) - .3 * t("bold"))
+    guess = dfn[v] * jnp.exp(.5 * (unit(me[:, None] * K.LINKS + jnp.arange(K.LINKS), step // K.STEPS_PER_SEASON, seed + 72) - .5) - .3 * t("bold"))
     pop = jnp.maximum(s.pop, 1).astype(jnp.float32)
     # Take what is worth most at home; fall back on food if no prices exist yet.
     food = w.mats.props[:, P["food"]] > .02

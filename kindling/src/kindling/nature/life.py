@@ -12,7 +12,7 @@ WOOD_PER_KM2 = 15000.0           # t standing in a closed forest
 YEAR = 52.0
 ROAM = 16.0                      # km2: spread of daily walks along each axis is sqrt(2 * ROAM), about 6 km
 FIRES = .85 * .05 / YEAR         # share of dry forest lost to fire per week; measured by running `hazard.fires`
-SOIL_AGE = 500 * YEAR            # how long good ground takes to build
+SOIL_AGE = 800 * YEAR            # how long good ground takes to build
 FOREST_GROW = 1 / (9 * YEAR)     # so a clearing closes again in a few decades
 
 

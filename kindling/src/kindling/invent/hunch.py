@@ -30,7 +30,7 @@ def fresh(key):
 
 
 def odds(net, looks):
-    """[...] logit that a change with these looks [..., 12] pays off."""
+    """[...] logit that a change with these looks [..., 13] pays off."""
     i = looks.astype(jnp.int32) + jnp.asarray(_OFF)
     h = net["embed"][i[..., jnp.asarray(_DEEP)]].sum(-2)
     return net["bias"] + net["table"][i].sum(-1) + (jnp.maximum(h, 0) @ net["out"])

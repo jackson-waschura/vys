@@ -61,7 +61,7 @@ def quality(g, heat, watts, run, make, pop, blocks):
     v = jnp.concatenate([g, .01 * watts[None]])
     v = v * most / (v + most)
     v = v.at[SMELT].set(jnp.where(heat > OPEN_FIRE, v[SMELT] / (v[SMELT] + .3) * (heat - 600) / 200, 0.))
-    q = v / (run + make + .25) * .98 ** blocks.astype(jnp.float32)                       # every block is one more thing to make and to break
+    q = v / (run + make + .25) * .965 ** blocks.astype(jnp.float32)                       # every block is one more thing to make and to break
     return jnp.where(v > .004, q, 0.)
 
 
@@ -71,14 +71,18 @@ def niches(src, heat):
     return jnp.arange(N_CH) * 4 + src
 
 
-def pack(a):
-    """[..., 3, 120] int32 -> [..., 2, 120] uint8."""
-    return jnp.stack([a[..., 0, :] * 6 + a[..., 1, :], a[..., 2, :]], -2).astype(jnp.uint8)
+def pack(a, moves):
+    """[..., 3, 120] int32 and [..., 120] bool (this block goes round) -> [..., 2, 120] uint8."""
+    return jnp.stack([a[..., 0, :] * 6 + a[..., 1, :], a[..., 2, :] + 128 * moves], -2).astype(jnp.uint8)
 
 
 def unpack(b):
     b = b.astype(jnp.int32)
-    return jnp.stack([b[..., 0, :] // 6, b[..., 0, :] % 6, b[..., 1, :]], -2)
+    return jnp.stack([b[..., 0, :] // 6, b[..., 0, :] % 6, b[..., 1, :] % 128], -2)
+
+
+def moving(b):
+    return b[..., 1, :] >= 128
 
 
 def fresh(S):
@@ -106,7 +110,7 @@ def bring(yard, site, q, niche, row):
     to = jnp.where(won, seg, S * N_NICHE)
     new = {}
     for k, v in yard.items():
-        src = x if k == "q" else jnp.zeros(P * N_CH, jnp.int32) if k == "tries" else jnp.repeat(row[k], N_CH, 0)
+        src = x if k == "q" else jnp.repeat(row[k], N_CH, 0)
         new[k] = v.reshape(S * N_NICHE, *v.shape[2:]).at[to].set(src.astype(v.dtype), mode="drop").reshape(v.shape)
     gain = 1 - jnp.exp(-jnp.clip(jnp.log(jnp.maximum(x, 1e-6) / jnp.maximum(old[seg], 1e-6)), 0, 2))
     return new, won.reshape(P, N_CH), jnp.where(won, gain, 0.).reshape(P, N_CH)

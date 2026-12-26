@@ -69,7 +69,7 @@ def train(seconds, batch=16, years=14, rate=.004, resume=True):
         epoch += 1
 
 
-def compare(n=8, years=16, seed0=500):
+def compare(n=16, years=16, seed0=500):
     """Same planets, same dice; only the plans differ."""
     cfg, g = CFG, grid.make_grid(CFG.n_face)
 
@@ -89,7 +89,7 @@ def compare(n=8, years=16, seed0=500):
               f"   warm {r[..., 2].sum() / r[..., 0].sum():.3f}", flush=True)
     base = out["fixed split"]
     for k, v in out.items():
-        print(f"{k:24s} people relative to fixed, per planet: {np.round(v / base, 2)}")
+        print(f"{k:24s} people relative to fixed: median {np.median(v / base):.2f}, better on {(v > base).sum()} of {n}, per planet {np.round(v / base, 2)}")
     return out
 
 

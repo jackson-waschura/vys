@@ -138,11 +138,11 @@ def carry_out(i: Idea, a):
 
 # how many values each looked-at number can take
 LOOKS = dict(op=len(OPS), part=N_PARTS, host=N_PARTS, joint=N_PARTS * N_PARTS * 3, beyond=N_PARTS, under=N_PARTS, lie=3, low=2, fits=2,
-             size=5, aim=9, was=N_PARTS)
+             size=5, aim=9, was=N_PARTS, idle=2)
 
 
-def look(i: Idea, a, fits, aim):
-    """[12] int32, in the order of LOOKS: the change and its surroundings."""
+def look(i: Idea, a, fits, aim, moves):
+    """[13] int32, in the order of LOOKS: the change and its surroundings. moves [120] bool: went round when last tried."""
     grow, copy = i.op == OP["grow"], i.op == OP["copy"]
     single = grow | copy | (i.op == OP["part"]) | (i.op == OP["orient"]) | (i.op == OP["stuff"])
     P = _pad(a[0])
@@ -162,7 +162,7 @@ def look(i: Idea, a, fits, aim):
     joint = jnp.where(single | (i.op == OP["drop"]) | (i.op == OP["strip"]), (part * N_PARTS + host) * 3 + rel, 0)
     n = (a[0] > 0).sum()
     return jnp.stack([i.op, part, host, joint, other, P[nb[3]], lie // 2, jnp.asarray(XYZ)[at, 1] == 0, fits[part, mat],
-                      jnp.searchsorted(jnp.array([3, 7, 13, 22]), n), aim, a[0, i.here]]).astype(jnp.int32)
+                      jnp.searchsorted(jnp.array([3, 7, 13, 22]), n), aim, a[0, i.here], ~moves[i.here]]).astype(jnp.int32)
 
 
 def grow_seed(key, open_parts, stuff):

@@ -34,6 +34,11 @@ def bits(flags, words):
     return jnp.where(x, jnp.uint32(1) << jnp.arange(32, dtype=jnp.uint32), jnp.uint32(0)).sum(-1).astype(jnp.uint32)
 
 
+def count_bits(sets, D):
+    """[n, W] uint32 -> [D] how many of the n sets hold each design."""
+    return jax.lax.map(lambda b: ((sets[:, :-(-D // 32)] >> b) & 1).sum(0).astype(jnp.int32), jnp.arange(32, dtype=jnp.uint32)).T.reshape(-1)[:D]
+
+
 def survey(w, known, air, gap, hot, usual):
     """What each place can already make: (best worth in each niche [S, 36], designs that are the best at something [S, W])."""
     lib, D, W = w.lib, w.lib.alive.shape[0], w.ppl.know.shape[1]

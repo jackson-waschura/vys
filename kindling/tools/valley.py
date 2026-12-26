@@ -34,7 +34,7 @@ from kindling.core.state import Design, Profile, empty_world
 from kindling.nature import life
 from kindling.workshop import describe, testbed
 
-CFG = Cfg(16, 768, 12, 128, 64, 4)
+CFG = Cfg(16, 1024, 12, 128, 64, 4)
 G = make_grid(CFG.n_face)
 STUFF = dict(                                        # what the ground holds besides granite and limestone
     wood=[], clay=["raw clay", "coal"], copper=["copper", "salt"], iron=["iron ore", "coal", "firestone"], glass=["obsidian", "sulphur", "tar"])
@@ -45,7 +45,7 @@ def start(stuff, seed):
     w = empty_world(CFG, jax.random.key(1000 + seed))
     c0 = 8 * 16 + 8                                  # middle of the first face
     km = np.arccos(np.clip(G.xyz @ G.xyz[c0], -1, 1)) * K.RADIUS_KM
-    land = km < 75
+    land = km < 60
     j = np.arange(CFG.n_cells) // 16 % 16
     river = land & (j == 8)
     height = np.where(land, np.where(river, 40., 60. + 250. * (np.abs(j - 8) > 1)), -2500.)
@@ -58,8 +58,8 @@ def start(stuff, seed):
     for n in ["granite", "limestone"] + STUFF[stuff]:
         ore[:, testbed.SLOT[n] - K.N_LIVING] = land * rng.uniform(.5, 1.5, CFG.n_cells) * (2500 if n == "granite" else 900)
     f = lambda x: jnp.asarray(x, jnp.float32)
-    w = w.replace(land=w.land.replace(height=f(height), down=jnp.asarray(down, jnp.int32), soil=f(land * .6), ore=f(ore)), mats=ms,
-                  life=w.life.replace(forest=f(land * .65), game=f(land * .6)))
+    w = w.replace(land=w.land.replace(height=f(height), down=jnp.asarray(down, jnp.int32), soil=f(land * .4), ore=f(ore)), mats=ms,
+                  life=w.life.replace(forest=f(land * .45), game=f(land * .4)))
     w = weather(w, w.key)
     for m in (people, economy, lead, invent):
         w = jax.jit(lambda w, m=m: m.init(w, CFG, G))(w)
@@ -67,14 +67,14 @@ def start(stuff, seed):
 
 
 def weather(w, key):
-    """Summers of 22 C, winters of -12 C with the river frozen, windier in the cold half; good and bad years."""
+    """Summers of 21 C, winters of -15 C with the river frozen, windier in the cold half; good and bad years."""
     t = w.step / YEAR
     kw, ky = jax.random.fold_in(key, w.step), jax.random.fold_in(key, 10 ** 6 + w.step // YEAR)
     z = jax.random.normal(kw, (3,))
     year = jax.random.normal(ky, (2,))
     land = w.land.height > 0
     cold = jnp.cos(2 * jnp.pi * t)
-    temp = 5 - 17 * cold + 1.5 * year[0] + 2.5 * z[0] - .0065 * jnp.maximum(w.land.height - 40, 0)
+    temp = 3 - 18 * cold + 1.5 * year[0] + 2.5 * z[0] - .0065 * jnp.maximum(w.land.height - 40, 0)
     ice = jnp.clip(-temp / 5, 0, 1)
     river = land & (w.land.height < 50)
     rain = jnp.maximum(14 + 5 * year[1] + 8 * z[1], 0)
@@ -172,6 +172,55 @@ def run(stuff, seed, years, out, seconds):
     return int(w.step) >= years * YEAR
 
 
+_bench = jax.jit(jax.vmap(lambda p, o, m, ms, c: __import__("kindling.workshop", fromlist=["evaluate"]).evaluate(Design(p, o, m), ms, c), (0, 0, 0, None, None)))
+
+
+def essential(r, mats, causes):
+    """[120] bool: blocks without which the machine does less than nine tenths of its best work, tried one at a time."""
+    part, ori, mat = (np.asarray(x, np.int32) for x in r["design"])
+    full = np.flatnonzero(part.reshape(-1))
+    test = np.repeat(part.reshape(1, -1), K.N_BLOCKS, 0)
+    test[np.arange(len(full)), full] = 0
+    same = lambda x: jnp.broadcast_to(x, (K.N_BLOCKS, *K.DESIGN_SHAPE))
+    p = _bench(jnp.asarray(test.reshape(-1, *K.DESIGN_SHAPE)), same(ori), same(mat), mats, causes)
+    probe, e = r["main"]
+    v = np.asarray(p.effect)[:, probe, e] * np.asarray(p.ok)
+    need = np.zeros(K.N_BLOCKS, bool)
+    need[full[v[:len(full)] < .9 * r["prof"].effect[probe, e]]] = True
+    return need
+
+
+def facts(r, mats):
+    """What a design is, from its measurements."""
+    p, d = r["prof"], Design(*(np.asarray(x, np.int32) for x in r["design"]))
+    k = int(invent.kind_of(jax.tree.map(jnp.asarray, p), bool((d.part == PARTS.index("handle")).any())))
+    e = k // 8
+    return dict(r, kind=invent.kind_text(k), kind_id=k, main=(int(np.argmax(p.effect[:, e])), e), n=int((d.part > 0).sum()), name=invent.name_design(d, p),
+                text=describe(d, p, mats))
+
+
+def load(path):
+    w, log = pickle.loads(Path(path).read_bytes())
+    log["designs"] = [facts(r, log["mats"]) for r in log["designs"]]
+    log["causes"] = w.causes
+    return log
+
+
+def draw(items, mats, path, cols=5, size=400):
+    from draw_machine import sheet
+    pics = [(Design(*(np.asarray(x) for x in r["design"])), t, r["prof"].omega) for r, t in items]
+    sheet(pics, mats, cols=cols, size=size).save(path)
+
+
+def caption(r, extra=""):
+    return f"year {r['step'] // YEAR + 1}  no {r['id']}  {r['name']}\n" + "\n".join(textwrap.wrap(extra + r["text"], 58)[:6])
+
+
+def report(out):
+    logs = {p.stem: load(p) for p in sorted(Path(out).glob("*.pkl"))}
+    raise SystemExit(f"{len(logs)} runs")
+
+
 if __name__ == "__main__":
     a = argparse.ArgumentParser()
     a.add_argument("what", choices=["run", "report"])
@@ -183,3 +232,5 @@ if __name__ == "__main__":
     n = a.parse_args()
     if n.what == "run":
         run(n.stuff, n.seed, n.years, n.out, n.seconds)
+    else:
+        report(n.out)

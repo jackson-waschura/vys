@@ -27,7 +27,7 @@ BINS = 16                 # a settlement remembers how warm each sixteenth of th
 FORESIGHT = 0.85          # weight of next season's worth against this one's
 HUNCH = 0.15              # size of the seasonal lean, in logits (training uses more; the value lives in learn.lead)
 
-CALL = 2.5                # logits a call to arms adds to raiding while it lasts
+CALL = 3.3                # logits a call to arms adds to raiding while it lasts
 
 FIXED = jnp.array([.50, .15, .08, .07, .06, .05, .05, .04], jnp.float32)   # the baseline split, in PLAN order
 

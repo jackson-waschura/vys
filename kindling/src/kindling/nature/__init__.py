@@ -15,7 +15,7 @@ from ..core import events
 from ..core.config import RADIUS_KM, Cfg
 from ..core.det import segsum
 from ..core.grid import make_grid
-from ..core.names import E, EV, J
+from ..core.names import EV, J
 from ..core.state import empty_world
 from . import air, hazard, life, water
 from .hazard import quake_intensity as _quake_intensity, shaking  # noqa: F401
@@ -188,7 +188,7 @@ def _living(w, x, cfg):
     leaves = jnp.where(land & ~x["pit"], move, 0)
     rot = .006 + .012 * smooth01(w.sky.temp, 0, 25) + jnp.where(land, 0, .06)
     dirt = jnp.clip((lif.dirt - leaves + came) * (1 - rot), 0, 1)
-    soil = life.soil(w.land.soil, lif.forest, x["suit"], farm, dirt, x["runoff"], slope, w.sky.ash, .004 * jnp.minimum(x["over"], 1), land)
+    soil = life.soil(w.land.soil, lif.forest, x["suit"], farm, dirt, x["runoff"], slope, w.sky.ash, .0012 * jnp.minimum(x["over"], 1), land)
     game = life.game(lif.game, lif.forest, x["suit"], w.sky.temp, w.sky.snow, wat.moist, farm, dirt, hunters, w.land.height, w.sky.ice, cfg.n_face)
     return w.replace(land=w.land.replace(soil=soil),
                      life=lif.replace(game=game, crop=crop, farm=farm, dirt=dirt)), dict(killed=jnp.maximum(lif.crop - crop, 0) * (lif.crop < 1))
@@ -271,7 +271,7 @@ def _hazards(w, w0, x, lost, cfg, key):
     burnt, flab, start, lit = hazard.fires(k_fire, dry, x["V3"], cfg, 1.3e-5 * (1 + 3 * care))
     patch = segsum(jnp.where(burnt, g.area * (.3 + care), 0), jnp.where(burnt, flab, -1), 4, q=1e-2)
     ev = events.emit(ev, jnp.full(4, EV["fire"]), start, -1, -1, jnp.clip(jnp.log10(patch + 1) / 3.6 - .15, 0, 1),
-                     lit & (patch > 250) & (jnp.arange(4) == jnp.argmax(patch)))
+                     lit & (patch > 450) & (jnp.arange(4) == jnp.argmax(patch)))
     b = burnt.astype(jnp.float32)
     ash = jnp.clip(ash + .30 * b * forest, 0, 1)
     soil = jnp.clip(soil + .01 * b * forest * land, 0, 1)
