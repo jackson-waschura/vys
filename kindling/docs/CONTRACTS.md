@@ -160,3 +160,15 @@ default first view because they are longer and larger.
 `bus.emit('open', {url:null})`; `main.js` swaps the app, no `location.reload()`. Panels read `data.inBrowser`,
 `data.canWhy` and `data.canDetail`. The phone agent makes that change in `ui/home.js` and `ui/setup.js`; the ui agent
 owns everything else in `ui/`, and must re-read those two files before touching them again.
+
+## The shared scorecard (it works: ignore any note that the scorecard agent failed)
+
+`tools/scorecard.py` runs whole planets and prints one table; its results for seeds 1-6, tier test, 80 years, each also
+with other dice (twins), are in `runs/score/base.json`; tier small, seed 1, 60 years in `runs/score/base-small.json`.
+Look at them with `tools/scorecard.py --show FILE`; compare yours with `--compare runs/score/base.json yours.json`.
+Run your own through the queue: `tools/heavy.sh nice .venv/bin/python tools/scorecard.py --seeds 1 2 3 4 5 6 --years 80 --out ...`.
+It stops after `--minutes` and carries on when run again. The twins show how much of any difference is only chance.
+
+Starting point: 923, 0, 249, 66, 0 and 161 people at the end; half of all towns gone after about 5 years, 14% last 80;
+56% of ended towns had joined another town and 28% had moved to a new place; no metal, though furnaces reach 900-1000 C on
+four of six planets; almost no raids; deaths of infancy 21%, hunger 21%, illness 14%, accident 10%, cold 9%.

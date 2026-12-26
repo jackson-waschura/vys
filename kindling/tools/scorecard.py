@@ -749,7 +749,7 @@ LINES = [
     "PEOPLE",
     ("people at the end", _at("people", "end"), num),
     ("died out (1 = yes)", lambda r: float(r["people"]["extinct"]), num),
-    ("years with anyone alive", lambda r: float(sum(x > 0 for x in r["people"]["headcount"])), num),
+    ("years with anyone alive", lambda r: float(sum(x > 0 for x in r["people"]["headcount"])) if "headcount" in r["people"] else None, num),
     ("fed, share of need", _at("people", "fed"), pct),
     ("warm, share of need", _at("people", "warm"), pct),
     ("fed in the worst year", _at("people", "fed_worst_year"), pct),
@@ -842,7 +842,7 @@ def table(card):
         s = survival(pooled("towns"))
         if s["count"]:
             print(f"all towns together: {s['count']}, still there after " + ", ".join(f"{y} years {pct(v)}" for y, v in s["at"].items() if v is not None)
-                  + f"; half gone after {s['median']:.1f} years" * (s["median"] is not None))
+                  + (f"; half gone after {s['median']:.1f} years" if s["median"] is not None else ""))
     print("deaths:            ", _join(_sum(runs, "people", "deaths"), 8))
     print("why towns end:     ", _join(_sum(runs, "towns", "why"), 8))
     print("why peoples end:   ", _join(_sum(runs, "hierarchy", "why")))
