@@ -14,6 +14,9 @@ import { shared } from '../shaders/globe-common.js';
 import { Baker, TerrainBake, DyeBake } from '../shaders/globe-bake.js';
 import { VERT, FRAG } from '../shaders/globe-surface.js';
 
+/** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
+const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
+
 const IDS = { heat: 1, water: 2, goods: 3, folk: 4, power: 5 };
 const TIER = [
   { geo: 512, dye: 384, grid: 16, detail: 3, split: 2.3 },
@@ -77,7 +80,7 @@ export async function create(ctx) {
   function frustum() {
     const { right: r, up: u, back: b, shift: s } = ctx.rig, ty = Math.tan(ctx.rig.fov * Math.PI / 360), tx = ty * view.w / view.h;
     const cx = -2 * s.x / view.w * tx, cy = 2 * s.y / view.h * ty;
-    const set = (p, x, y, z) => { const l = Math.hypot(x, y, z); p[0] = (r.x * x + u.x * y - b.x * z) / l; p[1] = (r.y * x + u.y * y - b.y * z) / l; p[2] = (r.z * x + u.z * y - b.z * z) / l; };
+    const set = (p, x, y, z) => { const l = span3(x, y, z); p[0] = (r.x * x + u.x * y - b.x * z) / l; p[1] = (r.y * x + u.y * y - b.y * z) / l; p[2] = (r.z * x + u.z * y - b.z * z) / l; };
     set(planes[0], 1, 0, tx - cx); set(planes[1], -1, 0, tx + cx); set(planes[2], 0, 1, ty - cy); set(planes[3], 0, -1, ty + cy); set(planes[4], 0, 0, 1);
   }
   // lowest and highest ground under every patch, so that nearness counts from the real ground
@@ -103,7 +106,11 @@ export async function create(ctx) {
       }
     }
   }
-  function visit(f, a, b, size, level) {
+  // the walk keeps its own stack: a recursive one boxes every number it hands on, some 40 KB a picture
+  const pile = new Float64Array(400); let deep = 0;
+  const push = (f, a, b, size, level) => { pile[deep++] = f; pile[deep++] = a; pile[deep++] = b; pile[deep++] = size; pile[deep++] = level; };
+  function visit() {
+    const level = pile[--deep], size = pile[--deep], b = pile[--deep], a = pile[--deep], f = pile[--deep];
     dirs(f, a + size / 2, b + size / 2, v);
     let lo = 0, hi = 0;
     if (heights) {
@@ -112,15 +119,15 @@ export async function create(ctx) {
       if (level > LV) { const h = Math.max(0, ctx.grid.sample(heights, v[0], v[1], v[2])), w = (hi - lo) * size * n * .75; lo = Math.max(lo, h - w); hi = Math.min(hi, h + w); }
     }
     const half = size * .5556 * (level < 2 ? 1.12 : 1.02), mid = 1 + (lo + hi) * .5 * RELIEF * M;     // widest half diagonal, in radians
-    const x = v[0] * mid - E.x, y = v[1] * mid - E.y, z = v[2] * mid - E.z, rad = Math.hypot(half * mid, (hi - lo) * .5 * RELIEF * M) + 1e-7;
+    const x = v[0] * mid - E.x, y = v[1] * mid - E.y, z = v[2] * mid - E.z, rad = span3(half * mid, (hi - lo) * .5 * RELIEF * M) + 1e-7;
     // below the horizon: the angle from the eye's own ground point is more than we could ever see
     const c = (v[0] * E.x + v[1] * E.y + v[2] * E.z) / eyeR;
     if (Math.acos(Math.min(1, Math.max(-1, c))) - half * 1.05 > reach) return;
     for (let i = 0; i < 5; i++) { const p = planes[i]; if (p[0] * x + p[1] * y + p[2] * z < -rad) return; }
-    const dist = Math.max(Math.hypot(x, y, z) - rad, 0), range = size * .7854 * tier.split;
+    const dist = Math.max(span3(x, y, z) - rad, 0), range = size * .7854 * tier.split;
     if (level < DEEPEST && dist < range && count < MAX_PATCH - 80) {
       const s = size / 2;
-      visit(f, a, b, s, level + 1); visit(f, a + s, b, s, level + 1); visit(f, a, b + s, s, level + 1); visit(f, a + s, b + s, s, level + 1);
+      push(f, a + s, b + s, s, level + 1); push(f, a, b + s, s, level + 1); push(f, a + s, b, s, level + 1); push(f, a, b, s, level + 1);
       return;
     }
     if (count >= MAX_PATCH) return;
@@ -133,7 +140,7 @@ export async function create(ctx) {
     // how far round the curve the tallest mountain could still show
     reach = Math.acos(Math.min(1, 1 / Math.max(eyeR, 1))) + Math.acos(1 / top) + .002;
     frustum();
-    for (let f = 0; f < 6; f++) for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) visit(f, i - 1, j - 1, 1, 1);
+    for (let f = 0; f < 6; f++) for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) { push(f, i - 1, j - 1, 1, 1); while (deep) visit(); }
     geo.instanceCount = count; buf.clearUpdateRanges(); buf.addUpdateRange(0, count * 6); buf.needsUpdate = true;
     stats.patches = count; stats.triangles = count * tier.grid * tier.grid * 2;
   }

@@ -170,7 +170,8 @@ _FAN = .0030          # m3/s of air into a fire per m/s of wind on it
 _AIR0 = .0075         # m3/s a fire draws by itself
 _AIRMAX = .08         # m3/s where the bed starts to choke
 _STEAM = 6e-6         # kg/m3 of steam per Pa
-_SLIP = 6e-8          # kg/s per Pa that slips past the thread of a steam-fed screw made of stuff that holds nothing
+_SLIP = np.array([2e-8, 1e-7])   # kg/s per Pa that slips past a piston, and past the thread of a steam-fed screw, if
+                                 # they are made of stuff that holds nothing
 _LATENT = 2.6e6       # J/kg to boil and heat feed water
 _CONDENSE = 1.25      # steam drawn per steam that pushes; the rest condenses on cold walls
 
@@ -281,7 +282,7 @@ def measure(design: Design, mats: Mats, causes: Causes):
     vsup = (vin == supply[:, None]) & steam[:, None]
     leak = in_sup @ (2.5e-8 * (1.02 - tight) + 1e-6 * vent_b) + vsup @ (2.5e-8 * (1.02 - tight[vb]))
     hold = strength * 1e6 * (.05 + .95 * tough) / 25                                         # bursting pressure, Pa
-    leak = leak + same @ (expander * _SLIP * (1.02 - tight[el]))
+    leak = leak + same @ (((steam & piston) * _SLIP[0] + expander * _SLIP[1]) * (1.02 - tight[el]))
     pmax = jnp.where(in_sup | in_room, hold, 1e9).min(-1)
 
     # --- grates
@@ -523,8 +524,9 @@ def measure(design: Design, mats: Mats, causes: Causes):
     rise = t_fire - ta
     up = jnp.arange(6) == 2
     flue = up & (gp == _i["pipe"])
-    lap = jnp.where(gves & ~boiler, .92, jnp.where(boiler | flue, .3, jnp.where(gpla, .5 + .1 * up,
-                    jnp.where(jnp.asarray(Q.BLAST)[gp], .12, .28 + .12 * up)))) * (gp > 0)
+    wetted = .3 + .3 * (1 - gcon) ** 4                                # water cools a wall only as far as heat gets through it
+    cooled = jnp.asarray(Q.BLAST)[gp] & ~flue                         # by the air it blows
+    lap = jnp.select([gves & ~boiler, boiler, flue, gpla, cooled], [.92, wetted, .3, .5 + .1 * up, .12], .28 + .12 * up) * (gp > 0)
     scorch = ((ta[..., None] + rise[..., None] * lap) / jnp.maximum(gmat, 1.) * (burns[:, None] & (gp > 0))).max((1, 2))
     glim = jnp.minimum(prop[gb, PR["melt"]], prop[gb, PR["ignite"]])
     scorch = jnp.maximum(scorch, ((ta + .72 * rise) / jnp.maximum(glim, 1.) * burns).max(1))
@@ -579,8 +581,8 @@ def measure(design: Design, mats: Mats, causes: Causes):
     wear = 1 / 1500 + .05 * worst(strain.max(-1)) ** 3 + .04 * worst(scorch) ** 8 + .004 * shock + .01 * grindoff
     pot_heat = jnp.where((gves & ~boiler)[None], (1 - gprop[..., PR["toughness"]]) * (rise[..., None] / 1500) ** 2, 0.)
     cracks = .03 * worst((pot_heat * burns[:, None]).max((1, 2)))
-    kettle = jnp.where(in_sup | in_room, 1 - tough, 0.).max(-1) ** 2                          # brittle walls and wet steam
-    cracks = cracks + .06 * worst((jnp.where(steam, jnp.minimum(p / pmax, 1.), 0.) * kettle).max(-1))
+    kettle = jnp.where(in_sup | in_room, 1 - tough, 0.).max(-1) ** 2                          # brittle walls tire under steam
+    cracks = cracks + .06 * worst((jnp.where(steam, p / (p + .3 * press0), 0.) * kettle).max(-1))
     burst = jnp.clip(jax.nn.sigmoid(14 * (worst(bulge.max(-1)) - .9)) * (worst(bulge.max(-1)) > 0) + cracks, 0, 1)
     life = jnp.clip(1 / (wear + .3 * burst), 1., 5000.)
     crew = jnp.minimum(8., hands.sum() + .25 * burns.sum() + .25 * jnp.minimum((got.max(0) > 1).sum(), 4))

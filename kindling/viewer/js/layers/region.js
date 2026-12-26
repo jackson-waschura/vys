@@ -23,6 +23,9 @@ import { layout, homes, CAT, MAX, KIND, PAINT } from '../town.js';
 import { shape, SHAPES } from '../props.js';
 import * as G from '../shaders/region.js';
 
+/** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
+const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
+
 const COLS = 10, STEP = 12;
 const TIER = [
   { towns: 28, items: 5000, trees: 4500, reach: .7, tufts: 700, river: 1 },
@@ -133,7 +136,7 @@ export function create(ctx) {
       const f = FLUE[k]; if (f && (k !== 'hut' && k !== 'gable' && k !== 'hip' || hash(uid, i, 9) < .42)) p.smoke.push([...row, ...f]);
     }
     p.ground = p.paint.map(([type, x, z, yaw, len, wid, cat, index, seed]) => [x, z, yaw, 0, len, wid, cat, index, seed, 0, PAINT[type], 0]);
-    p.eaten = Array.from(p.far, r => { let n = 0; for (const g of p.ground) if (g[10] === PAINT.field && Math.hypot(g[0], g[1]) < r + 12) n++; return n; });
+    p.eaten = Array.from(p.far, r => { let n = 0; for (const g of p.ground) if (g[10] === PAINT.field && span3(g[0], g[1]) < r + 12) n++; return n; });
     p.ground.sort((a, b) => order(a[10]) - order(b[10]));
     const ms = performance.now() - t0; stats.layoutMs = Math.max(stats.layoutMs * .9, ms);
     plans.set(key, p); if (plans.size > 260) plans.delete(plans.keys().next().value);
@@ -415,12 +418,12 @@ export function create(ctx) {
         const t = (i - pre) / per, x = line[i * 3], y = line[i * 3 + 1], z = line[i * 3 + 2], q = i < n ? i : i - 1;
         let ax = line[q * 3 + 3] - line[q * 3], ay = line[q * 3 + 4] - line[q * 3 + 1], az = line[q * 3 + 5] - line[q * 3 + 2];
         if (i === 0) { ax = RA[0]; ay = RA[1]; az = RA[2]; } else if (i === n) { ax = RB[0]; ay = RB[1]; az = RB[2]; }
-        let cx = y * az - z * ay, cy = z * ax - x * az, cz = x * ay - y * ax; const l = Math.hypot(cx, cy, cz) || 1; cx /= l; cy /= l; cz /= l;
+        let cx = y * az - z * ay, cy = z * ax - x * az, cz = x * ay - y * ax; const l = span3(cx, cy, cz) || 1; cx /= l; cy /= l; cz /= l;
         const half = mixf(h0, h1, Math.max(0, t)), quiet = (born.has(c) ? smooth(0, .12, Math.abs(t)) : 1) * (born.has(to) ? smooth(0, .12, 1 - t) : 1) * Math.sin(clamp(Math.min(Math.abs(t) * 8, (1 - t) * 8), 0, 1) * Math.PI / 2);
         const g = 1 / (M * Math.max(420, half * 26)), w = (course.noise(x * g, y * g, z * g) * 1.2 + course.noise(x * g * 2.3 + 3, y * g * 2.3, z * g * 2.3) * .5) * Math.max(70, half * 3.2) * M * quiet;
         const X0 = x + cx * w, Y0 = y + cy * w, Z0 = z + cz * w;
-        // the spring starts as a thread; the mouth fades into the sea
-        const a = land.height[to] <= 0 ? smooth(1, .72, t) : 1, thin = pre ? smooth(-.3, .02, t) * .9 + .1 : map.from[c] < 0 ? smooth(0, .5, t) * .85 + .15 : 1;
+        // the spring starts as a thread; the mouth fades into the sea, a side stream into the main one
+        const a = land.height[to] <= 0 ? smooth(1, .72, t) : map.from[to] !== c ? smooth(1, .965, t) : 1, thin = pre ? smooth(-.3, .02, t) * .9 + .1 : map.from[c] < 0 ? smooth(0, .5, t) * .85 + .15 : 1;
         for (const sd of [-1, 1]) {
           const o = nv * 3; rv.p[o] = X0; rv.p[o + 1] = Y0; rv.p[o + 2] = Z0; rv.lo[o] = X0 - rv.p[o]; rv.lo[o + 1] = Y0 - rv.p[o + 1]; rv.lo[o + 2] = Z0 - rv.p[o + 2]; rv.ac[o] = cx; rv.ac[o + 1] = cy; rv.ac[o + 2] = cz;
           rv.s[nv * 4] = sd; rv.s[nv * 4 + 1] = (t - map.down[c]) * cellKm; rv.s[nv * 4 + 2] = half * thin; rv.s[nv * 4 + 3] = a; nv++;
@@ -494,7 +497,7 @@ export function create(ctx) {
         if (s) v.addScaledVector(s.X, s.plan.hearth.x * s.K * M).addScaledVector(s.Z, s.plan.hearth.z * s.K * M).normalize();
         v.multiplyScalar(s ? s.r : groundRadius(vw.land.height[c / 3])).sub(E); const z = -v.dot(rig.back); if (z <= 0) continue;
         const px = v.dot(rig.right) / (z * tan * vw.w / vw.h) * vw.w / 2 + vw.w / 2 + rig.shift.x, py = vw.h / 2 - v.dot(rig.up) / (z * tan) * vw.h / 2 + rig.shift.y;
-        const big = s ? Math.min(90, s.radius * s.K * M / z / tan * vw.h / 2 * .8) : 0, q = Math.max(0, Math.hypot(px - ray.x, py - ray.y) - big);
+        const big = s ? Math.min(90, s.radius * s.K * M / z / tan * vw.h / 2 * .8) : 0, q = Math.max(0, span3(px - ray.x, py - ray.y) - big);
         if (q < ray.radius && q < bd) { bd = q; best = t.rows[o]; }
       }
       return best === null || d < .12 ? null : { kind: 'site', id: best, distance: bd + 2 };                    // people and machines win when they are hit exactly

@@ -91,7 +91,7 @@ def test_an_unmade_planet_still_gets_people():
     from kindling.core.state import empty_world
     g = make_grid(CFG.n_face)
     w = jax.jit(people.init, static_argnums=1)(empty_world(CFG, jax.random.key(3)), CFG, g)
-    w = stepper()(w, CFG, g, jax.random.key(1))
+    w = stepper()(plain(w), CFG, g, jax.random.key(1))
     check(w)
     assert kinds(w.ev, "first_people") == int(w.sites.alive.sum()) >= 3
 
@@ -121,11 +121,23 @@ def stepper():
     return jax.jit(functools.partial(people.step), static_argnums=1)
 
 
+def plain(w):
+    """Strict types, so every test shares one compiled step."""
+    return jax.tree.map(lambda x: x if jnp.issubdtype(x.dtype, jax.dtypes.prng_key) else jnp.asarray(x, x.dtype), w)
+
+
+_kill = jax.jit(people.kill)
+
+
+def kill(w, who):
+    return _kill(plain(w), who)
+
+
 def weeks(w, n, change=lambda w: w):
     """Run only `people`, holding the rest of the world as `change` leaves it."""
     g = start()[1]
     for i in range(n):
-        w = stepper()(change(w), CFG, g, jax.random.key(i))
+        w = stepper()(plain(change(w)), CFG, g, jax.random.key(int(w.step)))
         w = w.replace(step=w.step + 1, ev=w.ev.replace(n=jnp.int32(0)) if i < n - 1 else w.ev)
     return w
 
@@ -144,10 +156,10 @@ def test_each_hardship_kills_in_its_own_name(what):
     def held(fed=1., warm=1., house=1., **more):
         """Every settlement, new ones too, kept at these levels."""
         return lambda w: w.replace(sites=w.sites.replace(fed=w.sites.alive * fed, warm=w.sites.alive * warm, house=w.sites.pop * house), **more)
-    bad = weeks(w, 26, {"hunger": held(fed=.1), "cold": held(warm=.45, house=0., sky=sky.replace(temp=sky.temp * 0 - 8)),
+    bad = weeks(w, 52, {"hunger": held(fed=.1), "cold": held(warm=.45, house=0., sky=sky.replace(temp=sky.temp * 0 - 8)),
                         "sun": held(house=0., sky=sky.replace(uv=sky.uv * 0 + 1), life=w.life.replace(forest=w.life.forest * 0)),
                         "illness": held(life=w.life.replace(plague=w.life.plague * 0 + .9))}[what])
-    calm = weeks(w, 26, held())
+    calm = weeks(w, 52, held())
     check(bad)
     n, at = causes(bad)
     assert int(bad.ppl.alive.sum()) < .93 * int(calm.ppl.alive.sum())
@@ -179,7 +191,7 @@ def test_death_of_a_leader_hands_on():
     rank[rows[:5]] = [8, 2, 0, 3, 1]
     w = w.replace(ppl=p.replace(leader=jnp.asarray(L, jnp.int32), rank=jnp.asarray(rank, jnp.int32), trust=p.trust * 0 + .8,
                                 root=jnp.arange(Q, dtype=jnp.int32).at[rows].set(int(rows[0]))))
-    die = lambda i: people.kill(w, jnp.zeros(Q, bool).at[rows[np.array(i)]].set(True))
+    die = lambda i: kill(w, jnp.zeros(Q, bool).at[rows[np.array(i)]].set(True))
     a = die([0])                                    # the top: most followed (r3) inherits
     assert int(a.ppl.leader[rows[3]]) == -1 and set(np.asarray(a.ppl.leader)[rows[[1, 2]]]) == {rows[3]}
     assert float(a.ppl.trust[rows[1]]) < .6 and (np.asarray(a.ppl.root)[rows[1:]] == rows[3]).all()
@@ -236,7 +248,7 @@ def test_skill_grows_by_doing_climbs_with_a_master_and_is_lost():
     assert .2 < alone < .7 and beside_ > alone + .1
     idle = beside.replace(ppl=beside.ppl.replace(job=jnp.where(w.ppl.alive, J["wood"], 0).astype(jnp.int32)))
     # without the master, and doing something else, the craft fades
-    idle = people.kill(idle, jnp.zeros(CFG.max_people, bool).at[rows].set(True))
+    idle = kill(idle, jnp.zeros(CFG.max_people, bool).at[rows].set(True))
     idle = years(idle.replace(sites=idle.sites.replace(labour=people.labour(idle))), 15)
     assert np.asarray(idle.ppl.skill)[m, J["mine"]].mean() < beside_ - .1
 
@@ -362,7 +374,7 @@ def finite(w):
 
 def test_an_empty_planet_stays_empty():
     w, _ = start()
-    w = weeks(people.kill(w, w.ppl.alive, "sun"), 1)
+    w = weeks(kill(w, w.ppl.alive), 1)
     assert kinds(w.ev, "site_abandoned") >= 3 and not w.sites.alive.any() and int(people.died_now(w.replace(step=w.step - 1)).sum()) > 60
     w = weeks(w, 5)
     assert finite(w) and int(w.ev.n) == 0 and not w.ppl.alive.any()
@@ -396,7 +408,7 @@ def test_abandoned_children_are_taken_in():
     young = np.asarray(people.age_years(w)) < 14
     here = np.asarray(w.ppl.alive & (w.ppl.site == a))
     assert (here & young).any()
-    w = people.kill(w.replace(sites=w.sites.replace(link=link)), jnp.asarray(here & ~young))
+    w = kill(w.replace(sites=w.sites.replace(link=link)), jnp.asarray(here & ~young))
     w = weeks(w, 1)
     assert not w.sites.alive[a]
     alive = np.asarray(w.ppl.alive) & here
@@ -410,7 +422,7 @@ def isles(w, far):
     home = c = 5 * 256 + 100
     for _ in range(far):
         c = int(g.nbr[c, 0])
-    w = people.kill(w, w.ppl.alive & (w.ppl.site != s))
+    w = kill(w, w.ppl.alive & (w.ppl.site != s))
     n = w.life.game * 0
     on = lambda v: n.at[jnp.array([home, c])].set(v)
     st = w.sites

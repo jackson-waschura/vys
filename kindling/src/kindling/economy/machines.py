@@ -4,7 +4,6 @@ import jax
 import jax.numpy as jnp
 
 from ..core import config as K
-from ..core import know
 from ..core.det import segsum
 from ..core.names import E, EV, J, P
 from ..nature.hazard import shaking
@@ -65,7 +64,9 @@ def known_here(w, d):
     si, pp = w.sites, w.ppl
     s = jnp.where(pp.alive, pp.site, -1)
     S = si.pop.shape[0]
-    k = know.has(pp.know[:, None, :], d[jnp.clip(s, 0)]) & (s >= 0)[:, None]
+    mine = d[jnp.clip(s, 0)]                                                        # [Q,6]
+    word = jnp.take_along_axis(pp.know, jnp.clip(mine, 0) // 32, 1)                 # as know.has, without a copy of `know` per yard
+    k = (mine >= 0) & ((word >> (jnp.clip(mine, 0) % 32).astype(jnp.uint32)) & 1 == 1) & (s >= 0)[:, None]
     seg = jnp.where(s >= 0, s, S)
     return jax.ops.segment_max(k.astype(jnp.int32), seg, num_segments=S + 1)[:S] > 0
 
@@ -157,7 +158,7 @@ def survey(w, n, hot, G, wt, can):
     uses = pr.mass > .5                                                              # kg
 
     def one(x):
-        wt, G, hot, labour, stock, machine, count, can = x
+        wt, G, hot, labour, stock, machine, count, can, log = x
         eff = jnp.tensordot(wt, pr.effect, (0, 1)) * UNIT                            # [D,E]
         temp, fuel = pr.temp @ wt, pr.fuel @ wt
         # a hotter furnace than the site has opens new metals, not just more of the same
@@ -169,14 +170,14 @@ def survey(w, n, hot, G, wt, can):
         free = jnp.clip(labour / (minding + pr.crew + .01), 0, 1)
         save = save * jnp.where(pr.crew > 0, .1 + .9 * free, 1.)
         use = jnp.clip(save / jnp.maximum(eff.sum(-1), 1e-6), 0, 1)                  # idle machines need no crew
-        sc = save - use * (.6 * pr.crew + fuel / 1000 * 1.6) - make - pr.burst * 8
+        sc = save - use * (.6 * pr.crew + fuel / 1000 * log) - make - pr.burst * 8
         sc = jnp.where(can, sc, -1e9)
         none = (uses & (stock < .003)).any(-1)
         best, pick = jax.lax.top_k(jnp.where(none, -1e9, sc), 6)
         dream = jnp.argmax(sc)
         return pick, best, dream, sc[dream]
 
-    x = (wt, G, hot, si.labour[:, J["work"]], si.stock, si.machine, si.count, can)
+    x = (wt, G, hot, si.labour[:, J["work"]], si.stock, si.machine, si.count, can, jnp.minimum(si.value[:, K.WOOD], 20))
     if si.pop.shape[0] <= AT_ONCE:
         return jax.vmap(one)(x)
     return jax.lax.map(one, x, batch_size=AT_ONCE)                                   # sites x designs x effects is too much at once
@@ -184,7 +185,8 @@ def survey(w, n, hot, G, wt, can):
 
 def build(w, n, hot, hands, key):
     """Every few weeks each site makes more of the most useful design its people understand and can supply.
-    `hands` [S]: weekly labour for it. What it wants but cannot supply raises the worth of the missing stuff."""
+    `hands` [S]: weekly labour for it. What it wants but cannot supply raises the worth of the missing stuff.
+    Returns (sites, events, fame earned by inventors [Q])."""
     si, lib = w.sites, w.lib
     S, D, row = si.pop.shape[0], lib.alive.shape[0], jnp.arange(si.pop.shape[0])
     wt = weights(w.water.speed[n.cell], w.sky.wind[n.cell], n.temp)
@@ -241,7 +243,7 @@ def build(w, n, hot, hands, key):
     pull = jnp.clip(ds * 30, 0, 200)[:, None] / jnp.maximum(t[dream], .05)[:, None]
     value = jnp.where((ds > 0)[:, None] & lack, jnp.maximum(si.value, jnp.minimum(pull, 1500)), si.value)
     si = si.replace(machine=jnp.where(at, d[:, None], si.machine), count=count, wear=we, stock=stock, value=value)
-    return w.replace(sites=si, ev=ev, ppl=w.ppl.replace(fame=w.ppl.fame + fame))
+    return si, ev, fame
 
 
 def disasters(w, g, ev0, key):

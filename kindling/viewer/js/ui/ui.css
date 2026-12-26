@@ -21,9 +21,11 @@
 
 /* ---- the date, straight on the sky ---- */
 .when { pointer-events: none !important; color: var(--on-night); text-shadow: 0 1px 2px #000a, 0 0 14px #000a; max-width: min(74vw, 460px); }
+.when { position: relative; } .when::before { content: ''; position: fixed; z-index: -1; inset: 0 0 auto 0; height: 170px; background: linear-gradient(#0d1624a0, #0d162452 45%, #0d162400); }   /* legible over snow */
 .when .y { font: 500 var(--t3)/1 var(--serif); font-variant-numeric: lining-nums; }
 .when .s { font-size: var(--t0); margin-top: 5px; }
 .when .s + .s { margin-top: 0; color: #d5d2c8; }
+.when .s { transition: opacity .2s; } body.low-sky .when .s { opacity: 0; }
 @media (max-width: 640px) { .when .y { font-size: 31px; } .when .s { font-size: 16px; } }
 .topright { display: flex; flex-direction: column; align-items: flex-end; gap: var(--s2); pointer-events: none !important; }
 .topright > * { pointer-events: auto; }
@@ -162,7 +164,7 @@ h3 { font-size: var(--t1); margin: var(--s4) 0 var(--s2); }
 /* legend, dialogs, tour */
 .legend > div:not(.scale) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 26px; } .legend .lnk { min-height: 0; }
 @media (max-width: 999px) { .legend > div:not(.scale) .dim { display: none; } }
-.legend { background: var(--paper); border-radius: var(--r); box-shadow: var(--shadow); padding: 9px 12px; font-size: var(--t-1); max-width: 260px; } .legend b { font: 500 17px var(--serif); display: block; } .legend .scale { display: flex; margin-top: 6px; } .legend .scale span { flex: 1; min-width: 34px; } .legend .scale span::before { content: ""; display: block; height: 9px; background: var(--c); margin-bottom: 2px; }
+.legend { background: var(--paper); border-radius: var(--r); box-shadow: var(--shadow); padding: 9px 12px; font-size: var(--t-1); max-width: 260px; } .legend b { font: 500 17px var(--serif); display: block; } .legend .scale { display: flex; margin-top: 6px; } .legend .scale span { flex: 1 0 auto; min-width: 34px; max-width: 64px; } .legend .scale span:not(:last-child) { padding-right: 7px; } .legend .scale span::before { margin-right: -7px; } .legend .scale span:last-child::before { margin-right: 0; } .legend .scale span::before { content: ""; display: block; height: 9px; background: var(--c); margin-bottom: 2px; }
 .dialog { width: min(94vw, 660px); max-height: min(88dvh, 860px); display: flex; flex-direction: column; } .slot-modal { background: #0b0f14a8; pointer-events: auto; } .slot-modal:empty { pointer-events: none; } .dialog.welcome { width: min(94vw, 480px); } .slot-modal:has(.welcome) { align-items: flex-end; background: linear-gradient(#0b0f1400 30%, #0b0f14c0); padding-bottom: calc(var(--dock) + 14px); }
 .keys { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; align-items: baseline; } .keys kbd { font: 500 var(--t-1) var(--sans); background: var(--paper-2); padding: 3px 9px; border-radius: var(--r); justify-self: start; white-space: nowrap; }
 .tip { position: fixed; z-index: 6; width: min(300px, calc(100vw - 24px)); padding: 12px 14px; background: var(--linen); color: var(--vat); border-radius: var(--r); box-shadow: var(--shadow); pointer-events: auto; animation: tipin .3s var(--ease); } @keyframes tipin { from { opacity: 0; } } .tip .btn { background: var(--vat); color: var(--linen); } .tip .btn.quiet { background: none; color: var(--vat); } .tip .row { margin-top: 10px; justify-content: space-between; flex-wrap: nowrap; } .tip::after { content: ""; position: absolute; left: var(--ax, 50%); width: 14px; height: 14px; margin-left: -7px; background: inherit; transform: rotate(45deg); bottom: -6px; } .tip.free::after { display: none; }

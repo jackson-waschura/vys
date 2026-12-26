@@ -166,12 +166,11 @@ def roads(w, cfg, g):
         # a gap of h cells is walked in r samples, each worth h/r of a passage, so every cell on the way counts once
         chord = jnp.linalg.norm(g.xyz[jnp.clip(p, 0)] - g.xyz[jnp.clip(q, 0)], axis=-1)
         part = jnp.clip(jnp.round(chord * K.RADIUS_KM / g.dist[jnp.clip(p, 0)].mean(-1)), 1, r) / r
-        load = jnp.zeros(C)
-        for i in range(r):
+        def sample(load, i):
             m = i / r
-            v = g.xyz[jnp.clip(p, 0)] * (1 - m) + g.xyz[jnp.clip(q, 0)] * m
-            at = p if i == 0 else locate(v, cfg.n_face)
-            load = load + segsum(jnp.where(ok, t * part, 0.), jnp.where(ok, at, -1), C, 1e-3)
+            at = p if r == 1 else locate(g.xyz[jnp.clip(p, 0)] * (1 - m) + g.xyz[jnp.clip(q, 0)] * m, cfg.n_face)
+            return load + segsum(jnp.where(ok, t * part, 0.), jnp.where(ok, at, -1), C, 1e-3), None
+        load, _ = jax.lax.scan(sample, jnp.zeros(C), jnp.arange(r))
         # carriers at a site look after the ground round it
         keep = segsum(si.labour[:, J["haul"]], jnp.where(si.alive, si.cell, -1), C, 1e-3)
         sea = w.land.height < 0

@@ -1,13 +1,18 @@
 """Living land: forest, wild game, crops, soil, pollution and sickness."""
+import math
+import jax
 import jax.numpy as jnp
 from ..core.det import segsum
 from ..core.names import E, J
-from .air import around
+from .air import around, finer
 from .hazard import _sizes, scramble
 from .water import smooth01
 
 WOOD_PER_KM2 = 15000.0           # t standing in a closed forest
 YEAR = 52.0
+ROAM = 16.0                      # km2: spread of daily walks along each axis is sqrt(2 * ROAM), about 6 km
+FIRES = .85 * .03 / YEAR          # share of dry forest lost to fire per week; measured by running `hazard.fires`
+SOIL_AGE = 500 * YEAR            # how long good ground takes to build
 FOREST_GROW = 1 / (9 * YEAR)     # so a clearing closes again in a few decades
 
 
@@ -17,15 +22,19 @@ def growing(T, moist, light=1.0):
 
 
 def workers_near(w, cfg, per_site):
-    """Spread a per-site amount over the ground its people can walk to (~10 km); result is per km2."""
+    """Spread a per-site amount over the ground its people can walk to (~10 km); result is per km2. Worked out on cells of
+    about 4 km where the map is finer than that, so the cost and the reach are the same at every size."""
     n = cfg.n_face
-    g, km = _sizes(n)
-    C = g.area.shape[0]
-    s = w.sites
-    x = segsum(jnp.where(s.alive, per_site, 0.0), jnp.where(s.alive, s.cell, -1), C)
-    for _ in range(max(2, min(16, round((9 / km) ** 2)))):
-        x = .2 * x + .2 * around(x, n).sum(1)
-    return x / g.area
+    m = min((d for d in range(1, n + 1) if n % d == 0), key=lambda d: (d < min(n, 96), d))
+    k = n // m
+    g, km = _sizes(m)
+    c = jnp.clip(w.sites.cell, 0)
+    c = (c // (n * n)) * m * m + (c // n % n) // k * m + (c % n) // k
+    x = segsum(jnp.where(w.sites.alive, jnp.minimum(per_site, 1e6), 0.0), jnp.where(w.sites.alive, c, -1), 6 * m * m, q=1e-2)
+    rounds = math.ceil(ROAM / km ** 2 / .2)
+    a = ROAM / km ** 2 / rounds
+    x = jax.lax.fori_loop(0, rounds, lambda _, x: x + a * (around(x, m).sum(1) - 4 * x), x)
+    return finer(x / g.area, n)
 
 
 def forest_rates(suit, T, moist):
@@ -67,9 +76,8 @@ def soil(s, f, suit, farm, dirt, runoff, slope, ash, silt, land):
     """Leaf litter builds soil over generations; ploughing, bare wet slopes and poison spend it."""
     cover = jnp.clip(f + .6 * suit * (1 - farm), 0, 1)
     best = .22 + .53 * cover
-    gain = jnp.maximum(best - s, 0) * cover / (220 * YEAR)
-    # settling back is slow: rich old soils under thin plants fade over many centuries
-    fade = jnp.maximum(s - best, 0) * .1 / (220 * YEAR)
+    gain = jnp.maximum(best - s, 0) * cover / SOIL_AGE
+    fade = jnp.maximum(s - best, 0) * .4 / SOIL_AGE                 # rich old soils under thin plants fade even more slowly
     tilled = farm * suit * s / (70 * YEAR)
     wash = s * (1 - cover) * jnp.clip(slope / .05, 0, 1.5) * jnp.clip(runoff / 25, 0, 2) / (60 * YEAR)
     s = s + gain - fade - tilled - wash - s * dirt / (40 * YEAR) + .0012 * ash * (1 - s) + silt * (1 - s)

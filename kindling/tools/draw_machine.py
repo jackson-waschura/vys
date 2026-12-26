@@ -140,6 +140,8 @@ def main():
     a.add_argument("--top", type=int, default=12)
     a.add_argument("--id", type=int, nargs="*")
     a.add_argument("--ch", nargs="*", help="only these outputs, for a search archive")
+    a.add_argument("--probe", type=int, nargs="*", help="only the best in these weathers, for a search archive")
+    a.add_argument("--free", action="store_true", help="only machines nobody pushes, for a search archive")
     n = a.parse_args()
     wrap = lambda s: "\n".join(textwrap.wrap(s, 66))
     if n.source.endswith(".json"):
@@ -150,9 +152,13 @@ def main():
     from kindling.workshop import describe, evaluate, testbed
     got = pickle.load(open(n.source, "rb"))
     ms, cs, ev = testbed.mats(got["raw"]), testbed.causes(), jax.jit(evaluate)
-    found = [f for f in got["found"] if not n.ch or f["ch"] in n.ch]
-    items = []
-    for f in sorted(found, key=lambda f: (-len(f["kinds"]), -f["essential"]))[:n.top]:
+    found = [f for f in got["found"] if (not n.ch or f["ch"] in n.ch) and (not n.probe or f["probe"] in n.probe) and not (n.free and f["crew"])]
+    items, seen = [], set()
+    for f in sorted(found, key=lambda f: (-len(f["kinds"]), -f["essential"])):
+        same = bytes(np.asarray(f["design"][0]))                    # one machine may be the best at several things
+        if same in seen or len(items) == n.top:
+            continue
+        seen.add(same)
         d = Design(*(jnp.asarray(x) for x in f["design"]))
         p = jax.tree.map(np.asarray, ev(d, ms, cs))
         items.append((d, wrap(describe(d, p, ms)), p.omega))

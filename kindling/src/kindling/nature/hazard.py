@@ -7,7 +7,7 @@ from ..core.config import RADIUS_KM
 from ..core.det import segcount
 from ..core.grid import make_grid
 from ..core.names import EV
-from .air import around
+from .air import around, toward
 from .water import smooth01
 
 
@@ -43,13 +43,12 @@ def faults(w, cfg):
     spin = [scramble(p, w.causes.seed * 3 + 11 + i) * 2 - 1 for i in range(3)]      # each plate turns about its own axis
     other = [q != p for q in _four(around(p, n))]
     near = [_four(around(s, n)) for s in spin]
-    x, y, z = g.xyz.T
+    (x, y, z), to = g.xyz.T, toward(n)
     speed = squeeze = touching = 0.0
     for k in range(4):
         a, b, c = (near[i][k] - spin[i] for i in range(3))
         vx, vy, vz = b * z - c * y, c * x - a * z, a * y - b * x                    # how the neighbour moves relative to us
-        d = g.xyz[g.nbr[:, k]] - g.xyz
-        d = d / np.linalg.norm(d, axis=1, keepdims=True)
+        d = to[:, k]
         speed = jnp.maximum(speed, jnp.where(other[k], vx * vx + vy * vy + vz * vz, 0))
         squeeze = squeeze - jnp.where(other[k], vx * d[:, 0] + vy * d[:, 1] + vz * d[:, 2], 0)
         touching = touching + other[k]
@@ -109,7 +108,7 @@ def magnitude(km2):
 
 def _reach(cfg):
     _, km = _sizes(cfg.n_face)
-    return max(4, min(24, round(40 / km))), float(np.exp(-km / 11.0))
+    return max(4, min(48, round(40 / km))), float(np.exp(-km / 11.0))
 
 
 def quake_intensity(w_before, w_after, cfg):
@@ -125,9 +124,7 @@ def _shake(fell, wet, cfg):
     reps, fade = _reach(cfg)
     src = jnp.where(fell > .3, fell, 0.0)
     # the mean release nearby says how big the rupture is
-    size = src
-    for _ in range(max(2, min(12, round(12 / km)))):
-        size = .2 * size + .2 * around(size, cfg.n_face).sum(1)
+    size = jax.lax.fori_loop(0, max(2, min(16, round(12 / km))), lambda _, q: .2 * q + .2 * around(q, cfg.n_face).sum(1), src)
     peak = jnp.sqrt(jnp.clip(size * 1.6, 0, 1))
     peak = jnp.where(src > 0, jnp.maximum(peak, .12), 0)
     out = jax.lax.fori_loop(0, reps, lambda _, q: jnp.maximum(q, fade * around(q, cfg.n_face).max(1)), peak)
@@ -147,10 +144,9 @@ def shaking(w, cells):
     return jnp.where((w.ev.kind == EV["quake"]) & (w.ev.a < 0), i, 0).max(-1)
 
 
-def biggest(lab, done, area, C):
-    """The week's largest rupture: (its label, km2)."""
-    n = segcount(lab, C, done)
-    best = jnp.argmax(n)
+def biggest(lab, done, area, C, care):
+    """The rupture of the week most worth telling, by size and by how near people it began: (its label, km2)."""
+    best = jnp.argmax(segcount(lab, C, done) * (.15 + care))
     return best, jnp.where(lab == best, area, 0).sum()
 
 
@@ -160,6 +156,15 @@ def blob(cell, radius_km, cfg):
     x = jnp.asarray(g.xyz)
     d = RADIUS_KM * jnp.sqrt(jnp.maximum(2 - 2 * x @ x[cell], 0))
     return jnp.clip(1 - d / jnp.maximum(radius_km, 1e-3), 0, 1)
+
+
+def parched(moist, T, snow):
+    """0..1 how readily dead leaves and grass would carry a flame."""
+    return smooth01(-moist, -.26, -.05) * smooth01(T, 8, 30) * (1 - smooth01(snow, 0, 5))
+
+
+def fuel(plants):
+    return smooth01(plants, .15, .6)
 
 
 def fires(key, dry, wind3, cfg, rate):
@@ -175,9 +180,7 @@ def fires(key, dry, wind3, cfg, rate):
 
     def run(_):
         lab = jnp.full(C, -1, jnp.int32).at[jnp.where(ok, cell, C)].set(jnp.arange(4), mode="drop")
-        d = g.xyz[g.nbr] - g.xyz[:, None]
-        d = d / jnp.linalg.norm(d, axis=-1, keepdims=True)
-        help_ = jnp.clip(1 - .12 * (d * wind3[:, None]).sum(-1), .3, 2.2)      # neighbour upwind of us carries fire here
+        help_ = jnp.clip(1 - .12 * (toward(cfg.n_face) * wind3[:, None]).sum(-1), .3, 2.2)      # neighbour upwind of us carries fire here
         salt = jax.random.key_data(k2).ravel()[-1]
 
         def spread(i, lab):
@@ -185,6 +188,6 @@ def fires(key, dry, wind3, cfg, rate):
             carry = ((from_ >= 0) * help_).sum(1)
             catch = (lab < 0) & (scramble(jnp.arange(C) + i * C, salt) < 1.15 * dry * jnp.minimum(carry, 1.6))
             return jnp.where(catch, from_.max(1), lab)
-        return jax.lax.fori_loop(0, max(3, min(14, round(26 / km))), spread, lab)
+        return jax.lax.fori_loop(0, max(3, min(32, round(26 / km))), spread, lab)
     lab = jax.lax.cond(ok.any(), run, lambda _: jnp.full(C, -1, jnp.int32), 0)
     return lab >= 0, lab, cell, ok

@@ -4,6 +4,9 @@
 // trade but not the way the loads take. No allocation in the hot paths.
 import { RADIUS_KM } from './grid.js';
 
+/** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
+const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
+
 /** Towns, trees and carts are drawn larger than life from far away, and at true size below about 700 m.
  *  One shared factor keeps everything in proportion. dist_km: camera distance to the focus. */
 export const larger = dist_km => Math.pow(1 + Math.pow(dist_km / .8, 4), .25);
@@ -63,7 +66,7 @@ export class Course {
       const ax = A[a] * k0 + OA[oa] * k1 + B[b] * k2 + IB[ib] * k3, ay = A[a + 1] * k0 + OA[oa + 1] * k1 + B[b + 1] * k2 + IB[ib + 1] * k3,
         az = A[a + 2] * k0 + OA[oa + 2] * k1 + B[b + 2] * k2 + IB[ib + 2] * k3;
       let cx = p[1] * az - p[2] * ay, cy = p[2] * ax - p[0] * az, cz = p[0] * ay - p[1] * ax;
-      const cl = 1 / (Math.hypot(cx, cy, cz) || 1); cx *= cl; cy *= cl; cz *= cl;
+      const cl = 1 / (span3(cx, cy, cz) || 1); cx *= cl; cy *= cl; cz *= cl;
       let hold = Math.sin(t * Math.PI);
       if (quietA && t < .5 || quietB && t > .5) hold *= hold * hold;
       const f = .62 / cell, g = 1.9 / cell;
@@ -164,7 +167,7 @@ export class Course {
    *  or null when it would need more than `limit` steps of searching. */
   route(a, b, land, G, limit = 6000) {
     const { xyz } = this.grid, { g, from, seen } = this, run = ++this.run_, h = land.height, river = land.river, cell = this.cell, near = this.near2 ||= new Int32Array(8), best = G.best;
-    const far = c => { const o = c * 3, e = b * 3; return Math.hypot(xyz[o] - xyz[e], xyz[o + 1] - xyz[e + 1], xyz[o + 2] - xyz[e + 2]) / cell * .3; };
+    const far = c => { const o = c * 3, e = b * 3; return span3(xyz[o] - xyz[e], xyz[o + 1] - xyz[e + 1], xyz[o + 2] - xyz[e + 2]) / cell * .3; };
     this.size = 0; seen[a] = run; g[a] = 0; from[a] = -1; this.push(far(a), a);
     for (let steps = 0; this.size && steps < limit; steps++) {
       const c = this.pop();
@@ -203,7 +206,7 @@ export class Course {
     for (let i = 0; i < n; i++) for (let d = 0; d < 3; d++) at[i * 3 + d] = G.node[cells[i] * 3 + d];
     for (let i = 0; i < n - 1; i++) { this.edge(G, cells[i], cells[i + 1], per + 1, raw, o); o += per * 3; }
     const m = (n - 1) * per + 1, s = new Float64Array(m);
-    for (let i = 1; i < m; i++) s[i] = s[i - 1] + Math.hypot(raw[i * 3] - raw[i * 3 - 3], raw[i * 3 + 1] - raw[i * 3 - 2], raw[i * 3 + 2] - raw[i * 3 - 1]);
+    for (let i = 1; i < m; i++) s[i] = s[i - 1] + span3(raw[i * 3] - raw[i * 3 - 3], raw[i * 3 + 1] - raw[i * 3 - 2], raw[i * 3 + 2] - raw[i * 3 - 1]);
     const L = s[m - 1], even = M => {
       const out = new Float64Array(M * 3);
       for (let i = 0, j = 0; i < M; i++) {

@@ -391,7 +391,7 @@ class Desk {
 
   layout() {
     const { ui, view } = this.ctx, mode = this.mode;
-    document.body.dataset.desk = mode;
+    document.body.dataset.desk = mode; let gap = 999;                     // clear screen above a sheet
     ui.root.style.setProperty('--dock', this.dock + 'px');
     ui.inset('left', 0); ui.inset('right', 0); ui.inset('top', mode === 'sheet' ? 56 : 0); ui.inset('bottom', this.dock);
     const open = this.shown.map(id => this.panels.get(id));
@@ -401,7 +401,7 @@ class Desk {
       if (p && p.el.parentNode !== this.sheet) this.sheet.replaceChildren(p.el);
       if (p) {
         const room = view.h - this.dock, px = this.dragPx ?? Math.round({ peek: Math.min(230, room * .34), half: room * .52, full: room - 58 }[this.size]);
-        this.px = px;
+        this.px = px; gap = room - px;
         this.sheet.style.height = px + 'px';
         this.sheet.dataset.size = this.size;
         ui.inset('bottom', this.dock + Math.min(px, room * .55));
@@ -414,6 +414,7 @@ class Desk {
       }
       for (const side of ['left', 'right']) { const n = this.cols[side].querySelector('.pane'); ui.inset(side, n ? n.offsetWidth + 12 : 0); }
     }
+    document.body.classList.toggle('low-sky', gap < 150);
   }
   dragBar(bar) {
     let from = null;

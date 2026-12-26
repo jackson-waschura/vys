@@ -4,6 +4,9 @@
     activity(w, cfg, g) -> (running share [S,6], kW [S,6])
     blend(profile, speed, wind, temp) -> (effect[..., E], temp, fuel)     re-exported by `workshop`
 
+`sites.labour` belongs to `people`, who work it out afresh every week from jobs. `step` leaves it as it was really spent,
+so that nature loses the trees and game that were taken and people learn the crafts they practised.
+
 Events added beyond the contract's table: a `quake` with a = site uid means that quake damaged that site
 (mag = share of houses lost); nature's own quake events have a = -1.
 """
@@ -21,7 +24,6 @@ __all__ = ["init", "step", "blend", "weights", "activity"]
 
 def activity(w, cfg, g):
     """For viewers and recorders: (share of the week each machine slot is running [S,6], power it turns in kW [S,6])."""
-    w = w.replace(sites=w.sites.replace(labour=needs.sensible(w)))
     n = needs.look(w, cfg, jax.tree.map(jnp.asarray, g))
     share = machines.run(w, n)[4]
     d = jnp.clip(w.sites.machine, 0)
@@ -55,7 +57,6 @@ def step(w, cfg, g, key):
     ev0 = w.ev
     w = links.refresh(w, cfg, g)
     w = machines.disasters(w, g, ev0, k[0])
-    ordered = w.sites.labour
     w = w.replace(sites=w.sites.replace(labour=needs.sensible(w)))
     si = w.sites
     n = needs.look(w, cfg, g)
@@ -96,10 +97,11 @@ def step(w, cfg, g, key):
     w, fitters = machines.wear(w, n, share, fitters, k[2])
     # prices and longing are judged on what machines gave this week, then acted on
     w = w.replace(sites=w.sites.replace(want=needs.new_want(w, n, out), value=needs.new_value(w, n, hot_or_open(hot))))
-    w = jax.lax.cond(w.step % machines.BUILD_EVERY == 1, lambda w: machines.build(w, n, hot, fitters, k[3]), lambda w: w, w)
+    si, ev, fame = jax.lax.cond(w.step % machines.BUILD_EVERY == 1, lambda: machines.build(w, n, hot, fitters, k[3]),
+                                lambda: (w.sites, w.ev, jnp.zeros_like(w.ppl.fame)))
+    w = w.replace(sites=si, ev=ev, ppl=w.ppl.replace(fame=w.ppl.fame + fame))
     w = trade(w, cfg, g)
-    w = links.roads(w, cfg, g)
-    return w.replace(sites=w.sites.replace(labour=ordered))
+    return links.roads(w, cfg, g)
 
 
 def hot_or_open(hot):

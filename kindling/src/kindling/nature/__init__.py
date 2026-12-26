@@ -26,7 +26,9 @@ _once = jax.lax.optimization_barrier
 SUN_W = 1361.0
 SEA_CAP = 240.0          # W week/m2/K: the top ~35 m of sea
 CRUST_EVERY = 4
-DROUGHT = 1.5             # how dry a spell (in its own standard deviations) must be to be called a drought
+SPELL = .45              # a dry spell of one standard deviation cuts rain by e^-this
+DROUGHT = 1.2             # how dry a spell (in its own standard deviations) must be to be called a drought
+POUR = 300.0             # mm/week: air can hardly be wrung harder than this, the rest is carried on
 ASH_FADE = 1 / 42.0      # per week, high haze settling out
 WEEK_S = 604800.0
 
@@ -101,27 +103,33 @@ def _climate(w, cfg, t, pace=1.0):
     temp, V3, calm, wind = _once((temp, V3, calm, wind))
 
     b = water.ground(temp, sky.rain, sky.snow, wat.moist, land_.soil, lif.forest, wind, land)
-    b = _once(b)
+    # what machines lift onto fields leaves the river for good, or until it seeps back out of the soil
+    drawn = water.lifted(w, g, cfg.n_cells) if cfg.max_sites > 1 else (0.0, 0.0)
+    b["moist"] = jnp.where(land, jnp.minimum(b["moist"] + sum(drawn) / (g.area * 1e3) / water.capacity(land_.soil), 1), 1.0)
+    b, drawn = _once((b, drawn))
     # vapour enters from open sea and wet ground, then travels until it rains out
     humid_gap = jnp.where(sea, 9.0 * jnp.exp(.04 * jnp.clip(T, -40, 45)) * (.5 + .07 * wind) * (1 - .92 * sky.ice), b["et"])
     hc = air.coarse(up, al, n)
     spread = air.coarse(jnp.maximum(up - air.fine(hc, al), 0), al, n)
     barrier = hc + 1.5 * spread
     evap = air.coarse(humid_gap, al, n)
-    wet = jnp.exp(.40 * slow[1] - .12 * fast[1]) * (1 + s_rain)
+    wet = jnp.exp(-.12 * fast[1]) * (1 + s_rain)
     rain_c, rh = air.vapour(evap, V, Ta - lp * hc, barrier, wet, Ta, al)
     dh = air.around(up, n) - up[:, None]
-    tilt = jnp.einsum("ckx,ck->cx", (g.xyz[g.nbr] - g.xyz[:, None]) * (RADIUS_KM / g.dist)[..., None], dh / g.dist) * .5   # m/km uphill
+    tilt = jnp.einsum("ckx,ck->cx", air.toward(n), dh / g.dist) * .5   # m/km uphill
     climb = (tilt * V3).sum(-1) / (calm + 1)
     face = 1 + .75 * jnp.tanh(climb / 45) + .5 * jnp.tanh((up - air.fine(hc, al)) / 900)
-    rain = jnp.maximum(air.fine(rain_c, al), 0) * jnp.where(land, face, 1.0)
+    # A dry spell is sinking air: it must act on the rain itself. Drying the clouds (`wet`) only lets vapour pile up until
+    # as much falls as before.
+    rain = jnp.maximum(air.fine(rain_c, al), 0) * jnp.where(land, face, 1.0) * jnp.exp(SPELL * air.fine(slow[1], al))
+    rain = POUR * (1 - jnp.exp(-rain / POUR))
     # everything that went up comes down somewhere
     rain = rain * ((humid_gap * g.area).sum() / jnp.maximum((rain * g.area).sum(), 1.0))
-    rain = jnp.clip(rain, 0, 600)
+    rain = jnp.clip(rain, 0, 900)
     rain, tilt = _once((rain, tilt))
 
     # rivers
-    local = b["runoff"] * g.area * 1e3 / WEEK_S                     # mm over km2 -> m3/s
+    local = b["runoff"] * g.area * 1e3 / WEEK_S - drawn[0] / WEEK_S     # mm over km2 -> m3/s
     q = water.gather_rivers(local, land_.down, land, n)
     me = jnp.arange(cfg.n_cells, dtype=jnp.int32)
     pit = land & (land_.down == me)
@@ -130,7 +138,7 @@ def _climate(w, cfg, t, pace=1.0):
     over = jnp.where(land & ~pit, jnp.clip(surge - 1.25, 0, 4) * smooth01(q, 15, 120), 0)
     stage = wat.lake * .45 + 1.1 * over
     # Inland sea: spreads as it deepens, so evaporation eventually balances the river; above 40 m it finds a way out.
-    fill = wat.lake + q * WEEK_S / (g.area * 1e6)
+    fill = jnp.maximum(wat.lake + (q * WEEK_S - drawn[1]) / (g.area * 1e6), 0)
     lose = b["pet"] * 1.2e-3 * jnp.minimum(1 + fill / .8, 60.0)
     basin = jnp.minimum(jnp.maximum(fill - lose, 0), 40.0)
     lake = jnp.where(pit, basin, jnp.where(land, jnp.where(stage < .02, 0, stage), 0))
@@ -155,7 +163,7 @@ def _climate(w, cfg, t, pace=1.0):
                     water=wat.replace(flow=flow, speed=speed, moist=jnp.clip(b["moist"], 0, 1), lake=lake),
                     life=lif.replace(forest=forest))
     return new, dict(suit=suit, V3=V3, over=over, q=q, runoff=b["runoff"], tilt=tilt, land=land, pit=pit, evap=humid_gap, light=light,
-                     chill=-push)
+                     chill=-push, drawn=sum(drawn))
 
 
 def _living(w, x, cfg):
@@ -165,12 +173,8 @@ def _living(w, x, cfg):
     lab = lambda j: life.workers_near(w, cfg, w.sites.labour[:, J[j]])
     hunters, farmers = lab("forage"), lab("farm")
     slope = jnp.sqrt((x["tilt"] ** 2).sum(-1)) / 1000
-    # Machines that lift water (thousand m3 raised one metre) wet the fields around their site, from a river or lake 4 m
-    # below, up to 45 mm a week. `economy` counts on this and only adds what is carried by hand.
-    m3 = jnp.where(w.sites.alive, w.sites.output[:, E["lift"]], 0) * 1000 / 4.0
-    given = segsum(m3, jnp.where(w.sites.alive, w.sites.cell, -1), cfg.n_cells, q=1.0)
-    have = jnp.minimum(given, .5 * (wat.flow * WEEK_S + wat.lake * g.area * 1e5))
-    mm = jnp.minimum(have / 1000 / (g.area * jnp.maximum(lif.farm, 1e-5)), 45.0)
+    # Machines that lift water wet the fields around their site. `economy` counts on this and only adds what is carried by hand.
+    mm = x["drawn"] / 1000 / (g.area * jnp.maximum(lif.farm, 1e-5))
     wetted = jnp.clip(wat.moist + 2.0 * mm / water.capacity(w.land.soil), 0, 1)     # led to the roots, so worth twice as much
     warm = smooth01(w.sky.temp, 3, 16) * (1 - smooth01(w.sky.temp, 33, 46))
     crop = life.crop(lif.crop, lif.farm, w.land.soil, warm, wetted, w.sky.uv, 1 - x["light"], wat.lake * ~x["pit"], w.sky.temp, lif.dirt)
@@ -192,11 +196,13 @@ def _near_people(w, cfg):
     """[C] 0..1: how much a hazard here matters to someone. Used only to decide which events are worth telling."""
     n = cfg.n_face
     s = w.sites
-    p = segsum(jnp.where(s.alive, s.pop.astype(jnp.float32), 0), jnp.where(s.alive, s.cell, -1), cfg.n_cells)
+    m, c = air.air_n(n), jnp.clip(s.cell, 0)                        # on cells of 15 to 28 km, whatever the size of the map
+    k = n // m
+    c = (c // (n * n)) * m * m + (c // n % n) // k * m + (c % n) // k
+    p = segsum(jnp.where(s.alive, s.pop.astype(jnp.float32), 0), jnp.where(s.alive, c, -1), 6 * m * m, q=1e-2)
     p = p / (p + 60)
-    for _ in range(3):
-        p = jnp.maximum(p, .75 * air.around(p, n).max(1))
-    return p
+    p = jnp.maximum(p, .5 * air.around(p, m).max(1))
+    return air.finer(p, n)
 
 
 def _hazards(w, w0, x, lost, cfg, key):
@@ -223,7 +229,7 @@ def _hazards(w, w0, x, lost, cfg, key):
         return s, broke, lab, v, odds[v] > 1
     due = (w.step % CRUST_EVERY == 0) | (stress.max() >= .999)
     stress, broke, lab, v, blow = jax.lax.cond(due, move, lambda s: (s, jnp.zeros(C, bool), jnp.full(C, -1, jnp.int32), jnp.int32(0), jnp.bool_(False)), stress)
-    centre, km2 = hazard.biggest(lab, broke, g.area, C)
+    centre, km2 = hazard.biggest(lab, broke, g.area, C, care)
     M = hazard.magnitude(km2)
     big = broke.any()
     felt = jnp.where(big, care[centre], 0)
@@ -261,10 +267,9 @@ def _hazards(w, w0, x, lost, cfg, key):
     ev = events.emit(ev, EV["eruption"], v, -1, -1, jnp.clip(.25 + size, 0, 1), blow)
 
     # --- fire
-    fuel = jnp.maximum(forest, .35 * crop * w.life.farm)
-    dry = smooth01(fuel, .15, .6) * smooth01(-w.water.moist, -.26, -.05) * smooth01(w.sky.temp, 8, 30) * (1 - smooth01(w.sky.snow, 0, 5))
+    dry = hazard.fuel(jnp.maximum(forest, .35 * crop * w.life.farm)) * hazard.parched(w.water.moist, w.sky.temp, w.sky.snow)
     dry = dry * (w.step % 2 == 1)                                   # lightning is dealt every other week, at twice the rate
-    burnt, flab, start, lit = hazard.fires(k_fire, dry, x["V3"], cfg, 2.2e-5 * (1 + 3 * care))
+    burnt, flab, start, lit = hazard.fires(k_fire, dry, x["V3"], cfg, 1.3e-5 * (1 + 3 * care))
     patch = segsum(jnp.where(burnt, g.area * (.3 + care), 0), jnp.where(burnt, flab, -1), 4, q=1e-2)
     ev = events.emit(ev, jnp.full(4, EV["fire"]), start, -1, -1, jnp.clip(jnp.log10(patch + 1) / 3.6 - .15, 0, 1),
                      lit & (patch > 250) & (jnp.arange(4) == jnp.argmax(patch)))
@@ -282,13 +287,15 @@ def _hazards(w, w0, x, lost, cfg, key):
 
     c = jnp.clip(s.cell, 0)
     farmed = s.alive * smooth01(w.life.farm[c] * jnp.asarray(g.area)[c] / (s.pop + 1.0), .0005, .004) * (s.pop / (s.pop + 40.0))
-    # A drought is a run of dry years setting in over fields that have little water to spare, not every dry season.
+    # A drought is a long dry spell and thirsty soil under fields that could otherwise be growing, not every dry season.
     al, t = air.aloft(n), w.step.astype(jnp.float32)
-    parched = lambda t: -air.fine(_odd_years(w.key, t, al)[1], al)[c]
-    thirst = farmed * smooth01(-w.water.moist[c], -.42, -.12)
-    d = jnp.argmax(thirst * (parched(t) >= DROUGHT) * (parched(t - 1) < DROUGHT))
-    ev = events.emit(ev, EV["drought"], c[d], -1, -1, jnp.clip(.2 + .8 * thirst[d], 0, 1),
-                     (thirst[d] > .2) & (parched(t)[d] >= DROUGHT) & (parched(t - 1)[d] < DROUGHT))
+    # Dry enough now, and not yet when the spell was a week younger: told once as the spell deepens.
+    dry_by = lambda t: -air.fine(_odd_years(w.key, t, al)[1], al)[c]
+    now, before = dry_by(t), dry_by(t - 1)
+    thirst = farmed * smooth01(-w.water.moist[c], -.42, -.12) * smooth01(w.sky.temp[c], -5, 5)
+    thirst = jnp.where((now >= DROUGHT) & (before < DROUGHT), thirst, 0)
+    d = jnp.argmax(thirst)
+    ev = events.emit(ev, EV["drought"], c[d], -1, -1, jnp.clip(.2 + .8 * thirst[d], 0, 1), thirst[d] > .2)
     # frost is news when a cold snap (W/m2 below the season's normal) takes green crops, not when autumn does
     snap = air.fine(x["chill"], al)[c] > 17
     frost = farmed * lost["killed"][c] * (w.sky.temp[c] < -.5) * (w0.life.crop[c] > .3) * snap
@@ -358,25 +365,24 @@ def init(w, cfg, g):
     small, c2 = _small(w, cfg)
     small = _first_guess(small, c2.n_face)
     year = 52.0 * jnp.maximum(w.causes.year_scale, .05)
-    chunk = jnp.ceil(year / 13).astype(jnp.int32)                   # last climate year is sampled 13 times
-    lead_in = (jnp.ceil(780 / year) * year).astype(jnp.int32)
+    whole = lambda weeks: (jnp.ceil(weeks / year) * year).astype(jnp.int32)
+    lead_in, watch = whole(676), whole(260)                         # then at least five years are watched, by season (13 parts)
     settle = 8
-    t0 = w.step.astype(jnp.int32) - settle - 13 * chunk
+    t0 = w.step.astype(jnp.int32) - settle - watch
 
-    def stretch(x, i):                                              # stretch 0 is the lead-in, 1..13 the sampled year
-        weeks = jnp.where(i == 0, lead_in, chunk)
-        begin = t0 + jnp.where(i == 0, -lead_in, (i - 1) * chunk)
-
-        def one(j, q):
-            y, acc = q
-            y, d = _climate(y, c2, (begin + j).astype(jnp.float32), pace=jnp.where(i == 0, 25.0, 4.0))
-            return y, jax.tree.map(jnp.add, acc, dict(T=y.sky.temp + air.lapse(w.causes) * jnp.maximum(y.land.height, 0), moist=y.water.moist,
-                                                      rain=y.sky.rain, light=d["light"], runoff=d["runoff"]))
-        z = jnp.zeros(c2.n_cells)
-        y, acc = jax.lax.fori_loop(0, weeks, one, (x, dict(T=z, moist=z, rain=z, light=z, runoff=z)))
-        return y, jax.tree.map(lambda q: q / weeks, acc)
-    small, yr = jax.lax.scan(stretch, small, jnp.arange(14))
-    yr = jax.tree.map(lambda q: q[1:], yr)
+    def one(j, q):
+        y, acc, n = q
+        y, d = _climate(y, c2, (t0 - lead_in + j).astype(jnp.float32), pace=jnp.where(j < lead_in, 25.0, 4.0))
+        s = jnp.clip(jnp.floor(jnp.mod((j - lead_in) / year, 1.0) * 13), 0, 12).astype(jnp.int32)
+        on = (j >= lead_in).astype(jnp.float32)
+        grow, loss = life.forest_rates(d["suit"], y.sky.temp, y.water.moist)
+        now = dict(T=y.sky.temp + air.lapse(w.causes) * jnp.maximum(y.land.height, 0), moist=y.water.moist, rain=y.sky.rain, light=d["light"],
+                   runoff=d["runoff"], uv=y.sky.uv, tinder=hazard.parched(y.water.moist, y.sky.temp, y.sky.snow), grow=grow, loss=loss)
+        return y, {k: acc[k].at[s].set(acc[k][s] + on * now[k]) for k in acc}, n.at[s].set(n[s] + on)
+    acc = {k: jnp.zeros((13, c2.n_cells)) for k in ("T", "moist", "rain", "light", "runoff", "uv", "tinder", "grow", "loss")}
+    small, yr, n13 = jax.lax.fori_loop(0, lead_in + watch, one, (small, acc, jnp.zeros(13)))
+    # a year of a few weeks leaves some parts of it unseen: those get the year's mean
+    yr = {k: jnp.where(n13[:, None] > 0, x / jnp.maximum(n13, 1)[:, None], x.sum(0) / n13.sum()) for k, x in yr.items()}
 
     # Paint the coarse climate onto the fine map, land from land and sea from sea.
     al2 = air.stencil(n, c2.n_face)
@@ -393,9 +399,16 @@ def init(w, cfg, g):
     both = lambda x: jnp.where(land, paint(x), paint(x, ~land2))
     T = both(small.sky.temp + lp * jnp.maximum(sl, 0)) - lp * up
     Ty, My, Ry = both(yr["T"]) - lp * up, paint(yr["moist"]), both(yr["rain"])
-    uv = w.causes.uv * jnp.cos(g.lat)
-    grow, loss = (x.mean(0) for x in life.forest_rates(life.growing(Ty, My, both(yr["light"])) * (1 - .35 * uv), Ty, My))
-    forest = jnp.where(land, jnp.clip(1 - 1.35 * loss / jnp.maximum(grow, 1e-9), 0, 1), 0)     # the extra third stands for fires
+    # Growth answers to height, which the fine map knows, and to dry and cold weeks, which only the weekly run saw.
+    by_season = lambda T, moist, light, uv: [x.mean(0) for x in life.forest_rates(life.growing(T, moist, light) * (1 - .35 * uv), T, moist)]
+    seen, rough = (yr["grow"].mean(0), yr["loss"].mean(0)), by_season(yr["T"] - lp * jnp.maximum(sl, 0), yr["moist"], yr["light"], yr["uv"])
+    grow, loss = (x * jnp.clip(paint(a) / jnp.maximum(paint(b), 1e-9), .3, 3) for x, a, b in
+                  zip(by_season(Ty, My, both(yr["light"]), both(yr["uv"])), seen, rough))
+    # Growth against ageing and fire. Fire needs standing wood, so it thins a dry forest without ending it.
+    tinder = paint(yr["tinder"].mean(0))
+    burn = life.FIRES * tinder / (tinder + .01)
+    forest = jax.lax.fori_loop(0, 40, lambda _, f: .5 * f + .5 * jnp.clip(1 - (loss + burn * hazard.fuel(f)) / jnp.maximum(grow, 1e-9), 0, 1),
+                               jnp.full(C, .5)) * land
     # Snow that outlasts the year is glacier: on heights the coarse map cannot see, work it out from the year's balance.
     gain = (Ry * smooth01(-Ty, -2.5, 1.5) - 24.0 * jax.nn.softplus((Ty - .5) / 1.2) * 1.2)
     held = jnp.zeros(C)

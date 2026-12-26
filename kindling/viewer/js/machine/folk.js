@@ -95,7 +95,7 @@ function stand(o, y = 0) {
   o[14] = -.10; o[15] = 0; o[16] = .02; o[17] = .10; o[18] = 0; o[19] = -.01;
   o[20] = 0; o[21] = 1; o[22] = .05; o[23] = 0; o[24] = -9; o[25] = 0; o[26] = 0; o[27] = .06;
 }
-const two = (o, x, y, z, dx, dy, dz, gap) => { const l = 1 / Math.hypot(dx, dy, dz); dx *= l; dy *= l; dz *= l; o[11] = x; o[12] = y; o[13] = z; o[20] = dx; o[21] = dy; o[22] = dz; o[8] = x + dx * gap; o[9] = y + dy * gap; o[10] = z + dz * gap; };
+const two = (o, x, y, z, dx, dy, dz, gap) => { const l = 1 / Math.sqrt(dx * dx + dy * dy + dz * dz); dx *= l; dy *= l; dz *= l; o[11] = x; o[12] = y; o[13] = z; o[20] = dx; o[21] = dy; o[22] = dz; o[8] = x + dx * gap; o[9] = y + dy * gap; o[10] = z + dz * gap; };
 
 /** Every way of moving: (o, t seconds, seed 0..1, a = numbers of the activity). */
 export const MOVES = {
@@ -103,7 +103,7 @@ export const MOVES = {
   /** a[0] = stride phase in turns, a[1] = speed m/s, a[2] = 1 carries on the shoulder, 2 long tool on the shoulder */
   walk(o, t, s, a) {
     stand(o); const p = a[0] * PI2, v = cl(a[1], 0, 2.2), L = .16 + .17 * v, up = .05 + .05 * v;
-    for (const [f, q] of [[14, p], [17, p + Math.PI]]) { const c = C(q), sn = S(q); o[f + 2] = L * c * .95; o[f + 1] = sn < 0 ? up * -sn : 0; o[f] = (f === 14 ? -1 : 1) * .075; }
+    for (let f = 14; f < 18; f += 3) { const q = f === 14 ? p : p + Math.PI, c = C(q), sn = S(q); o[f + 2] = L * c * .95; o[f + 1] = sn < 0 ? up * -sn : 0; o[f] = (f === 14 ? -1 : 1) * .075; }
     o[1] = HIP - .022 - .022 * v * .7 + .020 * C(p * 2); o[3] = .05 + .05 * v; o[4] = .10 * S(p); o[5] = .025 * S(p); o[27] = .12 + .16 * v + .04 * S(p * 2);
     o[8] = -.25; o[10] = .05 - L * .85 * C(p); o[9] = .82 + .06 * Math.abs(C(p)); o[11] = .25; o[13] = .05 + L * .85 * C(p); o[12] = .82 + .06 * Math.abs(C(p));
     if (a[2] === 1) { o[3] += .20; o[8] = -.20; o[9] = 1.24; o[10] = .10; o[11] = .20; o[12] = 1.24; o[13] = .10; o[6] = -.15; }
@@ -122,7 +122,7 @@ export const MOVES = {
     if (o[8] > o[11]) for (let i = 0; i < 3; i++) { const q = o[8 + i]; o[8 + i] = o[11 + i]; o[11 + i] = q; }
     const low = 1.12 - a[4]; o[3] = .16 + .45 * cl(low, 0, .7) + .30 * cl(a[5] - .50, -.3, .45); o[1] -= .20 * cl(low, 0, .8) + .02; o[2] = cl(a[5] - .50, -.16, .42) * .75; o[4] = -.25 * cl(a[3], -.4, .4); o[6] = .12;
     for (let i = 0; i < 3; i++) {                                                           // step and stoop until the grip is within reach
-      const y = o[1] + .43 * C(o[3]), z = o[2] + .43 * S(o[3]), dx = a[3] - o[0], dy = a[4] - y, dz = a[5] - z, d = Math.hypot(dx, dy, dz), q = Math.max(0, d - .43) / d;
+      const y = o[1] + .43 * C(o[3]), z = o[2] + .43 * S(o[3]), dx = a[3] - o[0], dy = a[4] - y, dz = a[5] - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz), q = Math.max(0, d - .43) / d;
       o[0] += dx * q; o[2] += dz * q; o[1] = Math.max(.42, o[1] + dy * q); if (o[1] < .5) o[3] = Math.min(1.15, o[3] + .1);
     }
     o[14] += o[0]; o[17] += o[0]; o[16] += o[2] * .8; o[19] += o[2] * .8;
@@ -145,51 +145,51 @@ export const MOVES = {
 };
 
 // ---- pose -> matrices ----------------------------------------------------------------------------------------------
-const put = (o, k, xx, xy, xz, yx, yy, yz, zx, zy, zz, px, py, pz) => { o[k] = xx; o[k + 1] = yx; o[k + 2] = zx; o[k + 3] = px; o[k + 4] = xy; o[k + 5] = yy; o[k + 6] = zy; o[k + 7] = py; o[k + 8] = xz; o[k + 9] = yz; o[k + 10] = zz; o[k + 11] = pz; };
-/** Limb piece from A to B hanging along -y, its front (+z) towards f. */
-function piece(o, k, ax, ay, az, bx, by, bz, fx, fy, fz) {
-  let yx = ax - bx, yy = ay - by, yz = az - bz, l = 1 / (Math.hypot(yx, yy, yz) || 1); yx *= l; yy *= l; yz *= l;
-  const d = fx * yx + fy * yy + fz * yz; fx -= d * yx; fy -= d * yy; fz -= d * yz; l = Math.hypot(fx, fy, fz); if (l < 1e-4) { fx = yz; fy = 0; fz = -yx; l = Math.hypot(fx, fz) || 1; } fx /= l; fy /= l; fz /= l;
-  put(o, k, yy * fz - yz * fy, yz * fx - yx * fz, yx * fy - yy * fx, yx, yy, yz, fx, fy, fz, ax, ay, az);
+// Vectors travel in these fixed arrays: numbers handed to a function one by one are boxed, 200 KB a picture for a full yard.
+const E = new Float64Array(3), H = new Float64Array(3), SH = new Float64Array(3), TIP = new Float64Array(3), FRONT = new Float64Array(3), AX = new Float64Array(12), rt = Math.sqrt;
+/** Limb piece from P to Q hanging along -y, its front (+z) towards FRONT. */
+function piece(o, k, P, Q) {
+  let yx = P[0] - Q[0], yy = P[1] - Q[1], yz = P[2] - Q[2], l = 1 / (rt(yx * yx + yy * yy + yz * yz) || 1); yx *= l; yy *= l; yz *= l;
+  let fx = FRONT[0], fy = FRONT[1], fz = FRONT[2]; const d = fx * yx + fy * yy + fz * yz; fx -= d * yx; fy -= d * yy; fz -= d * yz; l = rt(fx * fx + fy * fy + fz * fz); if (l < 1e-4) { fx = yz; fy = 0; fz = -yx; l = rt(fx * fx + fz * fz) || 1; } fx /= l; fy /= l; fz /= l;
+  o[k] = yy * fz - yz * fy; o[k + 1] = yx; o[k + 2] = fx; o[k + 3] = P[0]; o[k + 4] = yz * fx - yx * fz; o[k + 5] = yy; o[k + 6] = fy; o[k + 7] = P[1]; o[k + 8] = yx * fy - yy * fx; o[k + 9] = yz; o[k + 10] = fz; o[k + 11] = P[2];
 }
-const E = [0, 0, 0], H = [0, 0, 0];
-/** Two bones a, b from A towards T, bending towards (px, py, pz). Joint in E, reached end in H. */
-function reach(ax, ay, az, tx, ty, tz, a, b, px, py, pz) {
-  let dx = tx - ax, dy = ty - ay, dz = tz - az, d = Math.hypot(dx, dy, dz) || 1e-4; dx /= d; dy /= d; dz /= d;
-  const D = cl(d, Math.abs(a - b) + .02, (a + b) * .999), x = (a * a - b * b + D * D) / (2 * D), h = Math.sqrt(Math.max(0, a * a - x * x)), q = px * dx + py * dy + pz * dz;
-  px -= q * dx; py -= q * dy; pz -= q * dz; const l = h / (Math.hypot(px, py, pz) || 1);
+/** Two bones a, b from SH towards p[i..i + 2], bending towards FRONT. Joint in E, reached end in H. */
+function reach(p, i, a, b) {
+  const ax = SH[0], ay = SH[1], az = SH[2]; let dx = p[i] - ax, dy = p[i + 1] - ay, dz = p[i + 2] - az, px = FRONT[0], py = FRONT[1], pz = FRONT[2], d = rt(dx * dx + dy * dy + dz * dz) || 1e-4; dx /= d; dy /= d; dz /= d;
+  const D = cl(d, Math.abs(a - b) + .02, (a + b) * .999), x = (a * a - b * b + D * D) / (2 * D), h = rt(Math.max(0, a * a - x * x)), q = px * dx + py * dy + pz * dz;
+  px -= q * dx; py -= q * dy; pz -= q * dz; const l = h / (rt(px * px + py * py + pz * pz) || 1);
   E[0] = ax + dx * x + px * l; E[1] = ay + dy * x + py * l; E[2] = az + dz * x + pz * l; H[0] = ax + dx * D; H[1] = ay + dy * D; H[2] = az + dz * D;
 }
+/** A point fixed to the torso. */
+function at(x, y, z, q) { for (let d = 0; d < 3; d++) q[d] = AX[9 + d] + AX[d] * x + AX[3 + d] * y + AX[6 + d] * z; }
 /** Write the thirteen matrices of pose p into o from offset k. */
 export function bend(p, o, k) {
   const a = p[3], b = p[4], r = p[5], ca = C(a), sa = S(a), cb = C(b), sb = S(b), cr = C(r), sr = S(r);
   // torso axes: turn, then lean forward, then a little roll
-  const zx = sb * ca, zy = -sa, zz = cb * ca, y0x = sb * sa, y0y = ca, y0z = cb * sa, x0x = cb, x0z = -sb;
-  const xx = x0x * cr + y0x * sr, xy = y0y * sr, xz = x0z * cr + y0z * sr, yx = y0x * cr - x0x * sr, yy = y0y * cr, yz = y0z * cr - x0z * sr;
-  const X0 = p[0], Y0 = p[1], Z0 = p[2];
-  put(o, k, xx, xy, xz, yx, yy, yz, zx, zy, zz, X0, Y0, Z0);
-  const at = (x, y, z, q) => { q[0] = X0 + xx * x + yx * y + zx * z; q[1] = Y0 + xy * x + yy * y + zy * z; q[2] = Z0 + xz * x + yz * y + zz * z; };
+  AX[6] = sb * ca; AX[7] = -sa; AX[8] = cb * ca; const y0x = sb * sa, y0y = ca, y0z = cb * sa, x0x = cb, x0z = -sb;
+  AX[0] = x0x * cr + y0x * sr; AX[1] = y0y * sr; AX[2] = x0z * cr + y0z * sr; AX[3] = y0x * cr - x0x * sr; AX[4] = y0y * cr; AX[5] = y0z * cr - x0z * sr;
+  AX[9] = p[0]; AX[10] = p[1]; AX[11] = p[2];
+  for (let d = 0; d < 3; d++) for (let c = 0; c < 4; c++) o[k + d * 4 + c] = AX[c * 3 + d];
   // head: keeps mostly level whatever the back does
-  at(0, .535, .01, E); const nod = a * .45 + p[6], look = b * .4 + p[7], cn = C(nod), sn = S(nod), cl_ = C(look), sl = S(look);
-  put(o, k + HEAD * 12, cl_, 0, -sl, sl * sn, cn, cl_ * sn, sl * cn, -sn, cl_ * cn, E[0], E[1], E[2]);
+  at(0, .535, .01, E); const nod = a * .45 + p[6], look = b * .4 + p[7], cn = C(nod), sn = S(nod), cl_ = C(look), sl = S(look), h0 = k + HEAD * 12;
+  o[h0] = cl_; o[h0 + 1] = sl * sn; o[h0 + 2] = sl * cn; o[h0 + 3] = E[0]; o[h0 + 4] = 0; o[h0 + 5] = cn; o[h0 + 6] = -sn; o[h0 + 7] = E[1]; o[h0 + 8] = -sl; o[h0 + 9] = cl_ * sn; o[h0 + 10] = cl_ * cn; o[h0 + 11] = E[2];
   for (let s = -1; s <= 1; s += 2) {
     const h = s < 0 ? 8 : 11, U = (s < 0 ? UAL : UAR) * 12 + k, F = (s < 0 ? FAL : FAR) * 12 + k;
-    at(s * SHX, SHY, 0, SH); reach(SH[0], SH[1], SH[2], p[h], p[h + 1], p[h + 2], UPPER, FORE, s * .55, -.55, -.75);
-    piece(o, U, SH[0], SH[1], SH[2], E[0], E[1], E[2], 0, .2, 1); piece(o, F, E[0], E[1], E[2], H[0], H[1], H[2], s * -.2, .5, 1);
+    at(s * SHX, SHY, 0, SH); FRONT[0] = s * .55; FRONT[1] = -.55; FRONT[2] = -.75; reach(p, h, UPPER, FORE);
+    FRONT[0] = 0; FRONT[1] = .2; FRONT[2] = 1; piece(o, U, SH, E); FRONT[0] = s * -.2; FRONT[1] = .5; piece(o, F, E, H);
     if (s > 0) {
-      const dx = p[20], dy = p[21], dz = p[22], l = 1 / (Math.hypot(dx, dy, dz) || 1);
-      piece(o, k + TOOL * 12, H[0], H[1], H[2], H[0] - dx * l, H[1] - dy * l, H[2] - dz * l, 0, dz * l > .3 ? -1 : -.02, dy * l > -.2 ? .9 : .2);
+      const dx = p[20], dy = p[21], dz = p[22], l = 1 / (rt(dx * dx + dy * dy + dz * dz) || 1);
+      TIP[0] = H[0] - dx * l; TIP[1] = H[1] - dy * l; TIP[2] = H[2] - dz * l; FRONT[0] = 0; FRONT[1] = dz * l > .3 ? -1 : -.02; FRONT[2] = dy * l > -.2 ? .9 : .2; piece(o, k + TOOL * 12, H, TIP);
     }
     const f = s < 0 ? 14 : 17, T = (s < 0 ? THL : THR) * 12 + k, L = (s < 0 ? SHL : SHR) * 12 + k;
-    SH[0] = X0 + xx * s * HPX; SH[1] = Y0 - .01; SH[2] = Z0 + xz * s * HPX;
-    reach(SH[0], SH[1], SH[2], p[f], p[f + 1], p[f + 2], THIGH, SHIN, s * .12, .1, 1);
-    piece(o, T, SH[0], SH[1], SH[2], E[0], E[1], E[2], 0, 0, 1); piece(o, L, E[0], E[1], E[2], H[0], H[1], H[2], s * .12, .25, 1);
+    SH[0] = AX[9] + AX[0] * s * HPX; SH[1] = AX[10] - .01; SH[2] = AX[11] + AX[2] * s * HPX;
+    FRONT[0] = s * .12; FRONT[1] = .1; FRONT[2] = 1; reach(p, f, THIGH, SHIN);
+    FRONT[0] = 0; FRONT[1] = 0; piece(o, T, SH, E); FRONT[0] = s * .12; FRONT[1] = .25; piece(o, L, E, H);
   }
-  at(0, .475, -.01, E); const w = p[27] - a * .75, cw = C(w), sw = S(w);
-  put(o, k + CLOAK * 12, cb, 0, -sb, sb * sw, cw, cb * sw, sb * cw, -sw, cb * cw, E[0], E[1], E[2]);
-  const ct = C(p[26]), st = S(p[26]); put(o, k + PROP * 12, 1, 0, 0, 0, ct, st, 0, -st, ct, p[23], p[24], p[25]);
+  at(0, .475, -.01, E); const w = p[27] - a * .75, cw = C(w), sw = S(w), c0 = k + CLOAK * 12, q0 = k + PROP * 12;
+  o[c0] = cb; o[c0 + 1] = sb * sw; o[c0 + 2] = sb * cw; o[c0 + 3] = E[0]; o[c0 + 4] = 0; o[c0 + 5] = cw; o[c0 + 6] = -sw; o[c0 + 7] = E[1]; o[c0 + 8] = -sb; o[c0 + 9] = cb * sw; o[c0 + 10] = cb * cw; o[c0 + 11] = E[2];
+  const ct = C(p[26]), st = S(p[26]); o[q0] = 1; o[q0 + 1] = o[q0 + 2] = o[q0 + 4] = o[q0 + 8] = 0; o[q0 + 3] = p[23]; o[q0 + 5] = ct; o[q0 + 6] = -st; o[q0 + 7] = p[24]; o[q0 + 9] = st; o[q0 + 10] = ct; o[q0 + 11] = p[25];
 }
-const SH = [0, 0, 0];
 
 const SKINS = [[.96, .80, .66], [.90, .70, .54], [.80, .58, .42], [.66, .45, .31], [.50, .33, .23], [.38, .25, .18]], HAIRS = [[.12, .09, .08], [.24, .15, .10], [.40, .25, .14], [.62, .42, .22], [.55, .22, .12], [.16, .13, .13]];
 /** Skin and hair run in families: each people keeps to a narrow band chosen from its hue. */

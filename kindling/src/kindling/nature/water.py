@@ -4,6 +4,7 @@ import math
 import jax
 import jax.numpy as jnp
 from ..core.det import segsum
+from ..core.names import E
 
 WEEK_S = 604800.0
 FLOW_Q = 1e-4          # m3/s per integer unit when adding up rivers
@@ -49,18 +50,18 @@ def sweeps(n_face):
 
 def gather_rivers(local, down, land, n_face):
     """Total flow through every cell: its own runoff plus everything upstream, by pointer doubling. Whole numbers, so
-    exact and order-free. local: m3/s. River mouths (first sea cell) and inland sinks receive the full flow."""
+    exact and order-free. local: m3/s, below 0 where water is taken out. River mouths (first sea cell) and inland sinks receive the full flow."""
     C = down.shape[0]
     me = jnp.arange(C, dtype=jnp.int32)
     to = jnp.where(land & (down != me), down, C).astype(jnp.int32)
-    acc = jnp.round(jnp.maximum(local, 0) / FLOW_Q).astype(jnp.int32)
+    acc = jnp.round(local / FLOW_Q).astype(jnp.int32)
 
     def double(_, s):
         acc, to = s
         return (acc + jax.ops.segment_sum(acc, to, num_segments=C + 1)[:C],
                 jnp.concatenate([to, jnp.array([C], jnp.int32)])[to])
     acc, _ = jax.lax.fori_loop(0, sweeps(n_face), double, (acc, to))
-    return acc.astype(jnp.float32) * FLOW_Q
+    return jnp.maximum(acc, 0).astype(jnp.float32) * FLOW_Q
 
 
 def river_speed(flow, height, down, dist_down, ice, gravity):
@@ -68,6 +69,16 @@ def river_speed(flow, height, down, dist_down, ice, gravity):
     slope = jnp.clip((height - jnp.maximum(height[down], 0)) / dist_down / 1000, 2e-4, .08)
     v = 1.0 * (jnp.maximum(flow, 1e-3) / 20) ** .14 * (slope / .006) ** .3 * jnp.sqrt(gravity / 9.8)
     return jnp.clip(v * smooth01(flow, .15, 2.0) * jnp.clip(1.15 - 1.3 * ice, 0, 1), 0, 6)
+
+
+def lifted(w, g, C):
+    """Water that machines raise onto fields this week, m3 per cell: (from rivers, from lakes).
+    Fields lie 4 m above the water, take at most 45 mm a week, and half a river is out of reach."""
+    s, wat = w.sites, w.water
+    asked = segsum(jnp.where(s.alive, jnp.minimum(s.output[:, E["lift"]] * 1000 / 4.0, 2e8), 0), jnp.where(s.alive, s.cell, -1), C, q=1.0)
+    asked = jnp.minimum(asked, 45.0 * 1e3 * g.area * w.life.farm)
+    river = jnp.minimum(asked, .5 * wat.flow * WEEK_S * (1 - w.sky.ice))
+    return river, jnp.minimum(asked - river, .1 * wat.lake * g.area * 1e6)
 
 
 def downstream(x, down, land, C):

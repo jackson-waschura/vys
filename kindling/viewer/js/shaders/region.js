@@ -41,7 +41,7 @@ vec3 light(vec3 col, vec3 N, vec3 d, float ao) {
   vec3 cool = mix(vec3(.90,.94,1.06), vec3(1.), smoothstep(.0, .6, wrap));               // shadows lean blue
   vec3 c = col * shade * warm * cool;
   vec3 grey = vec3(dot(col, vec3(.3, .55, .15)));
-  vec3 night = mix(grey, col, .45) * vec3(.125,.155,.240) * (.45 + .8 * wrap) * ao + vec3(.007,.010,.019) * (.4 + .6 * ao);
+  vec3 night = mix(grey, col, .45) * vec3(.185,.225,.335) * (.45 + .8 * wrap) * ao + vec3(.009,.013,.024) * (.4 + .6 * ao);
   return mix(night, c, day);
 }
 vec3 haze(vec3 c, vec3 rel, vec3 d, float k) {
@@ -171,7 +171,7 @@ void main() {
   // a town seen from high above is a warm patch by day and a pool of light by night, not a scatter of dark specks
   float far = smoothstep(3., 26., length(vRel) * uPxM);
   vec3 c = light(mix(col, col * 1.12 + .03, far), mix(N, vD, far * .6), vD, mix(ao, 1., far));
-  c += (vec3(1.,.50,.19) * (.045 * (1. - smoothstep(0., 7., vP.z)) + .018) + vec3(1.,.60,.27) * .55 * far) * vS.z * dark * (1. - ruin);
+  c += (vec3(1.,.50,.19) * (.045 * (1. - smoothstep(0., 7., vP.z)) + .018) + vec3(1.,.60,.27) * (.14 + .30 * fract(seed * 23.)) * far) * vS.z * dark * (1. - ruin);
   c += emit * mix(.10, 1., dark);
   gl_FragColor = vec4(haze(c, vRel, vD, .4), 1.);
 }`;

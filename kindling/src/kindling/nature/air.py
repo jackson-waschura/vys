@@ -41,7 +41,6 @@ class Aloft:                    # static geometry, numpy
     fast: np.ndarray            # [A,K] weather-sized wave patterns
     band: np.ndarray            # [A,B] linear latitude-band weights
     band_mean: np.ndarray       # [B,A] zonal averaging
-    halo: np.ndarray            # [6,m+2,m+2] coarse cells of each face with a rim borrowed from its neighbours
     share: np.ndarray           # [C] fine cell area / its coarse cell area
 
 
@@ -63,6 +62,28 @@ def stencil(n, m):
     up_i = np.stack([c, cu, cv, diag], 1)
     up_w = np.stack([(1 - au) * (1 - av), au * (1 - av), (1 - au) * av, au * av], 1)
     return up_i.astype(np.int32), up_w.astype(np.float32)
+
+
+@functools.lru_cache(maxsize=8)
+def halo(m):
+    """[6,m+2,m+2] the cells of each face with a rim borrowed from its neighbours."""
+    nb = make_grid(m).nbr.reshape(6, m, m, 4)
+    h = np.zeros((6, m + 2, m + 2), np.int32)
+    h[:, 1:-1, 1:-1] = np.arange(6 * m * m).reshape(6, m, m)
+    h[:, 1:-1, -1], h[:, 1:-1, 0] = nb[:, :, -1, 0], nb[:, :, 0, 1]
+    h[:, -1, 1:-1], h[:, 0, 1:-1] = nb[:, -1, :, 2], nb[:, 0, :, 3]
+    for y, yi in ((0, 1), (-1, -2)):                                # three cells meet at a cube corner: borrow one of them
+        for z in (0, -1):
+            h[:, y, z] = h[:, yi, z]
+    return h
+
+
+@functools.lru_cache(maxsize=8)
+def toward(n):
+    """[C,4,3] unit direction from each cell to its neighbours."""
+    g = make_grid(n)
+    d = g.xyz[g.nbr] - g.xyz[:, None]
+    return d / np.linalg.norm(d, axis=-1, keepdims=True)
 
 
 @functools.lru_cache(maxsize=8)
@@ -94,14 +115,6 @@ def aloft(n) -> Aloft:
     b = np.maximum(0, 1 - np.abs(np.clip(p, 0, N_BANDS - 1)[:, None] - np.arange(N_BANDS)))
     bm = (b * a[:, None]).T
     bm /= np.maximum(bm.sum(1, keepdims=True), 1e-9)
-    nb = g.nbr.reshape(6, m, m, 4)
-    halo = np.zeros((6, m + 2, m + 2), np.int32)
-    halo[:, 1:-1, 1:-1] = np.arange(6 * m * m).reshape(6, m, m)
-    halo[:, 1:-1, -1], halo[:, 1:-1, 0] = nb[:, :, -1, 0], nb[:, :, 0, 1]
-    halo[:, -1, 1:-1], halo[:, 0, 1:-1] = nb[:, -1, :, 2], nb[:, 0, :, 3]
-    for y, yi in ((0, 1), (-1, -2)):                                # three cells meet at a cube corner: borrow one of them
-        for z, zi in ((0, 1), (-1, -2)):
-            halo[:, y, z] = halo[:, yi, z]
     c = np.arange(6 * n * n)
     c = (c // (n * n)) * m * m + (c // n % n) // k * m + (c % n) // k
     af = gf.area.astype(np.float64)
@@ -109,7 +122,7 @@ def aloft(n) -> Aloft:
     f32 = lambda q: np.asarray(q, np.float32)
     return Aloft(f32(x), f32(g.lat), f32(e), f32(no), g.nbr, f32(chord), f32(edge / a[:, None]),
                  f32(edge / ang / a[:, None]), f32(grad), f32(a / a.sum()), f32(waves(1.5, 4.5)), f32(waves(5, 11)),
-                 f32(b), f32(bm), halo, f32(af / ac[c]))
+                 f32(b), f32(bm), f32(af / ac[c]))
 
 
 def around(x, n):
@@ -134,13 +147,17 @@ def coarse(x, al, n):
 
 def fine(x, al):
     """Smooth interpolation of coarse fields [..., A] to fine cells [..., C]."""
-    A, C = al.xyz.shape[0], al.share.shape[0]
-    if A == C:
+    return finer(x, round((al.share.shape[0] / 6) ** .5))
+
+
+def finer(x, n):
+    """Smooth interpolation of fields [..., 6*m*m] to n cells per face edge, n a multiple of m."""
+    m = round((x.shape[-1] / 6) ** .5)
+    if m == n:
         return x
-    m = round((A / 6) ** .5)
-    k = round((C / A) ** .5)
+    k, C = n // m, 6 * n * n
     lead = x.shape[:-1]
-    h = x[..., al.halo]                                             # [..., 6, m+2, m+2]
+    h = x[..., halo(m)]                                             # [..., 6, m+2, m+2]
 
     def along(h):                                                   # interpolate the last axis, m+2 -> m*k
         cols = []

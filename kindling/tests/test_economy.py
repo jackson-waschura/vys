@@ -127,8 +127,9 @@ def strong(w):
 
 def run(w, n, weather=lambda w: w, each=lambda w: None):
     """Steps with a stand-in for nature: crops grow with warmth and water, woods and game regrow."""
-    f = _step()
+    f, orders = _step(), w.sites.labour
     for i in range(n):
+        w = edit(w, labour=orders)
         w = weather(w.replace(step=w.step + 1, ev=w.ev.replace(n=jnp.int32(0), kind=w.ev.kind * 0)))
         grow = jnp.clip((w.sky.temp - 4) / 12, 0, 1) * jnp.clip(w.water.moist / .4, 0, 1) / 16
         crop = jnp.where(w.life.crop >= 1, 0., w.life.crop)
@@ -345,7 +346,7 @@ def test_cold_burns_wood_and_clothes_and_roofs_save_it():
     housed = edit(cold, house=cold.sites.pop * 1.)
     naked = edit(cold, stock=cold.sites.stock.at[:, K.FIBRE].set(0.))
     assert heat(housed) < .8 * heat(cold) and heat(cold) < .95 * heat(naked)
-    bare = edit(cold, stock=cold.sites.stock.at[:, K.WOOD].set(0.).at[:, K.FIBRE].set(0.))
+    bare = edit(cold, stock=cold.sites.stock.at[:, K.WOOD].set(0.).at[:, K.FIBRE].set(0.), labour=cold.sites.labour * 0)
     assert float(run(bare, 1).sites.warm[0]) < .3
 
 
@@ -457,7 +458,18 @@ def test_nobody_keeps_digging_what_nobody_wants():
     a, b = needs.sensible(cheap), needs.sensible(dear)
     assert float(a[0, J["wood"]]) < .3 * float(b[0, J["wood"]]) and float(a[0, J["work"]]) > float(b[0, J["work"]])
     assert np.allclose(a.sum(1), w.sites.labour.sum(1), rtol=1e-5)
-    assert np.array_equal(run(w, 1).sites.labour, w.sites.labour)       # orders themselves belong to `people`
+    assert np.allclose(run(cheap, 1).sites.labour, a, atol=1e-5)          # what was done is what others get to see
+
+
+def test_hungry_and_cold_people_do_not_wait_for_orders():
+    w = world()
+    w = edit(w, fed=w.sites.fed * 1., warm=w.sites.warm * 1.)
+    base = needs.sensible(w)
+    hungry, cold = needs.sensible(edit(w, fed=w.sites.fed * .6)), needs.sensible(edit(w, warm=w.sites.warm * .4))
+    assert float(hungry[0, J["forage"]]) > float(base[0, J["forage"]]) + 1 and float(hungry[0, J["build"]]) < .5 * float(base[0, J["build"]])
+    assert float(cold[0, J["wood"]]) > float(base[0, J["wood"]]) + 1
+    for x in (hungry, cold):
+        assert np.allclose(x.sum(1), base.sum(1), rtol=1e-5) and (np.asarray(x) >= 0).all()
 
 
 def test_activity_reports_what_runs():
@@ -478,7 +490,7 @@ def test_step_keeps_the_contract():
                                life=w.life.replace(farm=0, dirt=0, crop=0), land=w.land.replace(ore=0), key=0)
     for (path, x), y in zip(jax.tree_util.tree_leaves_with_path(mine(w)), jax.tree.leaves(mine(a))):
         assert np.array_equal(np.asarray(x), np.asarray(y)), path
-    for f in ("alive", "cell", "uid", "founded", "pop", "head", "labour"):
+    for f in ("alive", "cell", "uid", "founded", "pop", "head"):
         assert np.array_equal(getattr(w.sites, f), getattr(a.sites, f)), f
 
 
@@ -591,8 +603,8 @@ def test_a_good_mill_is_not_torn_down_for_doing_its_job():
     n = look(w)
     out = jax.jit(machines.run)(w, n)
     assert float(out[0][0, E["crush"]]) > .1
-    a = jax.jit(machines.build)(edit(w, output=out[0]), n, out[1], jnp.full(CFG.max_sites, 50.), w.key)
-    assert WHEEL in np.asarray(a.sites.machine[0]) and 20 in np.asarray(a.sites.machine[0])
+    a = jax.jit(machines.build)(edit(w, output=out[0]), n, out[1], jnp.full(CFG.max_sites, 50.), w.key)[0]
+    assert WHEEL in np.asarray(a.machine[0]) and 20 in np.asarray(a.machine[0])
 
 
 def test_ruins_keep_their_machines_and_forgotten_designs_vanish():
@@ -607,12 +619,12 @@ def test_ruins_keep_their_machines_and_forgotten_designs_vanish():
 def test_library_is_surveyed_the_same_in_slices(monkeypatch):
     w = crowded()
     n, S = look(w), CFG.max_sites
-    f = lambda: jax.jit(lambda w, n: machines.build(w, n, jnp.zeros(S), jnp.full(S, 9.), w.key))(w, n)
+    f = lambda: jax.jit(lambda w, n: machines.build(w, n, jnp.zeros(S), jnp.full(S, 9.), w.key)[0])(w, n)
     a = f()
     monkeypatch.setattr(machines, "AT_ONCE", 10)
     b = f()
-    assert np.array_equal(a.sites.machine, b.sites.machine) and np.array_equal(a.sites.count, b.sites.count)
-    assert int((a.sites.count != w.sites.count).sum()) > 0
+    assert np.array_equal(a.machine, b.machine) and np.array_equal(a.count, b.count)
+    assert int((a.count != w.sites.count).sum()) > 0
 
 
 # ---------------------------------------------------------------- the real law of materials

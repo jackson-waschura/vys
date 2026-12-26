@@ -13,6 +13,9 @@ import { hash } from '../machine/kit.js';
 import { beside, hold, need } from '../machine/crew.js';
 import { GIRTH } from './machines.js';
 
+/** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
+const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
+
 const MOST = [36, 64, 120, 170], NAMES = [4, 6, 7, 8], FAR = 700, OUT = 130;     // figures, labels; metres
 const JOB = ['rest', 'farm', 'forage', 'wood', 'mine', 'haul', 'build', 'work', 'invent', 'fight'];
 const TOOL = { rest: 'stool', farm: 'hoe', forage: 'basket', wood: 'axe', mine: 'pick', haul: 'sack', build: 'mallet', work: null, invent: 'board', fight: 'spear' };
@@ -81,7 +84,7 @@ export function create(ctx) {
 
   // ---- what next --------------------------------------------------------------------------------------------------------
   const spot = [0, 0];
-  function plot(list, p, k) { let best = null, bd = 1e9; for (let i = 0; i < Math.min(list.length, 60); i++) { const f = list[i], d = Math.hypot(f.x - p.x, f.z - p.z) + hash(i, Math.floor(p.seed * 999), k) * 60; if (d < bd) { bd = d; best = f; } } return best; }
+  function plot(list, p, k) { let best = null, bd = 1e9; for (let i = 0; i < Math.min(list.length, 60); i++) { const f = list[i], d = span3(f.x - p.x, f.z - p.z) + hash(i, Math.floor(p.seed * 999), k) * 60; if (d < bd) { bd = d; best = f; } } return best; }
   function decide(p, W, now) {
     const h = view.hour, up = 5.6 + p.seed * 1.5, down = 18.2 + (p.seed * 7 % 1) * 1.8, bed = down + 1.2 + (p.seed * 13 % 1) * 1.6, g = p.goal, k = ++p.turn; g.yaw = null; g.machine = null;
     const night = h < up || h > bed, hx = plan?.hearth.x ?? 0, hz = plan?.hearth.z ?? 0, tool = TOOL[p.job];
@@ -98,9 +101,9 @@ export function create(ctx) {
     if (p.seat) { const q = p.seat, s = turn(q.m, q.spot[0], q.spot[1], spot); g.x = s[0]; g.z = s[1]; g.machine = q.m; g.act = 'seat'; g.yaw = Math.atan2(q.m.c * q.spot[2] + q.m.s * q.spot[3], q.m.c * q.spot[3] - q.m.s * q.spot[2]); p.hold = q.s.kind === 'stoke' ? ['shovel'] : []; p.until = now + 60; return; }
     if (tool) p.hold = [tool]; g.act = ACT[p.job] || 'stand';
     const j = hash(k, Math.floor(p.seed * 9999)), j2 = hash(k + 7, Math.floor(p.seed * 9999));
-    const f0 = p.job === 'farm' && fields.length ? plot(fields, p, 0) : null, close = f0 && (p.id >= 0 || Math.hypot(f0.x - p.x, f0.z - p.z) < 70);
+    const f0 = p.job === 'farm' && fields.length ? plot(fields, p, 0) : null, close = f0 && (p.id >= 0 || span3(f0.x - p.x, f0.z - p.z) < 70);
     if (close) { const f = f0, c = Math.cos(f.yaw), s = Math.sin(f.yaw), u = (j - .5) * f.l * .8, w = (j2 - .5) * f.w * .6; g.x = f.x + c * u + s * w; g.z = f.z - s * u + c * w; p.until = now + 14 + j * 20; }
-    else if (p.job === 'haul' || p.job === 'farm') { const m = W.machines.reduce((a, b) => !a || Math.hypot(b.cx - p.x, b.cz - p.z) + 30 * hash(k >> 1, b.row, p.i) < Math.hypot(a.cx - p.x, a.cz - p.z) + 30 * hash(k >> 1, a.row, p.i) ? b : a, null); g.act = 'stand'; if (k % 2 && m) { const a = j * 6.3; g.x = m.cx + Math.sin(a) * (m.r + 1.2); g.z = m.cz + Math.cos(a) * (m.r + 1.2); p.hold = ['sack']; } else { const q = plot(homes, p, k); g.x = q.x; g.z = q.z; p.hold = []; } p.until = now + 2 + j * 2; }
+    else if (p.job === 'haul' || p.job === 'farm') { const m = W.machines.reduce((a, b) => !a || span3(b.cx - p.x, b.cz - p.z) + 30 * hash(k >> 1, b.row, p.i) < span3(a.cx - p.x, a.cz - p.z) + 30 * hash(k >> 1, a.row, p.i) ? b : a, null); g.act = 'stand'; if (k % 2 && m) { const a = j * 6.3; g.x = m.cx + Math.sin(a) * (m.r + 1.2); g.z = m.cz + Math.cos(a) * (m.r + 1.2); p.hold = ['sack']; } else { const q = plot(homes, p, k); g.x = q.x; g.z = q.z; p.hold = []; } p.until = now + 2 + j * 2; }
     else if (p.job === 'invent' && W.machines.length) { const m = W.machines[(k + Math.floor(p.seed * 9)) % W.machines.length], a = j * 6.3; g.x = m.cx + Math.sin(a) * (m.r + 1.8); g.z = m.cz + Math.cos(a) * (m.r + 1.8); g.yaw = a + Math.PI; p.hold = ['board', 'stool']; p.until = now + 26; }
     else if (p.job === 'mine' && plan?.pit) { const a = j * 6.3, r = 10 + 26 * j2; g.x = plan.pit.x + Math.sin(a) * r; g.z = plan.pit.z + Math.cos(a) * r; p.until = now + 22; }
     else if (p.job === 'fight') { const a = j * 6.3, r = 14 + 14 * j2; g.x = hx + Math.sin(a) * r; g.z = hz + Math.cos(a) * r; g.yaw = a; p.until = now + 14 + 12 * j; }
@@ -108,13 +111,13 @@ export function create(ctx) {
     settle(g, null);
   }
   /** Nudge a goal out of buildings. */
-  function settle(g, own) { for (let n = 0; n < 3; n++) for (const c of near.get(Math.floor(g.x / 8) * 4096 + Math.floor(g.z / 8)) || []) { if (c.own && c.own === own) continue; const dx = g.x - c.x, dz = g.z - c.z, d = Math.hypot(dx, dz) || .01; if (d < c.r + .5) { g.x = c.x + dx / d * (c.r + .6); g.z = c.z + dz / d * (c.r + .6); } } }
+  function settle(g, own) { for (let n = 0; n < 3; n++) for (const c of near.get(Math.floor(g.x / 8) * 4096 + Math.floor(g.z / 8)) || []) { if (c.own && c.own === own) continue; const dx = g.x - c.x, dz = g.z - c.z, d = span3(dx, dz) || .01; if (d < c.r + .5) { g.x = c.x + dx / d * (c.r + .6); g.z = c.z + dz / d * (c.r + .6); } } }
 
   // ---- walking ------------------------------------------------------------------------------------------------------------
   function step(p, W, dt, now) {
-    const g = p.goal; let dx = g.x - p.x, dz = g.z - p.z, d = Math.hypot(dx, dz);
+    const g = p.goal; let dx = g.x - p.x, dz = g.z - p.z, d = span3(dx, dz);
     const arrived = d < (p.act === 'walk' ? .12 : .35);
-    if (arrived && now > p.until && g.act !== 'seat' || g.act === 'seat' && now > p.until) { decide(p, W, now); dx = g.x - p.x; dz = g.z - p.z; d = Math.hypot(dx, dz); }
+    if (arrived && now > p.until && g.act !== 'seat' || g.act === 'seat' && (now > p.until || !p.seat)) { decide(p, W, now); dx = g.x - p.x; dz = g.z - p.z; d = span3(dx, dz); }
     p.hidden = g.act === 'home' && d < 1.2;
     let act = arrived ? g.act : 'walk'; if (act === 'home') act = 'stand';
     if (act === 'walk') {
@@ -122,11 +125,11 @@ export function create(ctx) {
       dx /= d; dz /= d; let px = 0, pz = 0; const X = Math.floor(p.x / 8) * 4096 + Math.floor(p.z / 8), L = near.get(X);
       if (L) for (let i = 0; i < L.length; i++) {
         const c = L[i]; if (c.own && c.own === g.machine && d < c.r + 2.2) continue;
-        const ex = p.x - c.x, ez = p.z - c.z, e = Math.hypot(ex, ez) || .01, room = e - c.r; if (room > 1.6) continue;
+        const ex = p.x - c.x, ez = p.z - c.z, e = span3(ex, ez) || .01, room = e - c.r; if (room > 1.6) continue;
         const nx = ex / e, nz = ez / e, into = dx * nx + dz * nz; if (into < 0) { const s = -nz * dx + nx * dz >= 0 ? 1 : -1, w = 1 - cl(room / 1.6, 0, 1); dx += (-nx * into + -nz * s * .9) * w; dz += (-nz * into + nx * s * .9) * w; }
         if (room < .35) { px += nx * (.35 - room); pz += nz * (.35 - room); }
       }
-      const l = Math.hypot(dx, dz) || 1, want = Math.atan2(dx / l, dz / l), k = Math.min(1, dt * 5); p.yaw += wrap(want - p.yaw) * k;
+      const l = span3(dx, dz) || 1, want = Math.atan2(dx / l, dz / l), k = Math.min(1, dt * 5); p.yaw += wrap(want - p.yaw) * k;
       p.v += (Math.min(pace, d * 2.4 + .25) - p.v) * Math.min(1, dt * 4); const q = Math.min(p.v * dt, d), f = cl(Math.cos(wrap(want - p.yaw)), .1, 1);
       p.x += dx / l * q * f + px * .3; p.z += dz / l * q * f + pz * .3; p.phase += p.v * dt * .78 / p.size;
       p.stuck = p.stuck * .98 + (p.v * dt > 0 && (px || pz) ? dt : 0); if (p.stuck > 3) { p.stuck = 0; p.x = g.x; p.z = g.z; }
@@ -165,10 +168,10 @@ export function create(ctx) {
       tick++;
       const out = cl(W.dist * 1.7, 38, OUT), F = W.focus, E = W.eye, rate = Math.min(dt, .05); let shown = 0; order.length = 0;
       for (let i = 0; i < folk.length; i++) {
-        const p = folk[i], off = Math.hypot(p.x - F[0], p.z - F[2]);
+        const p = folk[i], off = span3(p.x - F[0], p.z - F[2]);
         // a neighbour who has wandered out of sight comes back as another, near where you are looking
         if (p.fresh || p.id < 0 && !p.seat && off > out) {
-          if (!p.fresh || p.id < 0 && !p.seat) { let b = null, bd = 1e9; for (let q = 0; q < 24; q++) { const c = homes[Math.floor(hash(i, tick, q) * homes.length)], e = Math.hypot(c.x - F[0], c.z - F[2]) + hash(q, i) * 80; if (e < bd) { bd = e; b = c; } } p.home = b; p.x = b.x + (hash(i, tick) - .5) * 5; p.z = b.z + (hash(i, tick, 1) - .5) * 5; settle(p, null); }
+          if (!p.fresh || p.id < 0 && !p.seat) { let b = null, bd = 1e9; for (let q = 0; q < 24; q++) { const c = homes[Math.floor(hash(i, tick, q) * homes.length)], e = span3(c.x - F[0], c.z - F[2]) + hash(q, i) * 80; if (e < bd) { bd = e; b = c; } } p.home = b; p.x = b.x + (hash(i, tick) - .5) * 5; p.z = b.z + (hash(i, tick, 1) - .5) * 5; settle(p, null); }
           else { p.x = p.home.x; p.z = p.home.z; }
           decide(p, W, now); if (p.fresh) { const t = hash(i, 5); if (p.seat || p.chief || t < .7 || p.goal.act === 'home') { p.x = p.goal.x; p.z = p.goal.z; } else { p.x += (p.goal.x - p.x) * t; p.z += (p.goal.z - p.z) * t; } p.until = now + t * 14; }
           p.fresh = false; p.since = 9;
@@ -184,7 +187,7 @@ export function create(ctx) {
         if (p.age > 60) pose[3] += .10;
         if (p.since < .35) { let q = p.since / .35; q = q * q * (3 - 2 * q); for (let j = 0; j < POSE; j++) pose[j] = p.old[j] + (pose[j] - p.old[j]) * q; }
         crowd.bend(i);
-        if (p.id >= 0 && !p.hidden) { p.far = Math.hypot(p.x - E[0], y - E[1], p.z - E[2]) * (p.id === chosen ? .001 : p.chief ? .4 : 1); order.push(p); }
+        if (p.id >= 0 && !p.hidden) { p.far = span3(p.x - E[0], y - E[1], p.z - E[2]) * (p.id === chosen ? .001 : p.chief ? .4 : 1); order.push(p); }
         shown++;
       }
       crowd.send(shown);
@@ -207,7 +210,7 @@ export function create(ctx) {
       const X = L(0, ox, oy, oz), Y = L(4, ox, oy, oz), Z = L(8, ox, oy, oz), d = ray.dir, dx = L(0, d.x, d.y, d.z) * M, dy = L(4, d.x, d.y, d.z) * M, dz = L(8, d.x, d.y, d.z) * M, k = 2 * Math.tan(rig.fov * Math.PI / 360) / view.h; let best = null;
       for (const p of folk) {
         if (p.hidden) continue; const px = p.x - X, py = p.top - 1 - Y, pz = p.z - Z, t = px * dx + py * dy + pz * dz; if (t <= 0) continue;
-        const e = Math.max(0, Math.hypot(px - dx * t, (py - dy * t) * .6, pz - dz * t) - .4) / (k * t); if (e > ray.radius || best && e + (p.id < 0 ? 6 : 0) >= best.distance) continue;
+        const e = Math.max(0, span3(px - dx * t, (py - dy * t) * .6, pz - dz * t) - .4) / (k * t); if (e > ray.radius || best && e + (p.id < 0 ? 6 : 0) >= best.distance) continue;
         best = p.id >= 0 ? { kind: 'person', id: p.id, distance: e } : { kind: 'site', id: uid, distance: e + 6 };
       }
       return best;

@@ -17,6 +17,9 @@ import { shape } from '../props.js';
 import { BUILD_FRAG } from '../shaders/region.js';
 import * as G from '../shaders/flows.js';
 
+/** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
+const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
+
 const P = 80, ROWS = 32;                                                           // points per way; ways per texture layer
 const TIER = [{ ways: 256, roads: 14, carts: 40 }, { ways: 512, roads: 24, carts: 90 }, { ways: 1024, roads: 40, carts: 160 }, { ways: 1536, roads: 56, carts: 240 }];
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), smooth = (a, b, x) => { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
@@ -123,7 +126,7 @@ void main() {
     sortAt.copy(rig.focus); sortD = rig.dist; wanted.length = 0; queue.length = 0; const X = grid.xyz, f = rig.focus, scale = Math.max(.03, rig.dist * 1.2);
     for (const p of pairs.values()) {
       if (p.stamp !== stamp || p.ca < 0 || p.cb < 0) continue;
-      const a = p.ca * 3, b = p.cb * 3, d = Math.max(0, Math.hypot(X[a] + X[b] - 2 * f.x, X[a + 1] + X[b + 1] - 2 * f.y, X[a + 2] + X[b + 2] - 2 * f.z) / 2 - scale * .4) / scale; p.score = load(p) / (1 + d * d * 6); wanted.push(p);
+      const a = p.ca * 3, b = p.cb * 3, d = Math.max(0, span3(X[a] + X[b] - 2 * f.x, X[a + 1] + X[b + 1] - 2 * f.y, X[a + 2] + X[b + 2] - 2 * f.z) / 2 - scale * .4) / scale; p.score = load(p) / (1 + d * d * 6); wanted.push(p);
     }
     wanted.sort((a, b) => b.score - a.score);
     for (let i = T.ways; i < wanted.length; i++) { const p = wanted[i]; if (p.row >= 0) { free.push(p.row); p.row = -1; } }
@@ -161,8 +164,8 @@ void main() {
     const R = Math.max(26, s.radius); out[3] = R * s.K * M;
     // where the road is when it comes within the town's reach
     let i = o, x = 0, y = 0, z = 0; for (let k = 0; k < P - 1; k++, i += step * 3) { x = pts[i] - s.dir.x; y = pts[i + 1] - s.dir.y; z = pts[i + 2] - s.dir.z; if (x * x + y * y + z * z > out[3] * out[3]) break; }
-    let l = Math.hypot(x, y, z) || 1; x /= l; y /= l; z /= l; const px = (x * s.X.x + y * s.X.y + z * s.X.z) * R, pz = (x * s.Z.x + y * s.Z.y + z * s.Z.z) * R; let bd = 1e9, bx = px, bz = pz;
-    for (const arm of s.plan.arms) { let e = arm[0]; for (const p of arm) if (Math.hypot(p[0], p[1]) <= R + 6) e = p; const d = Math.hypot(e[0] - px, e[1] - pz); if (d < bd) { bd = d; bx = e[0]; bz = e[1]; } }
+    let l = span3(x, y, z) || 1; x /= l; y /= l; z /= l; const px = (x * s.X.x + y * s.X.y + z * s.X.z) * R, pz = (x * s.Z.x + y * s.Z.y + z * s.Z.z) * R; let bd = 1e9, bx = px, bz = pz;
+    for (const arm of s.plan.arms) { let e = arm[0]; for (const p of arm) if (span3(p[0], p[1]) <= R + 6) e = p; const d = span3(e[0] - px, e[1] - pz); if (d < bd) { bd = d; bx = e[0]; bz = e[1]; } }
     bx -= px; bz -= pz; for (let d = 0; d < 3; d++) { const k = d ? d === 1 ? 'y' : 'z' : 'x'; out[d] = (s.X[k] * bx + s.Z[k] * bz) * s.K * M; }
   }
   const siteAt = new Map(); let sitesOf = null;
@@ -171,7 +174,7 @@ void main() {
     if (!r) { for (const x of roadPool) if (x.seen < turn && (!r || x.seen < r.seen)) r = x; if (!r || !(r.row >= 0) && !free.length) return null; if (r.key >= 0) roadBy.delete(r.key); r.key = key; r.a = lo; r.b = hi; r.frame = null; if (r.row < 0) r.row = free.pop(); roadBy.set(key, r); }
     if (r.frame !== g.frame) {
       if (!r.way) r.way = new Float64Array(P * 3); course.edge(g, lo, hi, P, line); let same = r.frame !== null; if (same) for (let i = 0; i < line.length; i += 21) if (Math.abs(line[i] - r.way[i]) > 1e-9) { same = false; break; }
-      r.frame = g.frame; if (!same) { r.way.set(line); let l = 0; for (let i = 3; i < line.length; i += 3) l += Math.hypot(line[i] - line[i - 3], line[i + 1] - line[i - 2], line[i + 2] - line[i - 1]); r.km = l * RADIUS_KM; store(r.row, r.way); }
+      r.frame = g.frame; if (!same) { r.way.set(line); let l = 0; for (let i = 3; i < line.length; i += 3) l += span3(line[i] - line[i - 3], line[i + 1] - line[i - 2], line[i + 2] - line[i - 1]); r.km = l * RADIUS_KM; store(r.row, r.way); }
     }
     r.seen = turn; gate(lo, r.way, 0, 1, r.ga); gate(hi, r.way, (P - 1) * 3, -1, r.gb); return r;
   }
@@ -212,7 +215,7 @@ void main() {
             let inside = 1; v.set(at[0], at[1], at[2]);
             for (let leg = Math.max(0, Math.floor(u / (m - 1) * legs) - 1), z = Math.min(legs - 1, leg + 2); leg <= z; leg++) {
               const r = roadBy.get(Math.min(cells[leg], cells[leg + 1]) * 1e6 + Math.max(cells[leg], cells[leg + 1])); if (!r || r.seen !== turn) continue;
-              for (let e = 0; e < 2; e++) { const G = e ? r.gb : r.ga; if (!(G[3] > 0)) continue; const c = (e ? r.b : r.a) * 3, d = Math.hypot(at[0] - X[c], at[1] - X[c + 1], at[2] - X[c + 2]); inside = Math.min(inside, smooth(G[3] * .9, G[3] * 1.1, d)); const k = near2(r, at) ? smooth(G[3] * 5, G[3], d) : 0; v.x += G[0] * k; v.y += G[1] * k; v.z += G[2] * k; }
+              for (let e = 0; e < 2; e++) { const G = e ? r.gb : r.ga; if (!(G[3] > 0)) continue; const c = (e ? r.b : r.a) * 3, d = span3(at[0] - X[c], at[1] - X[c + 1], at[2] - X[c + 2]); inside = Math.min(inside, smooth(G[3] * .9, G[3] * 1.1, d)); const k = near2(r, at) ? smooth(G[3] * 5, G[3], d) : 0; v.x += G[0] * k; v.y += G[1] * k; v.z += G[2] * k; }
             }
             if (inside < .02) continue; v.normalize();
             const cx = v.y * w.z - v.z * w.y, cy = v.z * w.x - v.x * w.z, cz = v.x * w.y - v.y * w.x, off = -1.5 * K * M; v.x += cx * off; v.y += cy * off; v.z += cz * off; v.normalize();
@@ -252,7 +255,7 @@ void main() {
         let age = clamp(dtE / last, 0, 1), s = (dtE < 0 ? 0 : 1) * (.45 + .55 * clamp((e.score ?? .5) + (e.mag ?? .5) * .5, 0, 1));
         if (!playing && dtE >= 0 && dtE < 1.2) age = Math.max(age, (view.time * .16 + x.seed) % 1 * .85);             // standing still at the moment it happens: let it play over and over
         s *= clamp(smooth(.05, .3, (e.score ?? .5) + smooth(260, 60, km) * .4), 0, 1); if (age >= 1) continue;
-        const metres = Math.max(0, view.land.height[e.cell]), r = 1 + metres * RELIEF * M, rx = ux * r - E.x, ry = uy * r - E.y, rz = uz * r - E.z, away = Math.hypot(rx, ry, rz), P1 = pxw * away / rig.dist;
+        const metres = Math.max(0, view.land.height[e.cell]), r = 1 + metres * RELIEF * M, rx = ux * r - E.x, ry = uy * r - E.y, rz = uz * r - E.z, away = span3(rx, ry, rz), P1 = pxw * away / rig.dist;
         const K = U.uK.value, real = (m.km ? m.km * (.55 + .45 * (e.mag ?? .5)) : .20 * Math.min(K, 9) * (.7 + .5 * (e.mag ?? .5))) / RADIUS_KM, R = Math.max(real, m.px * P1 * (.7 + .6 * (e.mag ?? .5))), Rpx = R / P1;
         const calm = m.km ? smooth(5, 1.6, Rpx / view.h) * .85 + .15 : smooth(.75, .4, Rpx / view.h) * smooth(.12, .5, km);
         if (m.c === 'folk') { if (x.hue === null) { const q = view.a.sites.find(e.site_uid), q2 = q < 0 ? view.b.sites.find(e.site_uid) : -1; if (q >= 0) x.hue = view.a.sites.at(q, S.folk); else if (q2 >= 0) x.hue = view.b.sites.at(q2, S.folk); } sh.folkColor(x.hue ?? .12, rgb); } else { rgb[0] = m.c[0]; rgb[1] = m.c[1]; rgb[2] = m.c[2]; }
@@ -328,7 +331,7 @@ void main() {
       ground(dist, dt); events(dist); authority(dt);
     },
     pick(ray) {
-      let best = null, bd = ray.radius; for (const x of live) { const d = Math.hypot(x.px - ray.x, x.py - ray.y); if (d < bd) { bd = d; best = x; } }
+      let best = null, bd = ray.radius; for (const x of live) { const d = span3(x.px - ray.x, x.py - ray.y); if (d < bd) { bd = d; best = x; } }
       return best ? { kind: 'event', id: best.e.id, distance: bd + 3 } : null;
     },
     ready() { return !group.visible || queue.length === 0; },

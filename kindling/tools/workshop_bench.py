@@ -380,7 +380,7 @@ def depth(name, ar, raw=False):
     """For the best design of each (output, weather, crewed or not): essential blocks, kinds of part, gears, fire at work."""
     ms, cs = T.mats(raw), T.causes()
     step = jax.jit(jax.vmap(runner(name), (0, None, None)))
-    settle = jax.vmap(importlib.import_module("kindling.workshop").settle)
+    settle = jax.jit(jax.vmap(importlib.import_module("kindling.workshop").settle))
 
     def ev(ds):
         return jax.tree.map(np.asarray, step(settle(ds), ms, cs))                        # what loses its footing falls off
