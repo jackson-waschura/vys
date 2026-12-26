@@ -27,6 +27,7 @@ HEARTH = .35             # share of a fire's heat that stays in the room
 COOK_GJ = .08            # GJ per person per week
 ODD = 40.                # ww a tonne for the first few kg of an unfamiliar stone: a day's work for a pocketful
 CLOTH_T = .006           # t of clothes and bedding that cover one person well
+THREAD_T = 1e-4          # t of thread a person a week that keeps all clothes in good order
 BODY_KW = .1             # warmth a person gives off
 OPEN_FIRE = 700.         # C, a pit fire anyone can make
 BLOWN = .01              # t of charge a worker-week puts through a pot of embers blown on through reeds
@@ -57,6 +58,7 @@ class Now:
     book: recipes.Book
     known: jnp.ndarray       # [S,R] bool, ways of making things remembered here
     sure: jnp.ndarray        # bool, something known here would pay in a fire hotter than an open one
+    melts: jnp.ndarray       # [S, heats from an open fire up] t of charge a week worth melting in a furnace that hot
     blown: jnp.ndarray       # [S] C of the hottest pot of embers they can blow up
     fuel: jnp.ndarray        # [S,M] t of each fuel it eats per tonne of charge
     sells: jnp.ndarray       # [S,M] what a tonne is worth here or carried to the neighbour who longs for it most
@@ -165,6 +167,21 @@ def embers(w, cell):
     return ember_heat(e.max(1), w.sky.wind[cell]), jax.nn.one_hot(best, K.N_MATS) * eats * (e.max(1) > 0)[:, None]
 
 
+def melts(w, bk, known, price):
+    """[S, heats from an open fire up] t of charge a week worth putting through a furnace that hot: of what people here know how
+    to make by fire, the one there is most of to do, as far as it pays for the work. Nothing pays without end: as the product
+    piles up its price falls, and the furnace goes cold."""
+    pr = w.mats.props
+    a, b = jnp.clip(bk.a, 0), jnp.clip(bk.b, 0)
+    spare = w.sites.stock * jnp.where(roles.person_weeks(pr) > 20, .1, .5)
+    def at(heat):
+        gain, _, fa = recipes.edge(w, bk, jnp.full(known.shape[0], heat), price)
+        fb = 1 - fa
+        t = jnp.minimum(spare[:, a] / jnp.maximum(fa, 1e-3), jnp.where(fb > 1e-3, spare[:, b] / jnp.maximum(fb, 1e-3), 1e9))
+        return jnp.where(known & roles.by_fire(bk.proc) & (gain > 0), t * jnp.clip(gain / UNIT[E["smelt"]], 0, 1), 0.).max(1)
+    return jax.vmap(at, out_axes=1)(jnp.asarray(recipes.HEATS[recipes.HEATS >= OPEN_FIRE]))
+
+
 def look(w, cfg, g):
     si, S = w.sites, cfg.max_sites
     cell = jnp.where(si.alive, jnp.clip(si.cell, 0), 0)
@@ -195,7 +212,7 @@ def look(w, cfg, g):
 
     fib = (si.stock * w.mats.props[:, P["fibrous"]] * (w.mats.props[:, P["food"]] < .02)
            * (w.mats.props[:, P["fibrous"]] > .5)).sum(1)
-    spun = jnp.clip((si.output[:, E["spin"]] + .1 * lab[:, J["work"]] / 300) / (1e-4 * pop + 1e-5), 0, 1)
+    spun = jnp.clip((si.output[:, E["spin"]] + .1 * lab[:, J["work"]] / 300) / (THREAD_T * pop + 1e-5), 0, 1)
     cloth = jnp.clip(fib / (CLOTH_T * pop + 1e-3), 0, 1) * (.5 + .5 * spun)
     housed = jnp.clip(si.house / jnp.maximum(pop, 1), 0, 1)
     heat_kw = pop * heat_loss(temp, cloth, housed)
@@ -215,17 +232,19 @@ def look(w, cfg, g):
         jnp.minimum(charge * .25, .06 * pop) * (1.6 - tool),
         .1 * (lab[:, J["haul"]] + .4 * lab[:, J["build"]] + .2 * lab[:, J["mine"]] + 10 * sat(si.traded.sum(1), 5)),
         .002 * pop * (1.5 - tool),
-        # thread for what wears out, as far as clothes do any good here and there is fibre to spin
-        jnp.minimum(1e-4 * pop * jnp.clip(clothes / .03, 0, 2), .02 * fib)], 1)
+        # thread for what wears out, as far as clothes do any good here and there is fibre to spin; more than THREAD_T dresses
+        # nobody better, however cold it is
+        jnp.minimum(THREAD_T * pop * jnp.clip(clothes / .03, 0, 1), .02 * fib)], 1)
     bk, k = recipes.book(w), recipes.known(w)
     # a furnace is a sure thing where something people know how to make needs more than an open fire, else a gamble
     price = sells(w)
     more = recipes.edge(w, bk, jnp.full(S, 1e4), price)[0] - jnp.maximum(recipes.edge(w, bk, jnp.full(S, OPEN_FIRE), price)[0], 0)
     sure = (k & (more > 0) & roles.by_fire(bk.proc)).any(1)
     keen = jnp.where(si.head >= 0, w.ppl.temper[jnp.clip(si.head, 0), T["curious"]], 0.)
-    load = load.at[:, E["smelt"]].multiply(jnp.where(sure, 1., .35 + .35 * jnp.clip(keen, -1, 1)))
+    pays = jnp.minimum(melts(w, bk, k, price), .06 * pop[:, None]) * si.alive[:, None]
+    load = load.at[:, E["smelt"]].set(jnp.where(sure, pays[:, -1], load[:, E["smelt"]] * (.35 + .35 * jnp.clip(keen, -1, 1))))
     return Now(cell, pop, food_need(w), temp, share, field, dry, source, ripe, crop_t, depth, seep, tool, hard, mult, heat_kw, clothes,
-               bk, k, sure, *embers(w, cell), price, load * si.alive[:, None])
+               bk, k, sure, pays, *embers(w, cell), price, load * si.alive[:, None])
 
 
 def tillable(farmhands, mult):

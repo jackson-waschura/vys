@@ -79,7 +79,16 @@ def timber(w, n, out, g):
     return jnp.minimum((axe + saw) * ease, .1 * cover * g.area[n.cell] * STAND_T * n.share) + axe * .06
 
 
-def mine(w, n, out, g):
+def whole_steps(take, heap, key):
+    """`take` rounded up or down, by chance in proportion, to a step the number `heap` can hold. A big deposit is kept to the
+    nearest half tonne or so, and a few kilos taken from it every week would otherwise never be missed."""
+    C, M = heap.shape
+    step = jnp.exp2(jnp.floor(jnp.log2(jnp.maximum(heap, 1e-3))) - 23)
+    u = jax.random.uniform(key, (M,)) + jnp.arange(C)[:, None] * .618034
+    return jnp.floor(take / step + (u - jnp.floor(u))) * step
+
+
+def mine(w, n, out, g, key):
     """[S,12] t of each mineral raised. Hard rock turns soft tools; deep pits fill with water unless drained."""
     si = w.sites
     cell, hands = n.cell, si.labour[:, J["mine"]] * si.alive
@@ -105,9 +114,9 @@ def mine(w, n, out, g):
     # rubble and stone for walls comes up with whatever is dug
     want_kt = t * (1 + SPOILED) / 1000
     seg = around[..., None] * K.N_MINERAL + jnp.arange(K.N_MINERAL)
-    total = segsum(want_kt.reshape(-1), jnp.where(si.alive[:, None, None], seg, -1).reshape(-1), C * K.N_MINERAL, 1e-5).reshape(w.land.ore.shape)
+    total = segsum(want_kt.reshape(-1), jnp.where(si.alive[:, None, None], seg, -1).reshape(-1), C * K.N_MINERAL, 1e-6).reshape(w.land.ore.shape)
     fit = jnp.minimum(1, w.land.ore / jnp.maximum(total, 1e-6))
-    left = jnp.maximum(w.land.ore - total * fit, 0)
+    left = jnp.maximum(w.land.ore - whole_steps(total * fit, w.land.ore, key), 0)
     t = t * fit[around]
     line = DRY_KT_KM2 * area
     dried = (ore > line) & (left[around] <= line) & (t > 0)
@@ -188,7 +197,8 @@ def houses(w, n, out, stock, hands):
 def workshops(w, n, out, hot, cap, stock, hands, key):
     """Turn charges into other materials: known recipes when they pay, and now and then a try at something new.
 
-    Returns (world with new materials, stock, t of waste, [S,7] t of charge worked cold by each process)."""
+    Returns (world with new materials, stock, t of waste, [S,7] t of charge worked cold by each process; under `heat`, what the
+    furnaces took)."""
     si, S, M = w.sites, w.sites.pop.shape[0], K.N_MATS
     m, pr = w.mats, w.mats.props
     _, ke, kp = jax.random.split(key, 3)
@@ -228,8 +238,9 @@ def workshops(w, n, out, hot, cap, stock, hands, key):
         stock = stock - by_mouth[:, None] * n.fuel
         ran = q[:, None] * jax.nn.one_hot(jnp.clip(proc[k], 0, 6), 7)
         return jnp.maximum(stock - gone + got[:, None] * one(K.N_RAW + k), 0), (q - got) * ~(proc[k] >= 4), ran
-    stock, w1, _ = do(stock, is_hot)
+    stock, w1, fired = do(stock, is_hot)
     stock, w2, ran = do(stock, ~is_hot)
+    ran = ran.at[:, 0].set(jnp.minimum(fired.sum(1), jnp.where(hot > OPEN_FIRE, cap, 0.)))
 
     # --- something new: curious heads and people set to invent throw odd things in the fire
     head = si.head

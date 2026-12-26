@@ -10,10 +10,12 @@ from ..nature.hazard import shaking
 from . import roles
 from .blend import weights
 from .needs import OPEN_FIRE, UNIT, gap
+from .recipes import heat_index
 from .util import emit_top
 
 BUILD_EVERY = 4
 AT_ONCE = 1024           # sites that look through the library together
+TRIAL = .05              # t of charge a week that goes into a furnace just to see
 SCRAP = .5               # share of a dead machine's material that can be used again
 
 
@@ -34,7 +36,10 @@ def run(w, n):
 
     # no point turning a mill with nothing to grind: throttle to the busiest effect
     # and no point firing a furnace that has nothing worth melting, beyond a small trial charge
-    load = n.load.at[:, E["smelt"]].set(jnp.where(n.sure, n.load[:, E["smelt"]], jnp.minimum(n.load[:, E["smelt"]], .05)))
+    top = jnp.where(made[..., E["smelt"]] > 0, temp, 0.).max(1)
+    rung = jnp.clip(heat_index(top) - heat_index(OPEN_FIRE), 0, n.melts.shape[1] - 1)
+    worth_it = jnp.take_along_axis(n.melts, rung[:, None], 1)[:, 0]
+    load = n.load.at[:, E["smelt"]].set(jnp.maximum(worth_it, jnp.minimum(TRIAL, .06 * n.pop)))
     util = jnp.where(made > 0, jnp.minimum(1, load[:, None, :] / jnp.maximum(made.sum(1, keepdims=True), 1e-6)), 0.).max(-1)
     worth = (jnp.minimum(made, load[:, None, :]) * UNIT).sum(-1)
     crew = lib.prof.crew[d] * cnt

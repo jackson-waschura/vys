@@ -75,7 +75,7 @@ def step(w, cfg, g, key):
     w, grain, straw = make.fields(w, n, out, g)
     meat, fibre = make.wild(w, n, cfg, g)
     wood = make.timber(w, n, out, g)
-    w, ore = make.mine(w, n, out, g)
+    w, ore = make.mine(w, n, out, g, jax.random.fold_in(key, 0x0E))
     gain = jnp.zeros_like(si.stock).at[:, :K.N_LIVING].set(jnp.stack([wood, fibre + .04 * straw, grain, meat], 1))
     gain = gain.at[:, K.N_LIVING:K.N_RAW].set(ore)
     w = w.replace(sites=w.sites.replace(stock=si.stock + gain))
@@ -91,7 +91,8 @@ def step(w, cfg, g, key):
     # done, or a village would take pride in its idle wheels and make more of them
     done = n.load.at[:, E["crush"]].add(ran[:, PROCESSES.index("crush")] / .3 + 12 * make.MINE_T * si.labour[:, J["mine"]])
     done = done.at[:, E["spin"]].add(ran[:, PROCESSES.index("spin")]).at[:, E["press"]].add(ran[:, PROCESSES.index("press")])
-    counted = jnp.array([e not in ("smelt", "cut", "haul") for e in EFFECTS])
+    done = done.at[:, E["smelt"]].set(ran[:, PROCESSES.index("heat")] + machines.TRIAL * (hot > 0))
+    counted = jnp.array([e not in ("cut", "haul") for e in EFFECTS])
     done = jnp.where(counted, jnp.minimum(out, done), out)
     on = si.alive
     w = w.replace(sites=w.sites.replace(

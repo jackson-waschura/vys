@@ -107,7 +107,7 @@ def _init():
 
 
 look = jax.jit(lambda w: needs.look(w, CFG, G))
-mine = jax.jit(lambda w, n, out: make.mine(w, n, out, G)[1])
+mine = jax.jit(lambda w, n, out: make.mine(w, n, out, G, jax.random.key(1))[1])
 
 
 def edit(w, **k):
@@ -336,6 +336,21 @@ def test_furnace_turns_ore_to_metal_once_the_metal_is_known():
     assert float(a.sites.stock[1, METAL]) == 0
     # the ore is now worth something because the metal is
     assert float(a.sites.value[0, SOFT]) > float(a.sites.value[1, SOFT])
+
+
+def test_a_furnace_goes_cold_when_what_it_makes_is_worth_nothing():
+    """And it burns no wood and counts as no work, however much ore lies beside it."""
+    w = with_machine(FURNACE, jobs=(J["work"],))
+    w = w.replace(mats=w.mats.replace(alive=w.mats.alive.at[METAL].set(True)))
+    w = edit(w, stock=w.sites.stock.at[:, SOFT].set(200.).at[:, METAL].set(1.).at[:, K.WOOD].set(100.), link=w.sites.link * 0 - 1)
+    def go(price):
+        a = edit(w, value=(w.sites.value * 0).at[:, METAL].set(price))
+        n = look(a)
+        out, hot, cap, fuel, _, _ = machines.run(a, n)
+        return float(out[0, E["smelt"]]), float(hot[0]), float(fuel[0])
+    (much, hot, fuel), (little, still_hot, less) = go(300.), go(1e-3)
+    assert much > 1 and hot > 1000 and still_hot > 1000              # a trial charge still tells how hot it gets
+    assert little <= machines.TRIAL + 1e-6 and less < .1 * fuel
 
 
 def test_cold_burns_wood_and_clothes_and_roofs_save_it():
@@ -586,8 +601,16 @@ def test_ore_in_store_is_ore_from_the_ground():
     w = edit(w, link=w.sites.link * 0 - 1, value=w.sites.value.at[:, SOFT].set(50.))
     lost = lambda a, b: np.asarray(a.land.ore, np.float64).sum() - np.asarray(b.land.ore, np.float64).sum()
     n = look(w)
-    after, t = jax.jit(lambda w, n: make.mine(w, n, jnp.zeros((CFG.max_sites, 8)), G))(w, n)
+    after, t = jax.jit(lambda w, n: make.mine(w, n, jnp.zeros((CFG.max_sites, 8)), G, jax.random.key(1)))(w, n)
     assert lost(w, after) * 1000 == pytest.approx(float(t.sum()) * (1 + make.SPOILED), rel=.02) and float(t.sum()) > 1
+
+
+def test_a_big_deposit_misses_the_kilos_taken_from_it():
+    heap, take = jnp.full((40, K.N_MINERAL), 5000.3), jnp.full((40, K.N_MINERAL), 1e-4)
+    dig = lambda heap, key: (heap - make.whole_steps(take, heap, key), None)
+    left = jax.lax.scan(dig, heap, jax.random.split(jax.random.key(0), 200))[0]
+    assert (np.asarray(heap, np.float64) - np.asarray(left)).mean() == pytest.approx(200 * 1e-4, rel=.05)
+    assert float(make.whole_steps(0 * take, heap, jax.random.key(1)).max()) == 0
 
 
 def test_a_good_mill_is_not_torn_down_for_doing_its_job():
@@ -668,7 +691,7 @@ def test_idle_spindles_do_no_work():
     w = w.replace(lib=w.lib.replace(prof=w.lib.prof.replace(effect=eff.at[WHEEL].set(0.).at[WHEEL, :, E["spin"]].set(.01))))
     f = lambda k: run(edit(w, count=w.sites.count * k), 1).sites.output[0, E["spin"]]
     few, many = float(f(1.)), float(f(20.))
-    assert 0 < few <= many * 1.001 and many < 2.1e-4 * 40 + 1e-6
+    assert 0 < few <= many * 1.001 and many < 1.1e-4 * 40 + 1e-6
 
 
 def test_cloth_is_worth_more_in_the_cold_and_under_a_fierce_sun():
