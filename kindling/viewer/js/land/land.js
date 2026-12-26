@@ -17,7 +17,18 @@ export class Land {
   constructor(grid, land, built = null) {
     this.grid = grid; this.key = land.key; const S = this.shape = built?.shape || buildShape(grid, land.z || land.height); this.rivers = built?.rivers || buildRivers(grid, S, land.z || land.height, land.down);
     this.fine = new Map(); this.waterNear = newWater();
-    if (!built) { const R = this.rivers; for (let i = 0; i < R.spot.length; i += 3) if (R.spotOn[i] >= 0) this.place(i); R.near = around(grid, R.centre, R.spot, 3, () => SPOT_FAR); R.lakeNear = around(grid, R.centre, R.lakes, 5, i => R.lakes[i + 3] * 2.6); delete R.centre; this.mouths(); }
+    if (!built) { const R = this.rivers; for (let i = 0; i < R.spot.length; i += 3) if (R.spotOn[i] >= 0) this.place(i); const near = () => R.near = around(grid, R.centre, R.spot, 3, () => SPOT_FAR); near(); R.lakeNear = around(grid, R.centre, R.lakes, 5, i => R.lakes[i + 3] * 2.6); this.mouths(); for (let t = 0; t < 4 && this.dry(); t++) near(); delete R.centre; }
+  }
+  /** Any place for a town that came out in some other water goes to the other bank, or up or down the river; or, where nothing helps, to the middle of its cell. How many had to. */
+  dry() {
+    const R = this.rivers, S = R.spot, on = R.spotOn, X = this.grid.xyz; let n = 0; const bad = i => { const w = this.water(S[i], S[i + 1], S[i + 2]); return w.kind !== '' || w.bank < 15; };
+    next: for (let i = 0; i < S.length; i += 3) {
+      if (!R.risk[i / 3] || !S[i] && !S[i + 1] && !S[i + 2] || !bad(i)) continue; n++;          // risk: other water may be near
+      if (on[i] >= 0) { const u = on[i + 1], side = on[i + 2]; for (let t = 1; t < 24; t++) { on[i + 1] = clamp(u + (t >> 1) * (t & 2 ? .3 : -.3), .5, M - .5); on[i + 2] = t & 1 ? -side : side; this.place(i); if (!bad(i)) continue next; } on[i] = on[i + 1] = on[i + 2] = -1; }
+      const c = Math.floor(i / 9) * 3; for (let t = 0; t < 60; t++) { const s = 100 * t * METRE, x = X[c] + (hash(i, t, 1) - .5) * s, y = X[c + 1] + (hash(i, t, 2) - .5) * s, z = X[c + 2] + (hash(i, t, 3) - .5) * s, l = 1 / Math.sqrt(x * x + y * y + z * z); S[i] = x * l; S[i + 1] = y * l; S[i + 2] = z * l; if (!bad(i) && ![0, 3, 6].some(o => { const j = c * 3 + o; return j !== i && (S[i] - S[j]) ** 2 + (S[i + 1] - S[j + 1]) ** 2 + (S[i + 2] - S[j + 2]) ** 2 < ((t < 40 ? 600 : 150) * METRE) ** 2; })) continue next; }
+      S[i] = X[c]; S[i + 1] = X[c + 1]; S[i + 2] = X[c + 2];
+    }
+    return n;
   }
   /** Where the sea begins, for every last reach: up to there its line is drawn. */
   mouths() { const R = this.rivers, e = {}; for (let r = 0; r < R.n; r++) if (R.end[r] === 2) for (let k = R.mouth[r]; k <= M; k++) { this.along(r, k, Q8); this.look(Q8[0], Q8[1], Q8[2], 0, null, e); if (e.coast < 0 || k === M) { R.mouth[r] = k; break; } } this.fine.clear(); }

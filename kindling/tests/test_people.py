@@ -465,6 +465,48 @@ def test_a_ruin_is_refound_with_what_still_stands():
     check(w)
 
 
+def test_what_holds_people_to_a_place():
+    """Roofs, fields and machines weigh in; hunger empties them of worth; the copied table is economy's own."""
+    from kindling.economy.needs import UNIT
+    from kindling.people import journeys as go
+    assert np.allclose(go.SAVES, np.asarray(UNIT))
+    w, g = lived()[0], start()[1]
+    s = int(jnp.argmax(w.sites.pop))
+    st = w.sites.replace(fed=w.sites.alive * 1., house=w.sites.pop * 0., output=w.sites.output * 0)
+    worth = lambda st, fed=1.: float(go.holdings(w.replace(sites=st), g, jnp.tile(people.graves.FRESH, (CFG.max_sites, 1)).at[:, people.graves.FED].set(fed))[s])
+    bare = worth(st)
+    housed = worth(st.replace(house=st.pop * 1.))
+    made = worth(st.replace(house=st.pop * 1., output=st.output.at[s, 0].set(.02 * float(st.pop[s]))))
+    assert bare < housed < made
+    assert worth(st.replace(house=st.pop * 1., fed=st.fed * .3), .3) < .2 * housed
+
+
+def test_empty_stores_on_short_rations_set_people_moving():
+    """Waiting until half the band can no longer walk is what used to kill whole camps."""
+    from kindling.people import journeys as go
+    w, g = lived()[0], start()[1]
+    fresh = jnp.tile(people.graves.FRESH, (CFG.max_sites, 1))
+    w = w.replace(sites=w.sites.replace(fed=w.sites.alive * .7, stock=w.sites.stock * 0))
+    full = w.replace(sites=w.sites.replace(stock=w.sites.stock.at[:, K.GRAIN].set(w.sites.pop * 1.)))
+    urge = lambda w: float(go.restlessness(w, fresh, go.holdings(w, g, fresh))[0][w.ppl.alive].mean())
+    assert float(go.dread(full)[w.sites.alive].max()) == 0 and float(go.dread(w)[w.sites.alive].min()) > .3
+    assert urge(w) > urge(full) + .3
+
+
+def test_equal_places_do_not_trade_people():
+    """Were the luckiest of many tales counted as gain, content people would wander for ever between equal towns."""
+    w, _ = lived()
+    a, b = np.argsort(-np.asarray(w.sites.pop))[:2]
+    p, S = w.ppl, CFG.max_sites
+    here = np.flatnonzero(np.asarray(p.alive & ((p.site == a) | (p.site == b))))
+    site = p.site.at[here].set(jnp.asarray(np.where(np.arange(len(here)) % 2, a, b), jnp.int32))
+    link = jnp.full((S, 6), -1, jnp.int32).at[a, 0].set(int(b)).at[b, 0].set(int(a))
+    w = w.replace(ppl=p.replace(site=site, folk=p.folk * 0 + .3, leader=p.leader * 0 - 1), sites=w.sites.replace(link=link))
+    v = weeks(w, 52, lambda w: w.replace(sites=w.sites.replace(fed=w.sites.alive * 1., warm=w.sites.alive * 1., house=w.sites.pop * 1.)))
+    same = np.asarray(v.ppl.alive & (v.ppl.uid == w.ppl.uid))[here]
+    assert (np.asarray(v.ppl.site)[here] != np.asarray(site)[here])[same].mean() < .1
+
+
 def test_water_keeps_the_timid_from_their_friends():
     w, s, home, c = isles(lived()[0], 3)
     r = (s + 7) % CFG.max_sites

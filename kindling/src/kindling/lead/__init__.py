@@ -16,7 +16,7 @@ from .tree import stats
 __all__ = ["init", "step", "set_fixed_plan", "stats", "span", "describe_leader", "CUSTOMS", "FIXED", "GROWN"]
 
 RISE = 12.                # followers (all levels) at which someone counts as a leader worth an event; then x3.3 each time
-_SITE_ZERO = ("threat", "sum_r", "pop0", "wealth0", "weeks", "tall", "muster")
+_SITE_ZERO = ("threat", "sum_r", "pop0", "wealth0", "weeks", "tall", "muster", "call", "sore")
 
 
 def _seed(key):
@@ -37,13 +37,13 @@ def init(w, cfg, g):
         # per person
         "boss": n(Q), "uid": n(Q), "home": n(Q), "folk": p.folk, "rank": jnp.zeros(Q, jnp.int32),
         "root": jnp.arange(Q, dtype=jnp.int32), "peak": jnp.zeros(Q, jnp.int32), "custom": jnp.zeros(Q, jnp.int32),
-        "hope": f(Q), "trust": jnp.full(Q, .5, jnp.float32), "craft": f(Q), "creed": f(Q, K.N_PLAN),
+        "hope": f(Q), "bond": jnp.where(p.alive, .3, 0.).astype(jnp.float32), "trust": jnp.full(Q, .5, jnp.float32), "craft": f(Q), "creed": f(Q, K.N_PLAN),
         "raw": jnp.zeros(Q, bool), "roster": jnp.zeros(Q, jnp.int32),
         # per settlement
         "suid": w.sites.uid, "fare": jnp.full(S, .7, jnp.float32), "threat": f(S), "raid_after": jnp.zeros(S, jnp.int32),
         "calendar": jnp.broadcast_to(temp[:, None], (S, policy.BINS)) + 0., "sum_x": f(S, policy.F), "x0": f(S, policy.F),
         "sum_r": f(S),
-        "weeks": f(S), "pop0": f(S), "wealth0": f(S), "tall": f(S), "muster": f(S), "first": jnp.zeros(S, jnp.int32), "known": jnp.zeros(S, jnp.int32),
+        "weeks": f(S), "pop0": f(S), "wealth0": f(S), "tall": f(S), "muster": f(S), "call": f(S), "sore": f(S), "foe": n(S), "first": jnp.zeros(S, jnp.int32), "known": jnp.zeros(S, jnp.int32),
     }
     seed = _seed(w.key)
     leader = n(Q)
@@ -202,7 +202,7 @@ def step(w, cfg, g, key):
               (rank + 1) / jnp.maximum(was["rank"][old] + 1, rank + 1), (rank + 1) / jnp.maximum(rank[root], 1),
               jnp.log2(1. + rank) / 12), 0.),
         (EV["conquest"], war["taken_by_me"], fc, au, bu, war["size"], 2.),
-        (EV["raid"], war["go"], fc, au, bu, war["mag"], 1.),
+        (EV["raid"], war["go"] & ~war["bloodless"], fc, au, bu, war["mag"], 1.),
         (EV["collapse"], fell, jnp.clip(s.cell, 0), s.uid, -1, (1 - hr / jnp.maximum(tall, 1)) * tall / (tall + 40), 1.))
     mem = {**mem, "tall": jnp.where(fell | ~s.alive, hr, jnp.maximum(tall, hr)),
            "peak": jnp.maximum(mem["peak"], jnp.where((leader < 0) & ~left, level, 0))}

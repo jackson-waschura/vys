@@ -7,7 +7,7 @@ from ..core.det import segcount
 from ..core.names import EV, J, P, T
 from . import graves as G
 from .bodies import CA, YEAR, age_years, disaster, kill, labour, live_and_die, rations, women
-from .journeys import along_links, bands, comfort, fresh_rows, is_land, livability, ore_lure, restlessness
+from .journeys import along_links, bands, comfort, fresh_rows, holdings, is_land, livability, ore_lure, restlessness
 from .learning import practise
 from .tools import four_draws, hash01, hue_dist, seg_best, tell
 
@@ -198,10 +198,11 @@ def step(w, cfg, g, key):
     w = w.replace(ppl=w.ppl.replace(skill=practise(w)))
 
     mum_row = find_mothers(w.ppl)
-    want, _ = restlessness(w, book)
-    w = along_links(w, kl, mum_row, book, want)
+    held = holdings(w, g, book)
+    want, _ = restlessness(w, book, held)
+    w = along_links(w, kl, mum_row, book, want, held)
     w = w.replace(sites=w.sites.replace(pop=segcount(w.ppl.site, S, w.ppl.alive)))
-    w, book, (found, row, n) = bands(w, cfg, g, km, book, mum_row, want)
+    w, book, (found, row, n) = bands(w, cfg, g, km, book, mum_row, want, held)
 
     st = w.sites
     pop = segcount(w.ppl.site, S, w.ppl.alive)

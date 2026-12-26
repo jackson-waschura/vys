@@ -89,7 +89,7 @@ def succeed(w, mem, seed):
     n = jnp.clip(leader, 0)
     top = jax.ops.segment_max(jnp.where(lost & grown, claim, -1e9), jnp.where(lost, boss, Q), num_segments=Q + 1)[b]
     rival = jnp.clip(1 - (top - claim) / 2, 0, 1) * pos(t("bold")) * grown
-    welcome = jnp.clip(.1 + .55 * p.trust + .2 * kin(p.folk, p.folk[n]) + .15 * chem(p.uid, p.uid[n], seed)
+    welcome = jnp.clip(.1 + .55 * p.trust + .25 * mem["bond"] + .2 * kin(p.folk, p.folk[n]) + .15 * chem(p.uid, p.uid[n], seed)
                        + .15 * mem["craft"][n] - .5 * rival, .02, .95)
     trust = jnp.where(lost & (leader >= 0), jnp.where(chosen, .5 * p.trust + .3, welcome), jnp.where(stay, p.trust, .5))
     taught = jnp.where(chosen[:, None], .6 * mem["creed"][b] + .4 * mem["creed"], mem["creed"])
@@ -106,7 +106,7 @@ def welcome_new(w, mem, leader, trust, seed, always=False):
     craft0 = jnp.clip(.25 + .5 * unit(p.uid, 0, seed + 11) ** 2 + .1 * p.temper[:, T["patient"]], .05, .8)
     init = lambda old, val: jnp.where(new.reshape(-1, *[1] * (old.ndim - 1)), val, old)
     mem = {**mem, "craft": init(mem["craft"], craft0), "hope": init(mem["hope"], .7), "creed": init(mem["creed"], 0.),
-           "custom": init(mem["custom"], (unit(p.uid, 1, seed + 12) * 3).astype(jnp.int32)), "peak": init(mem["peak"], 0),
+           "custom": init(mem["custom"], (unit(p.uid, 1, seed + 12) * 3).astype(jnp.int32)), "peak": init(mem["peak"], 0), "bond": init(mem["bond"], 0.),
            "raw": p.alive & (mem["raw"] | new), "folk": jnp.where(p.alive, p.folk, mem["folk"])}
     trust = jnp.where(new, .5, trust)
 
@@ -119,7 +119,7 @@ def welcome_new(w, mem, leader, trust, seed, always=False):
         # A child has no followers, so hanging it under a grown person can never close a circle.
         want = jnp.where(raised & (years < GROWN) & (years[m] >= GROWN) & (p.site == p.site[m]), mum, -1)
         ok = tree.admit(want, -years / GROWN, room, want >= 0)
-        ways = {"creed": jnp.where(raised[:, None], .8 * mem["creed"][m], mem["creed"]),
+        ways = {"bond": jnp.where(raised, .6 * mem["bond"][m], mem["bond"]), "creed": jnp.where(raised[:, None], .8 * mem["creed"][m], mem["creed"]),
                 "custom": jnp.where(raised, mem["custom"][m], mem["custom"]), "raw": jnp.zeros(Q, bool)}
         return jnp.where(ok, want, leader), jnp.where(ok, .85, trust), {**mem, **ways}
 
@@ -141,14 +141,18 @@ def trust_step(w, mem, leader, trust):
     got = fare_now(w)[jnp.clip(p.site, 0)] - .06 * (1 + b("greedy"))      # the leader keeps a cut
     gap = jnp.clip(got - mem["hope"], -.8, .4)
     rest = jnp.clip(.5 + .18 * (kin(p.folk, p.folk[n]) - .5) + .12 * t("loyal") - .15 * pos(b("harsh")) * (1 - .5 * t("harsh"))
-                    - .08 * pos(b("greedy")) + .2 * (mem["craft"][n] - .4) - .1 * (p.site != p.site[n]), .1, .9)
+                    - .08 * pos(b("greedy")) + .2 * (mem["craft"][n] - .4) - .1 * (p.site != p.site[n]) + .12 * mem["bond"], .1, .95)
     pull = jnp.where(gap < 0, .09 * (1 - .4 * t("patient")), .035) * gap
     new = jnp.clip(trust + pull + .015 * (rest - trust), 0, 1)
     has = leader >= 0
     hope = jnp.where(has, mem["hope"] + .02 * (got - mem["hope"]), .7)
     grow = segcount(leader, p.alive.shape[0]) > 0
     craft = jnp.where(grow, mem["craft"] + .0015 * (1 - mem["craft"]) * (1 + .5 * t("patient") + .5 * t("curious")), mem["craft"])
-    return jnp.where(has, new, trust), {**mem, "hope": jnp.clip(hope, 0, 1.2), "craft": jnp.clip(craft, 0, 1)}
+    # Loyalty to a people is years of trust that was not betrayed. It outlives the leader who earned it, and is lost faster
+    # than it is won.
+    due = jnp.where(has, jnp.clip((new - .3) / .6, 0, 1), jnp.where(grow, 1., 0.))
+    bond = mem["bond"] + jnp.where(due > mem["bond"], .004, .010) * (due - mem["bond"])
+    return jnp.where(has, new, trust), {**mem, "bond": jnp.where(p.alive, bond, 0.), "hope": jnp.clip(hope, 0, 1.2), "craft": jnp.clip(craft, 0, 1)}
 
 
 def need_of_many_hands(w):
@@ -212,21 +216,25 @@ def choose(w, cfg, g, mem, leader, trust, head, seed):
                 + worth * size(r) - .09 * depth[q] - jnp.minimum(km / 250, 2.) * (1 - .4 * t("wander"))
                 - .35 * proud - .2 * pos(t("bold")) * (rank > 0) * other)
 
-    alone = -.1 + .4 * t("bold") + .2 * t("greedy") + .35 * (mem["craft"] - .4) + worth * size(rank)
+    bond = mem["bond"]
+    alone = -.1 + bond * size(rank) + .4 * t("bold") + .2 * t("greedy") + .35 * (mem["craft"] - .4) + worth * size(rank)
     has = leader >= 0
-    stay = jnp.where(has, appeal(leader) + 1.3 * (trust - .35) * (1 + .5 * t("loyal"))
+    stay = jnp.where(has, appeal(leader) + .8 * bond + 1.3 * (trust - .35) * (1 + .5 * t("loyal"))
                      + .3 * pos(p.temper[jnp.clip(leader, 0), T["harsh"]]) + .15, alone)
     tree_key = tree.mix(p.uid, step, seed + 41)
     own_key = tree.mix(p.uid, 0, seed + 42)
     ok = tree.legal(me[:, None], cand, root, depth, tree_key, own_key)
     q = jnp.clip(cand, 0)
     ok = ok & grown[q] & (room[q] > 0) & (cand != leader[:, None])
-    val = jnp.where(ok, jax.vmap(appeal, 1, 1)(cand), -jnp.inf)
+    # Another place in the same people costs no loyalty.
+    val = jnp.where(ok, jax.vmap(appeal, 1, 1)(cand) + .8 * bond[:, None] * has[:, None] * (root[q] == root[:, None]), -jnp.inf)
     best = jnp.argmax(val, 1)
     top = jnp.take_along_axis(val, best[:, None], 1)[:, 0]
     pick = jnp.take_along_axis(cand, best[:, None], 1)[:, 0]
 
-    chance = jnp.where(has, jnp.where(trust < .25, .5, .12), jnp.where(rank > 2, .12, .5))
+    # Whom to follow is settled for years, not every week: people think again now and then, and often once trust is gone.
+    # Whoever others follow answers for them as well and is slower to bend the knee.
+    chance = jnp.where(has, .03 + .47 * jnp.clip((.35 - trust) / .15, 0, 1), jnp.where(rank > 2, .03, .5))
     think = p.alive & (u(4) < chance) & (grown | ~(has | mem["raw"]))
     mood = .25 * (u(5) - .5)
     bar = jnp.where(has, stay, alone) + .12 + mood
@@ -238,11 +246,13 @@ def choose(w, cfg, g, mem, leader, trust, head, seed):
     joins = tree.admit(want, pref, room, want >= 0)
     quits = has & ~joins & grown & think & ((alone > stay + .1 + mood) | (trust < .06))
     new = jnp.where(joins, want, jnp.where(quits, -1, leader))
-    boast = fare[site[w_]] * (1 + .12 * p.temper[w_, T["bold"]] + .1 * pos(p.temper[w_, T["greedy"]]))
+    # Newcomers see how the followers live, the leader's cut included; only the boasting of the bold and greedy misleads.
+    boast = (fare[site[w_]] - .06 * (1 + p.temper[w_, T["greedy"]])) * (1 + .12 * pos(p.temper[w_, T["bold"]]) + .1 * pos(p.temper[w_, T["greedy"]]))
     hope = jnp.where(joins, jnp.clip(boast, .2, 1.2), mem["hope"])
     first = jnp.clip(.5 + .25 * (kin(p.folk, p.folk[w_]) - .5) + .12 * chem(p.uid, p.uid[w_], seed) + .1 * t("loyal")
                      + .15 * (c_trust[w_] - .5), .1, .9)
-    return new, jnp.where(joins, first, trust), {**mem, "hope": hope}
+    bond = jnp.where(joins & (root[w_] != root), .3 * bond, bond)
+    return new, jnp.where(joins, first, trust), {**mem, "hope": hope, "bond": bond}
 
 
 def shed(w, mem, leader, trust):

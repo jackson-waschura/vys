@@ -143,7 +143,7 @@ export function shoreOf(lakes, i, x, y, z, scale) {
 
 /** Pairs of reaches whose courses cross, ends that belong together apart. */
 function crossed(n, pts, next, main, join, cell) {
-  const B = cell * .16, SZ = 1 << 19, head = new Int32Array(SZ).fill(-1), after = new Int32Array(n * M), bad = new Map(), at = (r, k) => (r * PER + k + 1) * 3, slot = (x, y, z) => (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & SZ - 1;
+  const B = cell * .11, SZ = 1 << 19, head = new Int32Array(SZ).fill(-1), after = new Int32Array(n * M), bad = new Map(), at = (r, k) => (r * PER + k + 1) * 3, slot = (x, y, z) => (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & SZ - 1;
   for (let r = 0, id = 0; r < n; r++) for (let k = 0; k < M; k++, id++) {
     const a = at(r, k), x = (pts[a] + pts[a + 3]) / 2 / B, y = (pts[a + 1] + pts[a + 4]) / 2 / B, z = (pts[a + 2] + pts[a + 5]) / 2 / B, X = Math.floor(x - .5), Y = Math.floor(y - .5), Z = Math.floor(z - .5);
     for (let e = 0; e < 8; e++) for (let s = head[slot(X + (e & 1), Y + (e >> 1 & 1), Z + (e >> 2))]; s >= 0; s = after[s]) {
@@ -222,7 +222,7 @@ function room(grid, S, R) {
 
 /** Three places in every land cell where a town could stand: on a bank near the middle, well apart, on ground that is kept level for them. */
 function settle(grid, S, R, height) {
-  const { C, xyz } = grid, { n, pts, half, level, len, start, list, mouth, amp } = R, K = 3, spot = R.spot = new Float64Array(C * K * 3), on = R.spotOn = new Float64Array(C * K * 3).fill(-1), found = Array.from({ length: C }, () => null), cell = S.cell;      // spotOn: reach, way along it 0..M, bank
+  const { C, xyz } = grid, { n, pts, half, level, len, start, list, mouth, amp } = R, K = 3, spot = R.spot = new Float64Array(C * K * 3), on = R.spotOn = new Float64Array(C * K * 3).fill(-1), risk = R.risk = new Uint8Array(C * K).fill(1), found = Array.from({ length: C }, () => null), cell = S.cell;      // spotOn: reach, way along it 0..M, bank
   for (let r = 0; r < n; r++) for (let k = 1; k < (R.end[r] < 2 ? M : mouth[r] - 1); k++) { const o = (r * PER + k + 1) * 3, c = cellAt(grid, pts[o], pts[o + 1], pts[o + 2]); if (height[c] > 0) (found[c] ||= []).push(r * (M + 1) + k); }
   const wet = p => { for (let i = 0; i < R.lakes.length; i += 5) if (p.x * R.lakes[i] + p.y * R.lakes[i + 1] + p.z * R.lakes[i + 2] > .99 && shoreOf(R.lakes, i, p.x, p.y, p.z, 100) < .3) return true; return false; };
   for (let c = 0; c < C; c++) {
@@ -230,10 +230,10 @@ function settle(grid, S, R, height) {
     const cand = (found[c] || []).map(j => {
       const r = Math.floor(j / (M + 1)), k = j % (M + 1), q = (r * PER + k + 1) * 3, x = pts[q], y = pts[q + 1], z = pts[q + 2], d = len3(x - X, y - Y, z - Z) / cell, slope = (level[j - 1] - level[j + 1]) / (len[r] * 2 / M);
       lie(S, cellAt(grid, x, y, z), x, y, z, 200, out4); let near = 1e9; const p = patchAt(grid, x, y, z); for (let i = start[p]; i < start[p + 1]; i++) { const m = list[i], g = Math.floor(m / (M + 1)); if (g === r) continue; const s = (m + g * 2 + 1) * 3; near = Math.min(near, len3(pts[s] - x, pts[s + 1] - y, pts[s + 2] - z) * R_M); }
-      return { j, r, k, x, y, z, s: d + 2 * smooth(.35, .10, out4[0]) + 1.2 * smooth(900, 250, near) + 1.5 * smooth(.01, .06, slope) + (k < 3 ? .1 : 0) };
+      return { j, r, k, x, y, z, risk: near < 900 || out4[0] < .4 || amp[j] > 40, s: d + 2 * smooth(.35, .10, out4[0]) + 1.2 * smooth(900, 250, near) + 1.5 * smooth(.01, .06, slope) + (k < 3 ? .1 : 0) };
     }).sort((a, b) => a.s - b.s || a.j - b.j);
     for (const p of cand) { if (put.length === K) break; if (put.some(q => len3(q.x - p.x, q.y - p.y, q.z - p.z) * R_M < 1700) || wet(p)) continue; const i = c * K * 3 + put.length * 3, a = (p.r * PER + p.k + 1) * 3, tx = pts[a + 3] - pts[a - 3], ty = pts[a + 4] - pts[a - 2], tz = pts[a + 5] - pts[a - 1];
-      const nx = p.y * tz - p.z * ty, ny = p.z * tx - p.x * tz, nz = p.x * ty - p.y * tx, side = (X - p.x) * nx + (Y - p.y) * ny + (Z - p.z) * nz >= 0 ? 1 : -1; on[i] = p.r; on[i + 1] = p.k; on[i + 2] = side; put.push(p); }
+      const nx = p.y * tz - p.z * ty, ny = p.z * tx - p.x * tz, nz = p.x * ty - p.y * tx, side = (X - p.x) * nx + (Y - p.y) * ny + (Z - p.z) * nz >= 0 ? 1 : -1; on[i] = p.r; on[i + 1] = p.k; on[i + 2] = side; risk[i / 3] = p.risk ? 1 : 0; put.push(p); }
     // no river of its own: wherever it is dry
     for (let t = 0; put.length < K && t < 90; t++) { const h1 = hash(c, t, 71) - .5, h2 = hash(c, t, 72) - .5, h3 = hash(c, t, 73) - .5, s = cell * (.1 + t * .012), x0 = X + h1 * s, y0 = Y + h2 * s, z0 = Z + h3 * s, l = 1 / len3(x0, y0, z0), p = { x: x0 * l, y: y0 * l, z: z0 * l }; lie(S, cellAt(grid, p.x, p.y, p.z), p.x, p.y, p.z, 200, out4); if (out4[0] < .2 && t < 80 || put.some(q => len3(q.x - p.x, q.y - p.y, q.z - p.z) * R_M < (t < 60 ? 1700 : 600)) || wet(p)) continue; const i = c * K * 3 + put.length * 3; spot[i] = p.x; spot[i + 1] = p.y; spot[i + 2] = p.z; put.push(p); }
     for (let i = put.length; i < K; i++) for (let e = 0; e < 3; e++) { spot[(c * K + i) * 3 + e] = put.length ? [put[0].x, put[0].y, put[0].z][e] : xyz[o + e]; }

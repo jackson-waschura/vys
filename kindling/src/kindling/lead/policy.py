@@ -66,9 +66,20 @@ def drive(x):
     d = jnp.zeros((x.shape[0], K.N_PLAN))
     put = {"food": 2.2 * c(1 - f("fed")) + .7 * bare - 1.4 * plenty,
            "fuel": 1.8 * c(1 - f("warm")) + .7 * chill - .8 * c((f("fuel") - .3) / .3),
-           "build": .8 * c(1 - f("housed")), "mine": .6 * plenty, "make": .7 * plenty + 1.6 * f("machines"),
+           "build": 2.2 * c(1 - f("housed")), "mine": .6 * plenty, "make": .7 * plenty + 1.6 * f("machines"),
            "invent": .7 * plenty + 1.8 * lack * (.35 + .65 * plenty), "trade": .4 * plenty}
     return d.at[:, jnp.array([PL[k] for k in put])].set(jnp.stack(list(put.values()), 1))
+
+
+def trade_pay(w):
+    """[S] what a porter could earn on the best errand to a neighbour, in weeks of ordinary work per week on the road.
+    Leaders know their neighbours' wants from talk; the toy economy had next to no trade to learn this from."""
+    s = w.sites
+    t = jnp.clip(s.link, 0)
+    v, vt = s.value[:, None], s.value[t]
+    has = lambda x: x > .05                                        # a load to spare
+    gain = jnp.maximum((vt - v) * has(s.stock)[:, None], (v - vt) * has(s.stock)[t]).max(-1)
+    return jnp.where((s.link >= 0) & s.alive[t], .05 * gain / (2 * s.cost + .03), 0.).max(1)
 
 
 def load_net(key):
@@ -142,7 +153,8 @@ def plans(w, mem, x, seed):
     p = w.ppl
     z = hunch(p.uid, w.step, seed)
     at = jnp.clip(p.site, 0)
-    push = drive(x).at[:, PL["raid"]].add(CALL * jnp.clip(mem["muster"] / 4, 0, 1))
+    push = drive(x).at[:, PL["raid"]].add(CALL * jnp.clip(mem["call"] / 4, 0, 1))
+    push = push.at[:, PL["trade"]].add(1.5 * jnp.clip(jnp.log(trade_pay(w) + 1e-6), 0, 2))
     m = logits(mem["net"], x, p.temper, at) + push[at] + p.temper @ NATURE + mem["creed"] + mem["hunch"] * z * mem["learning"]
     plan = jax.nn.softmax(jnp.clip(m, -8, 8), -1)
     return jnp.where(mem["fixed"] > 0, FIXED, plan), z

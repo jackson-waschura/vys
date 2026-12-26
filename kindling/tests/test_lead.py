@@ -387,7 +387,7 @@ def test_hungry_bold_leader_calls_people_to_arms():
         m = f(m)
     assert float(m["muster"][0]) >= 4 and float(m["muster"][1]) == 0
     x = policy.features(w, CFG, m)
-    calm = policy.plans(w, {**m, "muster": m["muster"] * 0}, x, 0)[0][0, PL["raid"]]
+    calm = policy.plans(w, {**m, "call": m["call"] * 0}, x, 0)[0][0, PL["raid"]]
     assert float(policy.plans(w, m, x, 0)[0][0, PL["raid"]]) > 4 * float(calm)
     for _ in range(20):                                         # a chance that never comes sends them home for half a year
         m = f(m)
@@ -402,3 +402,96 @@ def test_describe_leader_says_what_drives_them():
     w = w.replace(learn=w.learn.replace(lead=m), sites=w.sites.replace(head=w.sites.head.at[0].set(0)))
     assert "calling people to arms" in lead.describe_leader(w, 0)
     assert lead.describe_leader(w, 9) == "Dead."
+
+
+def test_loyalty_is_years_of_trust_and_outlives_the_leader():
+    w = linked(small(6), [-1, 0, 0, 0, 0, 0])
+    Q = CFG.max_people
+    f = jax.jit(lambda m, t: follow.trust_step(w, m, w.ppl.leader, t))
+    m, trust = {**w.learn.lead, "bond": jnp.zeros(Q), "hope": jnp.full(Q, .9)}, jnp.full(Q, .8)
+    seen = []
+    for _ in range(5 * YEAR):
+        trust, m = f(m, trust)
+        seen.append(float(m["bond"][1]))
+    assert seen[YEAR] < .35 and seen[-1] > 1.5 * seen[YEAR]             # it takes years
+    lost = w.replace(ppl=w.ppl.replace(alive=w.ppl.alive.at[0].set(False), trust=trust))
+    kept = fill()(lost, m)[1]
+    fresh = fill()(lost, {**m, "bond": m["bond"] * 0})[1]
+    assert float(kept[1:6].mean()) > float(fresh[1:6].mean()) + .05     # an old people takes to the heir, a new one wavers
+
+
+def neighbours(n0, n1, n2, **temper):
+    """Three settlements in a row, 0 - 1 - 2, each under its own first row; every grown person of 0 and 1 bears arms."""
+    Q, S = CFG.max_people, CFG.max_sites
+    n = n0 + n1 + n2
+    site = jnp.where(jnp.arange(Q) < n0, 0, jnp.where(jnp.arange(Q) < n0 + n1, 1, jnp.where(jnp.arange(Q) < n, 2, -1))).astype(jnp.int32)
+    te = jnp.zeros((Q, 8))
+    for k, v in temper.items():
+        te = te.at[:, T[k]].set(v)
+    w = small(n, site=site, temper=te, folk=jnp.where(site == 2, .5, 0.))
+    live = jnp.arange(S) < 3
+    s = w.sites.replace(alive=live, cell=jnp.where(live, jnp.arange(S) * 3 + 5, -1).astype(jnp.int32), uid=jnp.where(live, jnp.arange(S), -1).astype(jnp.int32),
+                        link=w.sites.link.at[0, 0].set(1).at[1, 0].set(0).at[1, 1].set(2).at[2, 0].set(1), cost=w.sites.cost.at[:3, :2].set(1.),
+                        fed=live * 1., warm=live * 1., pop=jax.ops.segment_sum(w.ppl.alive * 1, jnp.where(site >= 0, site, S), S + 1)[:S].astype(jnp.int32))
+    w = w.replace(sites=s, ppl=w.ppl.replace(job=jnp.where(site == 2, J["farm"], J["fight"]) * w.ppl.alive))
+    head = jnp.full(S, -1, jnp.int32).at[0].set(0).at[1].set(n0).at[2].set(n0 + n1)
+    return w, head
+
+
+def fight(w, head, one_chief, mem=None, weeks=16):
+    """Outcomes of a season of raids from the same start, with settlement 0 sworn to the head of 1 or not."""
+    h = np.asarray(head)
+    lead_ = np.full(CFG.max_people, -1)
+    site = np.asarray(w.ppl.site)
+    for s in range(3):
+        rows = np.flatnonzero(site == s)
+        lead_[rows[1:]] = [rows[0] if i < 10 else rows[1 + (i - 10) // 10] for i in range(len(rows) - 1)]
+    if one_chief:
+        lead_[h[0]] = h[1]
+    job = w.ppl.job
+    w = linked(w, lead_[:int((site >= 0).sum())])
+    w = w.replace(ppl=w.ppl.replace(job=job))              # `init` had handed out other work
+    m = {**w.learn.lead, **(mem or {})}
+    f = jax.jit(lambda k: raid.raids(w, CFG, m, w.ppl.leader, jnp.full(CFG.max_people, .8), head, k))
+    return w, [f(jnp.uint32(k)) for k in range(weeks)]
+
+
+def test_a_chief_marches_with_all_his_villages():
+    w, head = neighbours(20, 40, 40, bold=.6, greedy=.6)
+    w = w.replace(sites=w.sites.replace(stock=w.sites.stock.at[2, 2].set(8.)))
+    alone, both = (fight(w, head, c)[1] for c in (False, True))
+    taken = lambda runs: sum(bool(r[4]["taken_by_me"][1]) for r in runs)
+    assert taken(both) > taken(alone)                                    # with the second village's men they need not even fight
+    assert any(bool(r[4]["won"][1]) for r in alone)
+    for v, leader, *_ in alone + both:
+        q = leader
+        for _ in range(8):
+            q = jnp.where(q >= 0, q[jnp.clip(q, 0)], -1)
+        assert int((q >= 0).sum()) == 0 and abs(float(v.sites.stock.sum()) - 8.) < 1e-3
+
+
+def test_the_hopeless_submit_without_a_fight():
+    w, head = neighbours(4, 90, 8, greedy=.5, bold=-.3)
+    w = w.replace(sites=w.sites.replace(stock=w.sites.stock.at[2, 2].set(2.)))
+    runs = [r for r in fight(w, head, False)[1] if bool(r[4]["go"][1])]
+    assert runs and all(bool(r[4]["bloodless"][1]) for r in runs)
+    for v, leader, _, _, out in runs:
+        assert np.asarray(v.ppl.alive & (v.ppl.site == 2)).sum() == 8                       # nobody dies or is dragged off
+        assert int(out["root"][1]) == int(lead.stats(leader)[0][head[2]])                    # and they have a new lord
+
+
+def test_old_scores_and_trade_weigh_on_war():
+    w, head = neighbours(4, 22, 40)
+    w = w.replace(sites=w.sites.replace(stock=w.sites.stock.at[2, 2].set(.5)))
+    S = CFG.max_sites
+    count = lambda w, m=None: sum(bool(r[4]["go"][1]) for r in fight(w, head, False, m)[1])
+    sore = {"sore": jnp.zeros(S).at[1].set(1.), "foe": jnp.full(S, -1, jnp.int32).at[1].set(2)}
+    friends = w.replace(sites=w.sites.replace(traded=w.sites.traded.at[1, 1].set(5.)))
+    assert count(w, sore) > count(w) >= count(friends)
+
+
+def test_leaders_send_porters_where_trade_pays():
+    w = small(60, site=jnp.where(jnp.arange(CFG.max_people) < 60, jnp.arange(CFG.max_people) % 2, -1).astype(jnp.int32))
+    s = w.sites.replace(value=w.sites.value.at[0, 5].set(1.).at[1, 5].set(200.))
+    pay = lambda t: np.asarray(policy.trade_pay(w.replace(sites=s.replace(stock=s.stock.at[0, 5].set(t)))))
+    assert pay(0.).max() == 0 and (pay(5.)[:2] > 3).all() and pay(5.)[2:].max() == 0

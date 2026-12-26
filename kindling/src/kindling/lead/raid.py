@@ -12,6 +12,7 @@ from .tree import unit
 
 CARRY = .06              # tonnes one raider can bring home
 LEVY = .33               # share of the adults a leader can hope to call up
+CAUGHT = .5              # share of a place's strength that gathers before raiders are off again with their loot
 PATIENCE = 17.           # weeks a called-up host waits for its chance
 Q_T = 1e-4               # goods move in steps of 0.1 kg so that nothing is created
 
@@ -66,7 +67,7 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     p, s, step = w.ppl, w.sites, w.step
     Q, S = cfg.max_people, cfg.max_sites
     me = jnp.arange(S, dtype=jnp.int32)
-    root, depth, _ = tree.stats(leader)
+    root, depth, rank = tree.stats(leader)
     site = jnp.clip(p.site, 0)
     grown = p.alive & (age(p, step) >= GROWN)
     h = jnp.clip(head, 0)
@@ -74,20 +75,30 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     mine = grown & (root == top[site]) & (head[site] >= 0)
     fighter = mine & (p.job == J["fight"])
     punch = (.5 + p.skill[:, J["fight"]]) * p.health
-    nf = segcount(p.site, S, fighter)
     adults = segcount(p.site, S, grown)
     kit = arms(w, adults)
-    att = segsum(jnp.where(fighter, punch * (.4 + .6 * trust), 0.), p.site, S) * kit
-    dfn = segsum(jnp.where(grown, punch * jnp.where(p.job == J["fight"], 1.3, .35), 0.), p.site, S) * kit + 1.
-
     t = lambda n: p.temper[h, T[n]][:, None]
     v = jnp.clip(s.link, 0)
+    # One chief's settlements fight together. Half a village's men of arms march with the greatest of its neighbours under
+    # the same chief, the season through; so force gathers at a chief's seat, and the more villages the more of it.
+    pal = (s.link >= 0) & s.alive[:, None] & s.alive[v] & (head[v] >= 0) & (head[:, None] >= 0) & (top[v] == top[:, None])
+    weight = jnp.where(pal & (rank[h][v] > rank[h][:, None]), rank[h][v], -1)
+    seat = jnp.where(weight.max(1) >= 0, s.link[me, jnp.argmax(weight, 1)], -1)
+    duty = jnp.where(mine & (seat[site] >= 0) & (unit(p.uid, step // K.STEPS_PER_SEASON, 79) < .5), seat[site], p.site)
+    lent = fighter & (duty != p.site)
+    heart = .4 + .6 * trust
+    att = segsum(jnp.where(fighter, punch * heart, 0.), duty, S) * kit
+    nf = segcount(duty, S, fighter)
+    dfn = segsum(jnp.where(grown, punch * jnp.where(p.job == J["fight"], 1.3, .35), 0.), p.site, S) * kit + 1.
+    # Help comes from the seat to its villages and from them to the seat: too late to save the stores, in time to save the place.
+    relief = jnp.where(seat >= 0, .5 * att[jnp.clip(seat, 0)], 0.) + segsum(jnp.where(lent, punch * heart, 0.), duty, S)
+
     key = tree.mix(p.uid[top], step, seed + 71)
     ready = step >= mem["raid_after"]
     foes = (s.alive[:, None] & (s.link >= 0) & (v != me[:, None]) & s.alive[v] & (head[v] >= 0) & (head[:, None] >= 0)
             & (top[v] != top[:, None]) & ready[:, None] & (s.pop[v] > 0))
     # What the leader thinks: boldness flatters the odds, and nobody knows the other side's strength exactly.
-    guess = dfn[v] * jnp.exp(.5 * (unit(me[:, None] * K.LINKS + jnp.arange(K.LINKS), step // K.STEPS_PER_SEASON, seed + 72) - .5) - .3 * t("bold"))
+    guess = CAUGHT * dfn[v] * jnp.exp(.5 * (unit(me[:, None] * K.LINKS + jnp.arange(K.LINKS), step // K.STEPS_PER_SEASON, seed + 72) - .5) - .3 * t("bold"))
     pop = jnp.maximum(s.pop, 1).astype(jnp.float32)
     # Take what is worth most at home; fall back on food if no prices exist yet.
     food = w.mats.props[:, P["food"]] > .02
@@ -100,6 +111,9 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     need = .4 + jnp.maximum(4 * (1 - mem["fare"]), 1.8 * jnp.clip(1 - food_weeks(w) / 4, 0, 1))
     blood = .35 * (1 + .7 * t("loyal")) * pos(2 * kin(p.folk[h][:, None], p.folk[h[v]]) - 1)      # the disloyal rob their cousins
     lure = .35 * (1 + t("greedy")) * pop[v] / (pop[v] + pop[:, None])
+    # An old score to settle, and a trading partner to lose.
+    score = .6 * mem["sore"][:, None] * (s.uid[v] == mem["foe"][:, None]) * (1 + .5 * t("harsh") - .5 * t("patient"))
+    custom = .4 * s.traded / (s.traded + .002 * pop[:, None])
 
     def weigh(att, nf):
         """How well a raid by nf people of strength att on each neighbour looks to the leader; also the share of loot."""
@@ -109,14 +123,14 @@ def raids(w, cfg, mem, leader, trust, head, seed):
         gain = (meals * part * heavy / pop[:, None] / 6 * need[:, None]
                 + .5 * jnp.minimum(heavy / carry.clip(.01), 1) * (.5 + .5 * t("greedy")) + lure)
         pain = (1 - odds) * (.45 + 3 * nf[:, None] / pop[:, None] * (1 - .5 * t("harsh"))) + .04 * s.cost + .15
-        return odds * gain - pain - blood + .1 * t("bold") - .1 * t("patient"), part
+        return odds * gain - pain - blood - custom + score + .1 * t("bold") - .1 * t("patient"), part
 
     look, part = weigh(att, nf)
     judge = jnp.where(foes & (key[v] < key[:, None]) & (nf >= 3)[:, None], look, -jnp.inf)
 
     # Would it be worth it with every third adult under arms? Then call them up (`policy.plans` reads `muster`).
-    able = segsum(jnp.where(mine, punch * (.4 + .6 * trust), 0.), p.site, S) * kit
-    levy = LEVY * segcount(p.site, S, mine)
+    able = segsum(jnp.where(mine, punch * heart, 0.), duty, S) * kit
+    levy = LEVY * segcount(duty, S, mine)
     eager = jnp.where(foes, weigh(jnp.maximum(LEVY * able, att), jnp.maximum(levy, nf))[0], -jnp.inf).max(1) > 0
     eager = eager & (levy >= 3)
     k = jnp.argmax(judge, 1)
@@ -130,35 +144,43 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     by = tree.seg_argmax(jnp.ones(S), foe, S, go)                  # victim -> attacker
     hit, a = by >= 0, jnp.clip(by, 0)
 
-    chance = att ** 2 / (att ** 2 + dfn[f] ** 2)
-    won = go & (unit(p.uid[h], step, seed + 73) < chance)
+    # To rob a place is one thing, to hold it another: that takes beating everyone in it.
+    met = CAUGHT * dfn[f]
+    chance, siege = att ** 2 / (att ** 2 + met ** 2), att ** 2 / (att ** 2 + (dfn + relief)[f] ** 2)
+    # A head who sees no hope opens the gates and swears an oath instead; the bold need worse odds, the loyal think of kin.
+    humble = .75 + .2 * p.temper[h, T["bold"]] - .1 * kin(p.folk[h], p.folk[h[a]])
+    yields = hit & (siege[a] > humble)
+    bloodless = go & yields[f]
+    won = go & (bloodless | (unit(p.uid[h], step, seed + 73) < chance))
     lost_to = hit & won[a]
-    share = att / (att + dfn[f])
+    share = att / (att + met)
     greedy, harsh = p.temper[h, T["greedy"]], p.temper[h, T["harsh"]]
-    takes = won & (att > 1.2 * dfn[f]) & (unit(p.uid[h], step, seed + 74) < .5 + .3 * greedy)
+    takes = won & (att > 1.2 * (dfn + relief)[f]) & (bloodless | (unit(p.uid[h], step, seed + 74) < .5 + .3 * greedy))
 
     # deaths
-    risk_a = jnp.where(go, (.03 + .25 * (1 - share)) * jnp.where(won, .6, 1.2), 0.)
-    risk_d = jnp.where(hit, (.04 + .25 * share[a]) * jnp.where(lost_to, 1.2, .6), 0.)
-    civil = jnp.where(hit, risk_d * .15 + jnp.where(lost_to, .06 * pos(harsh[a]), 0.), 0.)
-    risk = jnp.where(p.alive & (p.site >= 0), jnp.where(fighter, risk_a[site], 0.)
+    risk_a = jnp.where(go & ~bloodless, (.03 + .25 * (1 - share)) * jnp.where(won, .6, 1.2), 0.)
+    risk_d = jnp.where(hit & ~yields, (.04 + .25 * share[a]) * jnp.where(lost_to, 1.2, .6), 0.)
+    civil = jnp.where(hit & ~yields, risk_d * .15 + jnp.where(lost_to, .06 * pos(harsh[a]), 0.), 0.)
+    risk = jnp.where(p.alive & (p.site >= 0), jnp.where(fighter, risk_a[duty], 0.)
                      + jnp.where(p.job == J["fight"], risk_d[site], civil[site]), 0.)
     dies = p.alive & (unit(p.uid, step, seed + 75) < risk)
     alive = p.alive & ~dies
     hurt = jnp.where(alive & (risk > .02), .15 * unit(p.uid, step, seed + 76), 0.)
 
     # goods
+    part = part * jnp.where(bloodless, .4, 1.)[:, None]              # a gift, not a sack
     loot = jnp.where(won[:, None], jnp.take_along_axis(heap * part[..., None], k[:, None, None], 1)[:, 0], 0.)
     loot = jnp.floor(loot / Q_T) * Q_T
     stock = jnp.maximum(s.stock + loot - jnp.where(hit[:, None], loot[a], 0.), 0.)
 
     # captives go home with the raiders; a harsh victor drives others out to the nearest other neighbour
     u = unit(p.uid, step, seed + 77)
-    cap = alive & lost_to[site] & (u < .06 * (1 + greedy[a][site])) & (head[site] != jnp.arange(Q))
+    sacked = lost_to & ~yields
+    cap = alive & sacked[site] & (u < .06 * (1 + greedy[a][site])) & (head[site] != jnp.arange(Q))
     open_ = (s.link >= 0) & s.alive[v] & (v != a[:, None]) & (v != me[:, None])
     away = jnp.argmin(jnp.where(open_, s.cost, jnp.inf), 1)
     refuge = jnp.where(open_.any(1), v[me, away], -1)
-    flee = (alive & ~cap & lost_to[site] & ~takes[a][site] & (refuge[site] >= 0)
+    flee = (alive & ~cap & sacked[site] & ~takes[a][site] & (refuge[site] >= 0)
             & (unit(p.uid, step, seed + 78) < .05 + .35 * pos(harsh[a][site])))
     new_site = jnp.where(cap, a[site], jnp.where(flee, refuge[site], p.site))
     leader = jnp.where(cap, -1, leader)
@@ -172,7 +194,7 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     row = jnp.where(taken, h, Q)
     lord = jnp.full(Q + 1, -1, jnp.int32).at[row].set(jnp.where(taken, host[a], -1))[:Q]
     leader = jnp.where(lord >= 0, lord, leader)
-    trust = jnp.where(lord >= 0, .3, trust)
+    trust = jnp.where(lord >= 0, jnp.where(yields[site], .45, .3), trust)
     trust = jnp.clip(trust + jnp.where(p.alive & (leader >= 0), .06 * won[site] - .1 * (go & ~won)[site] - .12 * lost_to[site], 0.), 0, 1)
     hope = jnp.where(lord >= 0, .45, mem["hope"])
 
@@ -183,8 +205,11 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     tired = muster > PATIENCE
     after = jnp.where(go | tired, step + 26, mem["raid_after"]).astype(jnp.int32)
     muster = jnp.where(tired | ~s.alive, 0., muster)
-    fallen = segcount(p.site, S, dies)
-    out = {"go": go, "won": won, "foe": foe, "taken_by_me": won & taken[f], "root": top, "foe_root": top[f],
+    call = jnp.maximum(muster, jnp.where(pal, muster[v], 0.).max(1))      # the chief's other villages arm too
+    sore = jnp.where(sacked, 1., mem["sore"] * jnp.where(won & (s.uid[f] == mem["foe"]), .3, .997))     # avenged, or slowly forgotten
+    grudge = jnp.where(sacked, s.uid[a], mem["foe"]).astype(jnp.int32)
+    fallen = segcount(jnp.where(fighter & go[duty], duty, p.site), S, dies)
+    out = {"go": go, "won": won, "bloodless": bloodless, "foe": foe, "taken_by_me": won & taken[f], "root": top, "foe_root": top[f],
            "deaths": fallen + fallen[f], "loot": loot.sum(1),
            "conquered": lord >= 0, "captive": cap, "mag": jnp.clip((fallen + fallen[f]) / (.1 * (s.pop + s.pop[f]) + 1) * .5 + .3 * won, 0, 1),
            "size": s.pop[f] / jnp.maximum(s.pop + s.pop[f], 1)}
@@ -194,4 +219,5 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     if bury:                                                       # lets `people` record the cause of death
         w = bury(w, dies, "violence")
     w = w.replace(ppl=w.ppl.replace(alive=alive), sites=w.sites.replace(pop=pop.astype(jnp.int32)))
-    return w, leader, trust, {**mem, "threat": threat, "raid_after": after, "hope": hope, "muster": muster}, out
+    return w, leader, trust, {**mem, "threat": threat, "raid_after": after, "hope": hope, "muster": muster, "call": call,
+                              "sore": sore, "foe": grudge}, out
