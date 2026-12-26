@@ -436,10 +436,18 @@ sea of the ground right there: draw at `groundRadius(up)`. No `K`. `at(plan, x, 
 - `items`: `[kind, x, z, yaw, size, height, cat, index, seed, up]`, the kinds of `props.js`. No bridges: those are the crossings of the ways (flows).
 - `streets`: `{pts: [[x, z, up, on]..], width, cat, kind: 'road' | 'lane' | 'path'}`: lines to draw as **one ribbon each**, rounded at the ends (region). The stretch to point k is there while the
   count of `cat` exceeds its `on`. A street of kind 'road' lies exactly on the last stretch of a real road between towns, so its paving simply covers the road that flows draws (same middle line, a little wider).
-- `paint`: `[type, x, z, yaw, length, width, cat, index, seed, up]` for yards, squares, fields, pits.
-- `works[cat]`: `{x, z, yaw, up, r}`: level places kept free for machines, near to what they need. At the water also `level` and `half` of the river; yaw + 90 degrees (local +x) looks at the water.
-- `walk`: the streets as a connected graph with heights; `route(plan, from, to, count)` -> `[[x, z, up]..]` along them, from door to door, over decks and never through water or houses.
-- `new Cleared(plan).at(x, z, counts)` -> '' | 'house' | 'street' | 'field' | 'works': what trees and grass must keep off. `plan.wide`: metres from the seat to the farthest thing.
+  `pts[0]` is the end nearer to the hearth and `on` never falls along a line. So at any count the streets hang together from the hearth outwards. Paths belong to a work (`cat` 2 to 5, or 7 for the pit).
+- `paint`: `[type, x, z, yaw, length, width, cat, index, seed, up, until]` for yards, squares, gardens (`green`), fields, pits. A field whose place is wanted by houses later is gone when the count of
+  homes exceeds `until`; `plan.eaten[homes]` says how many are gone, to be added to the count of fields tilled.
+- Heights: a mill's `up` is .62 above its river's `level`, and its wheel (local +x) dips into the water; a jetty lies .3 above the level, a boat on it. `FOOT[kind]` = `[x0, z0, x1, z1]` at size 1 is the ground a thing
+  is given: shapes in `props.js` must stay inside it.
+- `works[cat]`: `{x, z, yaw, up, r, gate}`: level places kept free for machines (r = 8 m), near to what they need; the path ends at `gate`. At the water also `level` and `half` of the river; yaw + 90 degrees (local +x) looks at
+  the water, the middle is 10 m from its edge, and 9 m to each side along the bank are free. A town may have fewer than 8 places at the water, very rarely none: there `works[2]` lies by a street, without `level`.
+- `walk`: the streets as a connected graph with heights; `route(plan, from, to, counts)` -> `[[x, z, up]..]` along them, from door to door and over decks; `up` is null beside the streets (take the
+  ground's). Ask once per walk: about 1 ms.
+- `new Cleared(plan).at(x, z, counts)` -> '' | 'house' | 'street' | 'field' | 'garden' | 'works': what trees and grass must keep off. `plan.wide`: metres from the seat to the farthest thing.
+- Also: `doors` `[x, z, street point, cat, index]`, `pit` `{x, z, r}` or null, `shore` (where the path meets the water, or null), `far[homes]` (how far the houses reach), `homes`, `fields` (how many have room).
+- Nothing is built beyond the river, even where a road crosses it. A road that only passes near the town is kept clear, not drawn.
 I need: from *region* the ribbons, and that nothing is placed by any other rule; from *flows* the ways' ribbons at true width right up to the seat, and all bridges, fords and ferries; from *near* that machines use `works`
 and people `route`. I add one small job `town` to `land/worker.js` and `land/index.js`.
 
@@ -450,15 +458,15 @@ I draw, and answer the probe for: `machine`, `person`. A machine is as big as th
   they come in dissolving pixel by pixel over a factor of 1.5 in distance, at the place and size they keep. Please draw no stand-in for the machine itself: the sheds, mills and furnaces beside it are yours.
 - **Where**: `region.yard(uid, design, copy)`, which is a place of the town's plan (`works[cat]`). I ask for a circle of 8 m (`r`) with nothing in it: no paint thicker than a tint, no house, tree, bush or street.
 - **Water machines stand in a dock**: a cutting in the bank, open to the river, so that the river itself runs under their wheels (these reach to the bottom of the frame, .3 m below the water). The
-  machine stands on a boarded floor kept dry by planks. The hole in the ground is cut *in depth only* (`machine/pit.js`): straight after the ground is drawn, a box over the opening sets depth to the far end,
-  then walls, floor and water are drawn into it. For this to work:
-  - *globe*: the ground stays an opaque mesh with `renderOrder` <= 0, drawn before all else. Mine are .4 (the opening) and .5 (the pit). Nothing opaque of anybody else below 1, please.
+  machine stands on a boarded floor kept dry by planks, 3 to 4 m below the grass. The ground's mesh need not know: machines, docks and people are drawn *before* the ground (`renderOrder` -3), then an unseen lid
+  over the dock (-2) that writes only depth, so that the ground behind it fails the depth test there (`Lid` in `machine/shade.js`). For this to work:
+  - *globe*: the ground is drawn after -2 with the usual depth test, and nobody clears the depth or draws anything opaque without depth test after -3. As it is now (ground 0, water and sky 1) it is right.
   - *region*: nothing flat may be drawn over the pit after the ground. With the ground cloth inside the globe's own shader that is so already.
   - *town*: `works[2]`: I take the nearest stretch of bank and put the dock there: 9 m along the river to each side and 11 m back from the water's edge must be free of houses, streets, trees, boats and jetties. The place itself
     10 m from the edge, please, and the mill house (region's, with no wheel of its own if you can) beside the dock, not between it and the river. At least 20 m from bridges, at most 200 m from the seat.
   - *region, town*: which machine is a water machine: `import { sortOf } from './machine/compile.js'` (no three.js) -> 'water' | 'wind' | 'fire' | 'crew'. The old `kindOf` in region.js called many a water mill 'crew' and put it on dry land with a stream of its
     own, as in the owner's picture; please make `kindOf = sortOf`, so that sheds and machines agree. Place `copy` of a sort is `works[cat][copy]`, counted over the town's designs in the order of their ids.
-- `ctx.workshop` (null when no yard is up): `{uid, group, height(x, z), local(dir, out), machines [{design, m, x, y, z, yaw, r}], eye, focus, dist}`: a frame in metres round the town's seat, x along `plan.X`, z along `plan.Z`.
+- `ctx.workshop` (null when no yard is up): `{uid, group, site, height(x, z), local(dir, out), machines [{design, m, x, y, z, yaw, r, dock}], eye, focus, dist, px}`: a frame in metres round the town's seat, x along `plan.X`, z along `plan.Z`, y up in drawn metres (`machine/site.js`).
 - `ctx.crew.where(personId, out)` -> unit vector of a named person now, or null.
 - **What I use of others**: `plan.walk`/`route` and `Cleared` (town), `region.town(uid).counts` (who may live in a house that stands), `surface.metres(p)` (globe: what is drawn, close up), `land.water` and `along` (land),
   `ctx.roads.crossings` for decks if `route` does not already give their heights.
