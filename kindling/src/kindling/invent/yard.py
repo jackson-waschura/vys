@@ -47,18 +47,24 @@ def at_place(prof: Profile, air):
     return g * ok, air @ prof.temp, (air @ prof.power) * ok, run, make
 
 
-def saving(g, heat, run, make, gap, hot, price):
-    """(net worth of one copy, what each output adds [..., 8]) where only `gap` [..., 8] ww of each output are called for
-    and a tonne of fuel costs `price` ww."""
+def minded(run, hands):
+    """Share of its work a machine gets done where `hands` are free to mind machines, as economy judges it."""
+    crew = run[..., 0] / .6
+    return jnp.where(crew > 0, .1 + .9 * jnp.clip(hands / (crew + .01), 0, 1), 1.)
+
+
+def saving(g, heat, run, make, gap, hot, price, hands):
+    """(net worth of one copy, what each output adds [..., 8]) where only `gap` [..., 8] ww of each output are called for,
+    a tonne of fuel costs `price` ww and `hands` people are free to mind machines."""
     # a hotter furnace than the place has opens new metals, not just more of the same (as economy judges it)
     boost = (heat > OPEN_FIRE) * jnp.clip((heat - 300) / 900, 0, 1.3) * (1 + jnp.clip((heat - jnp.maximum(hot, OPEN_FIRE)) / 300, 0, 2))
     add = jnp.minimum(g, gap)
     used = jnp.clip(add.sum(-1) / jnp.maximum(g.sum(-1), 1e-6), 0, 1)
-    add = add.at[..., SMELT].multiply(boost)
+    add = add.at[..., SMELT].multiply(boost) * minded(run, hands)[..., None]
     return add.sum(-1) - used * (run[..., 0] + price * run[..., 1]) - make, add
 
 
-def quality(g, heat, watts, run, make, pop, blocks, price):
+def quality(g, heat, watts, run, make, pop, blocks, price, hands):
     """[9] how good a contraption is at each output, wanted or not, for its cost. Only used to compare within a niche.
     SHARE of all the work there is to do counts as cost whatever stands there, so that a trinket that costs next to nothing
     does not hold the place against a mill that would feed everybody."""
@@ -66,6 +72,7 @@ def quality(g, heat, watts, run, make, pop, blocks, price):
     v = jnp.concatenate([g, .01 * watts[None]])
     v = v * most / (v + most)
     v = v.at[SMELT].set(jnp.where(heat > OPEN_FIRE, v[SMELT] / (v[SMELT] + .3) * (heat - 600) / 200, 0.))
+    v = v * minded(run, hands)
     # of two that do the same, the plainer one
     q = v / (run[0] + price * run[1] + make + BASE + SHARE * most) * PLAIN ** blocks.astype(jnp.float32)
     return jnp.where(v > .004, q, 0.)

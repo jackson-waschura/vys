@@ -35,10 +35,10 @@ from kindling.core import config as K, events
 from kindling.core.config import Cfg
 from kindling.core.det import segsum
 from kindling.core.grid import make_grid
-from kindling.core.names import EV, J, PARTS
+from kindling.core.names import E, EV, J, PART, PARTS, PROBES
 from kindling.core.state import Design, empty_world
 from kindling.nature import life
-from kindling.core.names import PART, PROBES
+from kindling.economy import machines, needs
 from kindling.invent import yard
 from kindling.workshop import describe, evaluate, testbed
 from kindling.workshop.physics import _lanes, measure
@@ -127,7 +127,15 @@ _take = jax.jit(lambda w, d: jax.tree.map(lambda x: x[d], (w.lib.design, w.lib.p
 
 _glance = jax.jit(lambda w: dict(pop=w.ppl.alive.sum(), sites=w.sites.alive.sum(), fed=w.sites.fed, warm=w.sites.warm, alive=w.sites.alive, npop=w.sites.pop,
                                  machine=w.sites.machine, count=w.sites.count, kw=economy.activity(w, CFG, G)[1], know=w.lib.knowers, lib=w.lib.alive,
-                                 want=w.sites.want, inv=w.sites.labour[:, J["invent"]], mats=w.mats.alive, reach=_reach(w)))
+                                 want=w.sites.want, inv=w.sites.labour[:, J["invent"]], mats=w.mats.alive, reach=_reach(w), eased=_eased(w)))
+
+
+def _eased(w):
+    """[S] worker-weeks a week that the machines standing here take off people's hands just now, less those who mind them."""
+    n = needs.look(w, CFG, jax.tree.map(jnp.asarray, G))
+    out, hot, _, _, _, crew = machines.run(w, n)
+    use = (jnp.minimum(out, n.load) * needs.UNIT).at[:, E["smelt"]].multiply(hot > needs.OPEN_FIRE)
+    return (use.sum(1) - .6 * crew) * w.sites.alive
 
 
 def _reach(w):
@@ -177,6 +185,7 @@ def run(stuff, seed, years, out, seconds, less=None):
                     log["events"].append((int(w.step), k, log["slot"].get(a, -1) if k in OF_DESIGN else a, float(e.mag[i])))
         x = jax.device_get(_glance(w))
         on = x["alive"]
+        log["ease"] = log.get("ease", 0.) + float(x["eased"][on].sum()) / 4
         heads = x["npop"][on]
         log["worst"] = [min(a, float((b[on] * heads).sum() / max(heads.sum(), 1))) for a, b in zip(log.get("worst", [1., 1.]), (x["fed"], x["warm"]))]
         for d in np.unique(x["machine"][on]):
@@ -188,12 +197,12 @@ def run(stuff, seed, years, out, seconds, less=None):
             pop = np.maximum(x["npop"][on], 1)
             log["years"].append(dict(year=int(w.step) // YEAR, pop=int(x["pop"]), sites=int(x["sites"]), fed=float((x["fed"][on] * pop).sum() / pop.sum()),
                                      warm=float((x["warm"][on] * pop).sum() / pop.sum()), machines=float(x["count"][on][x["machine"][on] >= 0].sum()), kw=float(x["kw"][on].sum()),
-                                     worst=log.pop("worst"), library=int(x["lib"].sum()), known=int((x["know"][x["lib"]] > 0).sum()), inventing=float(x["inv"][on].sum()), reach=[round(float(v), 3) for v in x["reach"]],
+                                     worst=log.pop("worst"), eased=log.pop("ease") / max(int(x["pop"]), 1), library=int(x["lib"].sum()), known=int((x["know"][x["lib"]] > 0).sum()), inventing=float(x["inv"][on].sum()), reach=[round(float(v), 3) for v in x["reach"]],
                                      want=[round(float(v), 2) for v in x["want"][on].mean(0)], stuffs=int(x["mats"].sum())))
             if int(w.step) // YEAR % 10 == 0:
                 y = log["years"][-1]
                 print(f"{stuff}/{seed} year {y['year']:3d}: {y['pop']:4d} people {y['sites']} sites, fed {y['fed']:.2f} warm {y['warm']:.2f} (worst {y['worst'][0]:.2f} {y['worst'][1]:.2f}), {y['machines']:.0f} machines {y['kw']:.2f} kW, "
-                      f"library {y['library']}, inventors {y['inventing']:.1f}, {y['stuffs']} stuffs, reach {np.mean(y['reach']):.3f}, {len(log['designs'])} so far ({time.time() - t0:.0f}s)", flush=True)
+                      f"library {y['library']}, inventors {y['inventing']:.1f}, {y['stuffs']} stuffs, reach {np.mean(y['reach']):.3f}, eased {y['eased']:.3f}, {len(log['designs'])} so far ({time.time() - t0:.0f}s)", flush=True)
             if int(x["pop"]) == 0:
                 print("everybody is dead")
                 break
@@ -256,14 +265,15 @@ def ancestry(designs, i, most=6):
 
 
 def ladder(L, step=50):
-    """Fifty years at a time: new blueprints, new kinds, those that came to stand for two years, and how far the art reached (see _reach)."""
+    """Fifty years at a time: new blueprints, new kinds, those that came to stand for two years, how far
+    the art reached (_reach), and the share of everybody's time that machines really gave back (_eased)."""
     n, seen, rows = L["years"][-1]["year"], set(), []
     for a in range(0, n, step):
         ds = [r for r in L["designs"] if a <= r["step"] // YEAR < a + step]
         kinds = {r["kind"] for r in ds}
         ys = L["years"][a:a + step]
         rows.append(dict(years=f"{a + 1}-{min(a + step, n)}", inventions=len(ds), new_kinds=len(kinds - seen), stood=sum(r["use"] >= 8 for r in ds),
-                         reach=round(float(np.mean(ys[-1]["reach"])), 3) if "reach" in ys[-1] else None, kw=round(float(np.mean([y["kw"] for y in ys])), 1),
+                         reach=round(float(np.mean(ys[-1]["reach"])), 3) if "reach" in ys[-1] else None, eased=round(float(np.mean([y["eased"] for y in ys])), 3), kw=round(float(np.mean([y["kw"] for y in ys])), 1),
                          stuffs=ys[-1]["stuffs"], blocks=round(float(np.mean([r["n"] for r in ds] or [0])), 1)))
         seen |= kinds
     return rows
@@ -439,7 +449,7 @@ def hunch_world(seed):
                   sky=w.sky.replace(wind=w.sky.wind.at[c].set(f(2, 8, 11, 1)), temp=w.sky.temp.at[c].set(f(12, 10, 8, -5))),
                   ppl=w.ppl.replace(alive=al, uid=jnp.where(al, q, -1), site=jnp.where(al, q % S, -1), health=al * 1.,
                                     temper=jax.random.uniform(jax.random.key(3), (Q, 8), minval=-1), job=jnp.where(q % 12 < 4, J["invent"], J["work"])),
-                  sites=w.sites.replace(alive=c < S, uid=c, cell=c, pop=c * 0 + 60, labour=jnp.zeros((S, 10)).at[:, J["invent"]].set(15.), want=jnp.ones((S, 8)) * .45,
+                  sites=w.sites.replace(alive=c < S, uid=c, cell=c, pop=c * 0 + 60, labour=jnp.zeros((S, 10)).at[:, J["invent"]].set(15.).at[:, J["work"]].set(3.), want=jnp.ones((S, 8)) * .45,
                                         stock=jnp.zeros((S, K.N_MATS)).at[:, jnp.array([0, 1, 4, 5, 6, 7, 9, 11])].set(5.)))
     return invent.init(w, HCFG, None)
 
@@ -501,8 +511,12 @@ if __name__ == "__main__":
     a.add_argument("--seconds", type=float, default=1e9)
     a.add_argument("--out", default="runs/valley")
     a.add_argument("--without", choices=["hunch", "powers"])
+    a.add_argument("--set", nargs="*", default=[], help="for tuning, before anything is compiled: yard.PLAIN=.98")
     n = a.parse_args()
     without(n.without)
+    for x in n.set:
+        k, v = x.split("=")
+        setattr(yard if k.startswith("yard.") else invent, k.split(".")[-1], type(getattr(yard if k.startswith("yard.") else invent, k.split(".")[-1]))(v))
     if n.what == "run":
         t0, reached = time.time(), {(m, s): (Path(n.out) / f"{m}_{s}.txt") for s in n.seed for m in (STUFF if "all" in n.stuff else n.stuff)}
         while time.time() - t0 < n.seconds:

@@ -252,7 +252,7 @@ def test_what_serves_far_better_does_not_wait_in_the_yard():
     """Nothing stands there for years that is several times better than all anybody knows."""
     w, _ = seven_years()
     m, y = w.learn.invent, w.learn.invent["yard"]
-    u, add = jax.vmap(jax.vmap(yard.saving, (0, 0, 0, 0, None, None, None)))(y["g"], y["heat"], y["run"], y["make"], m["need"], m["hot"], m["price"])
+    u, add = jax.vmap(jax.vmap(yard.saving, (0, 0, 0, 0, None, None, None, None)))(y["g"], y["heat"], y["run"], y["make"], m["need"], m["hot"], m["price"], m["hands"])
     main = np.argmax(np.asarray(add), -1) == np.arange(yard.N_NICHE) // 4
     far = (np.asarray(y["q"]) > 0) & main & (np.asarray(u) > 4 * np.asarray(m["have"]) + 1) & np.asarray(w.sites.alive)[:, None]
     known = np.asarray(m["have"]) > .15

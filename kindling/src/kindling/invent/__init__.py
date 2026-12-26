@@ -50,7 +50,7 @@ def per_week(cfg):
 def init(w, cfg, g=None):
     S = cfg.max_sites
     mem = dict(uid=jnp.full(S, -1, jnp.int32), weeks=jnp.zeros(S, jnp.int32), air=jnp.zeros((S, K.N_PROBES)).at[:, 0].set(1.),
-               usual=jnp.zeros((S, K.N_MATS)), need=jnp.zeros((S, K.N_EFFECTS)), hot=jnp.zeros(S), price=jnp.full(S, 2.),
+               usual=jnp.zeros((S, K.N_MATS)), need=jnp.zeros((S, K.N_EFFECTS)), hot=jnp.zeros(S), price=jnp.full(S, 2.), hands=jnp.zeros(S),
                yard=yard.fresh(S), have=jnp.zeros((S, yard.N_NICHE)),
                known=jnp.zeros((S, K.KNOW_WORDS), jnp.uint32), top=jnp.zeros((S, K.KNOW_WORDS), jnp.uint32),
                met=jnp.zeros((S, N_PARTS), bool), live=jnp.zeros(cfg.max_designs, jnp.int32), last=jnp.full(cfg.max_designs, -1, jnp.int32),
@@ -75,9 +75,11 @@ def _places(w, mem):
     need = jnp.where(gone[:, None], calls, mem["need"])
     wood = jnp.minimum(si.value[:, K.WOOD], 20)               # what a tonne of fuel is worth here
     price = jnp.where(gone, wood, mem["price"])
+    idle = si.labour[:, J["work"]]                            # people free to mind machines
+    hands = jnp.where(gone, idle, mem["hands"])
     zero = lambda x: jnp.where(gone.reshape(-1, *[1] * (x.ndim - 1)), jnp.zeros((), x.dtype), x)
     return {**mem, "uid": si.uid, "weeks": weeks + 1, "air": air + (now - air) * r, "usual": usual + ((si.stock > means.TRIFLE) - usual) * r,
-            "need": need + (calls - need) * r, "price": price + (wood - price) * r[:, 0],
+            "need": need + (calls - need) * r, "price": price + (wood - price) * r[:, 0], "hands": hands + (idle - hands) * r[:, 0],
             "yard": yard.clear(mem["yard"], gone), **{k: zero(mem[k]) for k in ("have", "hot", "known", "top", "met")}}
 
 
@@ -179,7 +181,7 @@ def _ripe(w, mem, n):
     """Contraptions that have stopped improving and would clearly serve their place better than what is known there.
     -> ((site, niche, yes) of the n most worth tidying up, (site, niche, yes, least worth) of the n tidy ones most worth showing)"""
     y = mem["yard"]
-    u, add = yard.saving(y["g"], y["heat"], y["run"], y["make"], mem["need"][:, None], mem["hot"][:, None], mem["price"][:, None])
+    u, add = yard.saving(y["g"], y["heat"], y["run"], y["make"], mem["need"][:, None], mem["hot"][:, None], mem["price"][:, None], mem["hands"][:, None])
     main = jnp.argmax(add, -1) == jnp.arange(yard.N_NICHE) // 4
     bar = jnp.maximum(BETTER * mem["have"], mem["have"] + LEAST[0] + LEAST[1] * w.sites.pop[:, None])
     good = (y["q"] > 0) & main & w.sites.alive[:, None] & (u > bar)
@@ -199,7 +201,7 @@ def _admit(w, mem, prof, blocks, s, niche, go, bar, people):
     lib, D, A = w.lib, w.lib.alive.shape[0], s.shape[0]
     y = jax.tree.map(lambda x: x[s, niche], mem["yard"])
     g, heat, _, run, make = jax.vmap(yard.at_place)(prof, mem["air"][s])
-    u, _ = yard.saving(g, heat, run, make, mem["need"][s], mem["hot"][s], mem["price"][s])
+    u, _ = yard.saving(g, heat, run, make, mem["need"][s], mem["hot"][s], mem["price"][s], mem["hands"][s])
     who = jnp.where((y["who"] >= 0) & w.ppl.alive[jnp.clip(y["who"], 0)] & (w.ppl.uid[jnp.clip(y["who"], 0)] == y["who_uid"])
                     & (w.ppl.site[jnp.clip(y["who"], 0)] == s), y["who"], people[0, s])
     # the same blueprint thought of twice is one blueprint
@@ -276,7 +278,7 @@ def _round(w, mem, cfg, key):
     d = jnp.clip(w.sites.machine, 0)
     on = (w.sites.machine >= 0) & (w.sites.count > 0) & lib.alive[d] & (jnp.einsum("sp,skp->sk", mem["air"], lib.prof.effect[d][..., E["smelt"]]) > .005)
     hot = jnp.where(on, jnp.einsum("sp,skp->sk", mem["air"], lib.prof.temp[d]), 0.).max(1)
-    have, top = library.survey(w, known, mem["air"], mem["need"], hot, mem["usual"] > .15, mem["price"])
+    have, top = library.survey(w, known, mem["air"], mem["need"], hot, mem["usual"] > .15, mem["price"], mem["hands"])
     tops = library.count_bits(top, D)
     gone, _ = library.give_up(w, knowers, live, ruin, tops, max(2, D // 12))
     w = library.strike(w, gone)
@@ -321,7 +323,7 @@ def step(w, cfg, g, key):
     c = jnp.clip(s, 0)
     g_, heat, watts, run, make = jax.vmap(yard.at_place)(mine, mem["air"][c])
     q = jax.vmap(yard.quality)(g_, heat, watts, run, make, si.pop[c].astype(jnp.float32),
-                                (made["blocks"][:, 0] > 0).sum(-1), mem["price"][c])
+                                (made["blocks"][:, 0] > 0).sum(-1), mem["price"][c], mem["hands"][c])
     n = yard.niches(yard.source_of(mine, yard.has_handle(jax.vmap(unflat)(made["blocks"]))), heat)
     # a try that came to nothing counts against the thing it started from
     base = jnp.where((s >= 0) & (made["base"] >= 0), c * yard.N_NICHE + made["base"], -1)
