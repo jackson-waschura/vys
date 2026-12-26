@@ -1,5 +1,6 @@
 """What each site faces this week, what a unit of every machine effect would save it, and what a tonne of
 each material is worth there. Common currency: worker-weeks (ww), one person's work for a week."""
+import jax
 import jax.numpy as jnp
 
 from ..core import config as K
@@ -7,6 +8,7 @@ from ..core.det import segsum
 from ..core.names import E, J, P, T
 from ..core.struct import struct
 from ..people import food_need
+from .. import materials
 from . import recipes, roles
 from .util import sat
 
@@ -20,10 +22,15 @@ MINE_T = .5              # t of ore a miner brings up per week from soft shallow
 LIFT_MAN = .8            # thousand m3-metres of water one person raises per week
 IRR_LIFT = 80.           # thousand m3-metres per km2 per week: 20 mm raised 4 m, as nature counts it
 HEAT_GJ = .6048          # GJ in a kW sustained for a week
+LOAD_T = .05             # t one walker carries
 HEARTH = .35             # share of a fire's heat that stays in the room
 COOK_GJ = .08            # GJ per person per week
+ODD = 40.                # ww a tonne for the first few kg of an unfamiliar stone: a day's work for a pocketful
+CLOTH_T = .006           # t of clothes and bedding that cover one person well
 BODY_KW = .1             # warmth a person gives off
 OPEN_FIRE = 700.         # C, a pit fire anyone can make
+BLOWN = .01              # t of charge a worker-week puts through a pot of embers blown on through reeds
+EMBERS = 4.              # t of fuel such a fire eats per tonne of charge
 UNIT = jnp.array([MILL_WW, 1.6, 2.0, .16, 2.0, 10., 10., 300.])   # ww saved per unit of effect, EFFECTS order
 
 
@@ -40,15 +47,19 @@ class Now:
     source: jnp.ndarray      # thousand m3 of water per week within reach to lift
     ripe: jnp.ndarray        # bool, worth reaping now
     crop_t: jnp.ndarray      # t of grain standing per km2
-    depth: jnp.ndarray       # [S,12] 0..1 how deep each ore now lies
+    depth: jnp.ndarray       # [S,5,12] 0..1 how deep each ore now lies, here and in the cells beside
     seep: jnp.ndarray        # thousand m3-metres per week that must be raised to keep the mine dry
     tool: jnp.ndarray        # 0..1 quality of the tools in hand
     hard: jnp.ndarray        # 0..10 hardest edge in the site's hands
     mult: jnp.ndarray        # labour multiplier from tools
     heat_kw: jnp.ndarray     # heat the homes lose at the temperature people want
+    clothes: jnp.ndarray     # ww a week that being fully clothed saves one person here: firewood, and health lost to the sun
     book: recipes.Book
     known: jnp.ndarray       # [S,R] bool, ways of making things remembered here
     sure: jnp.ndarray        # bool, something known here would pay in a fire hotter than an open one
+    blown: jnp.ndarray       # [S] C of the hottest pot of embers they can blow up
+    fuel: jnp.ndarray        # [S,M] t of each fuel it eats per tonne of charge
+    sells: jnp.ndarray       # [S,M] what a tonne is worth here or carried to the neighbour who longs for it most
     load: jnp.ndarray        # [S,E] units of each effect that could be used this week
 
 
@@ -73,15 +84,33 @@ def worth_reaping(w, cell):
     return (w.life.farm[cell] > 0) & ((c > .75) | ((c > .25) & (w.sky.temp[cell] < 4)) | ((c > .4) & (w.sites.fed < .9)))
 
 
-def sensible(w):
+def sells(w):
+    """[S,M] ww. What a tonne is worth at home, or to a linked neighbour less a fifth and the walk there and back."""
+    si = w.sites
+    t = jnp.clip(si.link, 0)
+    walk = (2 * si.cost + .03) / LOAD_T
+    there = jnp.where(((si.link >= 0) & si.alive[t])[..., None], .8 * si.value[t] - walk[..., None], 0.).max(1)
+    return jnp.maximum(si.value, there)
+
+
+def diggings(g, cell):
+    """([S,5] the home cell and those beside it, [S,5] share of a week's digging left after the walk there and the carrying
+    back: a camp two days out still pays, one a week out does not)."""
+    around = jnp.concatenate([cell[:, None], g.nbr[cell]], 1)
+    return around, jnp.concatenate([jnp.ones((cell.shape[0], 1)), jnp.exp(-g.dist[cell] / 20)], 1)
+
+
+def sensible(w, g):
     """[S, jobs] Labour as it is really spent, whatever was ordered. Fellers beside a mountain of logs and miners digging
     what nobody wants drift to the workshops: nearly all of them once a week's work is worth under a tenth of a week.
     And people who went hungry or cold last week do not wait to be told: up to three quarters of those at other work go out
-    for food or firewood, more of them the worse it was."""
-    si, lab = w.sites, w.sites.labour
+    for food or firewood, more of them the worse it was. Of the rest, up to half of those without a roof put one up, if there is
+    anything to build it from."""
+    si, lab, price = w.sites, w.sites.labour, sells(w)
     cell = jnp.clip(si.cell, 0)
-    pay_wood = WOOD_T * si.value[:, K.WOOD]
-    pay_ore = .5 * MINE_T * (si.value[:, K.N_LIVING:K.N_RAW] * (w.land.ore[cell] > 0)).max(1)
+    pay_wood = WOOD_T * price[:, K.WOOD]
+    around, walk = diggings(g, cell)
+    pay_ore = .5 * MINE_T * (price[:, K.N_LIVING:K.N_RAW] * ((w.land.ore[around] > 0) * walk[..., None]).max(1)).max(1)
     off = lambda pay: .97 * jnp.clip((.35 - pay) / .28, 0, 1)
     a, b = lab[:, J["wood"]] * off(pay_wood), lab[:, J["mine"]] * off(pay_ore)
     lab = lab.at[:, J["wood"]].add(-a).at[:, J["mine"]].add(-b).at[:, J["work"]].add(a + b)
@@ -93,7 +122,47 @@ def sensible(w):
     food = gone * hungry / jnp.maximum(hungry + cold, 1e-6)
     reap = .7 * worth_reaping(w, cell)
     lab = lab.at[:, other].multiply(1 - go[:, None])
+    crafts = jnp.array([J[j] for j in ("mine", "haul", "work", "invent")])
+    pop = jnp.maximum(si.pop, 1).astype(jnp.float32)
+    walls = (si.stock * roles.building(w.mats.props) * w.mats.alive).sum(1)
+    bare = jnp.where(si.alive, .5 * jnp.clip(1 - si.house / pop, 0, 1) * jnp.clip(walls / (.05 * pop), 0, 1), 0.)
+    raising = (lab[:, crafts] * bare[:, None]).sum(1)
+    lab = lab.at[:, crafts].multiply(1 - bare[:, None]).at[:, J["build"]].add(raising)
     return lab.at[:, J["farm"]].add(food * reap).at[:, J["forage"]].add(food * (1 - reap)).at[:, J["wood"]].add(gone - food)
+
+
+def heat_loss(temp, cloth, housed):
+    """[S] kW each person needs from a hearth. The colder it is the closer they sit, and every body gives off a tenth of a kilowatt."""
+    chill = jnp.maximum(14 - 10 * cloth - temp, 0)
+    return jnp.maximum(chill / (1 + chill / 35) * (.045 * housed + .13 * (1 - housed)) - BODY_KW, 0)
+
+
+def clothes_save(w, cell, housed):
+    """[S] ww a week that a full set of clothes saves one person. Nights and the weeks ahead are colder than this week's
+    mean, so people judge the cold some way below it. Sunburn costs health, and a body mends 7% a week (as in `people`)."""
+    night = w.sky.temp[cell] - 8
+    wood = (heat_loss(night, 0., housed) - heat_loss(night, 1., housed)) * HEAT_GJ / HEARTH / 16 / WOOD_T
+    burnt = .042 * w.sky.uv[cell] * (1 - .55 * w.life.forest[cell]) * .6 * .65
+    return wood + burnt / .07 * .6
+
+
+def ember_heat(energy, wind):
+    """C in a small pot of glowing fuel that people blow on. Wood burns wet and smoky and gets no hotter than an open fire;
+    what is left when the smoke is gone burns far hotter. A windy place helps."""
+    return OPEN_FIRE * jnp.maximum(energy / 16, 1) ** .7 * (.97 + .15 * jnp.clip(wind / 15, 0, 1))
+
+
+def embers(w, cell):
+    """([S] hottest pot of embers people can blow up from what is in store, [S,M] t of each fuel it eats per tonne of charge).
+    Nobody need know how to burn charcoal: every log fire leaves glowing embers of whatever this planet's wood chars to."""
+    pr = w.mats.props
+    char = materials.preview(w.mats, w.key, jnp.int32(K.WOOD), jnp.int32(-1), jnp.int32(0), jnp.float32(525.))
+    gj = roles.fuel_gj(pr) * w.mats.alive * (pr[:, P["melt"]] > 100)
+    glow = jnp.where(char.out > .05, roles.fuel_gj(char.props), 0.)
+    gj, eats = gj.at[K.WOOD].max(glow), jnp.where(jnp.arange(K.N_MATS) == K.WOOD, 1 / jnp.clip(char.out, .05, 1), 1.) * EMBERS
+    e = jnp.where(w.sites.stock > .02, gj, 0.)
+    best = jnp.argmax(e, 1)
+    return ember_heat(e.max(1), w.sky.wind[cell]), jax.nn.one_hot(best, K.N_MATS) * eats * (e.max(1) > 0)[:, None]
 
 
 def look(w, cfg, g):
@@ -110,11 +179,12 @@ def look(w, cfg, g):
     crop = w.life.crop[cell]
     ripe = worth_reaping(w, cell)
     crop_t = YIELD_T * (.2 + .8 * w.land.soil[cell]) * (1 - .6 * w.life.dirt[cell]) * crop
-    rho = w.land.ore[cell] / g.area[cell][:, None]
+    around, _ = diggings(g, cell)
+    rho = w.land.ore[around] / g.area[around][..., None]
     # ore near the surface goes first, so a worked-out or thin deposit is a deep one
     depth = jnp.exp(-rho / 1.5) * (rho > 0)
     miners = lab[:, J["mine"]]
-    at = (rho * depth).sum(1) / jnp.maximum(rho.sum(1), 1e-6)
+    at = (rho * depth)[:, 0].sum(1) / jnp.maximum(rho[:, 0].sum(1), 1e-6)
     seep = miners * 1.5 * at * jnp.clip(w.water.moist[cell] + w.sky.rain[cell] / 60, 0, 1.5)
     tool, hard = tools(w)
     # pressed and forged goods put a better edge on the same metal
@@ -126,12 +196,10 @@ def look(w, cfg, g):
     fib = (si.stock * w.mats.props[:, P["fibrous"]] * (w.mats.props[:, P["food"]] < .02)
            * (w.mats.props[:, P["fibrous"]] > .5)).sum(1)
     spun = jnp.clip((si.output[:, E["spin"]] + .1 * lab[:, J["work"]] / 300) / (1e-4 * pop + 1e-5), 0, 1)
-    cloth = jnp.clip(fib / (.006 * pop + 1e-3), 0, 1) * (.5 + .5 * spun)
-    comfort = 14 - 10 * cloth
+    cloth = jnp.clip(fib / (CLOTH_T * pop + 1e-3), 0, 1) * (.5 + .5 * spun)
     housed = jnp.clip(si.house / jnp.maximum(pop, 1), 0, 1)
-    # the colder it is the closer they sit, and every body gives off a tenth of a kilowatt
-    chill = jnp.maximum(comfort - temp, 0)
-    heat_kw = pop * jnp.maximum(chill / (1 + chill / 35) * (.045 * housed + .13 * (1 - housed)) - BODY_KW, 0)
+    heat_kw = pop * heat_loss(temp, cloth, housed)
+    clothes = clothes_save(w, cell, housed)
 
     grain = pop / jnp.maximum(1000 * w.mats.props[K.GRAIN, P["food"]], 1)
     fuel_t = (heat_kw * HEAT_GJ / HEARTH + pop * COOK_GJ) / 16
@@ -147,15 +215,17 @@ def look(w, cfg, g):
         jnp.minimum(charge * .25, .06 * pop) * (1.6 - tool),
         .1 * (lab[:, J["haul"]] + .4 * lab[:, J["build"]] + .2 * lab[:, J["mine"]] + 10 * sat(si.traded.sum(1), 5)),
         .002 * pop * (1.5 - tool),
-        1e-4 * pop * (1 + 2 * jnp.clip((10 - temp) / 20, 0, 1))], 1)
+        # thread for what wears out, as far as clothes do any good here and there is fibre to spin
+        jnp.minimum(1e-4 * pop * jnp.clip(clothes / .03, 0, 2), .02 * fib)], 1)
     bk, k = recipes.book(w), recipes.known(w)
     # a furnace is a sure thing where something people know how to make needs more than an open fire, else a gamble
-    more = recipes.edge(w, bk, jnp.full(S, 1e4))[0] - jnp.maximum(recipes.edge(w, bk, jnp.full(S, OPEN_FIRE))[0], 0)
+    price = sells(w)
+    more = recipes.edge(w, bk, jnp.full(S, 1e4), price)[0] - jnp.maximum(recipes.edge(w, bk, jnp.full(S, OPEN_FIRE), price)[0], 0)
     sure = (k & (more > 0) & roles.by_fire(bk.proc)).any(1)
     keen = jnp.where(si.head >= 0, w.ppl.temper[jnp.clip(si.head, 0), T["curious"]], 0.)
     load = load.at[:, E["smelt"]].multiply(jnp.where(sure, 1., .35 + .35 * jnp.clip(keen, -1, 1)))
-    return Now(cell, pop, food_need(w), temp, share, field, dry, source, ripe, crop_t, depth, seep, tool, hard, mult, heat_kw,
-               bk, k, sure, load * si.alive[:, None])
+    return Now(cell, pop, food_need(w), temp, share, field, dry, source, ripe, crop_t, depth, seep, tool, hard, mult, heat_kw, clothes,
+               bk, k, sure, *embers(w, cell), price, load * si.alive[:, None])
 
 
 def tillable(farmhands, mult):
@@ -198,15 +268,26 @@ def new_value(w, n, hot):
     v_fuel = gj / 16 * 1.6 * jnp.clip((14 + 10 * cold) / ((st * gj).sum(1, keepdims=True) / (burn + .01) + 2), .05, 8)
     need = .005 * pop + .005
     v_tool = 700 * jnp.maximum(q - .85 * n.tool[:, None], 0) * need / (need + st)
-    v_cloth = 150 * (fibre > .5) * fibre * need / (need + st) * (1 + cold) * (pw < 20)
+    # Cloth, walls and jars of whatever stuff serve the same need, so what is wanted is judged against all there is of the
+    # kind. Twice what is needed is worth a fifth.
+    enough = lambda serves, need: need ** 2 / (need ** 2 + (st * serves).sum(1, keepdims=True) ** 2 + 1e-9)
+    woven, solid, jar = (fibre > .5) * fibre * (pw < 20), roles.building(pr), roles.jar(pr)
+    # worth half a year of what it saves, more to those who were cold
+    v_cloth = woven * (26 / CLOTH_T) * n.clothes[:, None] * (3 - 2 * si.warm[:, None]) * enough(woven, CLOTH_T * pop + .005)
     roomless = jnp.clip(1.15 - si.house[:, None] / (pop + 1), .05, 1)
-    v_wall = 3 * roles.building(pr) * roomless * .1 * pop / (.1 * pop + st + .1)
-    v_tight = 8 * jnp.clip(pr[:, P["tight"]], 0, 1) * q * need / (need + st)
-    v = jnp.maximum(v_food, v_fuel) + v_tool + v_cloth + v_wall + v_tight
+    v_wall = 3 * solid * roomless * enough(solid, .15 * pop + .1)
+    # jars are worth half a year of the food they keep from rot and vermin
+    food_t = (st * (pr[:, P["food"]] > .02)).sum(1, keepdims=True)
+    kept = .6 * (st * pw * jnp.minimum(rot, .02)).sum(1, keepdims=True) * .2 / (roles.JAR_T * food_t + .01)
+    v_jar = jar * 26 * kept * enough(jar, roles.JAR_T * food_t + .01)
+    # a lump of any stone or metal one has little of is worth having, to look at, to wear and to try things with
+    trinket = .0005 * pop + .002
+    v_odd = ODD * (jnp.arange(K.N_MATS) >= K.N_LIVING) * (pr[:, P["melt"]] > 100) * (gj <= 0) * trinket / (trinket + st)
+    v = jnp.maximum(v_food, v_fuel) + v_tool + v_cloth + v_wall + v_jar + v_odd
     # derived demand through every recipe the site is hot enough to run
-    _, out, part = recipes.edge(w, n.book, hot)
+    _, out, part = recipes.edge(w, n.book, hot, n.sells)
     a, b = n.book.a, n.book.b
-    gives = jnp.where(n.known & (out > 0), .6 * out * si.value[:, K.N_RAW:], 0.)
+    gives = jnp.where(n.known & (out > 0), .6 * out * n.sells[:, K.N_RAW:], 0.)
     # a pinch of the right thing is worth much by the tonne, but not without end: its share is counted as a sixth at least
     worth = lambda other, share: jnp.maximum(gives - (1 - share) * jnp.where(other >= 0, si.value[:, jnp.clip(other, 0)], 0.),
                                                    0) / jnp.maximum(share, .16)

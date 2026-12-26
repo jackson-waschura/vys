@@ -1,0 +1,243 @@
+// The rivers of a land: which way every cell drains, one smooth line per reach (from one cell's node to the next), how
+// high and how wide the water is along it, and where people would settle beside it. All of it follows from the heights
+// (and the recorded `down`, when there is one), never from towns, traffic or the time shown.
+//
+// A reach has M+1 points some 400 m apart, its course; the bends between them, down to a few metres, are a formula of
+// the way along it (`along`), so a coarser line is simply fewer points of the very same one.
+import { RADIUS_KM } from '../grid.js';
+import { lie, hills, cellAt } from './shape.js';
+import { hash, noise, clamp, smooth } from './noise.js';
+
+export const M = 24, PER = M + 3, PATCH = 4;          // points of a reach; with one before and one after; patches along a cell's side
+export const METRE = 1 / (RADIUS_KM * 1000), R_M = RADIUS_KM * 1000;
+const RAIN = .3 / 31557600 * 1e6;                       // m3/s from a square kilometre, as history/recorder.py `_drainage`
+/** Half the width in metres of a river that carries q m3/s. */
+export const halfWidth = q => .5 + 3.3 * Math.sqrt(q);
+export const depthOf = b => .35 + .30 * Math.sqrt(b);
+export const bankOf = b => .7 + .16 * Math.sqrt(b);
+const out4 = new Float64Array(4), a3 = new Float64Array(3), b3 = new Float64Array(3);
+const len3 = (x, y, z) => Math.sqrt(x * x + y * y + z * z);
+
+/** Where each cell drains: `down` as recorded, or else over the lowest rim, the way the simulation does it. A cell that keeps its water points at itself. */
+export function drain(grid, height, recorded) {
+  const { C, nbr } = grid, down = new Int32Array(C); for (let c = 0; c < C; c++) down[c] = c;
+  if (recorded) {
+    let ok = true; const at = c => recorded[c] < 0 ? c : recorded[c]; for (let c = 0; c < C && ok; c++) { const d = at(c); if (height[c] > 0 && d !== c && !(d === nbr[c * 4] || d === nbr[c * 4 + 1] || d === nbr[c * 4 + 2] || d === nbr[c * 4 + 3])) ok = false; }
+    if (ok) { for (let c = 0; c < C; c++) if (height[c] > 0) down[c] = at(c); return unloop(down, height, C); }
+  }
+  // flood inwards from the sea, lowest rim first; ties by cell number
+  const key = new Float64Array(C).fill(Infinity), heap = new Int32Array(C + 1), done = new Uint8Array(C); let n = 0;
+  const less = (a, b) => key[a] < key[b] || key[a] === key[b] && a < b;
+  const put = c => { let i = n++; while (i > 0) { const p = i - 1 >> 1; if (!less(c, heap[p])) break; heap[i] = heap[p]; i = p; } heap[i] = c; };
+  const take = () => { const top = heap[0], c = heap[--n]; let i = 0; for (;;) { let j = i * 2 + 1; if (j >= n) break; if (j + 1 < n && less(heap[j + 1], heap[j])) j++; if (!less(heap[j], c)) break; heap[i] = heap[j]; i = j; } heap[i] = c; return top; };
+  const run = () => { while (n) { const c = take(); if (done[c]) continue; done[c] = 1; for (let q = 0; q < 4; q++) { const m = nbr[c * 4 + q]; if (done[m] || height[m] <= 0) continue; const k = Math.max(height[m], key[c] + .02 + .18 * hash(m, 5)); if (k < key[m]) { key[m] = k; put(m); } } } };
+  let any = false; for (let c = 0; c < C; c++) if (height[c] <= 0) { key[c] = height[c]; any = true; done[c] = 1; }
+  if (!any) { let b = 0; for (let c = 1; c < C; c++) if (height[c] < height[b]) b = c; key[b] = height[b]; put(b); }
+  for (let c = 0; c < C; c++) if (height[c] <= 0) { done[c] = 1; for (let q = 0; q < 4; q++) { const m = nbr[c * 4 + q]; if (height[m] > 0) { const k = height[m]; if (k < key[m]) { key[m] = k; put(m); } } } }
+  run();
+  for (let c = 0; c < C; c++) { if (height[c] <= 0) continue; let best = c, s = 0; for (let q = 0; q < 4; q++) { const m = nbr[c * 4 + q], d = height[m] <= 0 ? key[c] + 2 : key[c] - key[m]; if (d > s || d === s && m < best && best !== c) { s = d; best = m; } } down[c] = best; }
+  // a deep hollow that gathers the water of a wide country keeps it, as a salt lake
+  const area = catchment(grid, down, height).cells;
+  for (let c = 0; c < C; c++) if (height[c] > 0 && down[c] !== c && key[c] - height[c] > 25 && area[c] >= 26) { let low = true; for (let q = 0; q < 4; q++) if (height[nbr[c * 4 + q]] < height[c]) low = false; if (low) down[c] = c; }
+  return unloop(down, height, C);
+}
+function unloop(down, height, C) {                      // a damaged recording must not hang the picture
+  const state = new Uint8Array(C); for (let c = 0; c < C; c++) { let x = c; const way = []; while (!state[x]) { state[x] = 1; way.push(x); if (down[x] === x || height[x] <= 0) break; x = down[x]; if (state[x] === 1) { down[way[way.length - 1]] = way[way.length - 1]; break; } } for (const y of way) state[y] = 2; }
+  return down;
+}
+function catchment(grid, down, height) {
+  const C = grid.C, waits = new Int32Array(C), order = [], km2 = new Float64Array(C), cells = new Float64Array(C).fill(1), { xyz, nbr } = grid;
+  for (let c = 0; c < C; c++) { if (height[c] > 0 && down[c] !== c) waits[down[c]]++; const o = c * 3, a = nbr[c * 4] * 3, b = nbr[c * 4 + 1] * 3, d = nbr[c * 4 + 2] * 3, e = nbr[c * 4 + 3] * 3, x = xyz[a] - xyz[b], y = xyz[a + 1] - xyz[b + 1], z = xyz[a + 2] - xyz[b + 2], u = xyz[d] - xyz[e], v = xyz[d + 1] - xyz[e + 1], w = xyz[d + 2] - xyz[e + 2]; km2[c] = Math.abs((y * w - z * v) * xyz[o] + (z * u - x * w) * xyz[o + 1] + (x * v - y * u) * xyz[o + 2]) / 4 * RADIUS_KM * RADIUS_KM; }
+  const own = Float64Array.from(km2); for (let c = 0; c < C; c++) if (height[c] > 0 && !waits[c]) order.push(c);
+  for (let i = 0; i < order.length; i++) { const c = order[i], d = down[c]; if (d === c || height[d] <= 0) continue; km2[d] += km2[c]; cells[d] += cells[c]; if (--waits[d] === 0) order.push(d); }
+  return { km2, own, cells, order };                      // order: every cell after all that drain into it
+}
+
+/** The whole network, as plain typed arrays. */
+export function buildRivers(grid, S, height, recorded) {
+  const { C, xyz, nbr } = grid, cell = S.cell, down = drain(grid, height, recorded), { km2, own, cells, order } = catchment(grid, down, height);
+  const reachOf = new Int32Array(C).fill(-1), cellOf = []; for (let i = order.length - 1; i >= 0; i--) { const c = order[i]; if (down[c] !== c) { reachOf[c] = cellOf.length; cellOf.push(c); } }        // mouths first
+  const n = cellOf.length, main = new Int32Array(n).fill(-1), next = new Int32Array(n).fill(-1), end = new Uint8Array(n), from = new Int32Array(C).fill(-1), join = new Uint8Array(n);
+  for (const c of order) { const d = down[c]; if (d !== c && (from[d] < 0 || km2[c] > km2[from[d]] || km2[c] === km2[from[d]] && c < from[d])) from[d] = c; }
+  // ---- nodes: somewhere in the cell, then eased along the main stem, because no river turns at right angles
+  let node = new Float64Array(C * 3), other = new Float64Array(C * 3);
+  for (let c = 0; c < C; c++) for (let d = 0; d < 3; d++) node[c * 3 + d] = xyz[c * 3 + d] + (height[c] > 0 && down[c] !== c ? (hash(c, d, 31) - .5) * cell * .55 : 0);
+  // springs lie well back, so that a cell's own brook runs through its middle
+  for (let c = 0; c < C; c++) if (height[c] > 0 && down[c] !== c && from[c] < 0) { let q = 0; while (nbr[c * 4 + q] !== down[c]) q++; if (height[nbr[c * 4 + (q ^ 1)]] > 0) for (let d = 0; d < 3; d++) node[c * 3 + d] -= (xyz[down[c] * 3 + d] - xyz[c * 3 + d]) * .36; }
+  for (let round = 0; round < 2; round++) { for (let c = 0; c < C; c++) { const f = from[c], t = down[c], on = height[c] > 0 && t !== c && f >= 0; for (let d = c * 3, e = 0; e < 3; e++) other[d + e] = on ? node[d + e] * .5 + (node[f * 3 + e] + node[t * 3 + e]) * .25 : node[d + e]; } [node, other] = [other, node]; }
+  for (let c = 0; c < C; c++) { const o = c * 3, l = 1 / len3(node[o], node[o + 1], node[o + 2]); node[o] *= l; node[o + 1] *= l; node[o + 2] *= l; }
+  const pts = new Float64Array(n * PER * 3), len = new Float64Array(n), T = new Float64Array(3), E = new Float64Array(3), at = (r, k) => (r * PER + k + 1) * 3, calm = new Float64Array(n).fill(1);
+  for (let r = 0; r < n; r++) { const c = cellOf[r], d = down[c]; next[r] = reachOf[d]; end[r] = height[d] <= 0 ? 2 : d === down[d] ? 3 : from[d] === c ? 0 : 1; if (from[c] >= 0) main[r] = reachOf[from[c]]; }
+  function lay(r) {
+    const c = cellOf[r], d = down[c], f = from[c], a = c * 3; let b = d * 3, B = node, k0 = 0; const chord = len3(node[a] - node[b], node[a + 1] - node[b + 1], node[a + 2] - node[b + 2]);
+    for (let e = 0; e < 3; e++) T[e] = f >= 0 ? (node[b + e] - node[f * 3 + e]) * .5 : node[b + e] - node[a + e];
+    { const l = chord * (calm[r] < .1 ? .5 : 1) / (len3(T[0], T[1], T[2]) || 1); for (let e = 0; e < 3; e++) T[e] *= l; }
+    if (end[r] === 0) { const g = down[d] * 3; for (let e = 0; e < 3; e++) E[e] = (node[g + e] - node[a + e]) * .5; const l = chord / (len3(E[0], E[1], E[2]) || 1); for (let e = 0; e < 3; e++) E[e] *= l; }
+    else if (end[r] === 1) {
+      // a side stream comes in from its own side, at a slant; a second one on that side a little further down
+      const z = next[r], me = sideOf(d, a), side = Math.sign(me); let nth = 0; for (let q = 0; q < 4; q++) { const m = nbr[d * 4 + q]; if (m !== c && m !== from[d] && down[m] === d && height[m] > 0) { const o = sideOf(d, m * 3); if (o * side > 0 && Math.abs(o) > Math.abs(me)) nth++; } } join[r] = k0 = nth * 3 + (side > 0 ? 1 : 2); B = pts; b = at(z, k0); const o = at(z, k0 + 1), p = b;
+      let tx = pts[o] - pts[p], ty = pts[o + 1] - pts[p + 1], tz = pts[o + 2] - pts[p + 2]; const l = 1 / len3(tx, ty, tz); tx *= l; ty *= l; tz *= l;
+      const X = pts[p], Y = pts[p + 1], Z = pts[p + 2], nx = Y * tz - Z * ty, ny = Z * tx - X * tz, nz = X * ty - Y * tx, s = side * .87, u = .49, L = chord * (calm[r] < .1 ? .3 : .75); E[0] = (tx * u - nx * s) * L; E[1] = (ty * u - ny * s) * L; E[2] = (tz * u - nz * s) * L;
+    } else for (let e = 0; e < 3; e++) E[e] = node[b + e] - node[a + e];
+    if (calm[r] < 0) for (let e = 0; e < 3; e++) T[e] = E[e] = B[b + e] - node[a + e];        // nothing else helped: straight on
+    for (let k = 0; k <= M; k++) {
+      const t = k / M, t2 = t * t, t3 = t2 * t, h0 = 2 * t3 - 3 * t2 + 1, h1 = t3 - 2 * t2 + t, h2 = 3 * t2 - 2 * t3, h3 = t3 - t2, o = at(r, k);
+      for (let e = 0; e < 3; e++) { pts[o + e] = node[a + e] * h0 + T[e] * h1 + B[b + e] * h2 + E[e] * h3; b3[e] = node[a + e] * (6 * t2 - 6 * t) + T[e] * (3 * t2 - 4 * t + 1) + B[b + e] * (6 * t - 6 * t2) + E[e] * (3 * t2 - 2 * t); }
+      let X = pts[o], Y = pts[o + 1], Z = pts[o + 2], nx = Y * b3[2] - Z * b3[1], ny = Z * b3[0] - X * b3[2], nz = X * b3[1] - Y * b3[0]; const l = 1 / (len3(nx, ny, nz) || 1), hold = 4 * t * (1 - t), q = 1 / cell;
+      const s = l * Math.max(0, calm[r]) * hold * cell * (noise(X * q * 1.9 + 11, Y * q * 1.9, Z * q * 1.9) * .15 + noise(X * q * 4.6, Y * q * 4.6 + 7, Z * q * 4.6) * .055); X += nx * s; Y += ny * s; Z += nz * s; const m = 1 / len3(X, Y, Z); pts[o] = X * m; pts[o + 1] = Y * m; pts[o + 2] = Z * m;
+    }
+    let L = 0; for (let k = 1; k <= M; k++) { const p = at(r, k); L += len3(pts[p] - pts[p - 3], pts[p + 1] - pts[p - 2], pts[p + 2] - pts[p - 1]); } len[r] = L * R_M;
+  }
+  /** How far round from the way on a place lies, seen from the river through cell d: above 0 left of its flow, below 0 right. */
+  function sideOf(d, a) {
+    // against the stem from above: angle between coming down it and the place asked about, measured to the way on
+    const f = from[d] * 3, o = d * 3, g = down[d] * 3, X = node[o], Y = node[o + 1], Z = node[o + 2], ang = p => { let x = node[p] - X, y = node[p + 1] - Y, z = node[p + 2] - Z; const ux = node[g] - X, uy = node[g + 1] - Y, uz = node[g + 2] - Z; return Math.atan2(X * (uy * z - uz * y) + Y * (uz * x - ux * z) + Z * (ux * y - uy * x), ux * x + uy * y + uz * z); };
+    const up = ang(f), me = ang(a), u = up < 0 ? up + 2 * Math.PI : up, m = me < 0 ? me + 2 * Math.PI : me; return m < u ? m + .001 : m - 2 * Math.PI - .001;
+  }
+  const ghosts = () => { for (let r = 0; r < n; r++) for (let e = 0; e < 3; e++) { const a = at(r, 0) + e, z = at(r, M) + e, m = main[r]; pts[a - 3] = m >= 0 ? pts[at(m, M - 1) + e] : 2 * pts[a] - pts[a + 3]; pts[z + 3] = end[r] < 2 && next[r] >= 0 ? pts[at(next[r], join[r] + 1) + e] : 2 * pts[z] - pts[z - 3]; } };
+  for (let r = 0; r < n; r++) lay(r);
+  // Where two courses come out crossing, both are drawn straighter until they no longer do.
+  let crossings = 0; for (let round = 0; round < 9; round++) { const bad = crossed(n, pts, next, main, join, cell); crossings = bad.length; if (!bad.length) break; for (const [a, b] of bad) { calm[a] = round < 3 ? calm[a] * .3 : -1; calm[b] = round < 3 ? calm[b] * .3 : -1; if (round > 3) for (const r of [a, b]) for (const c of [cellOf[r], down[cellOf[r]]]) for (let e = 0; e < 3; e++) node[c * 3 + e] = xyz[c * 3 + e]; } for (let r = 0; r < n; r++) lay(r); }
+  ghosts();
+
+  // ---- lakes, where water gathers and stays; how wide, how high ----------------------------------------------------------------------------------------
+  const half = new Float64Array(n * (M + 1)), level = new Float64Array(n * (M + 1)), solid = new Float64Array(n * (M + 1)), wide = new Float64Array(n * (M + 1)), sharp = new Float64Array(n * (M + 1)), W = new Float64Array(C), sink = [], mouth = new Uint8Array(n).fill(M);
+  const ground = (x, y, z, scale) => { const c = cellAt(grid, x, y, z); lie(S, c, x, y, z, scale, out4); const L = out4[0]; return L <= 0 ? -1 : (out4[1] + 2) * Math.min(1, L * 4) + hills(S, scale, out4[3] * .3) * out4[3] * .3; };
+  for (let c = 0; c < C; c++) if (height[c] > 0) { const o = c * 3, g = ground(node[o], node[o + 1], node[o + 2], 900); W[c] = Math.max(.3, (from[c] < 0 ? g : Math.min(g, height[c] * 1.1)) - 2 - Math.min(25, out4[3] * .05)); }
+  // a hollow that brims over is filled a little with what the river brought; out of a deeper one the river has dug its way
+  const brim = new Float64Array(C); for (let i = order.length - 1; i >= 0; i--) { const c = order[i], d = down[c]; brim[c] = d === c || height[d] <= 0 ? height[c] : Math.max(height[c], brim[d]); }
+  for (let c = 0; c < C; c++) if (height[c] > 0 && brim[c] > height[c]) W[c] += Math.min(6, brim[c] - height[c]);
+  for (const c of order) { const d = down[c]; if (d !== c && height[d] > 0) W[d] = Math.min(W[d], W[c]); }
+  const phi = new Float64Array(n * (M + 1)), pool = new Int32Array(C).fill(-1);
+  for (let i = order.length - 1; i >= 0; i--) { const c = order[i]; if (height[c] > 0 && down[c] === c && cells[c] >= 2) { pool[c] = sink.length * 5; sink.push(c); } }
+  const lakes = new Float64Array(sink.length * 5); sink.forEach((c, i) => { const o = c * 3; lakes.set([node[o], node[o + 1], node[o + 2], cell * (.09 + .055 * Math.min(4.4, Math.sqrt(cells[c]) * .45)), W[c]], i * 5); });
+  for (let r = 0; r < n; r++) {                                          // from the mouths upwards
+    const c = cellOf[r], d = down[c], w1 = height[d] <= 0 ? 0 : W[d]; let k0 = M;
+    const low = r * (M + 1), prof = level;
+    const step = end[r] >= 2 ? 1 : 4; for (let k = 0; k <= M; k += step) { const o = at(r, k); prof[low + k] = ground(pts[o], pts[o + 1], pts[o + 2], 900) - 2 - Math.min(20, out4[3] * .04); if (end[r] === 2 && k0 === M && k > 2 && out4[0] < .12) k0 = k; if (end[r] === 3 && k && k0 === M && pool[d] >= 0 && shoreOf(lakes, pool[d], pts[o], pts[o + 1], pts[o + 2], 900) < -.12) k0 = k; if (step > 1 && k) for (let e = 1; e < step; e++) prof[low + k - e] = prof[low + k] + (prof[low + k - step] - prof[low + k]) * e / step; }
+    mouth[r] = k0; W[c] = Math.max(W[c], w1); let run = W[c]; const w0 = W[c];
+    for (let k = 0; k <= M; k++) { const t = Math.min(1, k / k0); run = Math.min(run, clamp(prof[low + k], w1, w0), w1 + (w0 - w1) * Math.min(1, (1 - t) * 2.2)); prof[low + k] = k === 0 ? w0 : t >= 1 ? w1 : run; if (k) prof[low + k] = Math.min(prof[low + k], prof[low + k - 1]); run = Math.min(run, prof[low + k]); }
+    // ease the steps out of it; a mean of falling numbers still falls
+    for (let round = 0; round < 3; round++) { let p = prof[low]; for (let k = 1; k < k0; k++) { const v = prof[low + k]; prof[low + k] = (p + 2 * v + prof[low + k + 1]) / 4; p = v; } }
+    // a little fall everywhere, so that water always knows its way
+    const fall = 2.5e-5 * len[r] / M, rest = end[r] >= 2 ? 0 : phi[next[r] * (M + 1) + join[r]]; for (let k = 0; k <= M; k++) phi[low + k] = rest + fall * Math.max(0, k0 - k);
+  }
+  for (const c of order) { const r = reachOf[c]; if (r < 0) continue; const m = main[r], q1 = km2[c] * RAIN, q0 = (km2[c] - own[c]) * RAIN, qm = m >= 0 ? km2[cellOf[m]] * RAIN : 0; for (let k = 0; k <= M; k++) { const t = k / M, all = q0 + (q1 - q0) * t; half[r * (M + 1) + k] = halfWidth(m < 0 ? all : qm + (all - qm) * smooth(0, .3, t)); } }
+  for (let r = 0; r < n; r++) { const c = cellOf[r], rough = S.rough[c], last = r * (M + 1); for (let k = 0; k <= M; k++) { const b = half[last + k], o = at(r, k); wide[last + k] = (1550 + 25 * b + 900 * (1 - smooth(10, 160, rough))) * METRE; solid[last + k] = end[r] === 2 ? clamp(1 - k / 4, 0, 1) : 1; } }
+  // valleys of neighbouring reaches of one river are equally wide where they meet
+  for (let r = 0; r < n; r++) if (next[r] >= 0 && end[r] === 0) { const a = r * (M + 1), w = wide[next[r] * (M + 1)], v = wide[a]; for (let k = 0; k <= M; k++) wide[a + k] += (w - v) * k / M; }
+  const R = { n, down, km2, reachOf: reachOf, cellOf: Int32Array.from(cellOf), main, next, end, join, mouth, pts, len, half, level, solid, wide, node, sink: Int32Array.from(sink), lakes, crossings };
+  index(grid, R);
+  // the numbers `look` reads again and again, side by side: x y z, 1 / valley width squared, weight, level, half width, solid
+  const D = R.data = new Float64Array(n * (M + 1) * 8); for (let r = 0; r < n; r++) for (let k = 0; k <= M; k++) { const j = r * (M + 1) + k, o = at(r, k), i = j * 8; D[i] = pts[o]; D[i + 1] = pts[o + 1]; D[i + 2] = pts[o + 2]; D[i + 3] = 1 / (wide[j] * wide[j]); D[i + 4] = len[r] * (k === 0 || k === M ? .5 : 1) / (M * R_M * wide[j]); D[i + 5] = level[j]; D[i + 6] = half[j]; D[i + 7] = solid[j]; }
+  lower(grid, R, order, W, phi); room(grid, S, R); settle(grid, S, R, height); R.waves = Int32Array.from({ length: n }, (_, r) => Math.max(3, Math.round(len[r] / Math.max(95, 21 * half[r * (M + 1) + (M >> 1)]))));
+  return R;
+}
+
+/** The shore of the lake at offset i of `lakes`: below 0 in the water, 1 = one radius away from it. */
+export function shoreOf(lakes, i, x, y, z, scale) {
+  const r = lakes[i + 3], q = 1 / r, dx = lakes[i] - x, dy = lakes[i + 1] - y, dz = lakes[i + 2] - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz) * q; if (d > 2.6) return 9;
+  const e = d * (1 + smooth(2.3, 1.1, d) * (.42 * noise(x * q * 1.1, y * q * 1.1, z * q * 1.1) + .2 * noise(x * q * 2.7, y * q * 2.7 + 4, z * q * 2.7))) - 1, near = scale > r * R_M * .06 ? 0 : smooth(.45, .08, Math.abs(e));
+  return near ? e + near * (.07 * noise(x * q * 8, y * q * 8, z * q * 8) + .03 * noise(x * q * 24, y * q * 24, z * q * 24)) : e;
+}
+
+/** Pairs of reaches whose courses cross, ends that belong together apart. */
+function crossed(n, pts, next, main, join, cell) {
+  const B = cell * .16, SZ = 1 << 19, head = new Int32Array(SZ).fill(-1), after = new Int32Array(n * M), bad = new Map(), at = (r, k) => (r * PER + k + 1) * 3, slot = (x, y, z) => (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & SZ - 1;
+  for (let r = 0, id = 0; r < n; r++) for (let k = 0; k < M; k++, id++) {
+    const a = at(r, k), x = (pts[a] + pts[a + 3]) / 2 / B, y = (pts[a + 1] + pts[a + 4]) / 2 / B, z = (pts[a + 2] + pts[a + 5]) / 2 / B, X = Math.floor(x - .5), Y = Math.floor(y - .5), Z = Math.floor(z - .5);
+    for (let e = 0; e < 8; e++) for (let s = head[slot(X + (e & 1), Y + (e >> 1 & 1), Z + (e >> 2))]; s >= 0; s = after[s]) {
+      const q = Math.floor(s / M), m = s - q * M; if (q === r && Math.abs(m - k) < 2) continue;
+      if (cut(pts, at(q, m), a)) bad.set(Math.min(q, r) * 262144 + Math.max(q, r), [q, r]);
+    }
+    const h = slot(Math.floor(x), Math.floor(y), Math.floor(z)); after[id] = head[h]; head[h] = id;
+  }
+  return [...bad.values()];
+}
+const det = (P, a, b, c) => P[a] * (P[b + 1] * P[c + 2] - P[b + 2] * P[c + 1]) + P[a + 1] * (P[b + 2] * P[c] - P[b] * P[c + 2]) + P[a + 2] * (P[b] * P[c + 1] - P[b + 1] * P[c]);
+/** Do the great-circle steps P[a..a+3] and P[b..b+3] cross? */
+export const cut = (P, a, b) => det(P, a, a + 3, b) * det(P, a, a + 3, b + 3) < -1e-22 && det(P, b, b + 3, a) * det(P, b, b + 3, a + 3) < -1e-22;
+
+/** Which of some places matter in each small square: pts x y z.. (stride), radius(i) around each. -> {start, list of offsets into pts} */
+export function around(grid, centre, pts, stride, radius) {
+  const N = grid.n * PATCH, big = new Grid4(grid, N), start = new Int32Array(6 * N * N + 1), p = [], q = [], stamp = new Int32Array(6 * N * N).fill(-1), stack = [], v = centre, size = Math.PI / 2 / N;
+  for (let i = 0; i < pts.length; i += stride) { if (!pts[i] && !pts[i + 1] && !pts[i + 2]) continue; const x = pts[i], y = pts[i + 1], z = pts[i + 2], s = big.at(x, y, z), reach = radius(i) + size * .76; stack.push(s); stamp[s] = i; while (stack.length) { const c = stack.pop(), o = c * 3, dx = v[o] - x, dy = v[o + 1] - y, dz = v[o + 2] - z; if (dx * dx + dy * dy + dz * dz > reach * reach) continue; p.push(c); q.push(i); start[c + 1]++; for (let e = 0; e < 4; e++) { const m = big.next(c, e); if (stamp[m] !== i) { stamp[m] = i; stack.push(m); } } } }
+  for (let i = 0; i < 6 * N * N; i++) start[i + 1] += start[i]; const fill = start.slice(), list = new Int32Array(q.length); for (let i = 0; i < q.length; i++) list[fill[p[i]]++] = q[i]; return { start, list };
+}
+
+/** Which points of which rivers matter in each small square of the map (PATCH x PATCH of them to a cell). */
+function index(grid, R) {
+  const { n: g } = grid, N = g * PATCH, { pts, n, wide } = R, size = Math.PI / 2 / N, start = R.start = new Int32Array(6 * N * N + 1), centre = new Float64Array(6 * N * N * 3);
+  { const tan = new Float64Array(N); for (let i = 0; i < N; i++) tan[i] = Math.tan((-1 + (i + .5) * 2 / N) * Math.PI / 4); const U = [[1, 0, 0, 0, 1, 0, 0, 0, 1], [-1, 0, 0, 0, -1, 0, 0, 0, 1], [0, 1, 0, -1, 0, 0, 0, 0, 1], [0, -1, 0, 1, 0, 0, 0, 0, 1], [0, 0, 1, 0, 1, 0, -1, 0, 0], [0, 0, -1, 0, 1, 0, 1, 0, 0]]; for (let f = 0, o = 0; f < 6; f++) for (let j = 0; j < N; j++) for (let i = 0; i < N; i++, o += 3) { const F = U[f], a = tan[i], b = tan[j], x = F[0] + F[3] * a + F[6] * b, y = F[1] + F[4] * a + F[7] * b, z = F[2] + F[5] * a + F[8] * b, l = 1 / Math.sqrt(x * x + y * y + z * z); centre[o] = x * l; centre[o + 1] = y * l; centre[o + 2] = z * l; } }
+  // from every point outwards over the neighbouring squares
+  R.centre = centre; const stamp = new Int32Array(6 * N * N).fill(-1), stack = [], big = new Grid4(grid, N);
+  const pairsP = [], pairsJ = [];
+  for (let r = 0; r < n; r++) for (let k = 0; k <= M; k++) {
+    const o = (r * PER + k + 1) * 3, j = r * (M + 1) + k, x = pts[o], y = pts[o + 1], z = pts[o + 2], reach = wide[j] + size * .76; stack.length = 0; const s = big.at(x, y, z); stack.push(s); stamp[s] = j;
+    while (stack.length) { const p = stack.pop(), q = p * 3, dx = centre[q] - x, dy = centre[q + 1] - y, dz = centre[q + 2] - z; if (dx * dx + dy * dy + dz * dz > reach * reach) continue; pairsP.push(p); pairsJ.push(j); start[p + 1]++; for (let e = 0; e < 4; e++) { const m = big.next(p, e); if (stamp[m] !== j) { stamp[m] = j; stack.push(m); } } }
+  }
+  for (let i = 0; i < 6 * N * N; i++) start[i + 1] += start[i]; const fill = start.slice(), list = R.list = new Int32Array(pairsJ.length); for (let i = 0; i < pairsJ.length; i++) list[fill[pairsP[i]]++] = pairsJ[i];
+}
+class Grid4 {                                                                    // the same cube, cut finer
+  constructor(grid, N) { this.g = grid; this.N = N; this.K = N / grid.n; }
+  at(x, y, z) { return patchAt(this.g, x, y, z); }
+  next(p, e) { const N = this.N, f = Math.floor(p / (N * N)), j = Math.floor(p / N) % N, i = p % N, K = this.K; if (e === 0 && i < N - 1) return p + 1; if (e === 1 && i > 0) return p - 1; if (e === 2 && j < N - 1) return p + N; if (e === 3 && j > 0) return p - N;
+    const a = -1 + (i + .5 + (e === 0) - (e === 1)) * 2 / N, b = -1 + (j + .5 + (e === 2) - (e === 3)) * 2 / N; dir(f, a, b, a3); return patchAt(this.g, a3[0], a3[1], a3[2]); }
+}
+import { dirs as dir, faceCoords } from '../grid.js';
+/** The small square a direction is in. */
+export function patchAt(grid, x, y, z) { const N = grid.n * PATCH, { f, a, b } = faceCoords(x, y, z); return f * N * N + clamp(Math.floor((b + 1) * N / 2), 0, N - 1) * N + clamp(Math.floor((a + 1) * N / 2), 0, N - 1); }
+
+/** A stream in the wide valley of another runs down there, not on a dam above it: no level more than a few metres over the
+ *  floor around, and the rivers below brought down as far as needed. phi: the least fall, which is added at the end. */
+function lower(grid, R, order, W, phi) {
+  const { n, data: D, level, main, next, end, join, pts, start, list, reachOf, down, cellOf } = R, N = M + 1, near2 = (430 * METRE) ** 2, base = new Float64Array(n);
+  for (let r = 0; r < n; r++) base[r] = end[r] === 2 ? 0 : end[r] === 3 ? W[down[cellOf[r]]] : base[next[r]];
+  for (const c of order) {
+    const r = reachOf[c]; if (r < 0) continue; const o = r * N; if (main[r] >= 0) level[o] = Math.min(level[o], level[main[r] * N + M]);
+    for (let k = 0; k <= M; k++) {
+      let cap = k ? level[o + k - 1] : 1e9;
+      if (k % 2 === 0) { const q = (r * PER + k + 1) * 3, x = pts[q], y = pts[q + 1], z = pts[q + 2], p = patchAt(grid, x, y, z); let t = 0, l = 0; for (let i = start[p]; i < start[p + 1]; i++) { const e = list[i] * 8, dx = D[e] - x, dy = D[e + 1] - y, dz = D[e + 2] - z, d2 = dx * dx + dy * dy + dz * dz, g = 1 - d2 * D[e + 3]; if (g <= 0) continue; const w = g * g * g * D[e + 4] / ((d2 + near2) * (d2 + near2)); t += w; l += w * D[e + 5]; } if (t) cap = Math.min(cap, Math.max(base[r], l / t + 8)); }
+      if (cap < level[o + k]) level[o + k] = cap;
+    }
+    if (end[r] === 1) { const z = next[r] * N + join[r]; level[z] = Math.min(level[z], level[o + M]); }
+  }
+  for (let r = 0; r < n; r++) if (end[r] < 2) { const o = r * N, to = level[next[r] * N + join[r]], top = level[o]; if (level[o + M] > to) for (let k = 0; k <= M; k++) level[o + k] = Math.min(level[o + k], to + (top - to) * Math.min(1, (1 - k / M) * 2.2)); }
+  for (let j = 0; j < n * N; j++) D[j * 8 + 5] = level[j] += phi[j];
+}
+
+/** How far each point of a course may swing without meeting another river. */
+function room(grid, S, R) {
+  const { n, pts, half, len, level, next, end, start, list } = R, amp = R.amp = new Float64Array(n * (M + 1));
+  for (let r = 0; r < n; r++) for (let k = 0; k <= M; k++) {
+    const o = (r * PER + k + 1) * 3, j = r * (M + 1) + k, x = pts[o], y = pts[o + 1], z = pts[o + 2], p = patchAt(grid, x, y, z), b = half[j]; let free = 1e9;
+    for (let i = start[p]; i < start[p + 1]; i++) { const m = list[i], q = Math.floor(m / (M + 1)), kq = m % (M + 1); if (q === r) continue; if (next[q] === r && end[q] === 0 && kq + M - 0 >= 0 && M - kq + k < 8) continue; if (next[r] === q && end[r] === 0 && M - k + kq < 8) continue; const s = (m + q * 2 + 1) * 3, dx = pts[s] - x, dy = pts[s + 1] - y, dz = pts[s + 2] - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz) * R_M - b - half[m]; if (d < free) free = d; }
+    // where the ground falls steeply water runs straight
+    const a = Math.max(0, j % (M + 1) - 1), z1 = Math.min(M, k + 1), slope = (level[r * (M + 1) + a] - level[r * (M + 1) + z1]) / (len[r] * (z1 - a) / M), wave = Math.max(95, 21 * b);
+    let round = 1e9, pace = 1; { const a = k ? o - 3 : o, b = k < M ? o + 3 : o; pace = Math.min(1, len3(pts[b] - pts[a], pts[b + 1] - pts[a + 1], pts[b + 2] - pts[a + 2]) * 3 / (b - a) * R_M * M / len[r]); }
+    if (k && k < M) { const X = 2 * x - pts[o - 3] - pts[o + 3], Y = 2 * y - pts[o - 2] - pts[o + 4], Z = 2 * z - pts[o - 1] - pts[o + 5], d = len[r] / M; round = d * d / (Math.sqrt(X * X + Y * Y + Z * Z) * R_M + .01); }
+    amp[j] = Math.max(0, Math.min(wave * pace * pace * .265, (free - 120) * .22, round * .3, wave * .02 + .25 / (slope + .0008)));
+  }
+}
+
+/** Three places in every land cell where a town could stand: on a bank near the middle, well apart, on ground that is kept level for them. */
+function settle(grid, S, R, height) {
+  const { C, xyz } = grid, { n, pts, half, level, len, start, list, mouth, amp } = R, K = 3, spot = R.spot = new Float64Array(C * K * 3), on = R.spotOn = new Float64Array(C * K * 3).fill(-1), found = Array.from({ length: C }, () => null), cell = S.cell;      // spotOn: reach, way along it 0..M, bank
+  for (let r = 0; r < n; r++) for (let k = 1; k < (R.end[r] < 2 ? M : mouth[r] - 1); k++) { const o = (r * PER + k + 1) * 3, c = cellAt(grid, pts[o], pts[o + 1], pts[o + 2]); if (height[c] > 0) (found[c] ||= []).push(r * (M + 1) + k); }
+  const wet = p => { for (let i = 0; i < R.lakes.length; i += 5) if (p.x * R.lakes[i] + p.y * R.lakes[i + 1] + p.z * R.lakes[i + 2] > .99 && shoreOf(R.lakes, i, p.x, p.y, p.z, 100) < .3) return true; return false; };
+  for (let c = 0; c < C; c++) {
+    if (height[c] <= 0) continue; const o = c * 3, X = xyz[o], Y = xyz[o + 1], Z = xyz[o + 2], put = [];
+    const cand = (found[c] || []).map(j => {
+      const r = Math.floor(j / (M + 1)), k = j % (M + 1), q = (r * PER + k + 1) * 3, x = pts[q], y = pts[q + 1], z = pts[q + 2], d = len3(x - X, y - Y, z - Z) / cell, slope = (level[j - 1] - level[j + 1]) / (len[r] * 2 / M);
+      lie(S, cellAt(grid, x, y, z), x, y, z, 200, out4); let near = 1e9; const p = patchAt(grid, x, y, z); for (let i = start[p]; i < start[p + 1]; i++) { const m = list[i], g = Math.floor(m / (M + 1)); if (g === r) continue; const s = (m + g * 2 + 1) * 3; near = Math.min(near, len3(pts[s] - x, pts[s + 1] - y, pts[s + 2] - z) * R_M); }
+      return { j, r, k, x, y, z, s: d + 2 * smooth(.35, .10, out4[0]) + 1.2 * smooth(900, 250, near) + 1.5 * smooth(.01, .06, slope) + (k < 3 ? .1 : 0) };
+    }).sort((a, b) => a.s - b.s || a.j - b.j);
+    for (const p of cand) { if (put.length === K) break; if (put.some(q => len3(q.x - p.x, q.y - p.y, q.z - p.z) * R_M < 1700) || wet(p)) continue; const i = c * K * 3 + put.length * 3, a = (p.r * PER + p.k + 1) * 3, tx = pts[a + 3] - pts[a - 3], ty = pts[a + 4] - pts[a - 2], tz = pts[a + 5] - pts[a - 1];
+      const nx = p.y * tz - p.z * ty, ny = p.z * tx - p.x * tz, nz = p.x * ty - p.y * tx, side = (X - p.x) * nx + (Y - p.y) * ny + (Z - p.z) * nz >= 0 ? 1 : -1; on[i] = p.r; on[i + 1] = p.k; on[i + 2] = side; put.push(p); }
+    // no river of its own: wherever it is dry
+    for (let t = 0; put.length < K && t < 90; t++) { const h1 = hash(c, t, 71) - .5, h2 = hash(c, t, 72) - .5, h3 = hash(c, t, 73) - .5, s = cell * (.1 + t * .012), x0 = X + h1 * s, y0 = Y + h2 * s, z0 = Z + h3 * s, l = 1 / len3(x0, y0, z0), p = { x: x0 * l, y: y0 * l, z: z0 * l }; lie(S, cellAt(grid, p.x, p.y, p.z), p.x, p.y, p.z, 200, out4); if (out4[0] < .2 && t < 80 || put.some(q => len3(q.x - p.x, q.y - p.y, q.z - p.z) * R_M < (t < 60 ? 1700 : 600)) || wet(p)) continue; const i = c * K * 3 + put.length * 3; spot[i] = p.x; spot[i + 1] = p.y; spot[i + 2] = p.z; put.push(p); }
+    for (let i = put.length; i < K; i++) for (let e = 0; e < 3; e++) { spot[(c * K + i) * 3 + e] = put.length ? [put[0].x, put[0].y, put[0].z][e] : xyz[o + e]; }
+  }
+  // rivers run calmly past such a place
+  for (let i = 0; i < C * K; i++) { const r = on[i * 3]; if (r < 0) continue; const k = on[i * 3 + 1]; for (let e = -1; e <= 1; e++) { const j = k + e; if (j >= 0 && j <= M) amp[r * (M + 1) + j] *= e ? .6 : .3; } }
+}

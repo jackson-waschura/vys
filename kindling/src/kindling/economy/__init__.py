@@ -14,7 +14,7 @@ import jax
 import jax.numpy as jnp
 
 from ..core import config as K
-from ..core.names import J, P, PL
+from ..core.names import E, EFFECTS, J, P, PL, PROCESSES
 from . import links, machines, make, needs
 from .blend import blend, weights
 from .market import trade
@@ -40,7 +40,7 @@ def init(w, cfg, g):
     kit = jnp.zeros(K.N_MATS).at[jnp.array([K.WOOD, K.FIBRE, K.GRAIN, K.MEAT])].set(jnp.array([.4, .01, .06, .03]))
     si = si.replace(stock=jnp.where(bare[:, None], pop[:, None] * kit, si.stock),
                     house=jnp.where(bare & (si.house <= 0), pop * .6, si.house),
-                    warm=jnp.where(si.alive, 1., 0.), fed=jnp.where(si.alive, 1., 0.))
+                    warm=si.alive.astype(jnp.float32), fed=si.alive.astype(jnp.float32))
     w = w.replace(sites=si)
     n = needs.look(w, cfg, g)
     zero = jnp.zeros((cfg.max_sites, K.N_EFFECTS))
@@ -57,7 +57,7 @@ def step(w, cfg, g, key):
     ev0 = w.ev
     w = links.refresh(w, cfg, g)
     w = machines.disasters(w, g, ev0, k[0])
-    w = w.replace(sites=w.sites.replace(labour=needs.sensible(w)))
+    w = w.replace(sites=w.sites.replace(labour=needs.sensible(w, g)))
     si = w.sites
     n = needs.look(w, cfg, g)
     out, hot, cap, machine_gj, share, crew = machines.run(w, n)
@@ -81,28 +81,30 @@ def step(w, cfg, g, key):
     w = w.replace(sites=w.sites.replace(stock=si.stock + gain))
 
     idle = .12 * si.labour[:, J["rest"]] * alive + .3 * work
-    stock, fed, milling, _ = make.kitchen(w, n, out, idle)
+    stock, fed, milling, _ = make.kitchen(w, n, out, idle, gain)
     stock, warm, burnt = make.hearths(w, n, out, stock, machine_gj)
     stock, house = make.houses(w, n, out, stock, builders * (1 - bent))
     hands = jnp.maximum(.6 * work - .5 * milling, 0)
-    w, stock, waste = make.workshops(w, n, out, hot, cap, stock, hands, k[1])
+    w, stock, waste, ran = make.workshops(w, n, out, hot, cap, stock, hands, k[1])
     stock = make.rot(w, n, stock)
+    # a spindle without fibre and a mill without grain stand still, however many there are: what is written down is the work
+    # done, or a village would take pride in its idle wheels and make more of them
+    done = n.load.at[:, E["crush"]].add(ran[:, PROCESSES.index("crush")] / .3 + 12 * make.MINE_T * si.labour[:, J["mine"]])
+    done = done.at[:, E["spin"]].add(ran[:, PROCESSES.index("spin")]).at[:, E["press"]].add(ran[:, PROCESSES.index("press")])
+    counted = jnp.array([e not in ("smelt", "cut", "haul") for e in EFFECTS])
+    done = jnp.where(counted, jnp.minimum(out, done), out)
     on = si.alive
     w = w.replace(sites=w.sites.replace(
         stock=jnp.where(on[:, None], stock, si.stock), house=house, warm=jnp.where(on, warm, 0.),
-        fed=jnp.where(on, fed, 0.), output=jnp.where(on[:, None], out, 0.)))
+        fed=jnp.where(on, fed, 0.), output=jnp.where(on[:, None], done, 0.)))
     tox = jnp.clip(w.mats.props[:, P["toxic"]], 0, 1)
     w = make.foul(w, n, g, burnt.sum(1) * on, waste, (burnt * tox).sum(1) * on + (ore * tox[K.N_LIVING:K.N_RAW]).sum(1) * .2)
 
     w, fitters = machines.wear(w, n, share, fitters, k[2])
     # prices and longing are judged on what machines gave this week, then acted on
-    w = w.replace(sites=w.sites.replace(want=needs.new_want(w, n, out), value=needs.new_value(w, n, hot_or_open(hot))))
+    w = w.replace(sites=w.sites.replace(want=needs.new_want(w, n, out), value=needs.new_value(w, n, jnp.maximum(hot, n.blown))))
     si, ev, fame = jax.lax.cond(w.step % machines.BUILD_EVERY == 1, lambda: machines.build(w, n, hot, fitters, k[3]),
                                 lambda: (w.sites, w.ev, jnp.zeros_like(w.ppl.fame)))
     w = w.replace(sites=si, ev=ev, ppl=w.ppl.replace(fame=w.ppl.fame + fame))
     w = trade(w, cfg, g)
     return links.roads(w, cfg, g)
-
-
-def hot_or_open(hot):
-    return jnp.maximum(hot, needs.OPEN_FIRE)

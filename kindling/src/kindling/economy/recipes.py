@@ -76,9 +76,11 @@ def known(w):
     return w.mats.alive[R] & ((si.stock[:, K.N_RAW:] > .0005) | near) & si.alive[:, None]
 
 
-def edge(w, bk, fire):
-    """(worth gained per tonne of charge [S,R], tonnes out per tonne in [S,R], share of a [S,R]) at each site's fire."""
+def edge(w, bk, fire, price=None):
+    """`price` [S,M]: what the product fetches, if more than its worth here.
+    (worth gained per tonne of charge [S,R], tonnes out per tonne in [S,R], share of a [S,R]) at each site's fire."""
     h = heat_index(fire)
     out, part, v = bk.out[:, h].T, bk.part[:, h].T, w.sites.value
     cost = part * v[:, jnp.clip(bk.a, 0)] + (1 - part) * jnp.where(bk.b >= 0, v[:, jnp.clip(bk.b, 0)], 0.)
-    return jnp.where(out > 0, out * v[:, K.N_RAW:] - cost, 0.), out, part
+    gets = v if price is None else price
+    return jnp.where(out > 0, out * gets[:, K.N_RAW:] - cost, 0.), out, part

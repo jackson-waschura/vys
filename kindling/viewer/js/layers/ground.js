@@ -1,3 +1,4 @@
+// TO BE DELETED once the globe draws the land's tiles (land/index.js): `land.height` is the ground from then on.
 // Ground height between the recorded cells. Straight lines from cell to cell put a crease through every cell centre, and
 // that is just where the towns stand: rivers, fields and lanes broke over it. The weights are eased instead, so the ground
 // is level where a cell was measured and slopes in between. The same easing is in the shaders: `eased` in

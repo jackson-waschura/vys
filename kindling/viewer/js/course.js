@@ -1,3 +1,4 @@
+// TO BE DELETED once every layer asks the land (land/index.js) for rivers and roads: nothing new should use this file.
 // Where rivers and roads run between two cells, for layers that come closer than the globe's baked texture.
 // The formulas (thread nodes, the Hermite curve, the meander) are those of shaders/globe-bake.js, in doubles, so a
 // cart rolls along the very thread the globe has painted. Also route finding, since a recording says which sites
@@ -8,9 +9,8 @@ import { remap } from './shaders/globe-common.js';
 /** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
 const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
 
-/** Towns, trees and carts are drawn larger than life from far away, and at true size below about 700 m.
- *  One shared factor keeps everything in proportion. dist_km: camera distance to the focus. */
-export const larger = dist_km => Math.pow(1 + Math.pow(dist_km / .8, 4), .25);
+/** TO BE DELETED with its last import: things used to grow with the camera's distance. Now everything has one size. */
+export const larger = () => 1;
 
 export const hash = (a, b = 0, c = 0) => {
   let h = Math.imul(a | 0, 0x27d4eb2d) ^ Math.imul((b | 0) + 0x165667b1, 0x9e3779b1) ^ Math.imul((c | 0) + 0x3c6ef372, 0x85ebca6b);

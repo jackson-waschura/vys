@@ -44,7 +44,7 @@ class Batch(NamedTuple):
     props: jnp.ndarray      # [N_PROPS]
     share: jnp.ndarray      # mass share of `a` (of the caller's a) in the charge
     out: jnp.ndarray        # share of the mass put in that comes out as product
-    gain: jnp.ndarray       # how much it beats everything known at some use, may be negative
+    gain: jnp.ndarray       # how much it beats everything known at some use, may be negative; more for metal out of stone
     a: jnp.ndarray          # what the product truly came from: a <= b, or b = -1 if one partner did nothing
     b: jnp.ndarray
 
@@ -63,7 +63,9 @@ def preview(mats, key, a, b, process, temp) -> Batch:
     share = jnp.where(lone, 1., jnp.asarray(np.append(SHARES, [1., 0.]), jnp.float32))
     made, out = jax.vmap(lambda f: react_full(mats.props[lo], mats.props[hi], f, process, temp, key))(share)
     known = jnp.max(jnp.where(mats.alive[:, None], uses(mats.props), 0.), 0)
-    gain = _gain(made, known)
+    # Metal out of what was no metal catches every eye, and a new way to it is worth knowing though the metal is no better
+    met = lambda p: classes(p)[1]
+    gain = _gain(made, known) + .08 * met(made) * (1 - met(mats.props[lo])) * (1 - met(mats.props[hi]))
     i = jnp.argmax(gain[:n] - 1e-4 * jnp.arange(n))
     alike = distance(made[n:], made[i]) < .09
     i = jnp.where(alike[0], n, jnp.where(alike[1], n + 1, i))

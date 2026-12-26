@@ -5,10 +5,10 @@ import jax.numpy as jnp
 from ..core.det import segsum
 from ..core.names import E, EV, J
 from . import roles
+from .needs import LOAD_T
 from .util import emit_top
 
 Q = 1e-4                 # flows are whole multiples of 100 g, so what leaves is exactly what arrives
-LOAD_T = .05             # what one walker carries
 OPEN_T = .02             # t/week that counts as a trade route opening
 
 

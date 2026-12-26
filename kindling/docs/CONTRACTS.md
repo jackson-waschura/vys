@@ -234,3 +234,71 @@ townmark, trade. It costs nothing when unused. Whoever owns a layer keeps this t
 
 The exam is `tools/picture_exam.js` + `tests/picture/`. A flaw found by eye becomes a check there *before* it is fixed.
 Browsers run through `tools/look.sh` (two slots), whole planets through `tools/heavy.sh` (two slots); the machine has 4 cores.
+
+## The land module (`viewer/js/land/`): law 4
+
+One land, worked out from the recorded heights and `down` alone. No three.js; the same code in the page, in its worker and in Node.
+`node tests/viewer_land.mjs <recording>` measures it; `tests/test_viewer_land.py` says what must hold.
+
+**The rule that makes zoom levels agree:** there is one function `height(dir, scale)`. `scale` is the distance in metres between the
+points you ask for; detail finer than that fades out, nothing else changes. It runs only on the CPU. The GPU is given its results as
+tiles and never has a formula of its own, so what is drawn is what things stand on. A river is likewise one line, and a coarser line is
+every 2nd, 4th, 8th.. point of it.
+
+```js
+import { LandSource, seats, wayAt, trees, fields, cover, soft, COVER_GLSL, newWater } from './land/index.js';
+const source = ctx.land ||= new LandSource(ctx.grid);   // whoever comes first makes it; it has its own worker
+source.set(view.land);                                  // every picture if you like: the same ground costs next to nothing
+const off = source.on((land, changed) => {});           // each new Land, and at once if there is one. changed: Uint8Array, 1 for every
+                                                        // small square (4 x 4 to a cell, face * N * N + j * N + i, N = 4 n) that looks
+                                                        // different now, or null for all of it
+source.now                                              // the Land, or null for the first second or two: draw nothing invented meanwhile
+```
+Directions are unit vectors in doubles, heights and lengths metres (not yet times RELIEF), `up` metres above the sea.
+
+**Ground (globe).** `await source.tile(face, level, i, j, n)` -> `{h: Float32Array, rgba, m: n + 3, lo, hi, scale}`: corners of square (i, j) of
+2^level x 2^level on a cube face, with a border of one for normals. Neighbours of one level meet exactly; hang skirts between levels.
+`null` means the land changed meanwhile: ask again. The whole planet: six tiles of level 0, `n` 128, then 256; close up go down until
+`scale` is below 2 m (level 13 with n 32), and to 0.5 m in a town with a brook. rgba: shore (128 is the line), water of rivers and lakes, groves, valley floor.
+```js
+for (let f = 0; f < 6; f++) source.tile(f, 0, 0, 0, 128, f).then(t => t && upload(f, t));
+source.on((land, changed) => { for (const p of patches) if (!changed || source.touched(changed, p)) p.ask(); });   // p: {face, level, i, j}
+surface.metres = p => source.now.height(p.x, p.y, p.z);
+```
+**Water (globe from afar, region close up).** Draw rivers as ribbons, at every height the same line: `await source.ribbons(level, half)` ->
+`{dir, data: [level m, half width m, metres to the reach's end, reach].., start, reach}`, all reaches at least `half` metres to each side at
+their end. `level` 5 from orbit, 0 on the ground. Greatest
+error measured in metres for levels 1 to 5: 26, 94, 257, 257, 260 (99 of 100 reaches: 9, 31, 99, 177, 181); change level while that is under a pixel. The width drawn is
+max(true, 1.5 px) with the colour thinned by the same factor; fade reaches by width, never by distance alone. Close up `land.line(reach, 0)`
+-> `{n, p, s: [level, half]..}`. The surface is `level`; the bed is in `height`. Lakes: `land.rivers.lakes`, x y z, radius, level of each; their shore is where `water` says so.
+```js
+const w = land.water(x, y, z, newWater());   // {kind: '' | 'sea' | 'lake' | 'river', bank: m to the water's edge (< 0: in it), half, level, dir: flow, reach, u, height}
+```
+A river far from the sea is some 3 to 90 m from middle to bank. How *full* it is may follow the recorded `river`; its bed and line may not.
+
+**Where a town stands (labels, marks, trade lines, camera, picking, town plan).** `const S = seats(data.sites)`: Map uid -> number.
+`land.seat(S.get(uid))` -> `{dir, up, reach, u, side}`. It never moves while the town lives. Never use the middle of the cell.
+The ground is level some 450 m around. `reach, u`: the river beside it, `along(reach, u)` the point of it, `side` 1: the town lies left of the flow. It stands about 40 m from the bank.
+```js
+label.dir.set(...land.seat(S.get(uid)).dir);
+```
+**Roads (roads and carts, town streets, trade lines).** `const w = await source.way(S.get(a), S.get(b))` -> null or `{from, to, length, n, dir, up, s, kind (0 land, 1 deck, 2 sea),
+crossings, pieces}`. `from` is the smaller number; the way is the same for both directions and for ever: traffic may change its wear, not its line.
+```js
+wayAt(w, s, at);                             // at = {dir: Float64Array(3), ahead: Float64Array(3), up, kind}: a cart after s metres. It follows the decks by itself
+for (const c of w.crossings) bridge(c);      // {kind: 'bridge' | 'ford' | 'ferry', place, dir (across), length, deck (m), level, half, s, id, sea}
+for (const p of w.pieces) if (!drawn.has(p.key)) { drawn.add(p.key); ribbon(w, p.s, p.s + p.len); }     // ways share pieces: draw each once
+```
+A ferry over the `sea` has `to` as well: boats run along its line, carts end at `place`. A road enters its town along the straight last stretch of `way`,
+up to the seat: make that a street and let the other streets branch from it. The town's own bridge is on the way already: do not build a second.
+
+**Woods, fields.** `cover(forest, n, soft(scale))` is the share of ground under trees, `forest` 0..1 as recorded, n from the tile's blue channel
+((b - 128) / 42); in a shader `COVER_GLSL`. The single trees are `trees(land, dir, metres, (x, y, z) => forest, (x, y, z, id, chance, height) => ..)`:
+their mean is that cover. Keep them off roads, houses and tilled fields. `fields(land, seat, {ways})` -> strips `{dir, along, length, width, up, id}`, nearest first:
+draw the first so many as are tilled. Call it once per town, not per picture (some 50 ms).
+
+**Costs** (one core, a desktop): a Land 1 to 2 s, in the worker; `height` 2 to 6 us, `water` 5; a tile of 128 about 50 ms; a road some 20 ms, a very long one 2 s.
+Not in a frame: more than about 300 `water` calls. A god's edit is there again after about one build.
+
+`viewer/js/probe.js`: `ctx.probe ||= new Probe()`, see its head. To be deleted once unused: `course.js`, `layers/ground.js`, `shaders/globe-bake.js`'s
+heights and rivers, `metresAt` in `shaders/region.js`, `eased` in `shaders/globe-surface.js`, the river in `town.js`.

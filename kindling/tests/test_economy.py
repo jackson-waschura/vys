@@ -431,7 +431,7 @@ def test_curious_people_find_new_materials(monkeypatch):
 
     @jax.jit
     def craft(w, k):
-        w, stock, _ = make.workshops(w, needs.look(w, CFG, G), zero, jnp.zeros(S), jnp.zeros(S), w.sites.stock, jnp.ones(S), k)
+        w, stock, *_ = make.workshops(w, needs.look(w, CFG, G), zero, jnp.zeros(S), jnp.zeros(S), w.sites.stock, jnp.ones(S), k)
         return edit(w, stock=stock)
     seen = 0
     for i in range(20):
@@ -455,7 +455,7 @@ def test_nobody_keeps_digging_what_nobody_wants():
     w = world()
     cheap = edit(w, value=w.sites.value.at[:, K.WOOD].set(0.).at[:, 4:].set(0.))
     dear = edit(w, value=w.sites.value.at[:, K.WOOD].set(5.).at[:, 4:].set(5.))
-    a, b = needs.sensible(cheap), needs.sensible(dear)
+    a, b = needs.sensible(cheap, G), needs.sensible(dear, G)
     assert float(a[0, J["wood"]]) < .3 * float(b[0, J["wood"]]) and float(a[0, J["work"]]) > float(b[0, J["work"]])
     assert np.allclose(a.sum(1), w.sites.labour.sum(1), rtol=1e-5)
     assert np.allclose(run(cheap, 1).sites.labour, a, atol=1e-5)          # what was done is what others get to see
@@ -465,12 +465,12 @@ def test_hungry_and_cold_people_do_not_wait_for_orders():
     w = world()
     w = edit(w, fed=w.sites.fed * 1., warm=w.sites.warm * 1.)
     w = w.replace(life=w.life.replace(crop=w.life.crop * 0))
-    base = needs.sensible(w)
-    hungry, cold = needs.sensible(edit(w, fed=w.sites.fed * .6)), needs.sensible(edit(w, warm=w.sites.warm * .4))
+    base = needs.sensible(w, G)
+    hungry, cold = needs.sensible(edit(w, fed=w.sites.fed * .6), G), needs.sensible(edit(w, warm=w.sites.warm * .4), G)
     assert float(hungry[0, J["forage"]]) > float(base[0, J["forage"]]) + 1 and float(hungry[0, J["build"]]) < .5 * float(base[0, J["build"]])
     assert float(cold[0, J["wood"]]) > float(base[0, J["wood"]]) + 1
     field = edit(w, fed=w.sites.fed * .6).replace(life=w.life.replace(crop=w.life.crop + .5))         # half grown will do
-    assert bool(look(field).ripe[0]) and float(needs.sensible(field)[0, J["farm"]]) > float(hungry[0, J["farm"]]) + 1
+    assert bool(look(field).ripe[0]) and float(needs.sensible(field, G)[0, J["farm"]]) > float(hungry[0, J["farm"]]) + 1
     for x in (hungry, cold):
         assert np.allclose(x.sum(1), base.sum(1), rtol=1e-5) and (np.asarray(x) >= 0).all()
 
@@ -628,6 +628,139 @@ def test_library_is_surveyed_the_same_in_slices(monkeypatch):
     b = f()
     assert np.array_equal(a.machine, b.machine) and np.array_equal(a.count, b.count)
     assert int((a.count != w.sites.count).sum()) > 0
+
+
+# ---------------------------------------------------------------- need, worth, stores
+
+def test_a_new_world_has_no_loose_types():
+    """A weakly typed leaf makes the big step compile twice."""
+    s = _init()(strong(world())).sites
+    assert not [jax.tree_util.keystr(p) for p, x in jax.tree_util.tree_leaves_with_path(s) if x.weak_type]
+    assert s.warm.dtype == s.fed.dtype == jnp.float32
+
+
+worth = jax.jit(lambda w, n: (needs.new_value(w, n, n.blown) - .85 * w.sites.value) / .15)
+CLOTH = METAL + 1
+
+
+def with_cloth(own, woven):
+    """Raw fibre and a cloth made of it lie side by side."""
+    w = world()
+    m = w.mats
+    w = w.replace(mats=m.replace(alive=m.alive.at[CLOTH].set(True), props=m.props.at[CLOTH].set(jnp.asarray(
+        props(density=600, strength=60, toughness=.8, hardness=.7, melt=380, ignite=260, energy=15, fibrous=.94)))))
+    pop = w.sites.pop * 1.
+    return edit(w, link=w.sites.link * 0 - 1, stock=w.sites.stock.at[:, K.FIBRE].set(own * pop).at[:, CLOTH].set(woven * pop))
+
+
+def test_cloth_stops_being_wanted_once_all_are_dressed():
+    price = lambda w: float(worth(w, look(w))[0, CLOTH])
+    bare, some, plenty = price(with_cloth(0., 0.)), price(with_cloth(0., .006)), price(with_cloth(0., .03))
+    assert bare > 1.5 * some > 6 * plenty
+    # whatever they are dressed in counts
+    assert price(with_cloth(.03, 0.)) < .2 * bare
+
+
+def test_idle_spindles_do_no_work():
+    """Twice the wheels in a village that is dressed spin no more thread, and longing for spinning does not grow."""
+    w = with_machine(WHEEL)
+    eff = w.lib.prof.effect
+    w = w.replace(lib=w.lib.replace(prof=w.lib.prof.replace(effect=eff.at[WHEEL].set(0.).at[WHEEL, :, E["spin"]].set(.01))))
+    f = lambda k: run(edit(w, count=w.sites.count * k), 1).sites.output[0, E["spin"]]
+    few, many = float(f(1.)), float(f(20.))
+    assert 0 < few <= many * 1.001 and many < 2.1e-4 * 40 + 1e-6
+
+
+def test_cloth_is_worth_more_in_the_cold_and_under_a_fierce_sun():
+    w = with_cloth(0., 0.)
+    sky = lambda w, **k: w.replace(sky=w.sky.replace(**{n: jnp.full(CFG.n_cells, v) for n, v in k.items()}))
+    price = lambda w: float(worth(w, look(w))[0, CLOTH])
+    mild, cold, fierce = price(sky(w, temp=30., uv=0.)), price(sky(w, temp=-15., uv=0.)), price(sky(w, temp=30., uv=1.))
+    assert cold > mild + 10 and fierce > mild + 1
+
+
+def test_a_neighbours_longing_is_a_price_here():
+    w = world()
+    near = int(jnp.argmax(w.sites.link[0] >= 0))
+    other = int(w.sites.link[0, near])
+    v = w.sites.value.at[:, HARD].set(0.)
+    quiet, keen = edit(w, value=v), edit(w, value=v.at[other, HARD].set(500.))
+    price = lambda w: float(look(w).sells[0, HARD])
+    assert price(quiet) == 0 and 100 < price(keen) < 500
+
+
+def test_food_keeps_in_jars_and_salted_meat_outlasts_fresh():
+    w = with_cloth(0., 0.)
+    m = w.mats
+    pot = m.replace(props=m.props.at[CLOTH].set(jnp.asarray(props(density=2000, strength=20, toughness=.1, hardness=5, melt=1500, tight=.9))),
+                    src=m.src.at[CLOTH].set(jnp.array([5, -1, 0])))
+    food = w.sites.stock.at[:, K.MEAT].set(1.).at[:, CLOTH].set(0.)
+    lost = lambda stock: 1 - float(make.rot(w.replace(mats=pot), look(w), stock)[0, K.MEAT])
+    assert 0 < lost(food.at[:, CLOTH].set(2.)) < .6 * lost(food)
+
+
+def test_short_stores_are_eked_out_but_a_good_catch_is_eaten():
+    w = edit(world(), stock=world().sites.stock.at[:, :K.N_LIVING].set(0.).at[:, K.MEAT].set(.25))
+    n, none = look(w), jnp.zeros((CFG.max_sites, 8))
+    ate = lambda got: float(make.kitchen(w, n, none, jnp.zeros(CFG.max_sites), got)[1][0])
+    assert ate(jnp.zeros_like(w.sites.stock)) < .9 < ate(w.sites.stock)
+
+
+def test_hunters_dress_in_hides_even_in_deep_frost():
+    w = world(jobs=(J["forage"],))
+    w = w.replace(sky=w.sky.replace(temp=jnp.full(CFG.n_cells, -20.)))
+    meat, hides = make.wild(w, look(w), CFG, G)
+    assert float(meat[0]) > 0 and .02 < float(hides[0] / meat[0]) <= .06
+    sea = w.replace(life=w.life.replace(game=w.life.game * 0))               # fish only
+    assert float(make.wild(sea, look(sea), CFG, G)[1][0]) == 0
+
+
+def test_people_without_a_roof_build_one():
+    w = world(jobs=(J["work"],))
+    lab = lambda house: float(needs.sensible(edit(w, house=house, stock=w.sites.stock.at[:, K.WOOD].set(50.)), G)[0, J["build"]])
+    assert lab(w.sites.pop * 0.) > 10 and lab(w.sites.pop * 1.) == 0
+
+
+# ---------------------------------------------------------------- from ore to metal
+
+def test_ore_next_door_is_dug_and_carried_home():
+    w = world(jobs=(J["mine"],))
+    ore = w.land.ore * 0
+    cell = int(w.sites.cell[0])
+    beside, far = int(G.nbr[cell, 0]), int(G.nbr[int(G.nbr[cell, 0]), 0])
+    dug = lambda c: float(mine(*(lambda w: (w, look(w)))(w.replace(land=w.land.replace(ore=ore.at[c, 0].set(2000.)))), jnp.zeros((CFG.max_sites, 8)))[0, 0])
+    home, near = dug(cell), dug(beside)
+    assert home > 2 * near > 0 and dug(far) == 0
+
+
+def test_an_unfamiliar_stone_is_worth_a_pocketful():
+    w = world()
+    few, many = edit(w, stock=w.sites.stock.at[:, HARD].set(0.)), edit(w, stock=w.sites.stock.at[:, HARD].set(5.))
+    price = lambda w: float(worth(w, look(w))[0, HARD])
+    assert price(few) > 20 and price(many) < price(few) / 5
+
+
+def test_only_smokeless_fuel_blown_on_gets_past_an_open_fire():
+    f = lambda e, wind=5.: float(needs.ember_heat(jnp.float32(e), jnp.float32(wind)))
+    assert f(8) <= 730 and f(16) <= 730 and 950 < f(28) < f(30) < 1150 and f(30, 15.) > f(30, 0.) + 50
+
+
+def test_a_pot_of_embers_makes_a_little_metal_and_eats_its_fuel():
+    w = world(jobs=(J["work"],))
+    char = METAL + 1
+    m = w.mats
+    w = w.replace(mats=m.replace(alive=m.alive.at[METAL].set(True).at[char].set(True), props=m.props.at[char].set(jnp.asarray(
+        props(density=400, strength=2, melt=3400, ignite=350, energy=31)))))
+    def go(coal, logs=0.):
+        a = edit(w, stock=w.sites.stock.at[:, SOFT].set(20.).at[:, METAL].set(.01).at[:, char].set(coal).at[:, K.WOOD].set(logs), value=w.sites.value.at[:, METAL].set(300.),
+                 link=w.sites.link * 0 - 1)
+        n = look(a)
+        zero = jnp.zeros(CFG.max_sites)
+        return make.workshops(a, n, jnp.zeros((CFG.max_sites, 8)), zero, zero, a.sites.stock, jnp.full(CFG.max_sites, 10.), a.key)[1][0]
+    with_it, without, by_wood = go(2.), go(0.), go(0., 20.)
+    assert .005 < float(with_it[METAL]) - .01 < .1 and float(with_it[char]) < 1.95
+    assert float(without[METAL]) == pytest.approx(.01)
+    assert float(by_wood[METAL]) > .015 and float(by_wood[K.WOOD]) < 19.9          # embers of an ordinary log fire
 
 
 # ---------------------------------------------------------------- the real law of materials

@@ -6,11 +6,12 @@ from ..core import config as K
 from ..core.det import segsum
 from ..core.names import E, EV, J, P, T
 from . import recipes, roles
-from .needs import (COOK_GJ, HEARTH, HEAT_GJ, IRR_LIFT, LIFT_MAN, MILL_WW, MINE_T, OPEN_FIRE, REAP_KM2, WOOD_T, tillable)
+from .needs import (BLOWN, COOK_GJ, HEARTH, HEAT_GJ, IRR_LIFT, LIFT_MAN, MILL_WW, MINE_T, OPEN_FIRE, REAP_KM2, WOOD_T, diggings, tillable)
 from .util import emit_top
 
 STAND_T = 15000.         # t of wood per km2 of closed forest, as in nature
 SPOILED = 11.            # t of ore made unreachable by cave-ins and thin faces for every tonne won
+HIDE = .06               # t of skins and furs with a tonne of meat
 DRY_KT_KM2 = .04         # a deposit thinner than this is given up
 TRIES = 3                # new charges tried in the whole world per week
 
@@ -60,6 +61,9 @@ def wild(w, n, cfg, g):
     got = limit * (1 - jnp.exp(-ask / jnp.maximum(limit, 1e-3)))
     meat = got / jnp.maximum(1000 * w.mats.props[K.MEAT, P["food"]], 20)
     fibre = hands * .006 * (.2 + w.water.moist[n.cell]) * jnp.clip(n.temp / 10, 0, 1)
+    # beasts give hides, winter and summer: a hunter's household dresses in what it eats. Fish do not
+    beasts = (game * land * g.area[around]).sum(1) / jnp.maximum((bearing * g.area[around]).sum(1), 1e-3)
+    fibre = fibre + HIDE * meat * jnp.clip(beasts, 0, 1)
     return meat * si.alive, fibre * si.alive
 
 
@@ -79,40 +83,43 @@ def mine(w, n, out, g):
     """[S,12] t of each mineral raised. Hard rock turns soft tools; deep pits fill with water unless drained."""
     si = w.sites
     cell, hands = n.cell, si.labour[:, J["mine"]] * si.alive
-    ore = w.land.ore[cell]
-    area = g.area[cell][:, None]
+    around, walk = diggings(g, cell)
+    C, A = g.area.shape[0], around.shape[1]
+    ore, area = w.land.ore[around], g.area[around][..., None]                      # [S,5,12], [S,5,1]
     rocks = slice(K.N_LIVING, K.N_RAW)
     hard = w.mats.props[rocks, P["hardness"]]
     bite = .06 + .94 * jax.nn.sigmoid(1.6 * (n.hard[:, None] - hard + .8))
     drained = jnp.clip((out[:, E["lift"]] + .1 * LIFT_MAN * hands) / jnp.maximum(n.seep, 1e-3), 0, 1)
-    sunk = n.depth * jnp.clip(w.water.moist[cell] + w.sky.rain[cell] / 60, 0, 1)[:, None] * (1 - drained[:, None])
-    ease = bite * (1 - .55 * n.depth) * (1 - .9 * sunk) * jnp.clip(ore / area / .15, 0, 1)
+    # pumps stand at home; a pit two days out is only ever bailed by hand
+    drained = drained[:, None, None] * jnp.where(jnp.arange(A) == 0, 1., .3)[:, None]
+    sunk = n.depth * jnp.clip(w.water.moist[around] + w.sky.rain[around] / 60, 0, 1)[..., None] * (1 - drained)
+    ease = bite[:, None] * walk[..., None] * (1 - .55 * n.depth) * (1 - .9 * sunk) * jnp.clip(ore / area / .15, 0, 1)
     ease = jnp.where(ore > DRY_KT_KM2 * area, ease, 0.)
     # dig what pays: worth per week of work, plus a little of everything out of curiosity
-    pull = ease * (si.value[:, rocks] + .3)
-    split = pull ** 2 / jnp.maximum((pull ** 2).sum(1, keepdims=True), 1e-9)
+    pull = ease * (n.sells[:, None, rocks] + .3)
+    split = pull ** 2 / jnp.maximum((pull ** 2).sum((1, 2), keepdims=True), 1e-9)
     broken = jnp.minimum(out[:, E["crush"]] * .5, 6 * MINE_T * hands)       # a crusher needs miners to feed it
-    hoist = 1 + jnp.clip(out[:, E["haul"]] * 6 / (hands + 1), 0, 2)[:, None] * n.depth
-    rate = (hands * MINE_T * n.mult + broken)[:, None] * hoist
-    t = rate * split * ease
+    hoist = 1 + jnp.clip(out[:, E["haul"]] * 6 / (hands + 1), 0, 2)[:, None, None] * n.depth
+    rate = (hands * MINE_T * n.mult + broken)[:, None, None] * hoist
+    t = rate * split * ease * (w.land.height[around] > 0)[..., None]
     # rubble and stone for walls comes up with whatever is dug
     want_kt = t * (1 + SPOILED) / 1000
-    total = segsum((want_kt * 1.0).reshape(-1),
-                   jnp.where(si.alive[:, None], cell[:, None] * K.N_MINERAL + jnp.arange(K.N_MINERAL), -1).reshape(-1),
-                   w.land.ore.size, 1e-5).reshape(w.land.ore.shape)
+    seg = around[..., None] * K.N_MINERAL + jnp.arange(K.N_MINERAL)
+    total = segsum(want_kt.reshape(-1), jnp.where(si.alive[:, None, None], seg, -1).reshape(-1), C * K.N_MINERAL, 1e-5).reshape(w.land.ore.shape)
     fit = jnp.minimum(1, w.land.ore / jnp.maximum(total, 1e-6))
     left = jnp.maximum(w.land.ore - total * fit, 0)
-    t = t * fit[cell]
+    t = t * fit[around]
     line = DRY_KT_KM2 * area
-    dried = (ore > line) & (left[cell] <= line) & (t > 0)
-    big = (t * dried).sum(1) / jnp.maximum(t.sum(1), 1e-6)
-    ev = emit_top(w.ev, EV["mine_dry"], cell, si.uid, -1, .15 + .85 * big, dried.any(1), 2)
-    return w.replace(land=w.land.replace(ore=left), ev=ev), t
+    dried = (ore > line) & (left[around] <= line) & (t > 0)
+    big = (t * dried).sum((1, 2)) / jnp.maximum(t.sum((1, 2)), 1e-6)
+    ev = emit_top(w.ev, EV["mine_dry"], cell, si.uid, -1, .15 + .85 * big, dried.any((1, 2)), 2)
+    return w.replace(land=w.land.replace(ore=left), ev=ev), t.sum(1)
 
 
-def kitchen(w, n, out, spare):
+def kitchen(w, n, out, spare, got=0.):
     """Eat. Whole grain passes half used; milled finely by machine it feeds a third more than by hand.
-    `spare`: idle hands that can turn a hand stone. Returns (stock, fed, hands used milling, grain milled by machine)."""
+    `spare`: idle hands that can turn a hand stone. `got` [S,M]: t brought in this week, already in store.
+    Returns (stock, fed, hands used milling, grain milled by machine)."""
     si, pr = w.sites, w.mats.props
     pw = roles.person_weeks(pr)
     rot = roles.spoil(pr, w.mats.src)
@@ -126,8 +133,9 @@ def kitchen(w, n, out, spare):
     good = pw * jnp.where(jnp.arange(K.N_MATS) == K.GRAIN, use[:, None], 1.)
     have = st * good
     total = have.sum(1)
-    weeks = total / jnp.maximum(n.need, 1)
-    ration = jnp.clip(.72 + .28 * weeks / 5, 0, 1)                        # a short store is made to last
+    # a store that runs down and would be empty in five weeks is made to last; who brings in enough every week need not save
+    short = jnp.maximum(n.need - (got * good).sum(1), .01 * n.need)
+    ration = jnp.clip(.72 + .28 * total / jnp.maximum(short, .01) / 5, 0, 1)
     # what rots soonest is eaten first
     first = have * (.05 + rot)
     eat = jnp.minimum(have, (n.need * ration)[:, None] * first / jnp.maximum(first.sum(1, keepdims=True), 1e-9))
@@ -180,21 +188,28 @@ def houses(w, n, out, stock, hands):
 def workshops(w, n, out, hot, cap, stock, hands, key):
     """Turn charges into other materials: known recipes when they pay, and now and then a try at something new.
 
-    Returns (world with new materials, stock, t of waste)."""
+    Returns (world with new materials, stock, t of waste, [S,7] t of charge worked cold by each process)."""
     si, S, M = w.sites, w.sites.pop.shape[0], K.N_MATS
     m, pr = w.mats, w.mats.props
     _, ke, kp = jax.random.split(key, 3)
-    fire = jnp.maximum(hot, OPEN_FIRE)
-    cap_hot = jnp.where(hot > OPEN_FIRE, cap, 0) + .03 * hands
+    # the hottest they can get: a furnace, or a small pot of embers and strong lungs
+    fire = jnp.maximum(hot, n.blown)
     # --- known recipes
     bk, row = n.book, jnp.arange(S)
     a0, b0, proc = jnp.clip(bk.a, 0), jnp.clip(bk.b, 0), bk.proc
-    edge, y, fa = recipes.edge(w, bk, fire)
+    edge, y, fa = recipes.edge(w, bk, fire, n.sells)
     fb = 1 - fa
     is_hot = roles.by_fire(proc)
-    caps = jnp.stack([cap_hot, out[:, E["crush"]] * .3 + .1 * hands, .1 * hands, .3 * hands, out[:, E["spin"]] + .003 * hands,
+    caps = jnp.stack([0 * hands, out[:, E["crush"]] * .3 + .1 * hands, .1 * hands, .3 * hands, out[:, E["spin"]] + .003 * hands,
                       out[:, E["press"]] + .05 * hands, .08 * hands], 1)                  # by process
     room = caps[:, jnp.clip(proc, 0, 6)]
+    can = lambda heat: bk.out[:, recipes.heat_index(heat)].T > 0
+    # what an open fire does goes quicker than what takes blowing, and the blown pot eats its fuel
+    easy, forced = can(jnp.full(S, OPEN_FIRE)), can(n.blown)
+    lasts = (stock * (n.fuel > 0)).sum(1) / jnp.maximum(n.fuel.sum(1), 1)
+    pots = jnp.where(easy, .03 * hands[:, None], jnp.where(forced, jnp.minimum(BLOWN * hands, .5 * lasts)[:, None], 0.))
+    furnace = jnp.where(hot > OPEN_FIRE, cap, 0)[:, None] * can(hot)
+    room = jnp.where(is_hot, pots + furnace, room)
     spare = stock * jnp.where(roles.person_weeks(pr) > 20, .1, .5)
     # t of charge that a store allows, by its scarcer half
     charge = lambda have: jnp.minimum(have[:, a0] / jnp.maximum(fa, 1e-3),
@@ -208,17 +223,20 @@ def workshops(w, n, out, hot, cap, stock, hands, key):
         one = lambda i: jax.nn.one_hot(i, M)
         gone = q[:, None] * (fa[row, k][:, None] * one(a0[k]) + fb[row, k][:, None] * one(b0[k]))
         got = q * y[row, k]
-        return jnp.maximum(stock - gone + got[:, None] * one(K.N_RAW + k), 0), (q - got) * ~(proc[k] >= 4)
-    stock, w1 = do(stock, is_hot)
-    stock, w2 = do(stock, ~is_hot)
+        # the furnace has paid for its own fuel
+        by_mouth = jnp.maximum(q - furnace[row, k], 0) * ~easy[row, k] * is_hot[k]
+        stock = stock - by_mouth[:, None] * n.fuel
+        ran = q[:, None] * jax.nn.one_hot(jnp.clip(proc[k], 0, 6), 7)
+        return jnp.maximum(stock - gone + got[:, None] * one(K.N_RAW + k), 0), (q - got) * ~(proc[k] >= 4), ran
+    stock, w1, _ = do(stock, is_hot)
+    stock, w2, ran = do(stock, ~is_hot)
 
     # --- something new: curious heads and people set to invent throw odd things in the fire
-    u = m.alive[K.N_RAW:].mean()
     head = si.head
     cur = jnp.where(head >= 0, w.ppl.temper[jnp.clip(head, 0), T["curious"]], 0.)
     zeal = (.015 * si.labour[:, J["invent"]] + .004 * si.labour[:, J["work"]] + .0002 * n.pop) * (1 + .8 * cur)
-    # a furnace hotter than anyone had begs to be tried
-    zeal = zeal * jnp.where(hot > OPEN_FIRE, 1 + (hot - OPEN_FIRE) / 400, 1.) * (1 - u) ** 1.5
+    # a fire hotter than anyone had begs to be tried
+    zeal = zeal * jnp.where(fire > OPEN_FIRE, 1 + (fire - OPEN_FIRE) / 400, 1.)
     prio = jax.random.uniform(kp, (S,)) - (1 - jnp.exp(-zeal))
     order = jax.lax.top_k(jnp.where(si.alive, -prio, -9.), min(TRIES, S))[1]
 
@@ -227,9 +245,10 @@ def workshops(w, n, out, hot, cap, stock, hands, key):
         pr, s = m.props, order[j]
         kj = jax.random.split(jax.random.fold_in(ke, j), 4)
         go = (prio[s] < 0) & si.alive[s]
-        # the hottest fire they have, or one a few colours cooler
+        # mostly the hottest fire they have, or one a few colours cooler
         top = recipes.heat_index(fire[s])
-        warmth = jnp.asarray(recipes.HEATS)[jnp.clip(top - jax.random.randint(kj[3], (), 0, 4), 1, None)]
+        cooler = jax.random.categorical(kj[3], jnp.log(jnp.array([.4, .3, .2, .1])))
+        warmth = jnp.asarray(recipes.HEATS)[jnp.clip(top - cooler, 1, None)]
         # mostly fire, or whatever the machines here are good at
         lp = jnp.log(jnp.array([4., .4, .5, 1.5, .4, .6, .4]) + 3 * jnp.array([0, 1, 0, 0, 1, 1, 0]) *
                      (jnp.array([0, out[s, E["crush"]], 0, 0, out[s, E["spin"]], out[s, E["press"]], 0]) > .01))
@@ -267,7 +286,7 @@ def workshops(w, n, out, hot, cap, stock, hands, key):
         return (m, stock, emit_top(ev, EV["new_material"], si.cell[s][None], slot, si.uid[s], mag, new[None], 1)), None
 
     (m, stock, ev), _ = jax.lax.scan(attempt, (m, stock, w.ev), jnp.arange(order.shape[0]))
-    return w.replace(mats=m, ev=ev), stock, w1 + w2
+    return w.replace(mats=m, ev=ev), stock, w1 + w2, ran
 
 
 def rot(w, n, stock):
@@ -277,6 +296,10 @@ def rot(w, n, stock):
     warm = jnp.clip(2. ** ((n.temp - 10) / 10), .03, 4)[:, None]
     dry = jnp.clip(.5 + w.water.moist[n.cell], .5, 1.5)[:, None]
     lose = 1 - (1 - jnp.clip(r, 0, .9)) ** (warm * jnp.where(pr[:, P["food"]] > .02, dry, 1.))
+    # mice, damp and mould do not get into a jar
+    food = pr[:, P["food"]] > .02
+    covered = jnp.clip((stock * roles.jar(pr)).sum(1) / (roles.JAR_T * (stock * food).sum(1) + 1e-3), 0, 1)
+    lose = lose * jnp.where(food, 1 - .6 * covered[:, None], 1.)
     pop = n.pop[:, None]
     q = roles.tool_quality(pr)
     worn = jnp.where(q > .1, .004 * .003 * pop / (.2 + pr[:, P["toughness"]]), 0.)
