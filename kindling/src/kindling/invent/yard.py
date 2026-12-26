@@ -20,7 +20,7 @@ N_CH = K.N_EFFECTS + 1
 N_NICHE = N_CH * 4                      # niche = channel * 4 + source; for smelting the four are heat bands instead
 SMELT = E["smelt"]
 BANDS = np.array([800., 1000., 1200.])  # C
-BASE, SHARE, PLAIN = .25, .3, .995     # see quality
+BASE, SHARE, PLAIN = .25, 0., .965     # see quality
 
 
 def source_of(prof: Profile, handled):

@@ -30,6 +30,7 @@ class Season:
         self.wide = rows.shape[1] == len(SITE_FIELDS) and len(rows) > 0 and bool((rows[:, COL["led"]] >= 0).any())
         self.pop = {int(u): int(n) for u, n in rows[:, [0, 2]].tolist()} if len(rows) else {}
         self.total = sum(self.pop.values())
+        self.most = int(rows[:, COL["led"]].max()) if self.wide else 0        # the largest following of the season
         # design -> {site uid: copies}
         self.mach = collections.defaultdict(dict)
         if len(rows):
@@ -126,7 +127,7 @@ def spread(T, book, c, now):
     """A machine many places have come to use: one entry instead of one for every copy."""
     for d, where in sorted(now.mach.items()):
         n, k = now.copies[d], len(where)
-        level = _level(k, PLACES) + _level(n, COPIES)
+        level = (_level(k, PLACES) if k >= .3 * len(now.pop) else 0) + _level(n, COPIES)
         if not level or not _real(book, d):
             continue
         x = book.designs[d]
@@ -141,7 +142,7 @@ def spread(T, book, c, now):
         yield dict(kind="machine_built", key=f"spread:{d}#{level}", mag=min(k / max(len(now.pop), 1), 1), design=d, uid=x["maker_uid"], site=x["site_uid"],
                    causes=[book.born_of.get(d, -1)], touch=sum(now.pop[u] for u in where),
                    say=(title, f"{_years(now.step - x['step'])} after {book.person(x['maker_uid'])} worked it out at {book.site(x['site_uid'])}, {_n(n)} copies are at work in "
-                        f"{count(k)} of the planet's {count(len(now.pop))} places.", near, lead, _maker(book, d, now.step)))
+                        f"{count(k)} of the planet's {count(len(now.pop))} places.", near, lead, "" if f"spread:{d}" in T.told else _maker(book, d, now.step)))
 
 
 def overtaken(T, book, c, now):
@@ -164,7 +165,7 @@ def overtaken(T, book, c, now):
         if any(r.get(i, (0,))[0] != d for r in ends) or any(i not in r for r in starts) or len({r[i][0] for r in starts}) > 1:
             continue
         old, m = starts[0][i]
-        if old == d or m < 4 or n < 5 or n < 1.2 * now.copies.get(old, 0):
+        if old == d or m < 4 or n < 6 or n < 1.5 * now.copies.get(old, 0):
             continue
         a, b = book.designs[d], book.designs[old]
         r = best(a)[1] / best(b)[1]
@@ -201,10 +202,12 @@ def other_use(T, book, c, now):
             continue
         x = book.designs[d]
         side = max(p[use] for p in x["effect"])
+        if words.HANDS[i] * amount < 1.25 * words.HANDS[use] * side:
+            continue                                           # as good at both: only its name says otherwise
         runs = {u for (e, _), w in where.items() if e == d for u in w if u in now.pop}
         yield dict(kind="machine_built", key=f"other_use:{i}:{use}", mag=min(len(places) / max(len(now.pop), 1) + .2, 1), design=d, uid=x["maker_uid"], causes=[book.born_of.get(d, -1)],
                    site=max(places, key=lambda u: (now.pop[u], u)), touch=sum(now.pop[u] for u in places),
-                   say=(f"Not for {words.JOB[i]}: {x['name']} is kept for {words.JOB[use]}", f"It {does(i, amount)} and, on the side, {does(use, side)}. "
+                   say=(f"Not for {words.JOB[i]}: {x['name']} is kept for {words.JOB[use]}", f"It {does(i, amount)} and, on the side, {does(use, side).removeprefix('can ')}. "
                         f"In {f'all {count(len(places))}' if len(places) == len(runs) else f'{count(len(places))} of the {count(len(runs))}'} places that run it, the side work is what saves people the most time."))
 
 
@@ -222,7 +225,7 @@ def extinct(T, book, c, now):
         x = book.designs[d]
         i, _ = best(x)
         heir = max(((m, e) for e, m in now.copies.items() if _real(book, e) and best(book.designs[e])[0] == i), default=None)
-        then = f"{book.designs[heir[1]]['name']} does its work now." if heir else f"Nothing has taken its place: {words.JOB[i]} is done by hand again."
+        then = f"{book.designs[heir[1]]['name']} does its work now." if heir else f"No other machine made for {words.JOB[i]} is at work."
         forgot = f"Nobody had understood it since year {c.lost[d] // YEAR + 1}." if d in c.lost else ""
         yield dict(kind="machine_worn_out", key=f"extinct:{d}", mag=min(n / (n + 20), 1), design=d, uid=x["maker_uid"], site=x["site_uid"], causes=[book.born_of.get(d, -1)],
                    say=(f"The last of {x['name']} is gone", f"{count(int(n))} copies once stood. Now there are none, {_years(now.step - x['step'])} after it was worked out.", forgot, then))
@@ -245,7 +248,7 @@ def inventor(T, book, c, now):
         yield dict(kind="invention", key=f"inventor:{u}#{level}", mag=min(len(ds) / 10, 1), uid=u, site=ds[-1]["site_uid"], design=ds[-1]["id"],
                    causes=[book.born_of.get(d["id"], -1) for d in ds], say=(
                        f"{book.person(u)}'s {ordinal(len(ds))} machine", f"{book.person(u)} of {book.site(ds[-1]['site_uid'])}{f', now {age},' if age is not None else ''} has worked out {many(len(ds), 'machine')} "
-                       f"in {_years(max(now.step - ds[0]['step'], 60))}: {_list(words._a(w) for w in sorted({d['what'] for d in ds}))}.", f"{_n(n)} copies of them stand today." if n >= 5 else ""))
+                       f"in {_years(max(now.step - ds[0]['step'], 60))}: {_list(words._a(w) if k == 1 else many(k, w, w + ('es' if w.endswith('s') else 's')) for w, k in sorted(collections.Counter(d['what'] for d in ds).items()))}.", f"{_n(n)} copies of them stand today." if n >= 5 else ""))
 
 
 def _list(xs):
@@ -256,14 +259,14 @@ def _list(xs):
 def cradle(T, book, c, now):
     """Most of a planet's inventions come from one small place."""
     ds = [x for x in book.designs.values() if x["step"] <= now.step and x["maker_uid"] >= 0]
-    level = _level(len(ds), [10, 25, 60, 150])
+    level = _level(len(ds), [25, 100, 400])
     if not level or not now.total:
         return
     u, n = max(collections.Counter(x["site_uid"] for x in ds).items(), key=lambda z: (z[1], -z[0]))
     share = now.pop.get(u, 0) / now.total
     if u in now.pop and n >= .45 * len(ds) and share <= .5 * n / len(ds):
         yield dict(kind="invention", key=f"cradle:{u}#{level}", mag=n / len(ds), site=u, touch=now.pop[u], say=(
-            f"{book.site(u)}, where machines come from", f"{count(n)} of the {count(len(ds))} machines ever worked out come from {book.site(u)}, home to {_share(share)} of the planet's people."))
+            f"{book.site(u)}, where machines come from", f"{count(n)} of the {count(len(ds))} machines ever worked out come from {book.site(u)}, home today to {_share(share)} of the planet's people."))
 
 
 def obituary(T, book, c, now):
@@ -281,7 +284,7 @@ def obituary(T, book, c, now):
             continue
         yield dict(kind="leader_dies", key=f"obituary:{u}", mag=min(len(where) / max(len(now.pop), 1), 1), uid=u, site=p.get("site_uid", -1), design=d, causes=[book.born_of.get(d, -1)],
                    touch=sum(now.pop[s] for s in where), say=(f"{book.person(u)} dies, maker of the {words._owner(book, x['name'], u)}",
-                   f"{book.person(u)} dies at {(died - p['born_step']) // YEAR}. {count(len(where)).capitalize()} places run the machine worked out {_years(died - x['step'])} ago."))
+                   f"{book.person(u)} dies at {(died - p['born_step']) // YEAR}. {count(len(where)).capitalize()} places run the {x.get('what') or 'machine'} {book.person(u)} worked out {_years(died - x['step'])} before."))
 
 
 def machine_town(T, book, c, now):
@@ -395,7 +398,7 @@ def hungry(T, book, c, now):
     seasons = T.last(16)
     for u in sorted(now.pop) if seasons else ():
         fed = [s.get(u, "fed") for s in seasons]
-        if now.pop[u] < max(20, .03 * now.total) or None in fed or sum(x < .85 for x in fed) < 13 or now.pop[u] < .8 * seasons[0].pop[u]:
+        if now.pop[u] < max(20, .03 * now.total) or None in fed or np.mean(fed) >= .8 or sum(x < .85 for x in fed) < 13 or now.pop[u] < .8 * seasons[0].pop[u]:
             continue
         yield dict(kind="famine", key=f"hungry:{u}", mag=min(1 - np.mean(fed), 1), site=u, touch=now.pop[u], say=(
             f"{book.site(u)} goes hungry for years, and stays", f"For four years the people of {book.site(u)} have had {_share(np.mean(fed))} of the food they need. {_n(now.pop[u])} of them are still there."))
@@ -406,12 +409,14 @@ def alone(T, book, c, now):
     if len(T.past) < T.LOOK or now.step % YEAR:
         return
     def ties(s):
-        return {int(x) for r in s.rows for l, t in zip(r[LINK[0]], r[LINK[1]]) if l >= 0 and t > 0 for x in (r[0], l)}
-    busy, trading = set().union(*(ties(s) for s in list(T.past)[::4])), len(ties(now))
-    us = sorted((u for u in now.pop if u not in busy and now.pop[u] >= 20 and u in T.past[0].pop), key=lambda u: (-now.pop[u], u))
+        a, b = np.nonzero((s.rows[:, LINK[0]] >= 0) & (s.rows[:, LINK[1]] > 0))
+        return {*s.rows[a, 0].astype(int).tolist(), *s.rows[a, np.array(LINK[0])[b]].astype(int).tolist()}
+    busy, trading = set().union(*(ties(s) for s in T.past)), len(ties(now))
+    said = {int(u) for k in T.told if k.startswith("alone:") for u in k[6:].split(",")}
+    us = sorted((u for u in now.pop if u not in busy | said and now.pop[u] >= 20 and u in T.past[0].pop), key=lambda u: (-now.pop[u], u))
     if us and trading >= .5 * len(now.pop) >= 4:
         who, one = _list([book.site(u) for u in us[:3]]), len(us) == 1
-        yield dict(kind="pop_record", key=T.anew("alone", 20), mag=.6, site=us[0], touch=sum(now.pop[u] for u in us), say=(
+        yield dict(kind="pop_record", key=f"alone:{','.join(map(str, us))}", mag=.6, site=us[0], touch=sum(now.pop[u] for u in us), say=(
             f"{who} keep{'s' if one else ''} to {'itself' if one else 'themselves'}", f"{who} {'has' if one else 'have'} traded with nobody for 20 years, while {count(trading)} of {count(len(now.pop))} places do. "
             f"{_n(sum(now.pop[u] for u in us))} people live there."))
 
@@ -445,9 +450,9 @@ def downfall(T, book, c, now):
         near = [x for x in c.recent["site_founded"] if when - YEAR <= x["step"] <= now.step and x["a"] in now.pop and c.km(book.sites[u]["cell"], x["cell"]) <= 60]
         big = max(near, key=lambda x: (now.pop[x["a"]], -x["a"]), default=None)
         went = f"{book.site(big['a'])}, founded in the same years {_n(c.km(book.sites[u]['cell'], big['cell']))} km away, has {_n(now.pop[big['a']])}." if big and now.pop[big["a"]] >= .3 * (top - n) else ""
-        why = f"In between came {_list([words._a(w) if w not in ('hunger', 'sickness', 'killing cold', 'frost') else w for w in names[:3]])}." if names else "" if went else "No disaster explains it: people simply left."
+        why = f"In between came {_list([words._a(w) if w not in ('hunger', 'sickness', 'killing cold', 'frost') else w for w in names[:3]])}." if names else "" if went else "No disaster on record explains it."
         yield dict(kind="collapse", key=T.anew(f"downfall:{u}", 40), mag=min(1 - n / top, 1), site=u, touch=top - n, causes=[e["id"] for e in harm[:3] if "id" in e], say=(
-            f"{book.site(u)} empties", f"{book.site(u)} had {_n(top)} people in year {when // YEAR + 1}{f', {_share(top / total)} of everyone alive' if top > .15 * total else ''}. Now it has {_n(n)}.", why, went))
+            f"{book.site(u)} loses {'most' if n < .35 * top else 'half'} of its people", f"{book.site(u)} had {_n(top)} people in year {when // YEAR + 1}{f', {_share(top / total)} of everyone alive' if top > .15 * total else ''}. Now it has {_n(n)}.", why, went))
 
 
 def comeback(T, book, c, now):
@@ -462,7 +467,7 @@ def comeback(T, book, c, now):
         if before[0] < max(35, .06 * now.total) or n < before[0] or sum(x[0] <= .55 * before[0] and x[1] > before[1] for x in series) < 8:
             continue
         yield dict(kind="pop_record", key=T.anew(f"comeback:{u}", 40), mag=min(1 - low / before[0], 1), site=u, touch=n, causes=[e["id"] for e in book.events if e.get("key", "").startswith(f"downfall:{u}#")][-1:], say=(
-            f"{book.site(u)} comes back", f"{book.site(u)} had {_n(before[0])} people in year {before[1] // YEAR + 1} and only {_n(low)} {f'in year {when // YEAR + 1}' if when // YEAR > before[1] // YEAR else 'before that year was out'}. Now it has {_n(n)}, more than ever." if n > 1.1 * max(x[0] for x in series[:-1]) else
+            f"{book.site(u)} comes back", f"{book.site(u)} had {_n(before[0])} people in year {before[1] // YEAR + 1} and only {_n(low)} {f'in year {when // YEAR + 1}' if when // YEAR > before[1] // YEAR else 'before that year was out'}. Now it has {_n(n)}, more than before." if n > 1.1 * before[0] else
             f"{book.site(u)} had {_n(before[0])} people in year {before[1] // YEAR + 1} and only {_n(low)} {f'in year {when // YEAR + 1}' if when // YEAR > before[1] // YEAR else 'before that year was out'}. Now it has {_n(n)} again."))
 
 
@@ -486,6 +491,7 @@ def moving(T, book, c, now):
     ten = 10 * YEAR
     if now.step % ten or now.step < ten:
         return
+    none = lambda n: count(n) if n else "none"
     say = lambda k, a, b: [e for e in c.recent[k] if a < e["step"] <= b]
     new, gone = say("site_founded", now.step - ten, now.step), say("site_abandoned", now.step - ten, now.step)
     if len(new) + len(gone) < 6:
@@ -496,10 +502,12 @@ def moving(T, book, c, now):
     who = pairs.most_common(1)
     big = max(last, key=lambda u: (now.pop[u], -u), default=None)
     before = len(say("site_founded", now.step - 2 * ten, now.step - ten))
-    odd = "twice as many as in the ten years before" if before and len(new) >= 2 * before else "half as many as in the ten years before" if len(new) and before >= 2 * len(new) else ""
-    head = f"Ten restless years: {many(len(new), 'place')} founded, {count(len(gone))} given up" if len(gone) > .6 * len(new) else f"Ten years of settling: {many(len(new), 'new place')}"
+    odd = "at least twice as many as in the ten years before" if before and len(new) >= 2 * before else "at most half as many as in the ten years before" if len(new) and before >= 2 * len(new) else ""
+    if not odd and any(k.startswith("moving:") for k in T.told):
+        return                                                 # much as before: no news
+    head = f"Ten restless years: {many(len(new), 'place')} founded, {none(len(gone))} given up" if len(gone) > .6 * len(new) else f"Ten years of settling: {many(len(new), 'new place')}"
     yield dict(kind="pop_record", key=f"moving:{now.step // ten}", mag=min((len(new) + len(gone)) / (2 * len(now.pop) + 1), 1), site=-1 if big is None else big, touch=sum(now.pop[u] for u in last), say=(
-        head, f"In ten years {many(len(new), 'place')} {'was' if len(new) == 1 else 'were'} founded{f', {odd}' if odd else ''}, and {count(len(gone))} given up. {count(len(last)).capitalize()} of the new ones {'is' if len(last) == 1 else 'are'} still lived in.",
+        head, f"In ten years {many(len(new), 'place')} {'was' if len(new) == 1 else 'were'} founded{f', {odd}' if odd else ''}, and {none(len(gone))} given up. {none(len(last)).capitalize()} of the new ones {'is' if len(last) == 1 else 'are'} still lived in.",
         f"{book.site(big)} grew the most, to {_n(now.pop[big])} people." if big is not None else "", f"{who[0][0]} founded {'most of them' if who[0][1] > .5 * len(last) else 'more of them than anyone else'}." if who and who[0][1] >= 3 else ""))
 
 
@@ -518,7 +526,7 @@ def _tops(book, s):
 def _shapes(book, s):
     """leader -> (levels against the fewest that would do, share who answer straight to them), for followings of 30 or more."""
     # two followers each is the narrowest ladder that still branches: it needs log2(1 + followers) levels
-    return {u: (d / np.log2(1 + led), direct / led) for u, led, d, direct, _ in _tops(book, s) if led >= max(30, .05 * s.total)} if s.wide else {}
+    return {u: (d / np.log2(1 + led), direct / led, d, led) for u, led, d, direct, _ in _tops(book, s) if led >= max(30, .05 * s.total)} if s.wide else {}
 
 
 def _shape(T, book, now, want):
@@ -536,20 +544,23 @@ def _shape(T, book, now, want):
             continue
         others = [x[k] for s in T.past for v, x in s.shapes.items() if v != u]
         if len(others) >= 60 and np.mean(mine) >= np.percentile(others, 96):
-            yield u, led, deep, direct, sites
+            yield u, led, deep, direct, sorted(x[2] for s in T.past for v, x in s.shapes.items() if v != u and led / 2 <= x[3] <= 2 * led)
 
 
 def deep(T, book, c, now):
     """A long ladder of leaders over few people."""
-    for u, led, d, direct, sites in _shape(T, book, now, "deep") or ():
+    for u, led, d, direct, others in _shape(T, book, now, "deep") or ():
+        usual = others[len(others) // 2] if len(others) >= 20 else d
+        if d < usual + 2:
+            continue
         yield dict(kind="leader_rises", key=f"deep#{d}", mag=min(d / 12, 1), uid=u, site=book.cast.get(u, {}).get("site_uid", -1), touch=led, say=(
             f"{book.person(u)} rules through {count(d)} ranks", f"Between {book.person(u)} and the lowest of {_n(led)} followers stand {many(d - 1, 'level')} of leaders. "
-            f"Only {many(direct, 'person', 'people')} answer{'s' if direct == 1 else ''} to {book.person(u)} directly.", f"No other leader has kept up so long a ladder."))
+            f"Only {many(direct, 'person', 'people')} answer{'s' if direct == 1 else ''} to {book.person(u)} directly.", f"No other leader of about as many people in the last 20 years has had so long a ladder." if d > others[-1] else f"Others with about as many followers mostly have {count(usual)}."))
 
 
 def flat(T, book, c, now):
     """Many people who all follow one leader directly."""
-    for u, led, d, direct, sites in _shape(T, book, now, "flat") or ():
+    for u, led, d, direct, _ in _shape(T, book, now, "flat") or ():
         if direct < 15:
             continue
         yield dict(kind="leader_rises", key=f"flat:{u}", mag=min(direct / 60, 1), uid=u, site=book.cast.get(u, {}).get("site_uid", -1), touch=led, say=(
@@ -582,7 +593,7 @@ def house(T, book, c, now):
         since = next(s for s, u in r if u == line[0])
         yield dict(kind="leader_rises", key=f"house:{p}#{len(line)}", mag=min(len(line) / 6, 1), uid=line[-1], site=book.cast.get(line[-1], {}).get("site_uid", -1), touch=led, say=(
             f"The {ordinal(len(line))} generation: the house of {book.person(line[0])}", f"{book.person(line[-1])} now leads {v['name']}, after {_list([f'{words._a(_kin(k))} ({book.person(u)})' for k, u in enumerate(reversed(line[:-1]))][:3])}.",
-            f"The family has led for {_years(now.step - since)}." if now.step - since > YEAR else ""))
+            f"The family has led them for {_years(now.step - since)}." if now.step - since > YEAR else ""))
 
 
 def _kin(k):
@@ -620,7 +631,7 @@ def people_rise(T, book, c, now):
         v = book.peoples[p]
         x, low = min(((x, s[p]) for x, s in past), key=lambda z: z[1] / max(z[0].total, 1))
         yield dict(kind="leader_rises", key=T.anew(f"people_rise:{p}", 40), mag=share, uid=v["roots"][-1][1], site=book.cast.get(v["roots"][-1][1], {}).get("site_uid", -1), touch=n, say=(
-            f"{_cap(v['name'])} now hold half the planet" if share < .6 else f"Most people now belong to {v['name']}",
+            f"{'Half of all' if share < .6 else 'Most'} people now belong to {v['name']}",
             f"{book.person(v['roots'][-1][1])} of {v['name']} leads places with {_n(n)} of the planet's {_n(now.total)} people. {f'{_years(now.step - x.step)} ago it was {_share(low / max(x.total, 1))}.' if low else f'{_years(now.step - v["founded_step"])} ago there was no such people.' if now.step - v["founded_step"] < 20 * YEAR else f'{_years(now.step - x.step)} ago they had hardly anyone.'}"))
 
 
@@ -638,7 +649,11 @@ def people_fall(T, book, c, now):
         v = book.peoples[p]
         left = [e for e in c.recent["split"] if top[1] <= e["step"] and book.root2pid.get(e["a"]) == p and c.moved(book, e) > .1 * top[2]]
         gain = max(((s, q) for q, s in past[-1][1].items() if book.peoples[q].get("from") == p), default=None)
+        heads = {u for _, u in v["roots"]}
+        dead = next((e for e in reversed(c.recent["leader_dies"]) if e["a"] in heads and e["step"] >= top[1] - K.STEPS_PER_SEASON), None)
         why = f"{book.peoples[gain[1]]['name']}, who broke away from them, are {_n(gain[0])} today." if gain and gain[0] > n else ""
+        if dead:
+            why = f"{book.person(dead['a'])}, who led them, died in year {dead['step'] // YEAR + 1}. {_cap(why)}".strip()
         yield dict(kind="leader_dies", key=T.anew(f"people_fall:{p}", 40), mag=min(top[0], 1), uid=v["roots"][-1][1], site=book.cast.get(v["roots"][-1][1], {}).get("site_uid", -1), touch=top[2], causes=[e["id"] for e in left[-3:] if "id" in e], say=(
             f"{_cap(v['name'])} fall from power", f"In year {top[1] // YEAR + 1} {_share(top[0])} of everyone alive belonged to {v['name']}. Now it is {_share(shares[-1][0])}, {_n(n)} people.", _cap(why)))
 
@@ -646,17 +661,18 @@ def people_fall(T, book, c, now):
 def people_end(T, book, c, now):
     """A people with a long past is a people no more."""
     for p, v in sorted(book.peoples.items()):
-        if v["ended_step"] != now.step or now.step - v["founded_step"] < 40 * YEAR:
+        end = v["ended_step"]                                  # wait a year: a leader may join another and be back by spring
+        if end is None or not YEAR <= now.step - end < YEAR + K.STEPS_PER_SEASON or end - v["founded_step"] < 40 * YEAR:
             continue
         past = _peoples(T, book, now)
         top = max((s[p] for _, s in past), default=0)
         if top < max(20, .05 * now.total):
             continue
         last = v["roots"][-1][1]
-        joined = next((e for e in reversed(c.recent["merge"]) if e["b"] == last and now.step - e["step"] < YEAR), None) or next((e for e in reversed(c.recent["conquest"]) if e["b"] == last and now.step - e["step"] < YEAR), None)
+        joined = next((e for e in reversed(c.recent["merge"]) if e["b"] == last and end - YEAR < e["step"] <= end), None) or next((e for e in reversed(c.recent["conquest"]) if e["b"] == last and end - YEAR < e["step"] <= end), None)
         how = (f"{book.person(last)}, their last leader, joined {book.person(joined['a'])}." if joined["kind"] == "merge" else f"{book.person(joined['a'])} beat {book.person(last)}, their last leader.") if joined else f"{book.person(last)} was their last leader."
-        yield dict(kind="leader_dies", key=T.anew(f"people_end:{p}", 20), mag=min((now.step - v["founded_step"]) / (200 * YEAR), 1), uid=last, site=book.cast.get(last, {}).get("site_uid", -1), touch=top, causes=[joined["id"]] if joined and "id" in joined else [], say=(
-            f"{_cap(v['name'])} are no more", f"After {_years(now.step - v['founded_step'])} and {many(len({u for _, u in v['roots']}), 'leader')} nobody goes by the name of {v['name']}. In the last 20 years they were up to {_n(top)} people.", how))
+        yield dict(kind="leader_dies", key=T.anew(f"people_end:{p}", 20), mag=min((end - v["founded_step"]) / (200 * YEAR), 1), uid=last, site=book.cast.get(last, {}).get("site_uid", -1), touch=top, causes=[joined["id"]] if joined and "id" in joined else [], say=(
+            f"{_cap(v['name'])} are no more", f"After {_years(end - v['founded_step'])} and {many(len({u for _, u in v['roots']}), 'leader')} the name of {v['name']} died out last year. Within the last 20 years they were up to {_n(top)} people.", how))
 
 
 def restless(T, book, c, now):

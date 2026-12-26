@@ -157,8 +157,15 @@ class Chronicle:
         """True for the daily bread: it is counted, and shows up in entries about many of them, but gets none of its own."""
         k, m = e["kind"], e["mag"]
         total = sum(pop.values()) if pop else 0
-        if e.get("act") or not total or not self.mags[k] or k in ("god_act", "conquest", "meteor", "famine", "cold_deaths", "first_people", "pop_record", "knowhow_lost"):
+        if e.get("act") or not total or not self.mags[k] or k in ("god_act", "conquest", "meteor", "pop_record", "knowhow_lost"):
             return False
+        if k == "first_people":
+            return True                            # the first one told names them all
+        if k in ("famine", "cold_deaths"):
+            here = pop.get(e["a"], 0)              # a hamlet that loses a handful
+            return here < 15 and m / max(1 - m, .02) * here < 6 and m <= self.mags[k][-1]
+        if k == "raid" and any(x["kind"] == "conquest" and (x["step"], x["a"], x["b"]) == (e["step"], e["a"], e["b"]) for x in book.waiting):
+            return True                            # its outcome is told instead
         many = max(.15 * total, 20)
         sub = self.subject(e)
         lately = e["step"] - self.last_here.get((k, sub), -10 ** 9)
@@ -173,7 +180,7 @@ class Chronicle:
         if k == "collapse":
             # the death or the split that did it has been told already
             told = any(x["step"] >= e["step"] - 13 and "id" in x and book.cast.get(x["a"], {}).get("site_uid") == e["a"] for q in ("leader_dies", "split") for x in list(self.recent[q])[-12:])
-            return told or 40 * m / max(1 - m, .02) < many or lately < 10 * YEAR
+            return told or 40 * m / max(1 - m, .02) < (many if m > self.mags[k][-1] else .4 * total) or lately < 10 * YEAR
         if k == "site_founded":
             if self.near(book, e)[0] >= 60:
                 return False
@@ -202,9 +209,9 @@ class Chronicle:
         if k == "quake":
             return (m < .2 or m < .5 and lately < 10 * YEAR or pop.get(e["a"], 0) < max(25, .05 * total)) if e["a"] >= 0 else (far > 150 or m <= self.mags[k][-1])
         if k in ("flood", "fire", "drought", "freeze"):
-            return far > 40 or lately < 5 * YEAR
+            return far > 40 or (lately < 20 * YEAR and m <= self.mags[k][-1])
         if k == "epidemic":
-            return lately < 5 * YEAR
+            return lately < 20 * YEAR and m <= self.mags[k][-1]
         return False
 
     def reborn(self, e):
@@ -265,7 +272,11 @@ class Chronicle:
 
     @staticmethod
     def worth(e, book):
-        """What a new machine adds: less than 1 when an older one already does the same work better."""
+        """What a new machine adds, or one that spreads: less than 1 when another already does the same work better."""
+        if book is not None and e.get("story") == "spread":
+            me = words.best(book.designs[e["design"]])
+            top = max(x for i, x in (words.best(d) for d in book.designs.values() if "effect" in d) if i == me[0])
+            return min(1., .6 + .4 * 1.2 * me[1] / max(top, 1e-9))
         if book is None or e["kind"] not in ("invention", "first_of_kind") or "effect" not in book.designs.get(e["design"], {}):
             return 1.
         old = words.relatives(book, e["design"], e["step"])
@@ -276,7 +287,7 @@ class Chronicle:
         s = .5 * self.rarity(e) + .25 * self.extremity(e) + .25 * self.reach(e, pop, book)
         dims_all = e["kind"] == "eruption" and links.eruption_size(e) >= .4 and math.isfinite(far)
         s *= 1 if dims_all else .4 + .6 / (1 + (max(far - 15, 0) / 60) ** 2)
-        s *= STORY.get(e.get("story"), .8) if e.get("story") else STAKE.get(e["kind"], .7) * self.worth(e, book)
+        s *= (STORY.get(e["story"], .8) if e.get("story") else STAKE.get(e["kind"], .7)) * self.worth(e, book)
         return max(s * self.tired(e), .7 if e["kind"] == "god_act" else 0.)
 
     # --- memory -------------------------------------------------------------------------------------------------------

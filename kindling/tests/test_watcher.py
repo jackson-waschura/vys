@@ -149,6 +149,34 @@ def test_a_lost_machine_found_again():
     assert e["title"].endswith("finds machine 2 again") and "30 years ago" in e["text"]
 
 
+def test_a_long_reign_is_counted_from_its_start():
+    b = full()
+    say(b, 52, ("leader_rises", 0, 10, 0, .4))
+    say(b, 52 * 40, ("leader_rises", 0, 10, 0, .6))                    # the same leader, told again for growing
+    b.ranks = {10: 200}
+    e, = say(b, 52 * 41, ("leader_dies", 0, 10, 0, 1.))
+    assert "first came to lead 40 years before" in e["text"]
+
+
+def test_one_entry_for_the_first_people():
+    b = full()
+    e, = say(b, 0, *(("first_people", u, u, -1, .25) for u in range(4)))
+    assert "510 people begin at four places" in e["text"] and all(b.site(u) in e["text"] for u in range(4)) and len(b.notices) == 3
+
+
+def test_a_machine_still_standing_was_not_lost():
+    b = full()
+    b.designs[2] = design(2, 90, .0036)
+    say(b, 90, ("invention", 0, 2, 10, .5))
+    b.copies = {2: 3.}
+    say(b, 500, ("knowhow_lost", 0, 2, 10, .5))
+    b.designs[3] = design(3, 520 + 52 * 30, .0036, maker=12)
+    e, = say(b, 520 + 52 * 30, ("invention", 0, 3, 12, .5))
+    assert "invents it again" in e["title"]
+    e, = say(b, 520 + 52 * 40, ("knowhow_lost", 0, 2, 11, .5))         # someone had learned it from one of the three
+    assert "lost once before, 40 years ago" in e["text"]
+
+
 def rows(*sites):
     """Frame rows; each site is {column: value}."""
     out = np.zeros((len(sites), len(SITE_FIELDS)), np.float32)
@@ -202,6 +230,34 @@ def test_a_machine_kept_for_its_side_work():
     b = full()
     b.designs[2] = design(2, 0, 1.)
     assert not [e for f in range(12) for e in season(b, f, rows(*(town(u, 7) for u in range(4)))) if e["story"] == "other_use"]
+
+
+def test_a_machine_as_good_at_both_is_not_put_to_odd_use():
+    b = full()
+    b.designs[2] = design(2, 0, .01)                                   # the work of three people, spinning
+    b.designs[2]["effect"][1][0] = .145                                # and of as many, grinding
+    town = lambda u: dict(uid=u, pop=50, led=5, d0=2, n0=3, u0=0)
+    assert not [e for f in range(12) for e in season(b, f, rows(*(town(u) for u in range(4)))) if e["story"] == "other_use"]
+
+
+def test_a_people_is_gone_only_when_it_stays_gone():
+    def ends(back):
+        b, told = full(), []
+        b.peoples[7] = {"name": "the Olds", "folk": 0., "founded_step": 0, "ended_step": None, "roots": [[0, 10]], "from": None}
+        for f in range(200, 220):
+            b.peoples[7]["ended_step"] = 13 * 205 if f >= 205 and not (back and f >= 207) else None
+            told += [e for e in season(b, f, rows(dict(uid=0, pop=90, root_uid=10 if f < 205 else 11))) if e["story"] == "people_end"]
+        return told
+    e, = ends(False)
+    assert "the Olds" in e["text"] and "After 51 years" in e["text"]
+    assert ends(True) == []
+
+
+def test_a_raid_that_ends_in_conquest_is_one_story():
+    b = full()
+    say(b, 90, ("raid", 0, 12, 13, .9))
+    e, = say(b, 100, ("raid", 0, 10, 11, .9), ("conquest", 0, 10, 11, .4))
+    assert e["kind"] == "conquest"
 
 
 def test_stories_bear_old_recordings_without_the_new_columns():

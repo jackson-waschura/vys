@@ -37,6 +37,7 @@ PER_HAND = 2.             # prototypes a worker-week of inventing is good for
 VISIT = .15               # share of ideas that come from a contraption seen on the road, where trade is brisk
 PATIENCE = 10             # fruitless tries before a contraption counts as finished
 CHORE = 1.                # weight of work that machines do already, against work still missed
+CROWD = 0.
 TIDY = 16                 # then this many tries at leaving things off, before it is shown
 BETTER = 1.5              # a new machine must serve this much better than what is known, or
 LEAST = (.15, .008)       # at least by this many worker-weeks a week, and by this share of everybody's time
@@ -125,7 +126,7 @@ def _prototype(key, w, mem, mood, s, who, tidy, lib_flat, lib_moves, lib_parts, 
     here, mine = kn.unpack(mem["known"][s], D), kn.unpack(w.ppl.know[q], D)
     fine = kn.unpack(mem["top"][s], D)
     does = jnp.concatenate([jnp.einsum("p,dpe->de", air, w.lib.prof.effect) > 0, (w.lib.prof.power @ air > 0)[:, None]], 1)[:, aim]
-    z_lib = jnp.where((here | mine) & w.lib.alive, 1.6 * does + .8 * mine + .8 * fine - 1.2, -jnp.inf)
+    z_lib = jnp.where((here | mine) & w.lib.alive, 1.6 * does + .8 * mine + .8 * fine - 1.2 - CROWD * jnp.log(jnp.maximum(((here | mine) & w.lib.alive).sum() / 8., 1)), -jnp.inf)
     z_new = jnp.array([-.4 + .5 * curious])
     z = jnp.concatenate([z_yard, z_lib, z_new])
     i, i2 = jax.random.categorical(k[1], z, shape=(2,))

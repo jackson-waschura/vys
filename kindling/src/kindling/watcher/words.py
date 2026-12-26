@@ -61,7 +61,7 @@ def _share(m):
     """A fraction in words that promise no more than two digits."""
     m = min(max(m, 0.), 1.)
     for hi, s in ((.015, "one in a hundred"), (.035, "one in forty"), (.07, "one in twenty"), (.115, "one in ten"),
-                  (.15, "one in eight"), (.225, "one in five"), (.29, "one in four"), (.4, "one in three"), (.58, "half")):
+                  (.145, "one in eight"), (.183, "one in six"), (.225, "one in five"), (.29, "one in four"), (.4, "one in three"), (.58, "half")):
         if m < hi:
             return "about " + s
     return "about two in three" if m < .7 else "about three in four" if m < .82 else "nearly all" if m > .92 else "more than four in five"
@@ -166,10 +166,10 @@ def saves(d):
 
 
 def does(i, x):
-    """What x units of effect i are, in a clause."""
-    return [f"grinds {weight(x)} a week", f"cuts {weight(x)} a week", f"raises {weight(1000 * x)} of water by a metre each week", f"gives {_two(x)} kW of warmth",
-            f"melts {weight(x)} a week", f"pulls with {_two(1000 * x) + ' watts' if x < 1 else _two(x) + ' kW'}", f"presses {weight(x)} a week",
-            f"spins {weight(x)} of thread a week"][i]
+    """What x units of effect i are, in a clause. x is measured in the best water or wind there is, so it is a most."""
+    return "can " + [f"grind up to {weight(x)} a week", f"cut up to {weight(x)} a week", f"raise up to {weight(1000 * x)} of water by a metre each week",
+                     f"give up to {_two(x)} kW of warmth", f"melt up to {weight(x)} a week", f"pull with up to {_two(1000 * x) + ' watts' if x < 1 else _two(x) + ' kW'}",
+                     f"press up to {weight(x)} a week", f"spin up to {weight(x)} of thread a week"][i]
 
 
 def worth(i, x):
@@ -233,13 +233,18 @@ def tell(e, c, book, causes, pop=None):
 
 
 def finish(step, title, *text):
-    cap = lambda t: t[:1].upper() + t[1:]
+    cap = lambda t: t[:1].upper() + t[1:].replace("nearly all of everyone", "nearly everyone")
     return cap(title), " ".join([f"Year {step // YEAR + 1}.", *(cap(t) for t in text if t)])
 
 
 # --- one function per kind: (e, chronicle, book, place, who, mag, causes, people living there or None) -> title, sentences...
 
 def _first_people(e, c, b, at, who, m, causes, here):
+    all_ = [x["site_uid"] for x in b.waiting if x["kind"] == "first_people" and x["step"] == e["step"]] if b.teller else []
+    if len(all_) > 1:                    # one beginning, not one entry for each place
+        us = [b.site(u) for u in all_]
+        n = sum(b.pop.get(u, 0) for u in all_)
+        return "The first people", f"{f'{_n(n)} people' if n else 'People'} begin at {count(len(us))} places: {', '.join(us[:-1])} and {us[-1]}."
     size = f"{_n(here)} people, {_share(m)} of everyone alive, begin" if here else f"{_share(m)} of everyone alive begins"
     return f"First people at {at}", f"{size} at {at}."
 
@@ -276,14 +281,14 @@ def _invention(e, c, b, at, who, m, causes, here):
     older = [x for x in b.designs.values() if x["id"] != d["id"] and (x["step"], x["id"]) < (d["step"], d["id"]) and "effect" in x]
     kin = relatives(b, d["id"], e["step"])
     up = [b.designs[p] for p in d.get("parent", []) if p in b.designs and "effect" in b.designs[p]]
-    mine = lambda x: "an earlier one of the same maker" if x["maker_uid"] == e["uid"] else x["name"]
+    mine = lambda x: f"their own {_owner(b, x['name'], e['uid'])}" if x["maker_uid"] == e["uid"] else x["name"]
     # what became of it before: the same machine once known and then lost
-    lost = next(((s, x) for s, x in sorted(c.lost.items(), key=lambda z: -z[1]) if s in b.designs and "effect" in b.designs[s] and alike(b.designs[s], d)), None)
+    lost = forgotten(c, b, d)
     same = next((x for x in sorted(older, key=lambda x: x["step"]) if alike(x, d)), None)
     if lost:
         old = b.designs[lost[0]]
         return f"{who} finds {old['name']} again", f"{who_}, works out {_a(what)} that does what {old['name']} did before the last who understood it died, {_years(e['step'] - lost[1])} ago.", good
-    if same and not any(p["id"] == same["id"] for p in up) and same["id"] not in _line(b, d):
+    if same and e["step"] - same["step"] >= 15 * YEAR and not any(p["id"] == same["id"] for p in up) and same["id"] not in _line(b, d):
         return f"{who} invents it again: {_a(what)}", f"{who_}, comes to {_a(what)} much like {same['name']} of {_years(e['step'] - same['step'])} before, and not by copying it.", good
     if up and up[0]["maker_uid"] == e["uid"] and same:
         return f"{who} reworks their {what}", f"{who_}, changes {_owner(b, up[0]['name'], e['uid'])} without making it much better.", good
@@ -302,12 +307,12 @@ def _invention(e, c, b, at, who, m, causes, here):
         return f"The first machine: {name}", f"{who_}, makes the first machine anyone has had, {_a(what)}.", good
     if not kin:
         head = f"The first machine for {JOB[i]}"
-        return f"{head}: {name}", f"{who_}, makes {_a(what)}. No machine did this work before.", good, grew
+        return f"{head}: {name}", f"{who_}, makes {_a(what)}. Nobody had made a machine for this before.", good, grew
     top = kin[0]
     r = amount / best(top)[1]
     if r >= 1.2:
         gap = e["step"] - top["step"]
-        said = f"That is {times(r)} {mine(top) if top['maker_uid'] != e['uid'] else 'their own ' + _owner(b, top['name'], e['uid'])}, the best until now{f' for {_years(gap)}' if gap > 5 * YEAR else ''}."
+        said = f"That is {times(r)} {mine(top)}, the best until now{f' for {_years(gap)}' if gap > 5 * YEAR else ''}."
         return f"{who} builds the best {DOER[i]} yet" if r >= 1.5 else f"A better {what} by {who}", f"{who_}, makes {_a(what)}.", good, said, grew
     if not any(x.get("source") == d.get("source") for x in kin):
         by = {"river": "driven by a river", "wind": "driven by wind", "hand": "worked by hand", "fire": "driven by fire"}.get(d.get("source"))
@@ -322,6 +327,14 @@ def _invention(e, c, b, at, who, m, causes, here):
     return f"{who} makes {_a(what)}", f"{who_}, works out {_a(what)}{f' from {mine(up[0])}' if up else ''}.", good, less
 
 
+def forgotten(c, b, d):
+    """(design, step its last knower died) of the machine d brings back; None if one like it was still understood, had been
+    found again already, or still stands somewhere: people learn from a machine they can take apart."""
+    like = [x for x in b.designs.values() if x["id"] != d["id"] and (x["step"], x["id"]) < (d["step"], d["id"]) and "effect" in x and alike(x, d)]
+    return max(((x["id"], c.lost[x["id"]]) for x in like), key=lambda z: (z[1], z[0])) if like and all(
+        x["id"] in c.lost and not b.copies.get(x["id"]) for x in like) else None
+
+
 def routine(e, c, b):
     """True for a machine that adds nothing anyone would tell a neighbour: no new job, drive or record, not lost before,
     and little more than one its maker knew."""
@@ -333,7 +346,7 @@ def routine(e, c, b):
         return not kin and saves(d) <= 0
     if best(d)[1] >= 1.2 * best(kin[0])[1]:
         return False
-    if any(s in b.designs and "effect" in b.designs[s] and alike(b.designs[s], d) for s in c.lost):
+    if forgotten(c, b, d):
         return False
     up = [b.designs[p] for p in d.get("parent", []) if p in b.designs and "effect" in b.designs[p]]
     if any(_mass(x) > 1.6 * _mass(d) > 0 and best(x)[0] == best(d)[0] and best(x)[1] <= 1.15 * best(d)[1] for x in up):
@@ -394,10 +407,12 @@ def _machine_worn_out(e, c, b, at, who, m, causes, here):
 def _knowhow_lost(e, c, b, at, who, m, causes, here):
     d = b.designs.get(e["design"])
     name = b.design(e["design"])
-    age = f"It had been known for {_years(e['step'] - d['step'])}." if d else ""
+    before = c.lost.get(e["design"])         # learned again since, from one that still stood
+    age = f"It had been lost once before, {_years(e['step'] - before)} ago, and learned again." if before is not None and e["step"] - before > YEAR else \
+        f"It had been known for {_years(e['step'] - d['step'])}." if d else ""
     last = f"{who} was the last who understood {'their own ' + _owner(b, name, e['uid']) if d and d['maker_uid'] == e['uid'] else name}." if e["uid"] >= 0 else f"Nobody is left who understands {name}."
     left = b.copies.get(e["design"], 0)
-    mend = ("The only one still standing" if left < 2 else f"The {count(int(left))} still standing") + " can no longer be mended." if left else ""
+    mend = f"Nobody can mend the {'only one' if left < 2 else count(int(left))} still standing." if left else ""
     return f"{name} is forgotten", last, age, mend
 
 
@@ -455,7 +470,10 @@ def _leader_rises(e, c, b, at, who, m, causes, here):
     old = next((x for x in causes if x["kind"] == "leader_dies"), None)
     took = next((x for x in causes if x["kind"] in ("conquest", "merge")), None)
     n = 2 ** (12 * m) - 1
-    top = "No one has led so many before." if len(c.mags["leader_rises"]) >= 3 and m > c.mags["leader_rises"][-1] + .002 else ""
+    # news of a rise comes in steps, so earlier news cannot tell who led the most: the seasons can
+    past = [s for s in b.teller.past if s.wide] if b.teller else []
+    top = ("No one has led so many before." if len(past) < b.teller.LOOK else "No one has led so many in the last 20 years.") \
+        if len(past) >= 20 and len(past) == len(b.teller.past) and n > 1.05 * max(s.most for s in past) else ""
     mum = b.cast.get(e["uid"], {}).get("mum", -1)
     since = (f"{who} is the child of {b.person(old['a'])}, who led before and died {_years(e['step'] - old['step'])} earlier." if old and mum == old["a"] else
              f"{b.person(old['a'])}, who led before, had died {_years(e['step'] - old['step'])} earlier.") if old else \
@@ -466,14 +484,15 @@ def _leader_rises(e, c, b, at, who, m, causes, here):
 
 def _leader_dies(e, c, b, at, who, m, causes, here):
     age = _age(b, e["uid"], e["step"])
-    rose = b.rose.get(e["uid"])
-    since = e["step"] - b.events[rose]["step"] if rose is not None and rose < len(b.events) else None
+    # someone who grows is told as risen again, so count from the first time
+    first = next((x["step"] for x in c.recent["leader_rises"] if x["a"] == e["a"]), None)
+    since = None if first is None else e["step"] - first
     struck = "Lightning sent from outside killed them." if any(x["kind"] == "god_act" for x in causes) else \
         "Raiders had come to the place that week." if any(x["kind"] == "raid" for x in causes) else _after(causes, e, b)
     n = c.led(b, e)
     share = _of_all(n, sum(b.pop.values()))
     led = f"{_n(n)} people{share}{',' if share else ''} lose their leader" if n > 1 else ""
-    long = f"{who} had led for {_years(since)}." if since and since > YEAR else ""
+    long = f"{who} first came to lead {_years(since)} before." if since and since > YEAR else ""
     made = [d["name"] for d in b.designs.values() if d.get("maker_uid") == e["uid"] and d["step"] <= e["step"]]
     things = [_owner(b, x, e["uid"]) for x in made]
     mine = [d["id"] for d in b.designs.values() if d.get("maker_uid") == e["uid"] and d["step"] <= e["step"]]
@@ -557,7 +576,7 @@ def _material(e, c, b, at, who, m, causes, here):
     how = f" by {_BY[PROCESSES[p]]} {b.plain_stuff(a)}{f' with {b.plain_stuff(z)}' if z >= 0 else ''}" if a >= 0 and 0 <= p < len(PROCESSES) else ""
     old = next((y for y in b.mats if y["slot"] != e["a"] and y.get("found_step", 0) < e["step"] and b.plain_stuff(y["slot"]) == plain), None)
     like = f"It is another way to get {plain}; {old['name']} is much the same." if old and old["slot"] >= 16 else f"It is much like {old['name']}, which the ground gives." if old and old["slot"] >= 4 else \
-        f"Until now {plain} had to be found." if old else ""
+        f"Until now {plain} came only from fields, woods and herds." if old else ""
     tail = text.split(" that ", 1)[1] if " that " in text else ""
     kind = plain if plain.endswith(("fibre", "cord", "coal", "ash", "wire", "powder", "clay", "timber", "dust", "glass", "meal", "grain", "drink", "meat", "cooked food", "metal", "pulp", "cloth")) else _a(plain)
     return f"{name}: {plain}{f' from {b.plain_stuff(a)}' if a >= 0 and b.plain_stuff(a) != plain else ''}", f"{at} makes {kind}{how}.", f"It {tail}." if tail else "", like, f"People call it {name}."
@@ -573,7 +592,7 @@ def _collapse(e, c, b, at, who, m, causes, here):
     why = f"{b.person(dead['a'])} had just died." if dead else f"{b.person(gone['b'])} had just left with {_share(gone['mag'])} of the following." if gone else ""
     # mag = lost share * height / (height + 40), and more than .55 of the height is lost
     low = 40 * m / max(1 - m, .02)
-    return f"{at} loses its hold", f"The leader at {at} once had {_n(low)} followers or more. More than half are gone.", why, \
+    return f"The leader at {at} loses most followers", f"Whoever led from {at} once had {_n(low)} followers or more. Now it is less than half as many.", why, \
         _after([x for x in causes if x is not dead], e, b), "No place had fallen so far before." if len(c.mags["collapse"]) >= 3 and m > c.mags["collapse"][-1] else ""
 
 
