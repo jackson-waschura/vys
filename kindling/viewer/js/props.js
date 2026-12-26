@@ -1,0 +1,148 @@
+// The shapes that towns, woods and roads are made of. Metres, y up, standing on y = 0, front towards +z.
+// Attributes: position; normal; aPart = [part, u, v, pivot]: what a surface is made of (PART), its own flat
+// coordinates in metres for windows, planks and shingles, and for moving parts the height of the axle.
+import * as THREE from 'three';
+
+export const PART = { wall: 0, roof: 1, wood: 2, stone: 3, ember: 4, flag: 5, wheel: 6, sails: 7, dark: 8, leaf: 9, trunk: 10, hay: 11, cloth: 12, spoil: 13, load: 14 };
+
+class Shape {
+  constructor() { this.p = []; this.n = []; this.a = []; this.pivot = 0; }
+  tri(a, b, c, part, uv, smooth) {
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    let x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx; const l = Math.hypot(x, y, z) || 1; x /= l; y /= l; z /= l;
+    [a, b, c].forEach((q, i) => { this.p.push(q[0], q[1], q[2]); this.n.push(...(smooth ? smooth[i] : [x, y, z])); this.a.push(part, uv[i][0], uv[i][1], this.pivot); });
+  }
+  /** Corners anticlockwise seen from outside. u runs a -> b, v runs a -> d. */
+  quad(a, b, c, d, part) {
+    const w = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), h = Math.hypot(d[0] - a[0], d[1] - a[1], d[2] - a[2]), w2 = Math.hypot(c[0] - d[0], c[1] - d[1], c[2] - d[2]), o = (w - w2) / 2;
+    const u = [[-w / 2, 0], [w / 2, 0], [w / 2 - o, h], [-w / 2 + o, h]];
+    this.tri(a, b, c, part, [u[0], u[1], u[2]]); this.tri(a, c, d, part, [u[0], u[2], u[3]]);
+  }
+  box(x, y, z, w, h, d, part, top = part, taper = 1) {
+    const X = w / 2, Z = d / 2, x2 = X * taper, z2 = Z * taper, P = (sx, sz, up) => [x + sx * (up ? x2 : X), y + (up ? h : 0), z + sz * (up ? z2 : Z)];
+    this.quad(P(-1, 1), P(1, 1), P(1, 1, 1), P(-1, 1, 1), part); this.quad(P(1, -1), P(-1, -1), P(-1, -1, 1), P(1, -1, 1), part);
+    this.quad(P(1, 1), P(1, -1), P(1, -1, 1), P(1, 1, 1), part); this.quad(P(-1, -1), P(-1, 1), P(-1, 1, 1), P(-1, -1, 1), part);
+    this.quad(P(-1, 1, 1), P(1, 1, 1), P(1, -1, 1), P(-1, -1, 1), top);
+  }
+  /** Turned body: rings of [radius, y], `sides` around. */
+  turned(rings, sides, part, x = 0, z = 0, phase = 0) {
+    for (let r = 0; r + 1 < rings.length; r++) for (let i = 0; i < sides; i++) {
+      const pt = (k, q) => { const a = (q / sides + phase) * 2 * Math.PI; return [x + Math.sin(a) * rings[k][0], rings[k][1], z + Math.cos(a) * rings[k][0]]; };
+      const pp = Array.isArray(part) ? part[r] : part;
+      const a = pt(r, i), b = pt(r, i + 1), c = pt(r + 1, i + 1), d = pt(r + 1, i);
+      if (rings[r + 1][0] < 1e-3) this.tri(a, b, c, pp, [[i, 0], [i + 1, 0], [i + .5, 3]]);
+      else if (rings[r][0] < 1e-3) this.tri(a, c, d, pp, [[i, 0], [i + 1, 1], [i, 1]]);
+      else this.quad(a, b, c, d, pp);
+    }
+  }
+  /** Gable roof with its ridge along z. */
+  gable(x, y, z, w, h, d, over, part, wall) {
+    const X = w / 2, Z = d / 2, O = over, drop = O * h / X, L = X + O, F = Z + O;
+    this.quad([x + L, y - drop, z + F], [x + L, y - drop, z - F], [x, y + h, z - F], [x, y + h, z + F], part);
+    this.quad([x - L, y - drop, z - F], [x - L, y - drop, z + F], [x, y + h, z + F], [x, y + h, z - F], part);
+    this.tri([x - X, y, z + Z], [x + X, y, z + Z], [x, y + h, z + Z], wall, [[-X, 9], [X, 9], [0, 9 + h]]);
+    this.tri([x + X, y, z - Z], [x - X, y, z - Z], [x, y + h, z - Z], wall, [[-X, 9], [X, 9], [0, 9 + h]]);
+    // the thickness of the eaves, so a roof has an edge
+    const e = .22;
+    this.quad([x - L, y - drop - e, z + F], [x, y + h - e, z + F], [x, y + h, z + F], [x - L, y - drop, z + F], PART.wood);
+    this.quad([x, y + h - e, z + F], [x + L, y - drop - e, z + F], [x + L, y - drop, z + F], [x, y + h, z + F], PART.wood);
+    this.quad([x, y + h - e, z - F], [x - L, y - drop - e, z - F], [x - L, y - drop, z - F], [x, y + h, z - F], PART.wood);
+    this.quad([x + L, y - drop - e, z - F], [x, y + h - e, z - F], [x, y + h, z - F], [x + L, y - drop, z - F], PART.wood);
+  }
+  /** Hipped roof, ridge along z of length r. */
+  hip(x, y, z, w, h, d, over, r, part) {
+    const X = w / 2 + over, Z = d / 2 + over, k = r / 2, q = y - over * .5, t = y + h;
+    this.quad([x + X, q, z + Z], [x + X, q, z - Z], [x, t, z - k], [x, t, z + k], part); this.quad([x - X, q, z - Z], [x - X, q, z + Z], [x, t, z + k], [x, t, z - k], part);
+    const Lh = Math.hypot(X, h);
+    this.tri([x - X, q, z + Z], [x + X, q, z + Z], [x, t, z + k], part, [[-X, 0], [X, 0], [0, Lh]]); this.tri([x + X, q, z - Z], [x - X, q, z - Z], [x, t, z - k], part, [[-X, 0], [X, 0], [0, Lh]]);
+  }
+  beam(a, b, w, part) {
+    const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], l = Math.hypot(...d), t = Math.abs(d[1]) > .9 * l ? [1, 0, 0] : [0, 1, 0];
+    let u = [d[1] * t[2] - d[2] * t[1], d[2] * t[0] - d[0] * t[2], d[0] * t[1] - d[1] * t[0]]; const ul = Math.hypot(...u); u = u.map(q => q / ul * w / 2);
+    let v = [d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]].map(q => q / l);
+    const P = (e, i, j) => [e[0] + u[0] * i + v[0] * j, e[1] + u[1] * i + v[1] * j, e[2] + u[2] * i + v[2] * j];
+    for (const [i, j, k, m] of [[-1, -1, 1, -1], [1, -1, 1, 1], [1, 1, -1, 1], [-1, 1, -1, -1]]) this.quad(P(a, i, j), P(a, k, m), P(b, k, m), P(b, i, j), part);
+  }
+  /** A tuft: a lumpy ball whose normals are round, so it shades like a knot of wool. */
+  knot(x, y, z, rx, ry, part, seed, detail = 0) {
+    const g = new THREE.IcosahedronGeometry(1, detail), q = g.attributes.position.array;
+    const pt = i => { const a = q[i * 3], b = q[i * 3 + 1], c = q[i * 3 + 2], k = 1 + .17 * Math.sin(a * 5.1 + seed) * Math.cos(b * 4.3 - seed * 2) + .10 * Math.sin(c * 7 + seed * 3); return [[x + a * rx * k, y + b * ry * k, z + c * rx * k], [a, b * .85 + .15, c]]; };
+    for (let i = 0; i < q.length / 3; i += 3) { const [a, na] = pt(i), [b, nb] = pt(i + 1), [c, nc] = pt(i + 2); this.tri(a, b, c, part, [[a[0], a[1]], [b[0], b[1]], [c[0], c[1]]], [na, nb, nc]); }
+    g.dispose();
+  }
+  build() {
+    const g = new THREE.InstancedBufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3)); g.setAttribute('aPart', new THREE.Float32BufferAttribute(this.a, 4));
+    g.instanceCount = 0;
+    return g;
+  }
+}
+
+const W = PART.wall, R = PART.roof, T = PART.wood, S = PART.stone;
+const MAKE = {
+  hut(s) { s.turned([[2.75, -1], [2.6, 1.75]], 9, W); s.turned([[3.5, 1.35], [2.35, 2.9], [.95, 4.35], [0, 4.95]], 9, R); s.box(0, 0, 2.62, 1.1, 1.75, .25, PART.dark); },
+  gable(s) { s.box(0, -1, 0, 6, 3.7, 8.4, W); s.gable(0, 2.7, 0, 6, 3.0, 8.4, .62, R, W); s.box(1.75, 3, -2.2, .9, 3.5, .9, S, PART.dark); s.box(-3.9, -1, 1.2, 2.2, 2.8, 4, W); s.quad([-5.4, 1.65, 3.4], [-3, 2.65, 3.4], [-3, 2.65, -1], [-5.4, 1.65, -1], R); },
+  hip(s) { s.box(0, -1, 0, 7.6, 4, 9.6, W); s.hip(0, 3, 0, 7.6, 3.1, 9.6, .7, 3.4, R); s.box(0, 3.4, -4.3, 1, 3.8, 1, S, PART.dark); s.box(4.6, -1, 2, 3.6, 3.1, 4.6, W); s.hip(4.9, 2.1, 2, 3.6, 1.6, 4.6, .5, 1.6, R); },
+  store(s) { for (const x of [-2, 2]) for (const z of [-2.6, 2.6]) s.box(x, -1, z, .6, 2, .6, S); s.box(0, 1, 0, 5.4, 3.6, 6.8, T, T, 1.08); s.hip(0, 4.6, 0, 5.8, 3.4, 7.2, .9, 1.4, R); s.box(0, 1.3, 3.55, 1.5, 2.1, .3, PART.dark); s.beam([0, .1, 5.6], [0, 1.2, 3.6], .9, T); },
+  hall(s) {
+    s.box(0, -1, 0, 12, 1.9, 18.5, S); s.box(0, .9, 0, 9.6, 4.2, 16, W); s.hip(0, 4.9, 0, 10, 2.6, 16.4, 1.5, 12, R); s.box(0, 6.4, 0, 5, 1.6, 10.6, W); s.gable(0, 8, 0, 5, 3.2, 10.6, 1, R, W);
+    s.beam([-1.3, 12.4, 6.3], [1.1, 10.2, 6.3], .24, T); s.beam([1.3, 12.4, 6.3], [-1.1, 10.2, 6.3], .24, T); s.beam([-1.3, 12.4, -6.3], [1.1, 10.2, -6.3], .24, T); s.beam([1.3, 12.4, -6.3], [-1.1, 10.2, -6.3], .24, T);
+    for (const x of [-4, -1.4, 1.4, 4]) s.box(x, .9, 9, .5, 4, .5, T); s.box(0, .9, 8.1, 2, 3, .2, PART.dark);
+    s.box(6.8, -1, 8, .3, 14.5, .3, T); for (let i = 0; i < 5; i++) s.quad([6.95 + i * .85, 10.1, 8], [7.8 + i * .85, 10.1, 8], [7.8 + i * .85, 13.2, 8], [6.95 + i * .85, 13.2, 8], PART.flag);
+  },
+  shed(s) { for (const x of [-3.2, 3.2]) for (const z of [-2.4, 2.4]) s.box(x, -1, z, .35, z > 0 ? 4.3 : 3.7, .35, T); s.quad([-4, 3.3, 3.2], [4, 3.3, 3.2], [4, 2.6, -3.2], [-4, 2.6, -3.2], R); s.quad([-4, 2.55, -3.2], [4, 2.55, -3.2], [4, 3.25, 3.2], [-4, 3.25, 3.2], T); s.box(-3.1, -1, 0, .2, 3, 4.8, T); s.box(1.2, -.2, -1.2, 2.2, 1.1, 1, T); s.box(-1.2, -.2, .6, 1, .9, 1, S); s.box(5.2, -.3, .4, 1.4, 1.1, 2.6, PART.load); },
+  mill(s) {
+    s.box(-3, -1.5, 0, 7, 5.4, 8, W); s.gable(-3, 3.9, 0, 7, 3.3, 8, .6, R, W); s.box(1.2, -2.5, 0, 1.3, 3.6, 5.6, S);
+    s.pivot = 1.35; const r = 2.9, x0 = 2.1, x1 = 3.5;                                                       // turns about x
+    for (let i = 0; i < 12; i++) {
+      const a = i / 12 * 2 * Math.PI, b = (i + 1) / 12 * 2 * Math.PI, P = (x, q, k) => [x, 1.35 + Math.sin(q) * k, Math.cos(q) * k];
+      for (const x of [x0, x1]) { s.quad(P(x, a, r), P(x, b, r), P(x, b, r - .4), P(x, a, r - .4), PART.wheel); s.quad(P(x, b, r), P(x, a, r), P(x, a, r - .4), P(x, b, r - .4), PART.wheel); }
+      s.quad(P(x0, a, r - .75), P(x1, a, r - .75), P(x1, a, r + .15), P(x0, a, r + .15), PART.wheel); s.quad(P(x1, a, r - .75), P(x0, a, r - .75), P(x0, a, r + .15), P(x1, a, r + .15), PART.wheel);
+      if (i % 3 === 0) s.beam([2.8, 1.35, 0], P(2.8, a, r - .2), .22, PART.wheel);
+    }
+    s.beam([.4, 1.35, 0], [3.8, 1.35, 0], .4, PART.wheel); s.pivot = 0;
+  },
+  windmill(s) {
+    s.turned([[3.3, -1], [3, 1.2], [2.15, 9]], 8, [S, W], 0, 0, 1 / 16); s.turned([[2.6, 8.8], [1.7, 10.6], [0, 11.5]], 8, R, 0, 0, 1 / 16); s.box(0, 0, 3, 1.2, 2.1, .4, PART.dark);
+    s.pivot = 9.6;                                                                                              // turns about z
+    s.beam([0, 9.6, 1.2], [0, 9.6, 3.5], .45, PART.sails);
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI / 2, c = Math.cos(a), n = Math.sin(a), P = (u, v, z) => [u * c - v * n, 9.6 + u * n + v * c, z];
+      s.beam([0, 9.6, 3.3], P(0, 7.4, 3.3), .2, PART.sails);
+      const A = P(.12, 1.7, 3.3), B = P(1.7, 1.7, 3.05), C = P(1.7, 7.2, 3.05), D = P(.12, 7.2, 3.3); const part = PART.cloth; s.quad(A, B, C, D, part); s.quad(B, A, D, C, part);
+    }
+    s.pivot = 0;
+  },
+  furnace(s) {
+    s.turned([[2.5, -1], [2.35, 2.2], [1.25, 4.6], [.95, 8.6], [1.12, 9.2]], 9, [S, S, S, S], 0, -1); s.turned([[1.12, 9.2], [.72, 9.1]], 9, PART.dark, 0, -1);
+    s.box(0, 0, 1.35, 1.3, 1.35, .5, S); s.box(0, .15, 1.5, .85, .85, .3, PART.ember);
+    for (const x of [-3.6, 3.6]) s.box(x, -1, 3.2, .3, 3.9, .3, T); s.quad([-4.2, 2.75, 4], [4.2, 2.75, 4], [4.2, 3.7, .9], [-4.2, 3.7, .9], R); s.quad([4.2, 2.7, 4], [-4.2, 2.7, 4], [-4.2, 3.65, .9], [4.2, 3.65, .9], T);
+    s.box(4.4, -.5, -1.6, 2.6, 1.9, 3, PART.dark, PART.dark, .5); s.box(-4.2, -.4, -1.4, 2, 1.4, 2.4, PART.spoil, PART.spoil, .55);
+  },
+  headframe(s) { for (const [x, z] of [[-1.7, -1.7], [1.7, -1.7], [-1.7, 1.7], [1.7, 1.7]]) s.beam([x * 1.35, -1, z * 1.35], [x * .3, 9, z * .3], .36, T); for (const y of [2.6, 5.6]) for (const u of [-1, 1]) { const k = 1.35 * 1.7 * (1 - (y + 1) / 10 * .78); s.beam([-k, y, u * k], [k, y, u * k], .25, T); s.beam([u * k, y, -k], [u * k, y, k], .25, T); } s.pivot = 9.1; for (let i = 0; i < 8; i++) { const a = i / 8 * 6.2832, b = (i + 1) / 8 * 6.2832; s.beam([Math.cos(a) * 1.1, 9.1 + Math.sin(a) * 1.1, 0], [Math.cos(b) * 1.1, 9.1 + Math.sin(b) * 1.1, 0], .22, PART.sails); } s.pivot = 0; s.box(5, -1, 0, 4.4, 3.4, 5, W); s.gable(5, 2.4, 0, 4.4, 1.9, 5, .5, R, W); },
+  well(s) { s.turned([[1.15, -.5], [1.15, .85], [.85, .85]], 8, S); s.box(-1, .8, 0, .16, 1.7, .16, T); s.box(1, .8, 0, .16, 1.7, .16, T); s.gable(0, 2.4, 0, 2.4, .9, 1.9, .2, R, T); },
+  stall(s) { for (const x of [-1.5, 1.5]) for (const z of [-1, 1]) s.box(x, 0, z, .12, z > 0 ? 2 : 2.5, .12, T); s.quad([-1.8, 1.9, 1.5], [1.8, 1.9, 1.5], [1.8, 2.6, -1.2], [-1.8, 2.6, -1.2], PART.cloth); s.quad([1.8, 1.87, 1.5], [-1.8, 1.87, 1.5], [-1.8, 2.57, -1.2], [1.8, 2.57, -1.2], PART.cloth); s.box(0, 0, .4, 2.8, .9, .9, T, PART.load); },
+  stack(s) { s.turned([[1.5, -.3], [1.7, 1.2], [1.2, 2.3], [0, 3]], 7, PART.hay); },
+  pile(s) { for (let i = 0; i < 3; i++) s.beam([-1.4, .3, -.55 + i * .55], [1.4, .3, -.55 + i * .55], .5, T); for (let i = 0; i < 2; i++) s.beam([-1.35, .78, -.27 + i * .55], [1.35, .78, -.27 + i * .55], .48, T); s.beam([-1.3, 1.22, 0], [1.3, 1.22, 0], .46, T); },
+  boat(s) { const H = [[-2.7, .75, 0], [-1.4, .55, .72], [1.2, .55, .72], [2.9, .9, 0], [1.2, .55, -.72], [-1.4, .55, -.72]], K = [[-2.1, -.1, 0], [-1.2, -.25, .32], [1, -.25, .32], [2.3, -.1, 0], [1, -.25, -.32], [-1.2, -.25, -.32]]; for (let i = 0; i < 6; i++) { const j = (i + 1) % 6; s.quad(K[i], K[j], H[j], H[i], T); s.quad(H[i], H[j], K[j].map((v, d) => d === 1 ? .1 : v), K[i].map((v, d) => d === 1 ? .1 : v), PART.dark); } s.beam([.3, .1, 0], [.3, 4.6, 0], .13, T); s.tri([.2, 4.4, 0], [-1.9, 1.1, .25], [.2, 1, 0], PART.cloth, [[0, 3], [-2, 0], [0, 0]]); s.tri([.2, 4.4, 0], [.2, 1, 0], [-1.9, 1.1, .25], PART.cloth, [[0, 3], [0, 0], [-2, 0]]); },
+  // drawn 1 m long along x and stretched
+  bridge(s) { const N = 8; for (let i = 0; i < N; i++) { const f = t => .35 + 2.1 * Math.sin(t * Math.PI), a = i / N, b = (i + 1) / N, x = a - .5, X = b - .5, y = f(a), Y = f(b); s.quad([x, y, 2.4], [X, Y, 2.4], [X, Y, -2.4], [x, y, -2.4], T); for (const z of [2.4, -2.4]) { const q = z > 0 ? [[x, y - .5, z], [X, Y - .5, z], [X, Y + .9, z], [x, y + .9, z]] : [[X, Y - .5, z], [x, y - .5, z], [x, y + .9, z], [X, Y + .9, z]]; s.quad(...q, S); s.quad(q[1], q[0], q[3], q[2], S); } } for (const x of [-.22, .22]) s.box(x, -4, 0, .05, 5.6, 5, S); },
+  weir(s) { s.quad([-.5, -.6, 3.2], [.5, -.6, 3.2], [.5, 1.3, .6], [-.5, 1.3, .6], S); s.quad([.5, -1, -.8], [-.5, -1, -.8], [-.5, 1.3, -.6], [.5, 1.3, -.6], S); s.quad([-.5, 1.3, .6], [.5, 1.3, .6], [.5, 1.3, -.6], [-.5, 1.3, -.6], T); },
+  jetty(s) { s.box(4, .45, 0, 9, .25, 2.2, T); for (const x of [0, 4, 8]) for (const z of [-.9, .9]) s.box(x, -2, z, .28, 3.1, .28, T); },
+  heap(s) { s.turned([[4.4, -.6], [3, 1.6], [1.1, 3.2], [0, 3.6]], 8, PART.spoil); },
+  bush(s) { s.knot(0, .7, 0, 1.15, .95, PART.leaf, 2); },
+  // ---- woods and wayside ----
+  broad(s) { s.turned([[.42, -.6], [.26, 3]], 4, PART.trunk); s.knot(0, 5.2, 0, 2.7, 2.6, PART.leaf, 1); s.knot(1.3, 3.9, .8, 1.7, 1.5, PART.leaf, 4); },
+  conifer(s) { s.turned([[.32, -.6], [.24, 1.7]], 4, PART.trunk); s.turned([[2.1, 1.2], [1.15, 3.7]], 7, PART.leaf); s.turned([[1.65, 3.2], [.7, 5.7]], 7, PART.leaf, 0, 0, .07); s.turned([[1.15, 5.2], [0, 8.6]], 7, PART.leaf); },
+  snag(s) { s.beam([0, -.6, 0], [.35, 4.6, .1], .42, PART.trunk); s.beam([.15, 2.4, 0], [1.7, 4.1, .5], .2, PART.trunk); s.beam([.2, 3, 0], [-1.1, 4.7, -.6], .18, PART.trunk); },
+  tuft(s) { for (let i = 0; i < 5; i++) { const a = i * 1.2566, c = Math.cos(a), n = Math.sin(a), h = .75 + (i % 3) * .2; s.tri([c * .1 - n * .13, 0, n * .1 + c * .13], [c * .1 + n * .13, 0, n * .1 - c * .13], [c * .5, h, n * .5], PART.leaf, [[0, 0], [0, 0], [0, h]], [[c * .3, .95, n * .3], [c * .3, .95, n * .3], [c * .5, .85, n * .5]]); s.tri([c * .1 + n * .13, 0, n * .1 - c * .13], [c * .1 - n * .13, 0, n * .1 + c * .13], [c * .5, h, n * .5], PART.leaf, [[0, 0], [0, 0], [0, h]], [[c * .3, .95, n * .3], [c * .3, .95, n * .3], [c * .5, .85, n * .5]]); } },
+  rock(s) { s.knot(0, .15, 0, .9, .6, PART.stone, 3); },
+  cart(s) {
+    s.box(0, .85, 0, 3.2, .22, 1.7, T); for (const z of [-.85, .85]) s.box(0, 1.05, z, 3.2, .5, .1, T); s.box(-.1, 1.05, 0, 2.6, .8, 1.4, PART.load, PART.load, .72);
+    s.pivot = .7; for (const z of [-1.05, 1.05]) for (let i = 0; i < 8; i++) { const a = i / 8 * 6.2832, b = (i + 1) / 8 * 6.2832; s.beam([-.4 + Math.cos(a) * .7, .7 + Math.sin(a) * .7, z], [-.4 + Math.cos(b) * .7, .7 + Math.sin(b) * .7, z], .16, T); if (i % 2) s.beam([-.4, .7, z], [-.4 + Math.cos(a) * .7, .7 + Math.sin(a) * .7, z], .09, T); } s.pivot = 0;
+    s.beam([1.5, .9, .5], [3.6, 1, .45], .1, T); s.beam([1.5, .9, -.5], [3.6, 1, -.45], .1, T);
+    s.box(3.7, .75, 0, 1.9, .85, .75, PART.trunk); s.box(4.9, 1.15, 0, .75, .6, .5, PART.trunk); for (const x of [3, 4.4]) for (const z of [-.25, .25]) s.box(x, 0, z, .17, .8, .17, PART.trunk);     // the ox
+  }
+};
+export function shape(name) { const s = new Shape(); MAKE[name](s); return s.build(); }
+export const SHAPES = Object.keys(MAKE);

@@ -156,6 +156,7 @@ def _measure(part, orient, mat, props, causes, probes):
     rec = tab(Q.ANY_REC) & ~blade_spun
     rod = [(rec & ~(is_("hammer") & (d == 3))) | ((crank | free_beam) & along[d]) | (is_("piston") & (orient == d))
            for d in range(6)]
+    piston = is_("piston")
     n_wheel = n_is("wheel")
     on_rim = [paddle & n_wheel[d] & (n_or[d] // 2 == ax) & ~along[d] for d in range(6)]
     rimmed = jnp.any(jnp.stack(on_rim), 0)                                  # swings round its wheel, so touches nothing else
@@ -225,8 +226,9 @@ def _measure(part, orient, mat, props, causes, probes):
     hub_up = on_rim[2].astype(f32) - on_rim[3]                              # hub above: stream pushes the bottom of the wheel
     hub_side = on_rim[5].astype(f32) - on_rim[4]
     side = jnp.where(rimmed, jnp.where(ax == 2, hub_up, hub_side), jnp.where(in_water, .55, .3))
-    kick = jnp.where(ax == 0, jnp.where(in_water, .3, .6), 1.2 * side)                               # torque at rest / (q A r)
-    tip = jnp.where(ax == 0, 2.4, 1.)                                       # runaway tip speed / stream speed
+    big = rimmed & ~in_water
+    kick = jnp.where(ax == 0, jnp.where(big, .6, .4), 1.2 * side)           # torque at rest / (q A r)
+    tip = jnp.where(ax == 0, jnp.where(in_water, 1.1, jnp.where(big, 2.4, 1.8)), 1.)     # runaway tip speed / stream speed
     v, kick, arm, tip, dens = keep_apart((v, kick, arm, tip, dens))
     q = .5 * dens[..., None] * v * v
     t0 = jnp.where(paddle & runs, kick * arm, 0.)[..., None] * q             # Nm at rest
@@ -253,7 +255,9 @@ def _measure(part, orient, mat, props, causes, probes):
     propped = near("beam") + near("plate") > 0
     mu = jnp.where(propped, .06, .15)
     slides = runs & (tab(Q.CARRY) > 0) & ~rot & ~crank & ~is_("handle") & ~blade_spun
-    rub = mu * mass * g * tab(Q.BEARING) * jnp.where(blade_spun, .1, 1.) + jnp.where(tooth | crank, .6, .1) + 400. * clash + 8. * (1 - firm) * ~is_("spring")
+    # weight on bearings and slides, teeth and pins, gears that fight each other, and floppy stuff
+    rub = (mu * mass * g * tab(Q.BEARING) * jnp.where(blade_spun, .1, 1.) + jnp.where(tooth | crank, .6, .1)
+           + 400. * clash + 8. * (1 - firm) * ~is_("spring"))
     visc = jnp.where(runs, .12, 0.) + jnp.where(hammer | is_("piston"), 6., 0.)
     rub_on = rub * runs
     tool, visc, rub_on = keep_apart((tool, visc, rub_on))
@@ -267,7 +271,9 @@ def _measure(part, orient, mat, props, causes, probes):
     load = gsum(aa[..., None] * take)
     load2 = gsum(aa[..., None] ** 2 * take)
     creep = .04 * load / jnp.maximum(load2, 1e-6)                           # speed below which rubbing parts only creep
-    hands = jnp.where(gripped & runs, 1., 0.)
+    # nobody stands at a handle that turns nothing worth turning
+    purpose = gsum(((tool + screwed > 0) | piston | (paddle & (Y == 1) & (near("grate") > 0))).astype(f32))[0] > 0
+    hands = jnp.where(gripped & runs & (M @ purpose.astype(f32) > 0).reshape(SHAPE), 1., 0.)
     share = jnp.minimum(1., CREW_MAX / jnp.maximum(hands.sum(), 1.))
     hand0 = gsum((aa * hands) * Q.PUSH_N * share)[0]                        # [KM]
     hand1 = gsum(aa ** 2 * hands * Q.PUSH_N * share / Q.WALK)[0]
@@ -276,7 +282,7 @@ def _measure(part, orient, mat, props, causes, probes):
     spare = gsum(jnp.where(is_("weight"), mass * g * .3, 0.) + jnp.where(is_("spring"), pr("strength") * pr("toughness") * 3., 0.))[0]
 
     # ================= fluid spaces =================
-    piston, valve, pipe, vessel = is_("piston"), is_("valve"), is_("pipe"), is_("vessel")
+    valve, pipe, vessel = is_("valve"), is_("pipe"), is_("vessel")
     n_piston, n_valve, n_pipe, n_vessel, n_grate = map(n_is, ("piston", "valve", "pipe", "vessel", "grate"))
     bore_d = [piston & (orient != d) for d in range(6)]                     # sides of a cylinder that can have a port
     n_bore = [n_piston[d] & (n_or[d] != (d ^ 1)) for d in range(6)]
@@ -309,7 +315,7 @@ def _measure(part, orient, mat, props, causes, probes):
             river_in = river_in + (lets_in & under)
             river_out = river_out + (lets_out & under)
             out_there = out_there & ~under
-        air_in = air_in + (lets_in & out_there)
+        air_in = air_in + (lets_in & (out_there | n_grate[d]))                # air, or flame from a fire
         air_out = air_out + (lets_out & out_there)
         blast = blast + (lets_out & n_grate[d])
     head_m = Y + .5
@@ -368,7 +374,6 @@ def _measure(part, orient, mat, props, causes, probes):
     wet = wet_k * liquid[:, None]                                           # [NP, KF]
     Gri_p = Gri * liquid[:, None]
     lift_pa = 1000. * g * Hout * wet
-    puffp = puff[..., None]
 
     # A cylinder that breathes straight from a fire fills with flame, which shrinks as it cools and lets the air push
     # the piston home. Weak unless a valve shuts the flame off in time.
@@ -379,7 +384,7 @@ def _measure(part, orient, mat, props, causes, probes):
         through = nb(jnp.where(valve & (orient == (d ^ 1)), nb(grate_id, d, -1), -1), d, -1)     # fire behind an inlet valve
         flame = jnp.where(bore_d[d], jnp.maximum(nb(grate_id, d, -1), through), -1)
         better = (flame >= 0) & (lick == 0)
-        lick = jnp.where(better, jnp.where(through >= 0, timing[..., 0], .15), lick)
+        lick = jnp.where(better, timing[..., 0] - jnp.where(through >= 0, 0., .15), lick)
         lick_at = jnp.where(better, flame, lick_at)
 
     # ================= fire and heat =================
@@ -559,7 +564,7 @@ def _measure(part, orient, mat, props, causes, probes):
         fit = jnp.clip(fit * jnp.clip((made + back + 1e-3) / (work + 1e-3), .5, 1.3), 0., 1.)
         store = .5 * inertia * w * w + spare
         lumpy = (jnp.maximum(force, 0.) + flame).T @ M_c * .6                          # J per stroke
-        even = .45 + .55 * store / (store + .3 * lumpy + 1e-3)               # uneven strokes stall unless something carries them over
+        even = .6 + .4 * store / (store + .3 * lumpy + 1e-3)               # uneven strokes stall unless something carries them over
         w1 = speeds(driven * even + braked + d_g * w, d_g + puff_g + rush)
         # if a speed starts to swing back and forth, take shorter steps
         ease = jnp.where((w1 - w) * dw < 0, .5 * ease, jnp.minimum(1.3 * ease, 1.))
@@ -578,24 +583,23 @@ def _measure(part, orient, mat, props, causes, probes):
     push_c = fluid_on_pistons(p, fit)
     lit_c = flame_push(T, fit) * jnp.maximum(1 - u.reshape(N, NP)[who] / FLAME_U, 0.)
     force = jnp.zeros((N, NP)).at[who].set(push_c + lit_c).reshape(*SHAPE, NP)
-    gw = lambda x: (gsum(x) * 1.)                                            # W per group
     hold = w / (w + creep + 1e-9)                                            # [NP, KM]
     hold_b = (M @ hold.T).reshape(*SHAPE, NP)
     p_stream = jnp.maximum(w * stream - w * w * gsum(aa[..., None] ** 2 * slope), 0.)
     p_hand = w * jnp.maximum(0., hand0 - hand1 * w)
     p_motor, p_pump = w * from_c(jnp.maximum(push_c, 0.) + lit_c), w * from_c(jnp.maximum(-push_c, 0.))
     # pistons can give no more than the steam made and the other pistons' pumping put in
-    expand = (jnp.maximum(p, 0) * C / (Q.P0 + jnp.maximum(p, 0))).sum(-1) + jnp.minimum(
-        FLAME_WORK * made_w.sum((0, 1, 2)), (w * from_c(lit_c)).sum(-1))
+    flame_w = jnp.minimum(FLAME_WORK * made_w.sum((0, 1, 2)), (w * from_c(lit_c)).sum(-1))
+    expand = (jnp.maximum(p, 0) * C / (Q.P0 + jnp.maximum(p, 0))).sum(-1) + flame_w
     p_motor = p_motor * jnp.minimum(1., (expand + p_pump.sum(-1)) / jnp.maximum(p_motor.sum(-1), 1e-6))[:, None]
     p_in = p_stream + p_hand + p_motor
     tool_w = tool_p * u * hold_b                                             # W into each tool
-    rub_w = gw((take - tool_p) * u * hold_b + visc[..., None] * u * u + churn * u ** 3 + puff[..., None] * u * u)
-    asked = gw(tool_w) + p_pump
+    rub_w = gsum((take - tool_p) * u * hold_b + visc[..., None] * u * u + churn * u ** 3 + puff[..., None] * u * u)
+    asked = gsum(tool_w) + p_pump
     fair = jnp.minimum(1., jnp.maximum(p_in - rub_w, 0.) / jnp.maximum(asked, 1e-6))        # [NP, KM], 1 when settled
     # over the whole machine, tools cannot do more than streams, crews and steam put in, whatever goes round inside
     outside = p_stream.sum(-1) + p_hand.sum(-1) + jnp.minimum(expand, p_motor.sum(-1))
-    fair = fair * jnp.minimum(1., .99 * outside / jnp.maximum((gw(tool_w) * fair).sum(-1), 1e-6))[:, None]
+    fair = fair * jnp.minimum(1., .99 * outside / jnp.maximum((gsum(tool_w) * fair).sum(-1), 1e-6))[:, None]
     fair_b = (M @ fair.T).reshape(*SHAPE, NP)
     tool_w = tool_w * fair_b
 
@@ -621,7 +625,7 @@ def _measure(part, orient, mat, props, causes, probes):
     tot = lambda x: x.sum((0, 1, 2))
     up_q = Gao * jnp.maximum(p - lift_pa, 0.)
     piped = (1000. * g * Hout * wet * up_q).sum(-1)
-    piped = jnp.minimum(piped, jnp.minimum((p_pump * fair).sum(-1), jnp.maximum(.99 * outside - gw(tool_w).sum(-1), 0.)))
+    piped = jnp.minimum(piped, jnp.minimum((p_pump * fair).sum(-1), jnp.maximum(.99 * outside - gsum(tool_w).sum(-1), 0.)))
     # heat: what the room gets is what leaves warm faces; open flames mostly heat the sky
     over = jnp.maximum(T - ta, 0.)
     grate_ = grate[..., None]
@@ -630,7 +634,7 @@ def _measure(part, orient, mat, props, causes, probes):
     bed = (grate_ * burns[..., None]) * Q.BED_CHARGE * over
     potq = pot[..., None] * Q.POT_CHARGE * over
     fire_w, flue_w = tot(made_w), tot(smoke * over)
-    gone = tot(faces) + tot(glow * over) + tot(bed) + tot(potq) + boilw.sum(-1) + flue_w
+    gone = tot(faces) + tot(glow * over) + tot(bed) + tot(potq) + boilw.sum(-1) + flue_w + flame_w
     true = jnp.minimum(1., fire_w / jnp.maximum(gone, 1e-6))
     lit = fire_w > 1.
     warm_w = tot(room) * true * lit
@@ -655,8 +659,9 @@ def _measure(part, orient, mat, props, causes, probes):
 
     # ================= loads, wear, bursting =================
     # drive passes from block to block along the way the labels came; add it up from the far ends
-    own = (sgn_b(sgn, M) * t0 * jnp.sign(af)[..., None] - slope * u + jnp.where(gripped[..., None], Q.PUSH_N * share * jnp.maximum(1 - u / Q.WALK, 0.), 0.)
-           + force - (take * hold_b + visc[..., None] * u + churn * u * u + puff[..., None] * u)) * aa[..., None]
+    way = (M @ sgn.T).reshape(*SHAPE, NP) * jnp.sign(af)[..., None]
+    own = (way * t0 - slope * u + hands[..., None] * Q.PUSH_N * share * jnp.maximum(1 - u / Q.WALK, 0.) + force
+           - (take * hold_b + visc[..., None] * u + churn * u * u + puff[..., None] * u)) * aa[..., None]
     child = [(nb(via, d, -1) == (d ^ 1))[..., None] & runs[..., None] for d in range(6)]
 
     def gather(S, _):
@@ -698,16 +703,13 @@ def _measure(part, orient, mat, props, causes, probes):
     prof = Profile(effect=fin(jnp.maximum(effect, 0.)), temp=fin(temp), fuel=fin(fuel),
                    crew=jnp.minimum((hands).sum(), CREW_MAX), mass=fin(bill), life=fin(life), burst=fin(jnp.clip(burst, 0, 1)),
                    power=fin(outside), omega=fin(jnp.clip(omega, -500., 500.)), ok=ok)
-    led = Ledger(water_wind=p_stream.sum(-1), crew=p_hand.sum(-1), steam=jnp.minimum(expand, p_motor.sum(-1)), pumped=p_pump.sum(-1), useful=useful,
-                 lost=rub_w.sum(-1) + (gw(tool_w).sum(-1) - (crush_w + cut_w + haul_w + spin_w + tot(press_w0) + lift_w - piped)),
+    worked = crush_w + cut_w + haul_w + spin_w + tot(press_w0) + lift_w - piped
+    led = Ledger(water_wind=p_stream.sum(-1), crew=p_hand.sum(-1), steam=jnp.minimum(expand, p_motor.sum(-1)),
+                 pumped=p_pump.sum(-1), useful=useful, lost=rub_w.sum(-1) + gsum(tool_w).sum(-1) - worked,
                  fire=fire_w, flue=flue_w, to_steam=boilw.sum(-1), speed=u, heat=T, pressure=p_b, strain=strain,
                  group=gid.reshape(SHAPE), space=fid3, unsettled=unsettled, trimmed=(asked * (1 - fair)).sum(-1),
                  trimmed_heat=jnp.maximum(gone - fire_w, 0.) * lit)
     return prof, led
-
-
-def sgn_b(sgn, M):
-    return (M @ sgn.T).reshape(*SHAPE, NP)
 
 
 def nb_any(m):

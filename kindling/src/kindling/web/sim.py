@@ -138,6 +138,9 @@ def fingerprint():
     return h.hexdigest()[:16]
 
 
+BUILT_FROM = fingerprint()        # taken before the packages are read, so an edit during a build shows up as out of date
+
+
 def meta(cfg, sim):
     """Every table the JavaScript side needs, taken from the Python source so that nothing is written down twice."""
     from ..god import spec
@@ -151,7 +154,7 @@ def meta(cfg, sim):
         for p in a["params"]:
             p["whole"] = isinstance(spec.ACTIONS[a["type"]][1][p["name"]][1], int)
     return dict(
-        cfg=dataclasses.asdict(cfg), source=sim["source"], packages=sim["packages"], fingerprint=fingerprint(),
+        cfg=dataclasses.asdict(cfg), source=sim["source"], packages=sim["packages"], fingerprint=BUILT_FROM,
         limits={k: list(v) for k, v in LIMITS.items()}, acts=acts, no_place=sorted(spec.NO_PLACE), cell_optional=sorted(spec.CELL_OPTIONAL),
         names=dict(jobs=I.JOBS, plan=I.PLAN, events=I.EVENTS, parts=I.PARTS, orients=I.ORIENTS, effects=I.EFFECTS, temper=I.TEMPERS,
                    props=I.PROPS, processes=I.PROCESSES),

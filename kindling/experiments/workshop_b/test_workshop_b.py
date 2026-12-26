@@ -153,4 +153,15 @@ def test_words(ex):
     say = lambda n: describe(e[n], jax.tree.map(lambda x: x[ix[n]], P), M)
     assert "river" in say("water mill, geared up") and "running water" in say("water mill, geared up")
     assert "with nobody pushing" in say("wind mill, direct") and "1 person" in say("hand screw")
-    assert "fuel" in say("campfire")
+    assert "fuel" in say("campfire") and "fire alone" not in say("campfire")
+    assert "fire alone drives it" in say("steam engine, 2 fires") and "fire alone" not in say("wind mill, direct")
+
+
+def test_blend_hits_the_tests_and_freezes(ex):
+    from .blend import blend
+    ix, P, _ = ex
+    p = jax.tree.map(lambda x: jnp.asarray(x[ix["water mill, geared up"]]), P)
+    at = lambda *w: float(blend(p, *w).effect[E["crush"]])
+    assert np.isclose(at(1., 1., 15.), p.effect[1, 0], rtol=1e-4) and np.isclose(at(2.5, 1., 15.), p.effect[2, 0], rtol=1e-4)
+    assert 0 < at(.5, 1., 15.) < at(1., 1., 15.) < at(1.7, 1., 15.) < at(2.5, 1., 15.)
+    assert at(2.5, 1., -10.) == 0

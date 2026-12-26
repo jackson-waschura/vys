@@ -1,6 +1,6 @@
 // Space, stars, sun and the air seen edge on; and the drifting wool of the clouds.
 import { FIELD_GLSL } from '../textures.js';
-import { NOISE_GLSL, CLOUD_GLSL } from './globe-common.js';
+import { NOISE_GLSL, CLOUD_GLSL, REMAP_GLSL } from './globe-common.js';
 
 export const SKY_VERT = /* glsl */`
 uniform vec3 uRight, uUp, uBack; uniform vec4 uLens;     // tan half fov x, y; shift
@@ -60,14 +60,14 @@ uniform vec3 uEyeHi, uEyeLo; uniform float uShell;
 out vec3 vRel; out vec3 vDir;
 void main() { vDir = position; vRel = (position * uShell - uEyeHi) - uEyeLo; gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * vRel, 1.); }`;
 
-export const CLOUD_FRAG = `${FIELD_GLSL}${NOISE_GLSL}${CLOUD_GLSL}
+export const CLOUD_FRAG = `${FIELD_GLSL}${REMAP_GLSL}${NOISE_GLSL}${CLOUD_GLSL}
 in vec3 vRel; in vec3 vDir;
 uniform vec3 uSunDir, uRight, uUp; uniform vec4 uAir; uniform float uPx, uFade;
 float sat(float x) { return clamp(x, 0., 1.); }
 void main() {
   vec3 d = normalize(vDir), V = -normalize(vRel);
   vec3 fuv = faceUV(d);
-  vec4 F0 = fieldUV(0, fuv); float ash = fieldUV(1, fuv).a, sea = smoothstep(20., -20., landUV(fuv).r);
+  vec4 F0 = fieldUV(0, fuv); float ash = fieldUV(1, fuv).a, sea = smoothstep(500., -900., landUV(fuv).r);
   float cov = cloudCover(d, F0.a, sea);
   vec4 t = cloudTex(d);
   float am = cloudAmount(t, cov);
@@ -77,13 +77,13 @@ void main() {
   vec3 lamp = normalize(uUp * .78 - uRight * .72); lamp -= d * dot(lamp, d);
   vec4 t2 = cloudTex(normalize(d + lamp * .013 + (uSunDir - d * nl) * .006));
   float puff = clamp((t.r - t2.r) * 3.4, -.34, .30) * smoothstep(.05, .5, am);
-  vec3 c = vec3(.985,.972,.945) * (.95 + puff);
+  vec3 c = vec3(.985,.972,.945) * (1.03 + puff * .8);
   c = mix(c * vec3(1.05,.78,.62), c, smoothstep(-.02, .36, nl));
-  c = mix(c, vec3(.62,.64,.68), smoothstep(.45, 1., am) * smoothstep(.62, .95, F0.a) * .35);       // rain-heavy
+  c = mix(c, vec3(.62,.64,.68), smoothstep(.45, 1., am) * smoothstep(.70, 1., F0.a) * .16);       // rain-heavy
   c = mix(c, vec3(.36,.32,.31), smoothstep(.12, .7, ash) * .8);
   c = c * day + vec3(.045,.055,.085) * (1. - day) * (.7 + puff);
   float wisps = 1. - .30 * t.g * (1. - am);
   float alpha = (1. - (1. - am) * (1. - am)) * wisps * .92 * uFade * smoothstep(.02, .42, ndv);
-  alpha *= mix(.45, 1., day) * (1. - .55 * smoothstep(.15, .6, fieldUV(2, fuv).g));           // thinner over the peoples: the story is down there
+  alpha *= mix(.45, 1., day) * (1. - .55 * smoothstep(.15, .6, tuned2(fieldUV(2, fuv)).g));           // thinner over the peoples: the story is down there
   gl_FragColor = vec4(c, alpha);
 }`;

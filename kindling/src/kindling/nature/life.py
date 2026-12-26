@@ -9,7 +9,6 @@ from .water import smooth01
 WOOD_PER_KM2 = 15000.0           # t standing in a closed forest
 YEAR = 52.0
 FOREST_GROW = 1 / (9 * YEAR)     # so a clearing closes again in a few decades
-FOREST_FADE = .13 * FOREST_GROW
 
 
 def growing(T, moist, light=1.0):
@@ -29,12 +28,16 @@ def workers_near(w, cfg, per_site):
     return x / g.area
 
 
+def forest_rates(suit, T, moist):
+    """(growth, loss) per week. Drought and killing cold or heat thin a forest faster than age does."""
+    loss = .13 * (.25 + .75 * smooth01(T, -8, 8)) + .35 * smooth01(-moist, -.10, -.02) + 1.2 * smooth01(-T, 45, 65) + .8 * smooth01(T, 38, 50)
+    return FOREST_GROW * suit, FOREST_GROW * loss
+
+
 def forest(f, suit, T, moist, farm, wood_t_km2, n, pace=1.0):
+    grow, loss = forest_rates(suit, T, moist)
     seeds = around(f, n).max(1) * .02
-    grow = FOREST_GROW * suit * (f + seeds) * (1 - f)
-    # drought and killing cold thin a forest faster than age does
-    fade = FOREST_FADE * (.25 + .75 * smooth01(T, -8, 8)) + FOREST_GROW * (.35 * smooth01(-moist, -.10, -.02) + 1.2 * smooth01(-T, 45, 65) + .8 * smooth01(T, 38, 50))
-    f = f + pace * (grow - fade * f)
+    f = f + pace * (grow * (f + seeds) * (1 - f) - loss * f)
     return jnp.clip(jnp.minimum(f - wood_t_km2 / WOOD_PER_KM2, 1 - farm), 0, 1)
 
 
@@ -47,7 +50,7 @@ def game(x, f, suit, T, snow, moist, farm, dirt, hunters, height, ice, n):
     room = room * jnp.where(land, .3 + .7 * smooth01(T, -30, 5), 1.0) * (1 - .8 * farm) * (1 - .6 * dirt) + .02
     breed = .030 * (.2 + .8 * jnp.where(land, suit, .6)) * x * (1 - x / room)
     wander = .02 * (jnp.where(around(land, n) == land[:, None], around(x, n) - x[:, None], 0)).sum(1) / 4
-    take = x * (1 - jnp.exp(-.055 * hunters))
+    take = x * (1 - jnp.exp(-.07 * hunters))
     return jnp.clip(x + jnp.maximum(breed, -.06 * x) + wander - take, 0, 1)
 
 

@@ -16,55 +16,57 @@ import { VERT, FRAG } from '../shaders/globe-surface.js';
 
 const IDS = { heat: 1, water: 2, goods: 3, folk: 4, power: 5 };
 const TIER = [
-  { geo: 512, dye: 384, grid: 16, detail: 3, clouds: 1, split: 2.3 },
-  { geo: 768, dye: 512, grid: 24, detail: 4, clouds: 1, split: 2.3 },
-  { geo: 1024, dye: 768, grid: 32, detail: 5, clouds: 1, split: 2.4 },
-  { geo: 1536, dye: 1024, grid: 32, detail: 6, clouds: 1, split: 2.8 }];
+  { geo: 512, dye: 384, grid: 16, detail: 3, split: 2.3 },
+  { geo: 768, dye: 512, grid: 24, detail: 4, split: 2.3 },
+  { geo: 1024, dye: 768, grid: 32, detail: 5, split: 2.4 },
+  { geo: 1536, dye: 1024, grid: 32, detail: 6, split: 2.8 }];
 const MAX_PATCH = 900, DEEPEST = 15;
 
-export function create(ctx) {
+export async function create(ctx) {
   const { scene, camera, tex, data, view, renderer } = ctx, sh = shared(ctx);
-  const baker = new Baker(renderer), limit = renderer.capabilities.maxTextureSize;
+  const baker = new Baker(renderer, !!ctx.opts.packed), limit = renderer.capabilities.maxTextureSize;
   const lohi = n => { const f = data.manifest.fields.find(x => x.name === n) || { lo: 0, hi: 1 }; return new THREE.Vector2(f.lo, f.hi); };
   const U = {
     ...tex.uniforms, ...sh.uniforms,
     uGeo: { value: null }, uAux: { value: null }, uDyeA: { value: null }, uDyeB: { value: null }, uNetA: { value: null }, uNetB: { value: null },
     uGeoRes: { value: 1 }, uDyeRes: { value: 1 }, uDyeMix: { value: 0 }, uHaveDye: { value: 0 }, uPx: { value: .001 }, uTime: { value: 0 }, uEyeH: { value: 900 },
-    uSeason: { value: 0 }, uNightGlow: { value: 1.25 }, uEyeHi: { value: new THREE.Vector3() }, uEyeLo: { value: new THREE.Vector3() },
+    uNightGlow: { value: 1.25 }, uEyeHi: { value: new THREE.Vector3() }, uEyeLo: { value: new THREE.Vector3() },
     uRight: { value: ctx.rig.right }, uUp: { value: ctx.rig.up }, uOver: { value: new THREE.Vector4(0, 0, 0, 0) }, uCut: { value: new THREE.Vector4(0, 0, 0, 0) },
-    uTemp: { value: lohi('temp') }, uSnowR: { value: lohi('snow') }, uPeopleR: { value: lohi('people') }, uPowerR: { value: lohi('power') }, uFlowR: { value: lohi('flowgoods') },
-    uGrid: { value: 32 }
+    uTemp: { value: lohi('temp') },
+    uGrid: { value: 32 }, uDetail: { value: 4 }
   };
   const geo = new THREE.InstancedBufferGeometry(), patch = new Float32Array(MAX_PATCH * 6);
   const buf = new THREE.InstancedInterleavedBuffer(patch, 6).setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('aPatch', new THREE.InterleavedBufferAttribute(buf, 4, 0));
   geo.setAttribute('aMorph', new THREE.InterleavedBufferAttribute(buf, 2, 4));
   geo.instanceCount = 0;
-  let mat = null, mesh = null, tier = null, terrain = null, dye = null;
+  const pair = [null, null];                  // the two dye sets on screen
+  let bakeStart = 0, mat = null, mesh = null, tier = null, terrain = null, dye = null;
   const stats = { patches: 0, triangles: 0, terrainMs: 0, dyeBakes: 0, geoSize: 0, dyeSize: 0 };
 
   function build(q) {
     const T = TIER[q];
     if (T === tier) return;
-    const old = { terrain, dye, mat };
     tier = T;
     const G = T.grid, pos = new Float32Array((G + 1) * (G + 1) * 3), idx = new Uint16Array(G * G * 6);
     for (let j = 0, o = 0; j <= G; j++) for (let i = 0; i <= G; i++) { pos[o++] = i; pos[o++] = j; o++; }
     for (let j = 0, o = 0; j < G; j++) for (let i = 0; i < G; i++) { const a = j * (G + 1) + i; idx.set([a, a + 1, a + G + 2, a, a + G + 2, a + G + 1], o); o += 6; }
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setIndex(new THREE.BufferAttribute(idx, 1));
     U.uGrid.value = G;
-    // a face never needs much more than one texel per four hundred metres, nor less than eight per data cell
+    U.uDetail.value = T.detail;
+    // Going down a step keeps the baked textures and the compiled shader: a slow device must not pay for being slow.
     const g = Math.min(limit, T.geo), d = Math.min(limit, T.dye);
-    if (!terrain || terrain.res !== g) terrain = new TerrainBake(baker, ctx, sh.uniforms.uNoise, g);
-    if (!dye || dye.res !== d) { dye = new DyeBake(baker, ctx, sh.uniforms.uNoise, d); pair[0] = pair[1] = null; }
-    stats.geoSize = g; stats.dyeSize = d;
-    mat = new THREE.ShaderMaterial({ uniforms: U, vertexShader: VERT, fragmentShader: FRAG, defines: { DETAIL: T.detail, CLOUDS: T.clouds } });
-    if (mesh) mesh.material = mat;
-    else { mesh = new THREE.Mesh(geo, mat); mesh.frustumCulled = false; mesh.renderOrder = 0; scene.add(mesh); }
-    if (old.terrain && old.terrain !== terrain) old.terrain.dispose();
-    if (old.dye && old.dye !== dye) old.dye.dispose();
-    old.mat?.dispose();
-    U.uGeo.value = terrain.geo.texture; U.uAux.value = terrain.aux.texture; U.uGeoRes.value = g; U.uDyeRes.value = d;
+    if (!terrain || terrain.res < g) {
+      const old = terrain;
+      terrain = new TerrainBake(baker, ctx, sh.uniforms.uNoise, g);
+      if (old) { newLand(view.land); while (!terrain.done) terrain.step(); old.dispose(); }
+      U.uGeo.value = terrain.geo.texture; U.uAux.value = terrain.aux.texture; U.uGeoRes.value = stats.geoSize = g;
+    }
+    if (!dye || dye.res < d) { dye?.dispose(); dye = new DyeBake(baker, ctx, sh.uniforms.uNoise, d); pair[0] = pair[1] = null; U.uDyeRes.value = stats.dyeSize = d; U.uHaveDye.value = 0; }
+    if (!mesh) {
+      mat = new THREE.ShaderMaterial({ uniforms: U, vertexShader: VERT, fragmentShader: FRAG, defines: { PACKED: baker.half ? 0 : 1 } });
+      mesh = new THREE.Mesh(geo, mat); mesh.frustumCulled = false; scene.add(mesh);
+    }
   }
 
   // ---- patches ----------------------------------------------------------------------------------------------------
@@ -137,7 +139,6 @@ export function create(ctx) {
   }
 
   // ---- which dye is on screen ---------------------------------------------------------------------------------------
-  const pair = [null, null];
   let mix = 0;
   function soak(dt) {
     dye.step(view.a, view.b, ctx.opts.quality < 2 ? 3 : 6);
@@ -173,22 +174,27 @@ export function create(ctx) {
 
   const offs = [ctx.bus.on('quality', q => build(q))];
   ctx.globe = { legend, folkColor: sh.folkColor, folkCss: sh.folkCss, stats,
+    /** Time, in recording frames, that the dye on screen shows. */
+    debugDye: () => pair[0]?.frame && pair[1]?.frame ? pair[0].frame.i + (pair[1].frame.i - pair[0].frame.i) * U.uDyeMix.value : null,
     cut(dir, km = 0) { const c = U.uCut.value; if (dir) c.set(dir.x, dir.y, dir.z, km / RADIUS_KM); else c.w = 0; } };
   build(ctx.opts.quality);
 
-  let bakeStart = 0;
+  // The stand-in globe stays up until this one can be drawn whole: shaders built in the background, land baked.
+  mesh.visible = false;
+  const pause = ms => new Promise(ok => setTimeout(ok, ms));
+  if (renderer.compileAsync) { mesh.visible = true; await Promise.race([renderer.compileAsync(mesh, camera, scene).catch(() => {}), pause(12000)]); mesh.visible = false; }
+  for (let i = 0; i < 200 && !view.land; i++) await pause(30);
+  function newLand(land) {
+    terrain.start(land); bakeStart = performance.now();
+    let hi = 0; for (let i = 0; i < land.height.length; i++) if (land.height[i] > hi) hi = land.height[i];
+    top = 1 + hi * RELIEF * M; bounds(land.height);
+  }
+  if (view.land) { newLand(view.land); while (!terrain.done) { terrain.step(); await pause(0); } stats.terrainMs = performance.now() - bakeStart; }
   return {
     update(view, dt) {
       const land = view.land;
-      if (land && terrain.key !== land.key) {
-        terrain.start(land); bakeStart = performance.now();
-        let hi = 0; for (let i = 0; i < land.height.length; i++) if (land.height[i] > hi) hi = land.height[i];
-        top = 1 + hi * RELIEF * M; bounds(land.height);
-      }
-      if (!terrain.done) {
-        terrain.step();
-        if (terrain.done) stats.terrainMs = performance.now() - bakeStart;
-      }
+      if (land && terrain.key !== land.key) newLand(land);
+      if (!terrain.done) { terrain.step(); if (terrain.done) stats.terrainMs = performance.now() - bakeStart; }
       if (view.a && tex.ready) soak(dt);
       overlay(dt);
       const hi = U.uEyeHi.value, lo = U.uEyeLo.value;
@@ -196,7 +202,7 @@ export function create(ctx) {
       U.uPx.value = 2 * Math.tan(ctx.rig.fov * Math.PI / 360) / (view.h * view.dpr);
       U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km;
       patches();
-      mesh.visible = true;
+      mesh.visible = terrain.key !== null;
     },
     /** Screenshots wait for the terrain and for the dye of the frame on show. */
     ready() { return terrain.done && !!view.a && !!dye.has(view.a) && !!dye.has(view.b) && pair[0] === dye.has(view.a); },
@@ -208,12 +214,12 @@ export function create(ctx) {
 
   function legend(name) {
     const css = (r, g, b) => `rgb(${Math.round(r * 255)} ${Math.round(g * 255)} ${Math.round(b * 255)})`;
-    const F = n => data.manifest.fields.find(x => x.name === n) || { lo: 0, hi: 1 };
+    const F = n => ({ goods: { lo: .01, hi: 2000 }, power: { lo: .01, hi: 5000 } })[n];
     const at = (f, b) => { const v = f.lo * Math.pow(f.hi / f.lo, b); return v >= 100 ? Math.round(v / 10) * 10 : v >= 10 ? Math.round(v) : +v.toPrecision(1); };
     switch (name) {
       case 'heat': return { title: 'Temperature', unit: '\u00b0C', stops: [['-35', css(.17, .24, .44)], ['-10', css(.44, .55, .67)], ['0', css(.94, .86, .7)], ['15', css(.91, .70, .47)], ['25', css(.88, .55, .27)], ['35', css(.56, .14, .11)]] };
       case 'water': return { title: 'Water in the soil', unit: '', stops: [['dry', css(.76, .55, .33)], ['fair', css(.9, .84, .68)], ['soaked', css(.12, .39, .5)], ['river', css(.08, .27, .42)], ['snow or ice', css(.97, .97, .97)]] };
-      case 'goods': { const f = F('flowgoods'); return { title: 'Goods passing through', unit: 't/week', stops: [[String(at(f, .15)), css(.85, .72, .61)], [String(at(f, .5)), css(.74, .46, .30)], [String(at(f, 1)), css(.32, .11, .13)]] }; }
+      case 'goods': { const f = F('goods'); return { title: 'Goods passing through', unit: 't/week', stops: [[String(at(f, .15)), css(.85, .72, .61)], [String(at(f, .5)), css(.74, .46, .30)], [String(at(f, 1)), css(.32, .11, .13)]] }; }
       case 'folk': return { title: 'Who lives where', unit: '', stops: [] };
       case 'power': { const f = F('power'); return { title: 'Machine power', unit: 'kW', stops: [[String(at(f, .1)), css(.48, .41, .38)], [String(at(f, .5)), css(.75, .52, .26)], [String(at(f, 1)), css(1, .89, .58)]] }; }
     }

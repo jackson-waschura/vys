@@ -7,22 +7,41 @@
 import * as THREE from 'three';
 import { GRID_GLSL, M } from '../grid.js';
 import { FIELD_GLSL } from '../textures.js';
-import { NOISE_GLSL, DYE_GLSL } from './globe-common.js';
+import { NOISE_GLSL, DYE_GLSL, REMAP_GLSL, remap } from './globe-common.js';
 
 export const PAD = 6;
 const QUAD = /* glsl */`out vec2 vUV; void main() { vUV = uv; gl_Position = vec4(position.xy, 0., 1.); }`;
 /** Baked-texture coordinate from face coordinates ab in [-1,1], and the reverse for the texel being drawn. */
 export const BAKED_GLSL = /* glsl */`
+#ifndef PACKED
+#define PACKED 0
+#endif
+// height km, slope along the two tangents, depth among surroundings. On devices without half-float targets the same
+// four numbers are squeezed into bytes.
+vec4 packGeo(vec4 g) {
+#if PACKED
+  return vec4(.5 + .5 * sign(g.x) * sqrt(min(abs(g.x) / 9., 1.)), .5 + .5 * g.yz / (.15 + abs(g.yz)), clamp(.5 + g.w, 0., 1.));
+#else
+  return g;
+#endif
+}
+vec4 unpackGeo(vec4 g) {
+#if PACKED
+  vec3 q = clamp(g.xyz * 2. - 1.0039, -.99, .99); return vec4(sign(q.x) * q.x * q.x * 9., .15 * q.yz / (1. - abs(q.yz)), g.w - .5);
+#else
+  return g;
+#endif
+}
 vec2 bakedUV(vec2 ab, float res) { return ((ab + 1.) * .5 * (res - ${2 * PAD}.) + ${PAD}.) / res; }`;
 const TEXEL = /* glsl */`
 in vec2 vUV; uniform float uFace, uRes;
 vec2 texelAB() { return (vUV * uRes - ${PAD}.) / (uRes - ${2 * PAD}.) * 2. - 1.; }`;
 
 export class Baker {
-  constructor(renderer) {
+  constructor(renderer, packed = false) {
     this.r = renderer;
     const gl = renderer.getContext();
-    this.half = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
+    this.half = !packed && (!!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float'));
     this.scene = new THREE.Scene(); this.cam = new THREE.Camera();
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
     this.quad.frustumCulled = false;
@@ -42,7 +61,7 @@ export class Baker {
     return t;
   }
   material(uniforms, fragmentShader) {
-    return new THREE.ShaderMaterial({ uniforms, vertexShader: QUAD, fragmentShader, depthTest: false, depthWrite: false, blending: THREE.NoBlending });
+    return new THREE.ShaderMaterial({ uniforms, vertexShader: QUAD, fragmentShader, defines: { PACKED: this.half ? 0 : 1 }, depthTest: false, depthWrite: false, blending: THREE.NoBlending });
   }
   /** Draw a full-face material, then optional line/point meshes on top, into one layer. */
   draw(target, layer, mat, over = null, clear = false) {
@@ -91,18 +110,25 @@ float heightKm(vec3 d, float texel) {
     q += n.xyz * .12 / g;
   }
   float plain = noise(q * f * 2.6 + 9.).w * .6 + noise(q * f * 6.1 + 2.).w * .3 + noise(q * f * 13. + 4.).w * .15;
-  h += land * sum * (r * .50 + max(h, 0.) * .10) + plain * (.018 + r * .16);
+  // a fine grid has recorded its own ridges; only a coarse one needs many invented ones
+  float need = mix(.30, 1., smoothstep(.006, .03, cell));
+  h += land * sum * (r * .50 + max(h, 0.) * .10) * need + plain * (.018 + r * .16);
   // hold recorded land above water and recorded sea below it where the cell's middle is
   vec3 uv = faceUV(d); vec2 c = fract(uv.xy * (uN + 2.)) - .5;
   float raw = landUV(vec3((floor(uv.xy * (uN + 2.)) + .5) / (uN + 2.), uv.z)).r * .001;
-  float mid = smoothstep(.46, .16, length(c + w.xy * .12)) * smoothstep(.5, .1, abs(raw) );
+  float mid = smoothstep(.40, .05, length(c) * (1. + w.x * .8 + w.z * .4)) * smoothstep(1.4, .6, abs(raw));
   return mix(h, raw > 0. ? max(h, .012 + raw * .25) : min(h, -.012 + raw * .25), mid);
 }`;
 
-const HEIGHT_FRAG = `${FIELD_GLSL}${NOISE_GLSL}${HEIGHT}${TEXEL}
+const HEIGHT_FRAG = `${FIELD_GLSL}${BAKED_GLSL}${NOISE_GLSL}${HEIGHT}${TEXEL}
 void main() {
   vec3 d = faceDir(uFace, texelAB());
-  gl_FragColor = vec4(heightKm(d, 1.5708 / uRes), 0., 0., 1.);
+  float h = heightKm(d, 1.5708 / uRes);
+#if PACKED
+  float q = clamp((h + 9.) / 18., 0., .9999) * 255.; gl_FragColor = vec4(floor(q) / 255., fract(q), 0., 1.);
+#else
+  gl_FragColor = vec4(h, 0., 0., 1.);
+#endif
 }`;
 
 /** Two unit tangents of a face at d; the baked slope is stored along them. */
@@ -113,9 +139,16 @@ void faceTangents(float f, vec3 d, out vec3 t1, out vec3 t2) {
 }`;
 
 // slope from the finished heights, and how deep a place lies among its surroundings
-const RELIEF_FRAG = `${GRID_GLSL.replace(/^/, 'uniform float uN;')}${NOISE_GLSL}${TANGENT_GLSL}${TEXEL}
-uniform sampler2D uHeight; uniform float uMode, uRough;
-float H(vec2 o) { return textureLod(uHeight, vUV + o / uRes, 0.).r; }
+const RELIEF_FRAG = `${GRID_GLSL.replace(/^/, 'uniform float uN;')}${NOISE_GLSL}${TANGENT_GLSL}${BAKED_GLSL}${TEXEL}
+uniform sampler2D uHeight; uniform float uMode;
+float H(vec2 o) {
+  vec4 t = texelFetch(uHeight, ivec2(clamp(gl_FragCoord.xy + o, vec2(0.), vec2(uRes - 1.))), 0);
+#if PACKED
+  return (t.r * 255. + t.g) / 255. * 18. - 9.;
+#else
+  return t.r;
+#endif
+}
 void main() {
   vec2 ab = texelAB(); float e = 2. / (uRes - ${2 * PAD}.);
   vec3 d = faceDir(uFace, ab);
@@ -127,7 +160,7 @@ void main() {
     vec3 t1, t2; faceTangents(uFace, d, t1, t2);
     float around = 0.;
     for (int i = 0; i < 8; i++) { float w = float(i) * .7854; around += max(H(vec2(cos(w), sin(w)) * 4.5), 0.); }
-    gl_FragColor = vec4(h, dot(G, t1), dot(G, t2), max(h, 0.) - around * .125);
+    gl_FragColor = packGeo(vec4(h, dot(G, t1), dot(G, t2), max(h, 0.) - around * .125));
   } else {
     // r river (drawn after), g blotches for snow, ice and woods to break along, b creases of draped silk, a finer blotches
     vec3 w = noise(d * 3.1).xyz;
@@ -185,6 +218,18 @@ function ribbon(max) {
   return { g, buf };
 }
 
+/** Cell centres pushed about by slow waves, a few cells long, so that nothing drawn along cells looks ruled. */
+function bend(grid, amount) {
+  const { C, xyz } = grid, out = new Float32Array(C * 3), cell = 1.5708 / grid.n, k = 1 / cell;
+  for (let i = 0; i < C * 3; i += 3) {
+    const x = xyz[i] * k, y = xyz[i + 1] * k, z = xyz[i + 2] * k;
+    out[i] = xyz[i] + amount * cell * (Math.sin(y * .83 + z * .57 + 1.3) * .6 + Math.sin(z * 1.71 - x * .9) * .4);
+    out[i + 1] = xyz[i + 1] + amount * cell * (Math.sin(z * .79 - x * .61 + 4.1) * .6 + Math.sin(x * 1.63 + y * .8) * .4);
+    out[i + 2] = xyz[i + 2] + amount * cell * (Math.sin(x * .87 + y * .53 + 2.2) * .6 + Math.sin(y * 1.57 - z * .7) * .4);
+  }
+  return out;
+}
+
 export class TerrainBake {
   constructor(baker, ctx, noise, res) {
     this.b = baker; this.ctx = ctx; this.res = res;
@@ -195,13 +240,13 @@ export class TerrainBake {
     this.scratch = new THREE.WebGLRenderTarget(res, res, { type, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false });
     this.coef = new THREE.DataArrayTexture(new Uint16Array(6 * p * p * 2), p, p, 6);
     Object.assign(this.coef, { format: THREE.RGFormat, type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false, unpackAlignment: 4 });
-    const u = this.u = { ...ctx.tex.uniforms, uNoise: noise, uCoef: { value: this.coef }, uFace: { value: 0 }, uRes: { value: res }, uHeight: { value: this.scratch.texture }, uMode: { value: 0 }, uRough: { value: 1 } };
+    const u = this.u = { ...ctx.tex.uniforms, uNoise: noise, uCoef: { value: this.coef }, uFace: { value: 0 }, uRes: { value: res }, uHeight: { value: this.scratch.texture }, uMode: { value: 0 } };
     this.mHeight = baker.material(u, HEIGHT_FRAG);
     this.mRelief = baker.material(u, RELIEF_FRAG);
     this.rivers = ribbon(Math.min(40000, ctx.grid.C));
     this.mRiver = new THREE.ShaderMaterial({
       uniforms: { ...u, uWidth: { value: new THREE.Vector4(.014, .12, .5, 1.1) } }, vertexShader: RIBBON_VERT,
-      fragmentShader: `in vec3 vW; in vec2 vAcross; void main() { float s = 1. - vAcross.x * vAcross.x; gl_FragColor = vec4(s * (.35 + .65 * vW.x), 0., 0., 0.); }`,
+      fragmentShader: `in vec3 vW; in vec2 vAcross; void main() { float s = 1. - vAcross.x * vAcross.x; gl_FragColor = vec4(sqrt(s) * (.45 + .55 * vW.x), 0., 0., 0.); }`,
       depthTest: false, depthWrite: false, side: THREE.DoubleSide, transparent: true,
       blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor
     });
@@ -218,9 +263,13 @@ export class TerrainBake {
     // sharpen first, so that the smoothing in the shader gives the recorded heights back
     for (let i = 0; i < C; i++) {
       const o = i * 4, a = h[nbr[o]], b = h[nbr[o + 1]], d = h[nbr[o + 2]], e = h[nbr[o + 3]], v = h[i];
-      c[i] = (v + .55 * (v - (a + b + d + e) / 4)) * .001;
+      c[i] = (v + .5 * (v - (a + b + d + e) / 4)) * .001;
       r[i] = Math.min(2.5, (Math.max(a, b, d, e, v, 0) - Math.max(0, Math.min(a, b, d, e, v))) * .001);
     }
+    // a second round against what the smoothing really does to the first
+    const c2 = this.c2 ||= new Float32Array(C);
+    for (let i = 0; i < C; i++) { const o = i * 4; c2[i] = c[i] + h[i] * .001 - (c[i] * .56 + .11 * (c[nbr[o]] + c[nbr[o + 1]] + c[nbr[o + 2]] + c[nbr[o + 3]])); }
+    c.set(c2);
     const p = n + 2, tmp = this.tmp ||= new Float32Array(6 * p * p * 2), out = this.coef.image.data;
     for (let f = 0; f < 6; f++) { grid.padFace(c, f, tmp, f * p * p * 2, 2, 0); grid.padFace(r, f, tmp, f * p * p * 2, 2, 1); }
     for (let i = 0; i < tmp.length; i++) out[i] = H(tmp[i]);
@@ -228,34 +277,45 @@ export class TerrainBake {
     this.riverLines(land);
   }
 
-  // The recording has river sizes but not which cell drains where; water goes to the neighbour with the bigger river,
-  // or failing that the lowest one.
+  // The recording has river sizes but not which cell drains where. Water goes to the neighbour that carries most without
+  // climbing. Then each course is eased off the grid: a river does not turn at right angles.
   riverLines(land) {
     const { grid } = this.ctx, { nbr, C, xyz } = grid, { height: h, river } = land, a = this.rivers.buf.array;
-    const least = 60, max = a.length / STRIDE, next = new Int32Array(C).fill(-1), from = new Int32Array(C).fill(-1);
-    let k = 0;
+    const least = 60, max = a.length / STRIDE, next = new Int32Array(C).fill(-1), from = new Int32Array(C).fill(-1), size = 1.5708 / grid.n;
+    let node = bend(grid, .75), other = new Float32Array(node);
     for (let i = 0; i < C; i++) {
       if (river[i] < least || h[i] <= 0) continue;
       let to = -1, best = -Infinity;
       for (let q = 0; q < 4; q++) {
         const m = nbr[i * 4 + q], sea = h[m] <= 0;
-        if (!sea && river[m] < river[i]) continue;
-        const s = (sea ? 300 : river[m]) - (h[m] - h[i]) * .02;
-        if (s > best && (sea || river[m] > river[i] || h[m] < h[i])) { best = s; to = m; }
+        if (next[m] === i || (!sea && river[m] < least * .7)) continue;
+        const s = (sea ? 230 : Math.min(river[m], river[i] + 60)) - Math.max(0, h[m] - h[i]) * .25 - (river[m] < river[i] && !sea ? 25 : 0) + Math.min(20, (h[i] - h[m]) * .02);
+        if (s > best) { best = s; to = m; }
       }
       if (to < 0) continue;
       next[i] = to;
       if (from[to] < 0 || river[i] > river[from[to]]) from[to] = i;          // the main stem runs straight on
     }
-    const put = (o, c) => { for (let d = 0; d < 3; d++) a[o + d] = xyz[c * 3 + d]; };
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < C; i++) {
+        const to = next[i];
+        if (to < 0 && from[i] < 0) continue;
+        const p = from[i] < 0 ? i : from[i], q = to < 0 ? i : to;
+        for (let d = 0; d < 3; d++) other[i * 3 + d] = node[i * 3 + d] * .4 + (node[p * 3 + d] + node[q * 3 + d]) * .3;
+      }
+      [node, other] = [other, node];
+    }
+    let k = 0;
     for (let i = 0; i < C && k < max; i++) {
       const to = next[i];
       if (to < 0) continue;
-      const w = (river[i] - least) / (255 - least), w2 = h[to] <= 0 ? w : (river[to] - least) / (255 - least), o = k++ * STRIDE;
-      put(o, i); put(o + 3, to);
+      const w = Math.max(0, river[i] - least) / (255 - least), w2 = h[to] <= 0 ? w : Math.max(0, river[to] - least) / (255 - least), o = k++ * STRIDE;
       a[o + 6] = w; a[o + 7] = w2; a[o + 8] = a[o + 9] = 0;
       const up = from[i] < 0 ? i : from[i], on = next[to] < 0 ? to : next[to];
-      for (let d = 0; d < 3; d++) { a[o + 10 + d] = (xyz[to * 3 + d] - xyz[up * 3 + d]) * (up === i ? 1 : .5); a[o + 13 + d] = (xyz[on * 3 + d] - xyz[i * 3 + d]) * (on === to ? 1 : .5); }
+      for (let d = 0; d < 3; d++) {
+        a[o + d] = node[i * 3 + d]; a[o + 3 + d] = node[to * 3 + d];
+        a[o + 10 + d] = (node[to * 3 + d] - node[up * 3 + d]) * (up === i ? 1 : .5); a[o + 13 + d] = (node[on * 3 + d] - node[i * 3 + d]) * (on === to ? 1 : .5);
+      }
     }
     this.rivers.g.instanceCount = k; this.rivers.buf.needsUpdate = true;
   }
@@ -279,25 +339,27 @@ export class TerrainBake {
 // ---- dye ----------------------------------------------------------------------------------------------------------
 
 // The colour itself. People settle along threads (roads, trade) and in towns; between them the dye only stains.
-const DYE_FRAG = `${FIELD_GLSL}${NOISE_GLSL}${DYE_GLSL}${TEXEL}
+const DYE_FRAG = `${FIELD_GLSL}${REMAP_GLSL}${NOISE_GLSL}${DYE_GLSL}${TEXEL}
 uniform sampler2D uNet;
 void main() {
   vec3 d = faceDir(uFace, texelAB()); float cell = 1.5708 / uN, f = 1. / cell;
   vec3 w = noise(d * f * .8 + 5.).xyz * .5 + noise(d * f * 2.3).xyz * .25 + noise(d * f * 5.9 + 3.).xyz * .13;
   vec3 q = normalize(d + w * cell * .75);
-  float who = field(2, q).g * 2.; vec4 hue = field(3, q) * 2.;
-  for (int i = 0; i < 6; i++) {
-    float a = float(i) * 1.0472; vec3 o = normalize(cross(q, abs(q.z) < .8 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))), v = cross(q, o);
-    vec3 z = q + (o * cos(a) + v * sin(a)) * cell * .8;
-    who += field(2, z).g; hue += field(3, z);
+  // people work the land some way out from where they sleep: two rings of samples, about nine kilometres out
+  float reach = max(cell * .8, .032), who = tuned2(field(2, q)).g * 2.; vec4 hue = field(3, q) * 2.;
+  vec3 o = normalize(cross(q, abs(q.z) < .8 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))), v = cross(q, o);
+  for (int i = 0; i < 12; i++) {
+    float a = float(i) * 1.0472 + (i < 6 ? 0. : .5236);
+    vec3 z = q + (o * cos(a) + v * sin(a)) * reach * (i < 6 ? 1. : .5);
+    who += tuned2(field(2, z)).g; hue += field(3, z);
   }
-  who *= .125; hue *= .125;
+  who /= 14.; hue /= 14.;
   vec4 net = textureLod(uNet, vUV, 0.);
   float grain = noise(d * f * 7. + w * 2.).w * .5 + noise(d * f * 17.).w * .4;
-  float stain = smoothstep(.10 + grain * .10, .92, who);                           // log density, so a hamlet still tints
+  float stain = smoothstep(.04 + grain * .06, .80, who);                           // log density, so a hamlet still tints
   float line = net.r * (.55 + .45 * smoothstep(0., .5, who));
-  float dens = stain * stain * 1.5 + stain * .55 + line * 1.7 + net.b * 2.;
-  vec2 hv = hue.xy - .50196; float strength = smoothstep(.0, .05, length(hv));
+  float dens = stain * stain * 1.5 + stain * .55 + line * 1.7 + net.b * 2.8;
+  vec2 hv = hue.xy - .50196; float strength = smoothstep(.0, .025, length(hv));
   vec3 dye = mix(vec3(.45, .36, .29), folkDye(folkHue(hue)), strength);            // an empty road is just worn brown
   gl_FragColor = vec4(dye, 1. - exp(-dens * .8));
 }`;
@@ -326,7 +388,9 @@ export class DyeBake {
     this.sets = Array.from({ length: sets }, () => ({ dye: baker.array(res, 6, false), net: baker.array(res, 6, false), frame: null, next: null, face: 6, used: 0 }));
     this.scratch = baker.flat(res); this.scratchDye = baker.flat(res);
     const t = ctx.tex.uniforms;
-    const u = this.u = { uFieldA: { value: null }, uFieldB: { value: null }, uLand: t.uLand, uMix: { value: 0 }, uN: t.uN, uNoise: noise,
+    const c = ctx.app.cloth.uniforms;
+    this.map = Object.fromEntries(['people', 'power', 'flowgoods'].map(n => [n, remap(ctx.data, n)]));
+    const u = this.u = { uMapS: c.uMapS, uMapO: c.uMapO, uFieldA: { value: null }, uFieldB: { value: null }, uLand: t.uLand, uMix: { value: 0 }, uN: t.uN, uNoise: noise,
       uFace: { value: 0 }, uRes: { value: res }, uNet: { value: this.scratch.texture }, uDye: { value: this.scratchDye.texture } };
     this.mDye = baker.material(u, DYE_FRAG);
     this.mNet = baker.material(u, NET_FRAG);
@@ -342,7 +406,7 @@ export class DyeBake {
     // the gold thread runs inside the road, twisted like cord
     this.netScene.add(line(this.roads.g, RIBBON_VERT, `in vec3 vW; in vec2 vAcross; void main() {
       float x = abs(vAcross.x), s = 1. - x * x, g = vW.y, core = smoothstep(.62, .12, x) * smoothstep(.02, .35, g);
-      float twist = .72 + .28 * sin((vAcross.y + vAcross.x * .22) * 26.);
+      float twist = .84 + .16 * sin((vAcross.y + vAcross.x * .22) * 26.);
       gl_FragColor = vec4(s * sqrt(s) * (.25 + .75 * vW.x) * smoothstep(0., .08, vW.x), core * (.35 + .65 * g) * twist, 0., 0.); }`, new THREE.Vector4(.08, .30, .20, 1.5)));
     const geo = new THREE.InstancedBufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); geo.setIndex([0, 1, 2, 0, 2, 3]);
@@ -350,9 +414,9 @@ export class DyeBake {
     geo.setAttribute('aFrom', new THREE.InterleavedBufferAttribute(buf, 3, 0)); geo.setAttribute('aVal', new THREE.InterleavedBufferAttribute(buf, 4, 6));
     geo.instanceCount = 0; this.towns = geo;
     this.netScene.add(line(geo, BLOB_VERT, `in vec3 vW; in vec2 vAcross; void main() {
-      float a = atan(vAcross.y, vAcross.x), r = length(vAcross) * (1. + .13 * sin(a * 5. + vW.z) + .1 * sin(a * 9. - vW.z * 3.));
+      float a = atan(vAcross.y, vAcross.x), r = length(vAcross) * (1.04 + .09 * sin(a * 2. + vW.z) + .06 * sin(a * 3. - vW.z * 3.) + .03 * sin(a * 7. + vW.z * 5.));
       float s = clamp(1. - r, 0., 1.); s = s * s * (3. - 2. * s);
-      gl_FragColor = vec4(0., smoothstep(.62, 1., s) * vW.y, s * vW.x, 0.); }`, new THREE.Vector4()));
+      gl_FragColor = vec4(0., smoothstep(.80, 1., s) * vW.y, s * vW.x, 0.); }`, new THREE.Vector4()));
     this.lut = null; this.tick = 0; this.work = null;
   }
 
@@ -362,7 +426,8 @@ export class DyeBake {
   threads(frame) {
     const { grid, data } = this.ctx, { nbr, C, xyz } = grid, road = frame.field('road'), flow = frame.field('flowgoods'), power = frame.field('power');
     const a = this.roads.buf.array, max = a.length / STRIDE, v = this.val ||= new Float32Array(C), mark = this.mark ||= new Uint8Array(C), least = .07;
-    for (let i = 0; i < C; i++) v[i] = Math.min(1, road[i] / 255 * .55 + Math.max(0, flow[i] / 255 - .12) * .75);
+    const [fs, fo] = this.map.flowgoods, [ps, po] = this.map.power, gold = b => b ? Math.min(1, Math.max(0, (b / 255 * ps + po) * 1.5 - .5)) : 0;
+    for (let i = 0; i < C; i++) v[i] = Math.min(1, road[i] / 255 * .55 + Math.max(0, (flow[i] ? flow[i] / 255 * fs + fo : 0) - .12) * .75);
     // roads bend off the grid between towns; in a town they meet at its middle, where everything else puts it
     const node = this.node ||= new Float32Array(C * 3), best = this.best ||= new Int32Array(C * 2), near = this.near ||= new Int32Array(8), size = 1.5708 / grid.n;
     mark.fill(0);
@@ -380,6 +445,15 @@ export class DyeBake {
         if (s > s1) { s2 = s1; b2 = b1; s1 = s; b1 = m; } else if (s > s2 && m !== b1) { s2 = s; b2 = m; }
       }
       best[i * 2] = b1; best[i * 2 + 1] = b2;
+    }
+    // ease each stretch between towns towards the line of its neighbours, twice
+    const soft = this.soft ||= new Float32Array(C * 3);
+    for (let round = 0; round < 2; round++) {
+      for (let i = 0; i < C; i++) if (v[i] >= least && !mark[i]) {
+        const p = best[i * 2], q = best[i * 2 + 1];
+        for (let d = 0; d < 3; d++) soft[i * 3 + d] = p < 0 || q < 0 ? node[i * 3 + d] : node[i * 3 + d] * .5 + (node[p * 3 + d] + node[q * 3 + d]) * .25;
+      }
+      for (let i = 0; i < C; i++) if (v[i] >= least && !mark[i]) for (let d = i * 3; d < i * 3 + 3; d++) node[d] = soft[d];
     }
     // the way a thread runs through cell c, turned to agree with the step from f to t
     const run = (c, f, t, e) => {
@@ -399,19 +473,19 @@ export class DyeBake {
         if (m < 0 || (m < i && (best[m * 2] === i || best[m * 2 + 1] === i))) continue;         // the other end already drew it
         const e = k++ * STRIDE;
         for (let d = 0; d < 3; d++) { a[e + d] = node[i * 3 + d]; a[e + 3 + d] = node[m * 3 + d]; }
-        a[e + 6] = v[i]; a[e + 7] = v[m]; a[e + 8] = Math.max(0, power[i] / 255 * 1.5 - .5); a[e + 9] = Math.max(0, power[m] / 255 * 1.5 - .5);
+        a[e + 6] = v[i]; a[e + 7] = v[m]; a[e + 8] = gold(power[i]); a[e + 9] = gold(power[m]);
         run(i, i, m, e + 10); run(m, i, m, e + 13);
       }
     }
     this.roads.g.instanceCount = k; this.roads.buf.needsUpdate = true;
     // towns
-    const b = this.townBuf.array, T = frame.sites, S = data.S, n = Math.min(T.n, b.length / 10), F = data.manifest.fields.find(x => x.name === 'power') || { lo: .01, hi: 5000 };
-    const span = Math.log(F.hi / F.lo);
+    const b = this.townBuf.array, T = frame.sites, S = data.S, n = Math.min(T.n, b.length / 10);
     for (let r = 0; r < n; r++) {
       const o = r * 10, c = T.at(r, S.cell), pop = T.at(r, S.pop), pw = T.at(r, S.power);
       b[o] = xyz[c * 3]; b[o + 1] = xyz[c * 3 + 1]; b[o + 2] = xyz[c * 3 + 2];
       const big = Math.min(1, Math.log10(1 + pop) / 3.6);
-      b[o + 6] = .16 + .62 * big * big; b[o + 7] = .3 + .7 * big; b[o + 8] = pw > 0 ? Math.min(1, Math.max(0, Math.log(pw / F.lo) / span * 1.5 - .5)) : 0; b[o + 9] = c % 63;
+      b[o + 6] = Math.max(.16 + .62 * big * big, (7.5 + 5 * big * big) / grid.cell_km);      // even the first camp must show from space
+      b[o + 7] = .3 + .7 * big; b[o + 8] = pw > 0 ? Math.min(1, Math.max(0, Math.log(pw / .01) / Math.log(5e5) * 1.5 - .5)) : 0; b[o + 9] = c % 63;
     }
     this.towns.instanceCount = n; this.townBuf.needsUpdate = true;
   }

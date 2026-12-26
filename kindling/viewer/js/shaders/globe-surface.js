@@ -2,7 +2,7 @@
 // fields, the peoples' dye, gold thread, lamps at night, and the measuring overlays.
 import { RELIEF, M } from '../grid.js';
 import { FIELD_GLSL } from '../textures.js';
-import { NOISE_GLSL, CLOUD_GLSL, DYE_GLSL } from './globe-common.js';
+import { NOISE_GLSL, CLOUD_GLSL, DYE_GLSL, REMAP_GLSL } from './globe-common.js';
 import { BAKED_GLSL, TANGENT_GLSL } from './globe-bake.js';
 
 const f = x => x.toExponential(8);
@@ -27,13 +27,14 @@ void main() {
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
 
-export const FRAG = `${FIELD_GLSL}${NOISE_GLSL}${BAKED_GLSL}${TANGENT_GLSL}${DYE_GLSL}${CLOUD_GLSL}
+export const FRAG = `${FIELD_GLSL}${REMAP_GLSL}${NOISE_GLSL}${BAKED_GLSL}${TANGENT_GLSL}${DYE_GLSL}${CLOUD_GLSL}
 in vec3 vRel; in vec2 vAB; flat in float vFace; in float vMetres;
 uniform sampler2DArray uGeo, uAux, uDyeA, uDyeB, uNetA, uNetB;
-uniform float uGeoRes, uDyeRes, uDyeMix, uPx, uTime, uEyeH, uSeason, uNightGlow, uHaveDye;
+uniform float uGeoRes, uDyeRes, uDyeMix, uPx, uTime, uEyeH, uNightGlow, uHaveDye;
 uniform vec3 uEyeHi, uEyeLo, uSunDir, uRight, uUp;
 uniform vec4 uAir, uOver, uCut;          // uOver: overlay ids and strengths; uCut: hole for a closer layer (dir, chord)
-uniform vec2 uTemp, uSnowR, uPeopleR, uPowerR, uFlowR;
+uniform int uDetail;
+uniform vec2 uTemp;
 
 float sat(float x) { return clamp(x, 0., 1.); }
 vec3 sat3(vec3 x) { return clamp(x, 0., 1.); }
@@ -56,17 +57,16 @@ void main() {
 
   // ---- baked relief, then finer grain in octaves chosen by the size of a pixel ----
   vec2 guv = bakedUV(vAB, uGeoRes);
-  vec4 geo = texture(uGeo, vec3(guv, vFace)), aux = texture(uAux, vec3(guv, vFace));
+  vec4 geo = unpackGeo(texture(uGeo, vec3(guv, vFace))), aux = texture(uAux, vec3(guv, vFace));
   float texel = 1.5708 / uGeoRes, h = geo.r * 1000.;
   vec3 T1, T2; faceTangents(vFace, d, T1, T2);
   vec3 slope = T1 * geo.g + T2 * geo.b;                         // rise per run, towards higher ground
   float steep = length(slope), close = smoothstep(texel * .55, texel * .12, fw);
   float fine = 0.; vec3 fineG = vec3(0.);
-#if DETAIL > 0
   if (close > 0.) {
     float lv = log2(1. / (fw * 3.2)), fr = fract(lv), k0 = floor(lv), k1 = log2(1. / (texel * 3.5));
-    for (int i = 0; i < DETAIL; i++) {
-      float k = k0 - float(i), w = smoothstep(k1 - .6, k1 + .6, k) * (i == 0 ? fr : i == DETAIL - 1 ? 1. - fr : 1.);
+    for (int i = 0; i < uDetail; i++) {
+      float k = k0 - float(i), w = smoothstep(k1 - .6, k1 + .6, k) * (i == 0 ? fr : i == uDetail - 1 ? 1. - fr : 1.);
       if (w <= 0.) continue;
       float q = exp2(k);
       // turn the lattice a little every octave so its axes never line up
@@ -76,7 +76,6 @@ void main() {
     }
     fineG -= d * dot(fineG, d);
   }
-#endif
   float rough = .05 + min(steep * 1.1, .5);
   h += fine * texel * ${f(1 / M)} * 3.5 * rough * .22;
   float low = smoothstep(120., 8., uEyeH);                                                     // 1 = close to the ground
@@ -87,7 +86,7 @@ void main() {
   float cell = 1.5708 / uN;
   vec3 wob = noise(d / cell * .9 + 2.).xyz * .30 + noise(d / cell * 2.7).xyz * .16 + fineG * .12 * close;
   vec3 fd = normalize(d + wob * cell), fuv = faceUV(fd);
-  vec4 F0 = fieldUV(0, fuv), F1 = fieldUV(1, fuv), F2 = fieldUV(2, fuv);
+  vec4 F0 = tuned0(fieldUV(0, fuv)), F1 = fieldUV(1, fuv), F2 = tuned2(fieldUV(2, fuv));
   float blotch = (aux.g - .5) * 2., blotchF = (aux.a - .5) * 2. + fine * .8;
   float temp = mix(uTemp.x, uTemp.y, F0.r), moist = F0.a, snowB = F0.g, forest = F1.r, farm = F1.g, dirt = F1.b, ash = F1.a;
 
@@ -98,18 +97,21 @@ void main() {
   col = mix(col, vec3(.760,.785,.625), smoothstep(.30, .72, moist + blotch * .10) * smoothstep(-2., 9., temp) * .85);
   col = mix(col, vec3(.800,.765,.700), smoothstep(4., -10., temp) * .5);                             // winter straw
   col = mix(col, vec3(.700,.625,.580), smoothstep(.10, .30, steep) * .55 + smoothstep(2200., 4200., h) * .35);
-  float crack = smoothstep(.10, .0, abs(noise(fd / cell * 4.3).w + blotchF * .05)) * dry * smoothstep(18., 30., temp);
-  col *= 1. - crack * .16;
+  float crack = dry * smoothstep(18., 30., temp);
+  if (crack > 0.) crack *= smoothstep(.10, .0, abs(noise(fd / cell * 4.3).w + blotchF * .05));
+  col *= 1. - crack * .10;
   // woods: stitched tufts that open into single stitches where cover is thin
   vec2 lampAt = normalize(vec2(dot(uUp * .78 - uRight * .72, T1), dot(uUp * .78 - uRight * .72, T2)) + 1e-5);
   float wood = smoothstep(.0, .22, forest * 1.12 - .5 + blotch * .30 + blotchF * .14 + .06);
   wood *= smoothstep(.03, .14, forest);
   vec3 leaf = mix(vec3(.325,.430,.315), vec3(.500,.525,.330), sat(blotchF * .5 + .4));
+  leaf = mix(leaf, vec3(.255,.395,.365), smoothstep(12., 2., temp) * .65);                                                // needle woods of the cold
+  leaf = mix(leaf, vec3(.565,.560,.350), smoothstep(.42, .12, moist + blotch * .12) * .70);                               // dry scrub
+  leaf = mix(leaf, vec3(.225,.400,.270), smoothstep(16., 26., temp) * smoothstep(.45, .8, moist + blotch * .15) * .70);   // wet heat
   leaf = mix(leaf, vec3(.690,.480,.285), smoothstep(11., 5., temp) * smoothstep(-6., 2., temp) * sat(.55 + blotch));      // turning
   leaf = mix(leaf, vec3(.440,.425,.400), smoothstep(1., -10., temp) * .75);
-#if DETAIL > 3
   // from lower down every clump is a French knot, lit on one side
-  float knotty = smoothstep(cell / 90., cell / 260., fw) * step(.02, forest) * .7;
+  float knotty = smoothstep(cell / 90., cell / 260., fw) * step(.02, forest) * (uDetail > 3 ? .7 : 0.);
   if (knotty > 0.) {
     float kl = log2(fw * 5.), cover = 0., lite = 0.;
     for (int i = 0; i < 2; i++) {
@@ -124,7 +126,6 @@ void main() {
     col = mix(col, col * .80, wood * knotty);
     col = mix(col, leaf * (.92 + lite * .42), cover * knotty * .95);
   }
-#endif
   col = mix(col, leaf * (1. + blotchF * .10), wood * .82);
   // fields: a patchwork of plots, each a little different, following the year
   float plots = smoothstep(.02, .55, farm + blotchF * .05);
@@ -134,12 +135,16 @@ void main() {
     // strips and furrows inside a plot, each plot ploughed its own way
     vec2 fq = mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) * vAB * .7854 / cell;
     float seen = smoothstep(.05, .012, fw / cell);
-    vec2 sid = floor(fq * vec2(9., 26.)); float r3 = fract(sin(dot(sid, vec2(127.1, 311.7)) + r1 * 60.) * 43758.55);
+    vec2 sq = fq * vec2(9., 26.) + vec2(floor(fq.y * 26.) * .37, 0.), sid = floor(sq), se = abs(fract(sq) - .5); float r3 = fract(sin(dot(sid, vec2(127.1, 311.7)) + r1 * 60.) * 43758.55);
     float fl = log2(cell / (fw * 7.)), rows = sin(fq.y * exp2(floor(fl)) * 6.2832) * (1. - fract(fl)) + sin(fq.y * exp2(floor(fl) + 1.) * 6.2832) * fract(fl);
     r2 = mix(r2, r3, seen * .6);
-    float tone = temp + (r1 - .5) * 5. + (r2 - .5) * 6.;
+    float tone = temp + (r1 - .5) * 5. + (r2 - .5) * mix(6., 17., seen);
     vec3 crop = mix(vec3(.640,.520,.380), vec3(.545,.640,.330), smoothstep(5., 13., tone));
     crop = mix(crop, vec3(.905,.730,.345), smoothstep(16., 23., tone) * .85) * (1. + rows * .045 * seen);
+    // balks and hedges between strips once there is room to draw them
+    float strip = cell / 26., hedge = max(smoothstep(.5 - max(.06, fw / strip), .5, se.y), smoothstep(.5 - max(.02, fw / strip * .35), .5, se.x));
+    crop = mix(crop, mix(vec3(.60,.52,.38), vec3(.36,.44,.27), step(.45, r3)), hedge * .75 * smoothstep(.16, .04, fw / strip));
+    plots = mix(plots, max(plots, step(r3, farm * 1.6) * .95), seen);
     col = mix(col, crop * (.93 + .14 * r2), plots * .78 * (1. - wood * .5));
   }
 
@@ -150,12 +155,11 @@ void main() {
   float iso = depth / 420.; float line = abs(fract(iso + .5) - .5) / max(fwidth(iso), 1e-4);
   sea += .050 * smoothstep(1.4, .3, line) * smoothstep(3600., 200., depth);                     // sounding lines, as on a chart
   sea = mix(sea, vec3(.985,.955,.90), smoothstep(45. + 60. * aux.g, 0., depth) * .55);
-  float swell = noise(vec3(d.xy * 60., d.z * 60. + uTime * .05) ).w;
 
   col = mix(sea, col, ground);
   col = mix(col, vec3(.965,.925,.855), smoothstep(26., 0., h) * ground * .4);                   // hem of sand
   // rivers
-  float river = smoothstep(.10 + .62 * low, .42 + .44 * low, aux.r + fine * .10 * low) * ground;
+  float river = smoothstep(.08 + .64 * low, .34 + .52 * low, aux.r + fine * .10 * low) * ground;
   col = mix(col, mix(vec3(.400,.560,.580), vec3(.860,.900,.900), smoothstep(.25, .7, F0.b)), river * .80);
 
   // ---- stains: pollution creeps, ash lies ----
@@ -169,12 +173,12 @@ void main() {
   vec4 dye = mix(texture(uDyeA, duv), texture(uDyeB, duv), uDyeMix), net = mix(texture(uNetA, duv), texture(uNetB, duv), uDyeMix);
   dye.a *= uHaveDye; net.rg *= uHaveDye;
   float near = smoothstep(170., 14., uEyeH);                     // from low down the colour thins out and the ground shows
-  float dens = -log(1.002 - dye.a), a = (1. - exp(-dens * 1.55)) * (1. - near * .52);
+  float dens = -log(1.002 - dye.a), a = (1. - exp(-dens * 1.55)) * (1. - near * .36) * mix(1., .30, smoothstep(16., 2.5, uEyeH));
   a *= mix(.45, 1., ground);
   a *= 1. + blotchF * .16 * (1. - dye.a);
   vec3 ab = -log(clamp(dye.rgb, .06, .97)); ab /= length(ab) + .001;
-  vec3 stain = exp(-ab * (1.05 + 1.15 * smoothstep(.35, 2.2, dens) * (1. - near * .8)) * 1.12);
-  vec3 bare = mix(col, vec3(.945,.880,.815), .55 * ground);                                     // dye was laid on silk, not on moss
+  vec3 stain = exp(-ab * (1.05 + 1.15 * smoothstep(.35, 2.2, dens) * (1. - near * .8)) * (1.12 - .30 * near));
+  vec3 bare = mix(col, vec3(.945,.880,.815), (.55 + .35 * near) * ground);                                     // dye was laid on silk, not on moss
   vec3 worn = mix(col, bare, a * .8);
   col = mix(col, worn * stain * 1.10, sat(a));
 
@@ -185,8 +189,8 @@ void main() {
   col = mix(col, white, thin * .28);
   col = mix(col, white, snow * (.90 - .30 * a - wood * .30));
   float ice = smoothstep(.30, .62, F0.b + blotch * .16 + blotchF * .08) * (1. - ground);
-  float floe = abs(noise(d / cell * 2.2 + wob).w); float lead = smoothstep(.055, .0, floe) * smoothstep(1.05, .55, F0.b);
-  col = mix(col, mix(vec3(.830,.885,.895), vec3(.945,.955,.950), sat(.5 + blotchF)), ice * (.94 - lead * .7));
+  if (ice > 0.) { float lead = smoothstep(.055, .0, abs(noise(d / cell * 2.2 + wob).w)) * smoothstep(1.05, .55, F0.b);
+    col = mix(col, mix(vec3(.830,.885,.895), vec3(.945,.955,.950), sat(.5 + blotchF)), ice * (.94 - lead * .7)); }
 
   // ---- overlays ----
   float over = uOver.y; int id = int(uOver.x + .5), id2 = int(uOver.z + .5);
@@ -251,13 +255,15 @@ void main() {
   c += spec * (.10 * ground + a * .13 + snow * .08) * day * vec3(1.,.96,.88);
   c += pow(1. - ndv, 3.) * .07 * day * vec3(1.,.95,.86);
   // sea glitter under the real sun
-  vec3 Hs = normalize(uSunDir + V); vec3 Ns = normalize(d + noise(d * 420. + uTime * .06).xyz * .05 + noise(d * 90.).xyz * .03);
-  float glit = (pow(sat(dot(Ns, Hs)), 220.) * .55 + pow(sat(dot(d, Hs)), 18.) * .13) * mix(.25, 1., smoothstep(40., 700., uEyeH)) * (1. - ground) * (1. - ice) * day * (1. - over);
-  c += glit * vec3(1.,.93,.80); c += swell * .010 * (1. - ground);
+  if (ground < 1.) {
+    vec3 Hs = normalize(uSunDir + V), Ns = normalize(d + noise(d * 420. + uTime * .06).xyz * .05 + noise(d * 90.).xyz * .03);
+    float glit = (pow(sat(dot(Ns, Hs)), 220.) * .55 + pow(sat(dot(d, Hs)), 18.) * .13) * mix(.25, 1., smoothstep(40., 700., uEyeH));
+    c += (glit * (1. - ice) * day * (1. - over) * vec3(1.,.93,.80) + noise(vec3(d.xy, d.z) * 60. + uTime * .05).w * .010) * (1. - ground);
+  }
 
   // gold thread where machines give power
   float ply = .5 + .5 * sin((net.g * 9. + fine * .4) * 6.2832);
-  float gold = smoothstep(mix(.10, .62, sqrt(near)), mix(.55, .88, sqrt(near)), net.g + (ply - .5) * .10 * near) * mix(1., .55 + .35 * ply, near) * smoothstep(30., 110., uEyeH) * (1. - over * (id == 5 ? .2 : .85));
+  float gold = smoothstep(mix(.10, .62, sqrt(near)), mix(.55, .88, sqrt(near)), net.g + (ply - .5) * .10 * near) * mix(1., .55 + .35 * ply, near) * smoothstep(60., 170., uEyeH) * (1. - over * (id == 5 ? .2 : .85));
   vec3 gd = vec3(.86,.62,.25) * (.40 + .80 * clamp(lit, 0., 1.5)) + vec3(1.,.92,.68) * pow(sat(dot(N, Hv)), 10.) * .75;
   c = mix(c, gd * lightCol, gold * .94);
 
@@ -284,17 +290,15 @@ void main() {
   }
   float web = (net.r * net.r * .55 + net.g * net.g * 1.5) * (1. - near * .80);
   vec3 ember = mix(vec3(1.,.44,.15), vec3(1.,.80,.46), smoothstep(.25, .75, pw));
-  vec3 lights = ember * (glow * (.30 + .85 * pw) + web * smoothstep(.05, .4, max(pw, ppl * .6)) + dye.a * dye.a * (.05 + .22 * pw) * (1. - near * .5));
+  vec3 lights = ember * (glow * (.30 + .85 * pw) + web * smoothstep(.05, .4, max(pw, ppl * .6)) + (dye.a * dye.a * (.05 + .22 * pw) + smoothstep(.45, .95, dye.a) * .16) * (1. - near * .5));
   c += lights * dark * (1. - over * .7) * uNightGlow * smoothstep(1.5, 14., uEyeH);                 // closer than this, houses have their own windows
 
   // ---- air ----
-#if CLOUDS
   if (uCloudOn > 0.) {
     vec3 sd = normalize(d + (uSunDir - d * nl) * .014);
     float cov = cloudCover(sd, moist, 1. - ground), am = cloudAmount(cloudTex(sd), cov);
     c *= 1. - am * .30 * day * uCloudOn;
   }
-#endif
   c = mix(c, mix(vec3(.40,.36,.34), c, .35) * mix(vec3(.25,.27,.34), vec3(1.), day), soot * .72 * (1. - over));      // smoke and ash aloft
   vec3 skyC = mix(vec3(.93,.60,.42), mix(vec3(.63,.76,.83), vec3(.80,.79,.74), uAir.w * .5), smoothstep(-.02, .38, nl));
   float rim = pow(1. - ndv, 3.4) * .62 * min(1.3, uAir.x);

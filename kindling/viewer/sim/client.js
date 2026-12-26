@@ -24,5 +24,10 @@ export class Sim {
   ask(type, fields = {}) {
     return new Promise((yes, no) => { const id = ++this.id; this.calls.set(id, { yes, no }); this.worker.postMessage({ ...fields, type, id }); });
   }
+  /** Like fetch() of a file of the recording: `await (await sim.fetch('manifest.json')).json()`, or `.body` for a decoder. */
+  async fetch(name) {
+    const v = await this.ask('file', { name });
+    return v === null ? new Response(null, { status: 404 }) : new Response(v instanceof Uint8Array ? v : JSON.stringify(v));
+  }
   close() { this.worker.terminate(); for (const c of this.calls.values()) c.no(new Error('closed')); this.calls.clear(); }
 }

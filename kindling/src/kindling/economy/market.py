@@ -2,7 +2,6 @@
 leader's tree goods are simply sent where they are worth most."""
 import jax.numpy as jnp
 
-from ..core import config as K
 from ..core.det import segsum
 from ..core.names import E, EV, J
 from . import roles
@@ -58,13 +57,11 @@ def trade(w, cfg, g):
 
     flat = lambda x: x.reshape(-1, x.shape[-1])
     seg_t = jnp.where(own, si.link, -1).reshape(-1)
-    M = K.N_MATS
+
     def by_site(own_side, far_side):
         """[S,M]: sum of own_side over this row's links plus far_side landing on the linked site."""
-        col = jnp.arange(M)
-        seg = jnp.where(seg_t[:, None] >= 0, seg_t[:, None] * M + col, -1).reshape(-1)
         near = jnp.round(own_side / Q).sum(1) * Q
-        return near + segsum(flat(far_side).reshape(-1), seg, S * M, Q).reshape(S, M)
+        return near + segsum(flat(far_side), seg_t, S, Q)
 
     # each porter leaves with what pays best; total weight limited by hands and backs
     def limit(x, gain, cap_from, trips):

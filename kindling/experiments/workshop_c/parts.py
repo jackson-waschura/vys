@@ -44,3 +44,4 @@ RIM = flags("wheel", "gear", "stone", "drum")       # wide enough to be pushed r
 PLUMBING = flags("pipe", "valve", "vessel", "piston", "screw")
 BLOCKS_FLOW = flags("plate", "vessel", "drum", "stone")
 HOLDS = flags("beam", "plate")                       # carries bearings
+AIRY = flags("empty", "paddle", "handle", "shaft", "crank", "beam", "blade", "spring")    # an open pipe end can spill past these

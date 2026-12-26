@@ -42,13 +42,14 @@ RED = ((X + Y + Z) % 2 == 0)[..., None]
 IDX = np.arange(N).reshape(NX, NY, NZ)
 
 HAND_F, HAND_V = 190., 1.6     # a person's pull when stalled (N) and hand speed when nothing resists (m/s): 76 W at best
-MU = .12                       # greased wooden bearings
+MU = .08                       # greased wooden bearings
 K_PISTON = np.pi * .08 ** 2 * STROKE / (2 * np.pi) * 1e3    # litres per rad: 0.16 m bore, 0.3 m stroke
 K_SCREW = 1.35
 G_BED = 60.                    # litres/s of air through a fire bed per kPa
 DRAFT = 6.                     # litres/s a fire draws by itself
 AIR_HEAT = 2.55e6              # J released per kg of air burned with, for any fuel, after unburned losses
 GAS_CP = 1460.                 # J/K carried off by the smoke of 1 kg of air
+SPOUT = .06                    # litres/s of steam per kPa through a pipe end drawn to a spout, as fitted before a paddle
 G_BOIL = 500.                  # W/K from a wetted wall into boiling water
 
 
@@ -264,7 +265,7 @@ def _mechanics(ds, pr, g, air):
     sw = jnp.where(lift, sgn, jnp.where(on_arm, turn, jnp.where(ax == 2, 1., sgn)))
     sa = jnp.where(lift, sgn, jnp.where(on_arm, turn, sgn))
     cpw = jnp.where(lift, .35, jnp.where(on_arm, .33, jnp.where(ax == 2, .33, .06)))
-    cpa = jnp.where(lift, .38, jnp.where(on_arm, .15, .08))
+    cpa = jnp.where(lift, .38, jnp.where(on_arm, .18, .12))
     lw, la = jnp.where(lift, 2.2, 1.), jnp.where(lift, 3.5, 1.)
     dw = paddle * 2 * cpw * 1000. * AREA / lw * arm * flow_w ** 2
     da = paddle * 2 * cpa * air * AREA / la * arm * flow_a ** 2
@@ -292,10 +293,10 @@ def _mechanics(ds, pr, g, air):
     saw_r, saw_l = blade & turns, blade & slider
     toothmesh = toothed * .02
     C_load = (hammer & upright) * mass * g * SLIDE / 2 + quern * .025 * mass * g + drum * 12. + ground_wheel * 3.
-    B_load = whorl * .15 + drum * 15. + ground_wheel * 12. + saw_r * 2.5 + saw_l * 150. * SLIDE ** 2
+    B_load = whorl * .04 + drum * 15. + ground_wheel * 12. + saw_r * 2.5 + saw_l * 150. * SLIDE ** 2
     D_load = (hammer & ~upright) * mass * (np.pi / 2 * SLIDE) ** 2 / (4 * np.pi)
     C_wt = weight & slider & upright
-    slack = jnp.where(slider, .5 * SLIDE, .04) * MU * mass * g * jnp.where(is_("piston"), .2, 1.) + is_("piston") * 1.
+    slack = jnp.where(slider, .5 * SLIDE, .025) * MU * mass * g * jnp.where(is_("piston"), .2, 1.) + is_("piston") * 1.
     windage = paddle * .25 * air * AREA * arm ** 3 + wheel * .002 * air + saw_r * .002
     # An unheld block has to be steadied by hands and rubs harder.
     slack = slack * jnp.where(held, 1., 1.6)
@@ -350,7 +351,7 @@ def _plumbing(ds, pr, gr, g, p0):
     tgt = part_ext[nb]                                                           # 0 open space, -2 the ground
     y = cell // 4 % 5
     ty = y[:, None] + DY
-    openish = aims & (ne < 0) & ((tgt == 0) | (tgt == PART["paddle"]) | (tgt == -2)) & on[:, None]
+    openish = aims & (ne < 0) & ((tgt == -2) | jnp.asarray(np.append(K.AIRY, False))[jnp.where(tgt < 0, -1, tgt)]) & on[:, None]
     low = openish & (ty <= 0)
     # What is inside: steam where a plumbed vessel sits by a fire, else water where the river can get in, else air.
     grate = part_ext == PART["grate"]
@@ -407,7 +408,7 @@ def _plumbing(ds, pr, gr, g, p0):
         a_out=(src & out).sum(1) * go * 1.,
         pa_w=wet[e] * face_x * .4 * fw[e] ** 2, pa_a=dry[e] * face_x * .4e-3 * fa[e] ** 2,
         o=(outlet & out).sum(1) * go, po=wsum(outlet, height),
-        n=(nozzle & out).sum(1) * med(2., 1., 1.)[e], pn=wsum(nozzle, height),
+        n=(nozzle & out).sum(1) * med(2., 1., SPOUT)[e], pn=wsum(nozzle, height),
         t=(tuyere & out).sum(1) * dry[e] * G_BED, tface=tuyere & out & dry[e][:, None],
         leak=leak[e] * half, pk=rho_g[e] * y[e], limit=limit[e], wet=wet[e], steam=steam[e],
         boil=hot[e] & ~S_ & ~D_, nozzle=nozzle, height=height, outlet=outlet)
@@ -421,7 +422,6 @@ def _plumbing(ds, pr, gr, g, p0):
     H_ext = jnp.concatenate([gr["H"] * (gr["r"] * gr["arm"]).ravel()[None], jnp.zeros((N_MECH, 2))], 1)
     F["jet"] = (H_ext[:, nb[e]] * nozzle[None]).sum(-1) / jnp.maximum(nozzle.sum(-1), 1)[None]
     F["e"], F["on_node"], F["facing"] = e, on[e], nb[e]
-    F["rho"] = jnp.where(wet, 1000., .6)[e]
     # Back to the block grid.
     F["el_at"], F["cell"], F["on"] = el_at, cell, on
     F["kind"], F["link"], F["steam_el"], F["wet_el"] = kind, link, steam, wet
@@ -565,8 +565,10 @@ def measure(design: Design, mats: Mats, causes: Causes):
         diag = L.sum(1) + gA + gO + gN + gT + gK + gS + dsrc + 1e-4
         # mechanisms
         dp = ph[S_] - ph[D_]
-        jq = gN * jnp.maximum(ph - pn_, 0.) * 1e-3 * c_(F["rho"])                  # kg/s through each nozzle
-        jv = jnp.minimum(jnp.sqrt(2e3 * jnp.maximum(ph - pn_, 0.) / c_(F["rho"])), 500.)
+        drop = jnp.maximum(ph - pn_, 0.)
+        dens = jnp.where(F["wet"][:, None], 1000., .6 * (p0 + drop) / 101.)
+        jq = gN * drop * 1e-3 * dens                                             # kg/s through each nozzle
+        jv = jnp.minimum(jnp.sqrt(2e3 * drop / dens), 500.)
         jT, jK = F["jet"] @ (jq * jv), (F["jet"] ** 2) @ jq
         drive = A0 + jT + k @ dp - C0
         act = jnp.where(first, A0 + (k.sum(1) > 0)[:, None] * 1e6 > C0, drive > 0) * free
@@ -580,7 +582,7 @@ def measure(design: Design, mats: Mats, causes: Causes):
         A = A.at[dg, dg].add(diag)
         A = A.at[S_[:, None], S_[None]].add(Mx).at[D_[:, None], D_[None]].add(Mx)
         A = A.at[S_[:, None], D_[None]].add(-Mx).at[D_[:, None], S_[None]].add(-Mx)
-        sl = F["slip"][:, None]
+        sl = F["slip"][:, None] * thaw[S_]
         A = A.at[S_, S_].add(sl).at[D_, D_].add(sl).at[S_, D_].add(-sl).at[D_, S_].add(-sl)
         rhs = rhs.at[S_].add(-push).at[D_].add(push)
         ph = _solve(A, rhs)
@@ -662,8 +664,11 @@ def _report(ds, mats, pr, g, air, M, gr, F, k, A0, Kd, way, ph, W, T, fl, charge
     lost = fl["h"] * jnp.maximum(T - Ta, 0.)
     fire_in = tot(fl["Q"])
     # The temperature field is nearly but not quite settled; never credit more warmth than the fire gave.
-    spare = jnp.maximum(fire_in - tot(fl["Qb"]), 0.)
+    # Steam gives its heat to the room when it condenses there, whether or not it did some work on the way.
+    steam_heat = tot(fl["Qb"])
+    spare = jnp.maximum(fire_in - steam_heat, 0.)
     warm = tot(jnp.where(grate, .25, 1.) * lost) * jnp.minimum(1., spare / jnp.maximum(tot(lost), 1.))
+    warm = warm + .8 * jnp.minimum(steam_heat, fire_in)
     # Ore can be laid in the open fire, or kept clean in a dry vessel beside it.
     spot = jnp.where(grate, .9 * T, jnp.where(c4(charge), T, -273.)).reshape(N, NP)
     amount = jnp.where(grate, .25, c4(charge * 1.) * 2.4).reshape(N, 1) * sig((spot - 350.) / 50.)
@@ -712,7 +717,7 @@ def _report(ds, mats, pr, g, air, M, gr, F, k, A0, Kd, way, ph, W, T, fl, charge
     head_in = jnp.maximum(fl["gA"] * (c4(F["pa_w"]) * vw ** 2 + c4(F["pa_a"]) * air * va ** 2 - ph), 0.) * (
         c4(F["pa_w"]) * vw ** 2 + c4(F["pa_a"]) * air * va ** 2)
     extra_ = dict(use=use, power=power, good=good, W=W, om=om, T=T, ph=ph, fire_in=fire_in, engine=engine.sum(1), eng_in=eng_in, fl=fl,
-                  driver=(push * W), head_in=head_in.sum(0), stress=stress.reshape(NX, NY, NZ, NP), steam_heat=tot(fl["Qb"]),
+                  driver=(push * W), head_in=head_in.sum(0), stress=stress.reshape(NX, NY, NZ, NP), steam_heat=steam_heat,
                   air_kg=tot(fl["ma"]), built=built, H=H, ratio=gr["ratio"], F=F, state=state, sound=sound, snap=snap, raised=raised,
                   clash=M["clash"], dp=fl["dp"], M=M)
     return prof, extra_

@@ -63,13 +63,31 @@ precision highp sampler3D;
 uniform sampler3D uNoise;
 vec4 noise(vec3 p) { return textureLod(uNoise, p * .0625, 0.) * 2. - 1.; }`;
 
+// Recordings may quantise a field over a different range than the one the looks were tuned for. Logged fields are
+// moved to these ranges, so 40 people per km2 look the same in every recording.
+const KNOWN = { snow: [1, 2000], people: [.01, 400], power: [.01, 5000], flowgoods: [.01, 2000] };
+/** [scale, offset] turning a recorded byte (0..1) of a field into the tuned 0..1. */
+export function remap(data, name) {
+  const f = data.manifest.fields.find(x => x.name === name), k = KNOWN[name];
+  if (!f || !k || !f.log) return [1, 0];
+  const span = Math.log(k[1] / k[0]);
+  return [Math.log(f.hi / f.lo) / span, Math.log(f.lo / k[0]) / span];
+}
+export const REMAP_GLSL = /* glsl */`
+uniform vec4 uMapS, uMapO;             // snow, people, power, goods
+float tuned(float b, float s, float o) { return clamp(b * s + o * step(.002, b), 0., 1.2); }
+vec4 tuned0(vec4 f) { f.g = tuned(f.g, uMapS.x, uMapO.x); return f; }
+vec4 tuned2(vec4 f) { return vec4(f.r, tuned(f.g, uMapS.y, uMapO.y), tuned(f.b, uMapS.z, uMapO.z), tuned(f.a, uMapS.w, uMapO.w)); }`;
+
 /** Things drawn by one module and read by another. Whoever asks first makes it. */
 export function shared(ctx) {
   if (ctx.app.cloth) return ctx.app.cloth;
   const c = ctx.data.manifest.causes || {}, day = Math.min(1.6, Math.max(.35, 24 / (c.day_hours || 24)));
   // denser air scatters more and thicker; a dim or harsh sun tints it
   const air = c.air ?? 1.2, sun = c.sun ?? 1, uv = c.uv ?? .1;
+  const m = ['snow', 'people', 'power', 'flowgoods'].map(n => remap(ctx.data, n));
   const u = {
+    uMapS: { value: new THREE.Vector4(...m.map(x => x[0])) }, uMapO: { value: new THREE.Vector4(...m.map(x => x[1])) },
     uNoise: { value: noiseVolume() },
     uClouds: { value: null }, uCloudTime: { value: new THREE.Vector4(0, .5, 1, 0) }, uCloudOn: { value: 0 }, uSpin: { value: .35 + .65 * day },
     uCloudLat: { value: 0 },

@@ -230,13 +230,13 @@ def heat(T0, cap, absorbed, causes, al, n):
         r = (b - (diag * x - (lap * around(x, m)).sum(1))) / diag
         rho1 = 1 / (2 / delta - rho)
         return x, r, rho1 * rho * d + 2 * rho1 / delta * r, rho1
-    x, _, d, _ = jax.lax.fori_loop(0, 20, polish, (x, r, d, rho))
+    x, _, d, _ = jax.lax.fori_loop(0, 28, polish, (x, r, d, rho))
     x = x + d
     return (rhs + K * fine(x, al)) / den, x
 
 
 # --- wind -------------------------------------------------------------------------------------------------------------
-def winds(Ta, decl, causes, al, press):
+def winds(Ta, causes, al, press):
     """Surface wind [A,3] in m/s as a tangent vector. Bands from the planet's spin, plus flow from cold to warm places
     (sea breezes and monsoons on a continental scale) and drifting highs and lows, all turned by the spin."""
     m = round((Ta.shape[0] / 6) ** .5)
@@ -264,7 +264,7 @@ def winds(Ta, decl, causes, al, press):
     f = .42 * (f * ca[:, None] - jnp.cross(al.xyz, f) * sa[:, None])
     mag = jnp.sqrt((f ** 2).sum(-1, keepdims=True) + 1e-6)
     f = f * 12 / (12 + mag)
-    return u[:, None] * al.east + v[:, None] * al.north + f, warm_belt, width
+    return u[:, None] * al.east + v[:, None] * al.north + f
 
 
 # --- vapour and rain --------------------------------------------------------------------------------------------------
@@ -289,27 +289,28 @@ def vapour(evap, V, T_real, h, wet, Ta, al, sweeps=(14, 14, 16)):
     leave = jnp.maximum(speed, 0) * al.out * open_ + mix
     enter = jnp.maximum(-speed, 0) * al.out * open_ + mix
     wring = .85 * (1 - jnp.exp(jnp.minimum(climb, 0) / 2200))       # climbing air drops its water
-    lift = jnp.clip(-(speed * al.out).sum(1) * .30, -.75, 1.5)      # air converging must rise, spreading air sinks
+    lift = jnp.clip(-(speed * al.out).sum(1) * .20, -.75, 1.0)      # air converging must rise, spreading air sinks
     slope = (al.grad * (around(Ta, m) - Ta[:, None])[:, None, :]).sum(-1)
     lift = lift + .9 * jnp.clip(jnp.sqrt((slope ** 2).sum(-1)) / 45, 0, 1.3)     # warm air rides up over cold at fronts
     out = leave.sum(1)
     keep, drop = enter * (1 - wring), enter * wring
     evap, out, keep, drop, lift, q = jax.lax.optimization_barrier((evap, out, keep, drop, lift, q))
+    pull = (1 + lift) * wet
 
-    def rate(q):
-        rh = jnp.clip(q / qs, 0, 2)
-        return (.05 + 1.9 * rh ** 3) * (1 + lift) * wet
-    rain = lambda q: rate(q) * q + (drop * around(q, m)).sum(1)
+    def rate(q):                                                    # share of the column rained out per week
+        return (.05 + 1.7 * jnp.clip(q / qs, 0, 2) ** 2) * pull
 
     def sweep(_, c):
         # Second-order relaxation: each sweep also leans on the one before last, which carries news across the grid in
-        # about the square root of the number of plain sweeps.
+        # about the square root of the number of plain sweeps. Rain is linearised about the last guess (Newton),
+        # because it grows as the cube of humidity and would otherwise overshoot.
         q, old = c
-        new = (evap + (keep * around(q, m)).sum(1)) / (out + rate(q))
+        heavy = 3.4 * jnp.clip(q / qs, 0, 2) ** 2 * pull
+        new = (evap + (keep * around(q, m)).sum(1) + heavy * q) / (out + rate(q) + heavy)
         return jnp.maximum(LEAN * new + (1 - LEAN) * old, 0), q
     q, old = jax.lax.fori_loop(0, sweeps[-1], sweep, (q, q))
     q = .5 * (q + old)
-    return rain(q), jnp.clip(q / qs, 0, 1)
+    return rate(q) * q + (drop * around(q, m)).sum(1), jnp.clip(q / qs, 0, 1)
 
 
 def storms(key, t, V, Ta, sea, al):

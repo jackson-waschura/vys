@@ -148,3 +148,9 @@ The person will review and debug the draft in Chrome on a Pixel 10, inside a san
 produces the same frames, events and tables as the recorder, so the viewer's `data` module treats it as one more live
 source (`open('sim:')`): new planet from causes, run, pause, god actions, scrub back. Recorded histories remain the
 default first view because they are longer and larger.
+
+### Who owns what, second round
+
+- `world` is written: `create`, `step`, `run`, `founders`. It skips packages whose `init`/`step` do not exist yet.
+- `watcher` has its own agent. `viewer/js/ui/debug.js`, `tools/build_artifact.py` and the `sim:` source in `viewer/js/data.js`
+  belong to the phone agent; the `ui` agent only leaves a menu entry that loads `ui/debug.js`.

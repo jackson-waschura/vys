@@ -67,6 +67,11 @@ def describe(design, profile, mats=None) -> str:
     others = [EFFECTS[k] for k in np.argsort(-(eff.max(0) / TYPICAL)) if k != e and eff[:, k].max() > .3 * TYPICAL[k]]
     if others:
         text += " It also gives some " + " and ".join(others[:2]) + "."
+    work = [EFFECTS.index(k) for k in ("crush", "cut", "lift", "haul", "press", "spin")]
+    k = work[int(np.argmax((eff[0] / TYPICAL)[work]))]
+    if crew == 0 and profile.fuel[0] > 1 and eff[0, k] > .02 * TYPICAL[k]:              # still weather, nobody there
+        what = eff[0, k] * (1000 if EFFECTS[k] == "spin" else 1)
+        text += f" Its fire alone drives it: in still weather, unattended, it {DOES[EFFECTS[k]][0]} {_num(what)} {DOES[EFFECTS[k]][1]}."
     w = float(np.max(profile.power))
     if w > 20:
         text += f" At most {w / 1000:.1f} kW turns inside." if w >= 1000 else f" At most {_num(w)} W turns inside."

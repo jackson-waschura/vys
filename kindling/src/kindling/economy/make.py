@@ -59,7 +59,7 @@ def wild(w, n, cfg, g):
     river = (jnp.clip(jnp.log1p(w.water.flow[around]) / 6, 0, 1) * .3) * (1 - w.sky.ice[around]) * land
     bearing = game * land + shore + river                                # share of the best country's plenty
     limit = (bearing * g.area[around] * jnp.array([1., .5, .5, .5, .5])).sum(1) * .16 * n.share   # person-weeks/week
-    ask = hands * 3.5 * (.8 + .2 * n.mult) * jnp.clip(bearing.mean(1) * 2.5, .1, 1)
+    ask = hands * 4.5 * (.8 + .2 * n.mult) * jnp.clip(bearing.mean(1) * 2.5, .1, 1)
     got = limit * (1 - jnp.exp(-ask / jnp.maximum(limit, 1e-3)))
     meat = got / jnp.maximum(1000 * w.mats.props[K.MEAT, P["food"]], 20)
     fibre = hands * .006 * (.2 + w.water.moist[n.cell]) * jnp.clip(n.temp / 10, 0, 1)

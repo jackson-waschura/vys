@@ -6,6 +6,7 @@ An archive keeps the best design found so far for every (what it does, where, on
   what   the 8 effects, plus "turning": mechanical power inside
   where  the 8 test conditions
   footing whether it needs people pushing and whether it burns fuel (both measured)
+  size    few blocks, some, or many, so that simple things are not crowded out by sprawling ones
 Nothing in here knows what a mill or an engine is. The score is the measured effect, with a small charge per block.
 """
 import sys
@@ -25,8 +26,9 @@ from .words import describe, draw, picture
 CHANNEL = list(EFFECTS) + ["turning"]
 N_CH = len(CHANNEL)
 N_FOOT = 4            # bit 0: people push, bit 1: burns fuel
-CELLS = N_CH * NP * N_FOOT
-FLOOR = np.array([.01, .01, .01, .1, .05, .002, .01, .0005, 2.], np.float32)
+N_SIZE = 3           # up to 6 blocks, up to 14, more
+CELLS = N_CH * NP * N_FOOT * N_SIZE
+FLOOR = np.array([.01, .01, .01, .1, .05, .002, .01, .0005, .3], np.float32)
 FOOT = ["nature alone", "people", "fire", "people and fire"]
 
 
@@ -42,7 +44,7 @@ def scores(p, n_blocks):
 
 def begin(key, avail, batch):
     ds = jax.vmap(lambda k: random_design(k, avail, 3))(jax.random.split(key, CELLS))
-    return dict(q=jnp.full(CELLS, -jnp.inf), design=ds, birth=jnp.zeros(CELLS, jnp.int32))
+    return dict(q=jnp.full(CELLS, -jnp.inf, jnp.float32), design=ds, birth=jnp.zeros(CELLS, jnp.int32))
 
 
 def make_round(ms, cs, avail, batch):
@@ -53,7 +55,7 @@ def make_round(ms, cs, avail, batch):
         full = arch["q"] > -jnp.inf
         u = jax.random.uniform(k1, (2, batch, CELLS))
         # Pick a channel-and-footing first, then a niche, so crowded trades do not take every turn.
-        load = jnp.broadcast_to(full.reshape(N_CH, NP, N_FOOT).sum(1, keepdims=True), (N_CH, NP, N_FOOT)).ravel()
+        load = jnp.broadcast_to(full.reshape(N_CH, NP, N_FOOT, N_SIZE).sum(1, keepdims=True), (N_CH, NP, N_FOOT, N_SIZE)).ravel()
         g = -jnp.log(-jnp.log(jnp.clip(u, 1e-7, 1 - 1e-7))) - jnp.log(jnp.maximum(load, 1.))
         pick = jnp.argmax(jnp.where(full | ~full.any(), g, -jnp.inf), -1)
         a, b = (jax.tree.map(lambda x: x[pick[i]], arch["design"]) for i in (0, 1))
@@ -68,7 +70,8 @@ def make_round(ms, cs, avail, batch):
         nb = (kids.part > 0).sum((1, 2, 3))
         q = jax.vmap(scores)(p, nb)                                                       # [B, ch, probe]
         foot = (p.crew > .5).astype(jnp.int32) + 2 * (p.fuel.max(-1) > 0)
-        q = jnp.where(foot[:, None, None, None] == jnp.arange(N_FOOT), q[..., None], -jnp.inf).reshape(batch, CELLS)
+        kind = foot * N_SIZE + (nb > 6) + (nb > 14)
+        q = jnp.where(kind[:, None, None, None] == jnp.arange(N_FOOT * N_SIZE), q[..., None], -jnp.inf).reshape(batch, CELLS)
         i, top = jnp.argmax(q, 0), q.max(0)
         win = (top >= arch["q"]) & (top > -jnp.inf)                                        # ties replace: neutral drift
         better = top > arch["q"]
@@ -104,11 +107,12 @@ def run(seconds=60., seed=0, batch=256, chunk=4, ms=None, cs=None, log=print, ro
 
 def report(arch, ms, cs, log=print, names=None, path=None):
     """Tables of the best value in every niche, then the most telling machines drawn."""
-    q = np.asarray(arch["q"]).reshape(N_CH, NP, N_FOOT)
+    q4 = np.asarray(arch["q"]).reshape(N_CH, NP, N_FOOT, N_SIZE)
+    q, size = q4.max(-1), q4.argmax(-1)
     ev = jax.jit(evaluate)
     got = {}
     for c, b, f in np.argwhere(np.isfinite(q)):
-        i = np.ravel_multi_index((c, b, f), (N_CH, NP, N_FOOT))
+        i = np.ravel_multi_index((c, b, f, size[c, b, f]), q4.shape)
         d = jax.tree.map(lambda x: np.asarray(x[i]), arch["design"])
         p = jax.device_get(ev(d, ms, cs))
         got[c, b, f] = (p.power[b] if c == N_CH - 1 else p.temp[b] if c == 4 else p.effect[b, c]), d, p

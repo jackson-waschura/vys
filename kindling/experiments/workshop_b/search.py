@@ -120,12 +120,19 @@ def main():
     seed = int(sys.argv[2]) if len(sys.argv) > 2 else 0
     out = sys.argv[3] if len(sys.argv) > 3 else None
     m, c = testmats.mats(early=True), testmats.causes()
-    ar, _ = run(m, c, secs, seed)
-    print(f"{int(ar.tried)} designs tried in all")
+    ar, hist = run(m, c, secs, seed)
+    print(f"{int(ar.tried)} designs tried in all. First seen, by number of designs tried:")
+    marks = [("river mill breaking .2 t/week", 0, 2, False, .2), ("wind mill breaking .2 t/week", 0, 4, False, .2), ("fire at 1200 C", 8, 0, False, 1.),
+             ("fire at 1500 C", 8, 0, False, 1.3), ("fire-driven tool (.005 t/week broken or cut)", (0, 1), 0, True, .005),
+             ("fire-driven tool doing more than a person (.2 t/week cut or .1 broken)", (0, 1), 0, True, .15), ("fire-driven .1 kW pull", 5, 0, True, .08),
+             ("fire-driven pump, 1 thousand t m/week", 2, 0, True, .7)]
+    for name, ch, pr, fire, at in marks:
+        seen = [n for n, best, burning in hist if np.max((burning if fire else best)[np.atleast_1d(ch), pr]) >= at]
+        print(f"  {name}: {seen[0] if seen else 'never'}")
     show = [("river crush", 0, 2, 0), ("wind crush", 0, 4, 0), ("river cut", 1, 2, 0), ("river lift", 2, 2, 0), ("wind lift", 2, 4, 0),
             ("crew lift", 2, 0, 1), ("frost warmth", 3, 6, None), ("hottest, still air", 8, 0, None), ("river haul", 5, 2, 0),
-            ("wind haul", 5, 4, 0), ("river press", 6, 2, 0), ("wind spin", 7, 4, 0), ("crew crush", 0, 0, 1), ("crew haul", 5, 0, 1),
-            ("fire-only crush", 0, 0, 2), ("fire-only cut", 1, 0, 0), ("fire-only haul", 5, 0, 0), ("fire-only lift", 2, 0, 0), ("fire-only press", 6, 0, 2)]
+            ("wind haul", 5, 4, 0), ("wind press", 6, 4, 0), ("river press", 6, 2, 0), ("wind spin", 7, 4, 0), ("crew crush", 0, 0, 1), ("crew haul", 5, 0, 1),
+            ("fire-only crush", 0, 0, 2), ("fire-only cut", 1, 0, 2), ("fire-only haul", 5, 0, 2), ("fire-only lift", 2, 0, 2), ("fire-only press", 6, 0, 2)]
     f = jax.jit(lambda d: evaluate_full(d, m, c))
     items = []
     for name, ch, pr, cr in show:
