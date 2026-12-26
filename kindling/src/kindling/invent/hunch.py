@@ -1,8 +1,8 @@
 """A feeling for what is worth trying, learned from every prototype anybody ever tested.
 
-A small network looks at one change (which part goes where, beside what, lying how) and guesses how much the
-prototype will gain on what stood in the yard before (0 nothing .. 1 a new sort of thing). It starts knowing nothing, sees only `edits.look`, and learns from a memory of
-past trials with a few Adam steps a week.
+A small network looks at one change (which part goes where, beside what, lying how) and guesses how much the prototype
+will gain on what stood in the yard before (0 nothing .. 1 a new sort of thing). It starts knowing nothing, sees only
+`edits.look`, and learns from a memory of past trials with a few Adam steps a week.
 """
 import jax
 import jax.numpy as jnp

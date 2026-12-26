@@ -2,8 +2,10 @@
 
   python tools/valley.py run --stuff clay --seed 1 --years 300 --out runs/valley [--seconds 50]     stops when time is up; the same
                                                                                                    command carries on from there
-  python tools/valley.py report --out runs/valley      result.json, and lineage.png: every kind of machine that was found
+  python tools/valley.py run --stuff all --seed 1 2    all minerals and these seeds, the run that is furthest behind first
+  python tools/valley.py report --out runs/valley      result.json, and lineage.png: one line of descent from every run
   python tools/valley.py run ... --seconds 1           compiles everything into the cache (about two minutes) and little else
+  python tools/valley.py hunch --seed 20 21 22         does the learned proposer beat blind changes? Same seeds, same places
 
 People, their needs, economy and leaders are the real packages; only weather and ground are made up here, the same in every
 run, so that runs differ by nothing but the minerals in the valley and the dice. All minerals come from one fixed table.
@@ -29,10 +31,10 @@ from kindling.core import config as K, events
 from kindling.core.config import Cfg
 from kindling.core.det import segsum
 from kindling.core.grid import make_grid
-from kindling.core.names import EFFECTS, EV, J, PARTS
-from kindling.core.state import Design, Profile, empty_world
+from kindling.core.names import EV, J, PARTS
+from kindling.core.state import Design, empty_world
 from kindling.nature import life
-from kindling.workshop import describe, testbed
+from kindling.workshop import describe, evaluate, testbed
 
 CFG = Cfg(16, 1024, 12, 128, 64, 4)
 G = make_grid(CFG.n_face)
@@ -45,7 +47,7 @@ def start(stuff, seed):
     w = empty_world(CFG, jax.random.key(1000 + seed))
     c0 = 8 * 16 + 8                                  # middle of the first face
     km = np.arccos(np.clip(G.xyz @ G.xyz[c0], -1, 1)) * K.RADIUS_KM
-    land = km < 60
+    land = km < 30
     j = np.arange(CFG.n_cells) // 16 % 16
     river = land & (j == 8)
     height = np.where(land, np.where(river, 40., 60. + 250. * (np.abs(j - 8) > 1)), -2500.)
@@ -58,8 +60,8 @@ def start(stuff, seed):
     for n in ["granite", "limestone"] + STUFF[stuff]:
         ore[:, testbed.SLOT[n] - K.N_LIVING] = land * rng.uniform(.5, 1.5, CFG.n_cells) * (2500 if n == "granite" else 900)
     f = lambda x: jnp.asarray(x, jnp.float32)
-    w = w.replace(land=w.land.replace(height=f(height), down=jnp.asarray(down, jnp.int32), soil=f(land * .4), ore=f(ore)), mats=ms,
-                  life=w.life.replace(forest=f(land * .45), game=f(land * .4)))
+    w = w.replace(land=w.land.replace(height=f(height), down=jnp.asarray(down, jnp.int32), soil=f(land * .3), ore=f(ore)), mats=ms,
+                  life=w.life.replace(forest=f(land * .4), game=f(land * .3)))
     w = weather(w, w.key)
     for m in (people, economy, lead, invent):
         w = jax.jit(lambda w, m=m: m.init(w, CFG, G))(w)
@@ -67,14 +69,14 @@ def start(stuff, seed):
 
 
 def weather(w, key):
-    """Summers of 21 C, winters of -15 C with the river frozen, windier in the cold half; good and bad years."""
+    """Summers of 21 C, winters of -17 C with the river frozen, windier in the cold half; good and bad years."""
     t = w.step / YEAR
     kw, ky = jax.random.fold_in(key, w.step), jax.random.fold_in(key, 10 ** 6 + w.step // YEAR)
     z = jax.random.normal(kw, (3,))
     year = jax.random.normal(ky, (2,))
     land = w.land.height > 0
     cold = jnp.cos(2 * jnp.pi * t)
-    temp = 3 - 18 * cold + 1.5 * year[0] + 2.5 * z[0] - .0065 * jnp.maximum(w.land.height - 40, 0)
+    temp = 2 - 19 * cold + 1.5 * year[0] + 2.5 * z[0] - .0065 * jnp.maximum(w.land.height - 40, 0)
     ice = jnp.clip(-temp / 5, 0, 1)
     river = land & (w.land.height < 50)
     rain = jnp.maximum(14 + 5 * year[1] + 8 * z[1], 0)
@@ -121,6 +123,10 @@ _glance = jax.jit(lambda w: dict(pop=w.ppl.alive.sum(), sites=w.sites.alive.sum(
                                  want=w.sites.want, inv=w.sites.labour[:, J["invent"]], mats=w.mats.alive))
 
 
+OF_DESIGN = [EV[k] for k in ("knowhow_lost", "machine_built", "machine_burst", "machine_worn_out")]
+TOLD = [EV[k] for k in ("new_material", "famine", "cold_deaths", "epidemic")]
+
+
 def run(stuff, seed, years, out, seconds):
     path = Path(out) / f"{stuff}_{seed}.pkl"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,10 +149,12 @@ def run(stuff, seed, years, out, seconds):
                     log["designs"].append(dict(id=len(log["designs"]), step=int(st), first=k == EV["first_of_kind"], maker=int(uid), site=int(w.sites.uid[site]),
                                                parent=[log["slot"].get(int(x), -1) for x in par], design=[np.asarray(x, np.int16) for x in (d.part, d.orient, d.mat)],
                                                prof=p, mag=float(e.mag[i]), built=0., most=0., use=0))
-                if k in (EV["knowhow_lost"], EV["machine_built"], EV["machine_burst"], EV["machine_worn_out"], EV["new_material"], EV["famine"], EV["cold_deaths"], EV["epidemic"]):
-                    log["events"].append((int(w.step), k, a if k not in (EV["knowhow_lost"], EV["machine_built"], EV["machine_burst"], EV["machine_worn_out"]) else log["slot"].get(a, -1), float(e.mag[i])))
+                if k in OF_DESIGN or k in TOLD:
+                    log["events"].append((int(w.step), k, log["slot"].get(a, -1) if k in OF_DESIGN else a, float(e.mag[i])))
         x = jax.device_get(_glance(w))
         on = x["alive"]
+        heads = x["npop"][on]
+        log["worst"] = [min(a, float((b[on] * heads).sum() / max(heads.sum(), 1))) for a, b in zip(log.get("worst", [1., 1.]), (x["fed"], x["warm"]))]
         for d in np.unique(x["machine"][on]):
             if d >= 0 and int(d) in log["slot"]:
                 r, m = log["designs"][log["slot"][int(d)]], x["machine"][on] == d
@@ -156,11 +164,11 @@ def run(stuff, seed, years, out, seconds):
             pop = np.maximum(x["npop"][on], 1)
             log["years"].append(dict(year=int(w.step) // YEAR, pop=int(x["pop"]), sites=int(x["sites"]), fed=float((x["fed"][on] * pop).sum() / pop.sum()),
                                      warm=float((x["warm"][on] * pop).sum() / pop.sum()), machines=float(x["count"][on][x["machine"][on] >= 0].sum()), kw=float(x["kw"][on].sum()),
-                                     library=int(x["lib"].sum()), known=int((x["know"][x["lib"]] > 0).sum()), inventing=float(x["inv"][on].sum()),
+                                     worst=log.pop("worst"), library=int(x["lib"].sum()), known=int((x["know"][x["lib"]] > 0).sum()), inventing=float(x["inv"][on].sum()),
                                      want=[round(float(v), 2) for v in x["want"][on].mean(0)], stuffs=int(x["mats"].sum())))
             if int(w.step) // YEAR % 10 == 0:
                 y = log["years"][-1]
-                print(f"{stuff}/{seed} year {y['year']:3d}: {y['pop']:4d} people {y['sites']} sites, fed {y['fed']:.2f} warm {y['warm']:.2f}, {y['machines']:.0f} machines {y['kw']:.2f} kW, "
+                print(f"{stuff}/{seed} year {y['year']:3d}: {y['pop']:4d} people {y['sites']} sites, fed {y['fed']:.2f} warm {y['warm']:.2f} (worst {y['worst'][0]:.2f} {y['worst'][1]:.2f}), {y['machines']:.0f} machines {y['kw']:.2f} kW, "
                       f"library {y['library']}, inventors {y['inventing']:.1f}, {y['stuffs']} stuffs, want {y['want']}, {len(log['designs'])} so far ({time.time() - t0:.0f}s)", flush=True)
             if int(x["pop"]) == 0:
                 print("everybody is dead")
@@ -168,11 +176,11 @@ def run(stuff, seed, years, out, seconds):
     log["report"] = invent.report(w)
     log["mats"] = jax.device_get(w.mats)
     path.write_bytes(pickle.dumps((jax.device_get(w.replace(key=jax.random.key_data(w.key))), log)))
-    print(json.dumps(log["report"]))
-    return int(w.step) >= years * YEAR
+    path.with_suffix(".txt").write_text(str(int(w.step) // YEAR if bool(w.ppl.alive.any()) else 9999))     # nobody left, nothing more to run
+    print(stuff, seed, "year", int(w.step) // YEAR, json.dumps(log["report"]), flush=True)
 
 
-_bench = jax.jit(jax.vmap(lambda p, o, m, ms, c: __import__("kindling.workshop", fromlist=["evaluate"]).evaluate(Design(p, o, m), ms, c), (0, 0, 0, None, None)))
+_bench = jax.jit(jax.vmap(lambda p, o, m, ms, c: evaluate(Design(p, o, m), ms, c), (0, 0, 0, None, None)))
 
 
 def essential(r, mats, causes):
@@ -206,31 +214,180 @@ def load(path):
     return log
 
 
-def draw(items, mats, path, cols=5, size=400):
-    from draw_machine import sheet
-    pics = [(Design(*(np.asarray(x) for x in r["design"])), t, r["prof"].omega) for r, t in items]
-    sheet(pics, mats, cols=cols, size=size).save(path)
-
-
 def caption(r, extra=""):
     return f"year {r['step'] // YEAR + 1}  no {r['id']}  {r['name']}\n" + "\n".join(textwrap.wrap(extra + r["text"], 58)[:6])
 
 
+def ancestry(designs, i, most=6):
+    """The line of descent that ends in design i, through the parent that did most of the same work; oldest first."""
+    line, seen = [i], {i}
+    while len(line) < most:
+        r = designs[line[-1]]
+        ps = [p for p in r["parent"] if p >= 0 and p not in seen]
+        if not ps:
+            break
+        line.append(max(ps, key=lambda p: (designs[p]["kind_id"] // 8 == r["kind_id"] // 8, p)))
+        seen.add(line[-1])
+    return line[::-1]
+
+
+def apart(a, b):
+    """0 the same kinds of machine in use, 1 none in common."""
+    return 1 - len(a & b) / max(len(a | b), 1)
+
+
 def report(out):
-    logs = {p.stem: load(p) for p in sorted(Path(out).glob("*.pkl"))}
-    raise SystemExit(f"{len(logs)} runs")
+    out = Path(out)
+    logs = {p.stem: load(p) for p in sorted(out.glob("*_*.pkl"))}
+    runs, used = {}, {}
+    for name, L in logs.items():
+        ds = L["designs"]
+        for r in ds:
+            r["essential"] = int(essential(r, L["mats"], L["causes"]).sum())
+        useful = [r for r in ds if r["use"] >= 8]                                         # stood and was seen in at least eight seasons
+        used[name] = {r["kind"].replace(" with a second job", "") for r in useful}
+        kinds = {}
+        for r in ds:
+            kinds.setdefault(r["kind"], r["step"] // YEAR + 1)
+        runs[name] = dict(stuff=L["stuff"], seed=L["seed"], ground=["granite", "limestone"] + STUFF[L["stuff"]], years=L["years"][-1]["year"], tallies=L["report"],
+                          first_year_of_kind=kinds, kinds_in_use=sorted(used[name]), hungriest_season=min(y["worst"][0] for y in L["years"]),
+                          coldest_season=min(y["worst"][1] for y in L["years"]), curve=L["years"][9::10],
+                          lost=[dict(year=s // YEAR + 1, design=d) for s, k, d, m in L["events"] if k == EV["knowhow_lost"]],
+                          designs=[dict(id=r["id"], year=r["step"] // YEAR + 1, kind=r["kind"], name=r["name"], text=r["text"], parent=r["parent"], maker_uid=r["maker"], blocks=r["n"],
+                                        blocks_that_matter=r["essential"], seasons_in_use=r["use"], most_copies=r["most"], kw_years=round(r["built"], 1),
+                                        design=[np.asarray(x).reshape(-1).tolist() for x in r["design"]]) for r in ds])
+    # do runs with the same minerals end up with more alike machines than runs with different ones?
+    names = list(runs)
+    pairs = [(a, b) for i, a in enumerate(names) for b in names[:i]]
+    gap = {p: apart(used[p[0]], used[p[1]]) for p in pairs}
+    lab = [runs[n]["stuff"] for n in names]
+
+    def contrast(lab):
+        of = dict(zip(names, lab))
+        same, diff = [gap[p] for p in pairs if of[p[0]] == of[p[1]]], [gap[p] for p in pairs if of[p[0]] != of[p[1]]]
+        return (np.mean(diff) - np.mean(same), np.mean(same), np.mean(diff)) if same and diff else (0., float("nan"), float("nan"))
+    d, same, diff = contrast(lab)
+    rng = np.random.default_rng(0)
+    shuffled = [contrast(list(rng.permutation(lab)))[0] for _ in range(4000)]
+    share = {k: sum(k in used[n] for n in names) for k in sorted(set().union(*used.values()))}
+    odd = sorted(({"run": n, "id": r["id"], "year": r["step"] // YEAR + 1, "kind": r["kind"], "runs_with_kind": share.get(r["kind"].replace(" with a second job", ""), 0),
+                   "blocks_that_matter": r["essential"], "seasons_in_use": r["use"], "text": r["text"]}
+                  for n, L in logs.items() for r in L["designs"] if r["use"] >= 8), key=lambda x: -x["blocks_that_matter"] / (1 + x["runs_with_kind"]))[:20]
+    res = dict(runs=runs, kinds_in_use=share, alike=dict(same_minerals=same, different_minerals=diff, chance_of_so_big_a_gap=float(np.mean([x >= d - 1e-12 for x in shuffled]))),
+               least_expected=odd)
+    (out / "result.json").write_text(json.dumps(res, indent=1, default=float))
+    for n, r in runs.items():
+        t = r["tallies"]
+        print(f"{n:10s} {r['years']} years: {t['inventions']} inventions, {len(r['kinds_in_use'])} kinds in use, hungriest {r['hungriest_season']:.2f} coldest {r['coldest_season']:.2f}, "
+              f"lost {t['lost']}, learned by trade {t['by_trade']} by study {t['by_study']}\n           {', '.join(r['kinds_in_use'])}")
+    print("runs in which each kind was in use:", share)
+    print(json.dumps(res["alike"]))
+    for x in odd[:10]:
+        print(x["run"], x["id"], "year", x["year"], x["kind"], f"{x['blocks_that_matter']} blocks matter, {x['seasons_in_use']} seasons,", x["text"][:300])
+    # one line of descent a run: the one ending in the least expected machine that was really used
+    items, cols = [], 6
+    for n, L in logs.items():
+        ds = L["designs"]
+        real = [r for r in ds if r["use"] >= 8]
+        if not real:
+            continue
+        end = max(real, key=lambda r: (len(ancestry(ds, r["id"], cols)) >= 3, r["essential"] / (1 + share.get(r["kind"].replace(" with a second job", ""), 0))))
+        line = ancestry(ds, end["id"], cols)
+        items += [(ds[i], caption(ds[i], f"[{n}] {ds[i]['essential']} of {ds[i]['n']} blocks matter, {ds[i]['use'] / 4:.0f} years in use. "), L["mats"]) for i in line]
+        items += [None] * (cols - len(line))
+    from PIL import Image
+    from draw_machine import PAPER, picture
+    size = 400
+    im = Image.new("RGB", (cols * size, len(items) // cols * (size + 60)), PAPER)
+    for i, it in enumerate(items):
+        if it:
+            r, t, mats = it
+            pic = picture(Design(*(np.asarray(x) for x in r["design"])), mats, t, r["prof"].omega, size)
+            im.paste(pic, (i % cols * size, i // cols * (size + 60)))
+    im.save(out / "lineage.png")
+
+
+def hunch_world(seed):
+    """Four places that never change (river, breezy, windy, cold and still), each with plenty of time to tinker."""
+    S, Q, n = HCFG.max_sites, HCFG.max_people, 160
+    w, c, q = empty_world(HCFG, jax.random.key(seed)), jnp.arange(HCFG.max_sites), jnp.arange(HCFG.max_people)
+    al = q < n
+    f = lambda *x: jnp.array(x, jnp.float32)
+    w = w.replace(step=jnp.int32(2000), next_uid=jnp.int32(n), mats=testbed.mats(True), water=w.water.replace(speed=w.water.speed.at[c].set(f(2.2, 1.2, 0, 0))),
+                  sky=w.sky.replace(wind=w.sky.wind.at[c].set(f(2, 8, 11, 1)), temp=w.sky.temp.at[c].set(f(12, 10, 8, -5))),
+                  ppl=w.ppl.replace(alive=al, uid=jnp.where(al, q, -1), site=jnp.where(al, q % S, -1), health=al * 1.,
+                                    temper=jax.random.uniform(jax.random.key(3), (Q, 8), minval=-1), job=jnp.where(q % 12 < 4, J["invent"], J["work"])),
+                  sites=w.sites.replace(alive=c < S, uid=c, cell=c, pop=c * 0 + 60, labour=jnp.zeros((S, 10)).at[:, J["invent"]].set(15.), want=jnp.ones((S, 8)) * .45,
+                                        stock=jnp.zeros((S, K.N_MATS)).at[:, jnp.array([0, 1, 4, 5, 6, 7, 9, 11])].set(5.)))
+    return invent.init(w, HCFG, None)
+
+
+HCFG = Cfg(16, 256, 4, 64, 128, 4)
+
+
+def _tinker(w):
+    def week(w, _):
+        w = invent.step(w.replace(ev=events.clear(w.ev)), HCFG, None, jax.random.fold_in(w.key, w.step))
+        return w.replace(step=w.step + 1), None
+    return jax.lax.scan(week, w, length=65)[0]
+
+
+tinker = jax.jit(_tinker)
+
+
+def hunch_test(seeds, out, seconds):
+    """Blind against guided, eight checkpoints each. Every seed counts once: its lead
+    is averaged over the checkpoints. Score: over all niches of all four places, the mean share reached of the
+    best quality any run ever got there."""
+    out, t0 = Path(out), time.time()
+    out.mkdir(parents=True, exist_ok=True)
+    for seed in seeds:
+        for arm, trust in (("blind", 0.), ("guided", 2.)):
+            path = out / f"hunch_{arm}_{seed}.npy"
+            if path.exists() or time.time() - t0 > seconds:
+                continue
+            w = hunch_world(seed)
+            w = w.replace(learn=w.learn.replace(invent={**w.learn.invent, "trust": jnp.float32(trust)}))
+            q = []
+            for _ in range(8):
+                w = tinker(w)
+                q.append(np.asarray(w.learn.invent["yard"]["q"]))
+            np.save(path, np.stack(q))
+    done = [s for s in seeds if all((out / f"hunch_{a}_{s}.npy").exists() for a in ("blind", "guided"))]
+    if len(done) < 2:
+        print("two seeds at least; run again to go on")
+        return
+    q = {a: np.stack([np.load(out / f"hunch_{a}_{s}.npy") for s in done]) for a in ("blind", "guided")}      # [seed, time, site, niche]
+    best = np.maximum(*(x.max((0, 1)) for x in q.values()))
+    score = {a: (x / np.maximum(best, 1e-9))[..., best > 0].mean(-1) for a, x in q.items()}
+    d = score["guided"] - score["blind"]
+    m = d.mean(1)
+    say = lambda x: [round(float(v), 4) for v in x]
+    res = dict(seeds=done, average_lead=round(float(m.mean()), 4), its_standard_error=round(float(m.std(ddof=1) / len(m) ** .5), 4), prototypes_at_checkpoint=[65 * (i + 1) * invent.per_week(HCFG)[0] for i in range(8)], **{a: say(x.mean(0)) for a, x in score.items()},
+               guided_minus_blind=say(d.mean(0)), standard_error=say(d.std(0, ddof=1) / len(done) ** .5),
+               seeds_where_guided_was_ahead=(d > 0).sum(0).tolist())
+    (out / "hunch.json").write_text(json.dumps(res))
+    print(json.dumps(res))
 
 
 if __name__ == "__main__":
     a = argparse.ArgumentParser()
-    a.add_argument("what", choices=["run", "report"])
-    a.add_argument("--stuff", default="clay", choices=list(STUFF))
-    a.add_argument("--seed", type=int, default=1)
+    a.add_argument("what", choices=["run", "report", "hunch"])
+    a.add_argument("--stuff", default="clay", choices=[*STUFF, "all"])
+    a.add_argument("--seed", type=int, nargs="+", default=[1])
     a.add_argument("--years", type=int, default=300)
     a.add_argument("--seconds", type=float, default=1e9)
     a.add_argument("--out", default="runs/valley")
     n = a.parse_args()
     if n.what == "run":
-        run(n.stuff, n.seed, n.years, n.out, n.seconds)
+        t0, reached = time.time(), {(m, s): (Path(n.out) / f"{m}_{s}.txt") for s in n.seed for m in (STUFF if n.stuff == "all" else [n.stuff])}
+        while time.time() - t0 < n.seconds:
+            behind = {k: int(p.read_text()) if p.exists() else 0 for k, p in reached.items()}
+            k = min(behind, key=behind.get)
+            if behind[k] >= n.years:
+                break
+            run(*k, min(n.years, behind[k] + 50), n.out, n.seconds - (time.time() - t0))
+    elif n.what == "hunch":
+        hunch_test(n.seed, n.out, n.seconds)
     else:
         report(n.out)

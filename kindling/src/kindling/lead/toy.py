@@ -53,7 +53,7 @@ def make(cfg, g, key, n_sites=20, pop=36):
         life=w.life.replace(forest=.1 + .8 * U(8, C), game=.2 + .7 * U(9, C)),
         mats=w.mats.replace(alive=raw | (jnp.arange(K.N_MATS) == TOOL), props=props),
         ppl=w.ppl.replace(alive=alive, uid=jnp.where(alive, jnp.arange(Q), -1).astype(jnp.int32), born=jnp.where(alive, -age, 0),
-                          site=site, health=jnp.where(alive, .9, 0.), temper=temper, skill=.35 * U(10, Q, K.N_JOBS), folk=folk),
+                          site=site, health=jnp.where(alive, jnp.float32(.9), 0.), temper=temper, skill=.35 * U(10, Q, K.N_JOBS), folk=folk),
         sites=w.sites.replace(alive=live, cell=cell, uid=jnp.where(live, jnp.arange(S), -1).astype(jnp.int32),
                               pop=jnp.where(live, pop, 0).astype(jnp.int32), stock=stock, house=live * pop * .7,
                               warm=live * 1., fed=live * 1., link=jnp.where(near, link, -1),

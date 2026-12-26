@@ -41,6 +41,8 @@ def name_design(design, prof, person=None, place=None):
     """'Oru's three-wheeled river crusher of Tamby', from measurements and two names (either may be missing)."""
     a, b = (int(x) for x in _main(prof))
     part = np.asarray(design.part).reshape(-1)
+    turns = np.abs(np.asarray(prof.omega).reshape(-1)) > .05
+    part = part * turns if (part * turns).any() else part          # idle blocks do not name a machine
     n = np.bincount(part[part > 0], minlength=len(PARTS))
     kind = kind_text(int(kind_of(prof, Y.has_handle(design)))).replace(" with a second job", "")
     if b >= 0:

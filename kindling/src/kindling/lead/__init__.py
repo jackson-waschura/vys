@@ -234,5 +234,7 @@ def describe_leader(w, row):
     push = te @ policy.NATURE
     lean = int(np.argmax(push))
     why = f" Temperament pushes labour toward {PLAN[lean]}." if push[lean] > .25 else ""
-    return (f"{who.capitalize()}. {lead}.{under} Would put " + ", ".join(f"{round(100 * plan[i])}% on {PLAN[i]}" for i in top)
+    site = int(p.site[row])
+    war = " Is calling people to arms." if int(w.sites.head[site]) == row and float(mem["muster"][site]) > 0 else ""
+    return (f"{who.capitalize()}. {lead}.{under}{war} Would put " + ", ".join(f"{round(100 * plan[i])}% on {PLAN[i]}" for i in top)
             + f".{why} The group's custom is that the {custom} takes over.")

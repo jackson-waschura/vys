@@ -104,7 +104,7 @@ h3 { font-size: var(--t1); margin: var(--s4) 0 var(--s2); }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 7px; vertical-align: -1px; }
 .lnk { display: inline; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline dashed 1.5px var(--line); text-underline-offset: 4px; cursor: pointer; }
 .lnk:hover { text-decoration-color: var(--ink); }
-@media (pointer: coarse) { p .lnk { padding: 10px 0; margin: -10px 0; } }
+@media (pointer: coarse) { p .lnk { padding: 11px 0; margin: -11px 0; } }
 .item { display: flex; align-items: center; gap: var(--s3); width: 100%; min-height: 48px; padding: 5px 8px; margin: 0 -8px; width: calc(100% + 16px); border: 0; border-radius: var(--r); background: none; color: inherit; text-align: left; cursor: pointer; font-size: var(--t0); line-height: 1.22; }
 .item:hover { background: var(--paper-3); }
 .item > .grow { flex: 1; min-width: 0; } .item small { display: block; color: var(--ink-2); font-size: var(--t-1); }

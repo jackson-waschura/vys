@@ -31,7 +31,8 @@ def look(w):
     return {"cycle": (q >= 0).sum(), "dead": (has & (~p.alive | ~p.alive[jnp.clip(p.leader, 0)])).sum(), "over": (kids > room).sum(),
             "kids": kids.max(), "big": p.rank.max(), "depth": tree.stats(p.leader)[1].max(), "pop": w.sites.pop.sum(),
             "plan": jnp.abs(jnp.where(p.alive, p.plan.sum(1), 1) - 1).max(), "finite": finite, "kind": w.ev.kind, "a": w.ev.a,
-            "b": w.ev.b, "mag": w.ev.mag, "fed": (w.sites.pop * w.sites.fed).sum(), "trust": (p.trust * has).sum() / jnp.maximum(has.sum(), 1)}
+            "b": w.ev.b, "mag": w.ev.mag, "fed": (w.sites.pop * w.sites.fed).sum(), "trust": (p.trust * has).sum() / jnp.maximum(has.sum(), 1),
+            "job": p.job.astype(jnp.int8), "who": jnp.where(p.alive & (follow.age(p, w.step) > follow.GROWN), p.uid, -1)}
 
 
 @functools.lru_cache
@@ -355,8 +356,8 @@ def test_wholesale_turnover_never_breaks_the_forest_or_makes_goods(rate):
 
 def test_people_keep_their_craft():
     """Same person, same crew, similar orders: most must hold the same job a year later (a reshuffle would leave ~25%)."""
-    f = jax.jit(lambda w: toy.run(w, CFG, G, 3 * YEAR, lambda w: (w.ppl.job, jnp.where(w.ppl.alive & (follow.age(w.ppl, w.step) > follow.GROWN), w.ppl.uid, -1))))
-    job, uid = map(np.asarray, f(begin()(jax.random.key(6)))[1])
+    o = long_run(4)[1]
+    job, uid = o["job"], o["who"]
     same = (uid[YEAR:] == uid[:-YEAR]) & (uid[YEAR:] >= 0)
     assert (job[YEAR:] == job[:-YEAR])[same].mean() > .55
 
@@ -391,3 +392,13 @@ def test_hungry_bold_leader_calls_people_to_arms():
     for _ in range(20):                                         # a chance that never comes sends them home for half a year
         m = f(m)
     assert int(m["raid_after"][0]) > int(w.step)
+
+
+def test_describe_leader_says_what_drives_them():
+    w = linked(small(4, temper=jnp.zeros((CFG.max_people, 8)).at[0, T["bold"]].set(1.)), [-1, 0, 0, 0])
+    text = lead.describe_leader(w, 0)
+    assert "Bold" in text and "Leads 3 people, 3 of them directly" in text and "toward raid" in text and "arms" not in text
+    m = {**w.learn.lead, "muster": w.learn.lead["muster"].at[0].set(3.)}
+    w = w.replace(learn=w.learn.replace(lead=m), sites=w.sites.replace(head=w.sites.head.at[0].set(0)))
+    assert "calling people to arms" in lead.describe_leader(w, 0)
+    assert lead.describe_leader(w, 9) == "Dead."

@@ -10,7 +10,7 @@ One week: `cfg.protos / cfg.invent_every` prototypes are shared out over all sit
 their curiosity and how much is wanted there. Each starts from a machine someone there understands, from something
 standing in the yard, or from two or three blocks; gets one to four changes; and is put to the test (workshop.evaluate).
 What beats the yard's best of its niche takes its place. A contraption that has stopped improving and would serve the
-place clearly better than anything known there is shown to everybody: it enters the library, and its maker understands it.
+place clearly better than anything known there has its useless blocks taken off and is shown to everybody: it enters the library, and its maker understands it.
 Every cfg.invent_every weeks know-how goes round, fades, and lost blueprints are struck out.
 
 All memory lives in w.learn.invent, a dict of arrays with one row per site, plus the network of `hunch`.
@@ -33,7 +33,7 @@ from .naming import kind_of, kind_text, name_design
 __all__ = ["init", "step", "mutate", "join", "kind_of", "kind_text", "name_design", "report", "kinds_now"]
 
 CANDIDATES = 12           # changes a person turns over in mind before making one
-PER_HAND = 1.             # prototypes a worker-week of inventing is good for
+PER_HAND = 2.             # prototypes a worker-week of inventing is good for
 PATIENCE = 20             # fruitless tries before a contraption counts as finished
 TIDY = 24                 # then this many tries at leaving things off, before it is shown
 BETTER = 1.5              # a new machine must serve this much better than what is known, or
@@ -49,7 +49,8 @@ def per_week(cfg):
 def init(w, cfg, g=None):
     S = cfg.max_sites
     mem = dict(uid=jnp.full(S, -1, jnp.int32), weeks=jnp.zeros(S, jnp.int32), air=jnp.zeros((S, K.N_PROBES)).at[:, 0].set(1.),
-               usual=jnp.zeros((S, K.N_MATS)), need=jnp.zeros((S, K.N_EFFECTS)), hot=jnp.zeros(S), yard=yard.fresh(S), have=jnp.zeros((S, yard.N_NICHE)),
+               usual=jnp.zeros((S, K.N_MATS)), need=jnp.zeros((S, K.N_EFFECTS)), hot=jnp.zeros(S), price=jnp.full(S, 2.),
+               yard=yard.fresh(S), have=jnp.zeros((S, yard.N_NICHE)),
                known=jnp.zeros((S, K.KNOW_WORDS), jnp.uint32), top=jnp.zeros((S, K.KNOW_WORDS), jnp.uint32),
                met=jnp.zeros((S, N_PARTS), bool), live=jnp.zeros(cfg.max_designs, jnp.int32), last=jnp.full(cfg.max_designs, -1, jnp.int32),
                built=jnp.zeros(cfg.max_designs, bool), kinds=jnp.zeros(N_KINDS, bool), hunch=hunch.fresh(jax.random.fold_in(w.key, 0x1D)),
@@ -71,9 +72,12 @@ def _places(w, mem):
     # work there is to save by each kind of machine: what is still missed, and what the present ones take off people's hands
     calls = gap_of(si.want, jnp.where(si.alive, si.pop, 0)) + si.output * UNIT
     need = jnp.where(gone[:, None], calls, mem["need"])
+    wood = jnp.minimum(si.value[:, K.WOOD], 20)               # what a tonne of fuel is worth here
+    price = jnp.where(gone, wood, mem["price"])
     zero = lambda x: jnp.where(gone.reshape(-1, *[1] * (x.ndim - 1)), jnp.zeros((), x.dtype), x)
     return {**mem, "uid": si.uid, "weeks": weeks + 1, "air": air + (now - air) * r, "usual": usual + ((si.stock > means.TRIFLE) - usual) * r,
-            "need": need + (calls - need) * r, "yard": yard.clear(mem["yard"], gone), **{k: zero(mem[k]) for k in ("have", "hot", "known", "top", "met")}}
+            "need": need + (calls - need) * r, "price": price + (wood - price) * r[:, 0],
+            "yard": yard.clear(mem["yard"], gone), **{k: zero(mem[k]) for k in ("have", "hot", "known", "top", "met")}}
 
 
 def _mood(w, mem):
@@ -168,7 +172,7 @@ def _ripe(w, mem, n):
     """Contraptions that have stopped improving and would clearly serve their place better than what is known there.
     -> ((site, niche, yes) of the n most worth tidying up, (site, niche, yes, least worth) of the n tidy ones most worth showing)"""
     y = mem["yard"]
-    u, add = yard.saving(y["g"], y["heat"], y["run"], y["make"], mem["need"][:, None], mem["hot"][:, None])
+    u, add = yard.saving(y["g"], y["heat"], y["run"], y["make"], mem["need"][:, None], mem["hot"][:, None], mem["price"][:, None])
     main = jnp.argmax(add, -1) == jnp.arange(yard.N_NICHE) // 4
     bar = jnp.maximum(BETTER * mem["have"], mem["have"] + LEAST[0] + LEAST[1] * w.sites.pop[:, None])
     good = (y["q"] > 0) & main & w.sites.alive[:, None] & (u > bar)
@@ -187,7 +191,7 @@ def _admit(w, mem, prof, blocks, s, niche, go, bar, people):
     lib, D, A = w.lib, w.lib.alive.shape[0], s.shape[0]
     y = jax.tree.map(lambda x: x[s, niche], mem["yard"])
     g, heat, _, run, make = jax.vmap(yard.at_place)(prof, mem["air"][s])
-    u, _ = yard.saving(g, heat, run, make, mem["need"][s], mem["hot"][s])
+    u, _ = yard.saving(g, heat, run, make, mem["need"][s], mem["hot"][s], mem["price"][s])
     who = jnp.where((y["who"] >= 0) & w.ppl.alive[jnp.clip(y["who"], 0)] & (w.ppl.uid[jnp.clip(y["who"], 0)] == y["who_uid"])
                     & (w.ppl.site[jnp.clip(y["who"], 0)] == s), y["who"], people[0, s])
     # the same blueprint thought of twice is one blueprint
@@ -264,7 +268,7 @@ def _round(w, mem, cfg, key):
     d = jnp.clip(w.sites.machine, 0)
     on = (w.sites.machine >= 0) & (w.sites.count > 0) & lib.alive[d] & (jnp.einsum("sp,skp->sk", mem["air"], lib.prof.effect[d][..., E["smelt"]]) > .005)
     hot = jnp.where(on, jnp.einsum("sp,skp->sk", mem["air"], lib.prof.temp[d]), 0.).max(1)
-    have, top = library.survey(w, known, mem["air"], mem["need"], hot, mem["usual"] > .15)
+    have, top = library.survey(w, known, mem["air"], mem["need"], hot, mem["usual"] > .15, mem["price"])
     tops = library.count_bits(top, D)
     gone, _ = library.give_up(w, knowers, live, ruin, tops, max(2, D // 12))
     w = library.strike(w, gone)
@@ -296,7 +300,8 @@ def step(w, cfg, g, key):
     s = jnp.where(who >= 0, s, -1)
     lf, lib_parts = flat_lib(lib), means.parts_met(lib.design)
     lib_moves = jnp.abs(lib.prof.omega.reshape(D, K.N_BLOCKS)) > .05
-    made = jax.vmap(lambda k, s, q, t: _prototype(k, w, mem, _mood(w, mem), s, q, t, lf, lib_moves, lib_parts, fits, mem["trust"]))(jax.random.split(k[2], P), s, who, tn)
+    mood = _mood(w, mem)
+    made = jax.vmap(lambda k, s, q, t: _prototype(k, w, mem, mood, s, q, t, lf, lib_moves, lib_parts, fits, mem["trust"]))(jax.random.split(k[2], P), s, who, tn)
     s = jnp.where(made["ok"], s, -1)
 
     # the bench: this week's prototypes, what is shown to everyone, and one old blueprint measured again in case the world changed
@@ -308,16 +313,17 @@ def step(w, cfg, g, key):
     c = jnp.clip(s, 0)
     g_, heat, watts, run, make = jax.vmap(yard.at_place)(mine, mem["air"][c])
     q = jax.vmap(yard.quality)(g_, heat, watts, run, make, si.pop[c].astype(jnp.float32),
-                                (made["blocks"][:, 0] > 0).sum(-1))
+                                (made["blocks"][:, 0] > 0).sum(-1), mem["price"][c])
     n = yard.niches(yard.source_of(mine, yard.has_handle(jax.vmap(unflat)(made["blocks"]))), heat)
     # a try that came to nothing counts against the thing it started from
     base = jnp.where((s >= 0) & (made["base"] >= 0), c * yard.N_NICHE + made["base"], -1)
     yd = mem["yard"]
     tried = jax.ops.segment_sum(jnp.ones(P, jnp.int32), jnp.where(base >= 0, base, yd["q"].size), num_segments=yd["q"].size + 1)[:-1]
     yd = {**yd, "tries": yd["tries"] + tried.reshape(yd["tries"].shape)}
-    yd, won, gain = yard.bring(yd, s, q, n, dict(blocks=yard.pack(made["blocks"], jnp.abs(mine.omega.reshape(P, K.N_BLOCKS)) > .05), g=g_, heat=heat, run=run, make=make, parent=made["parent"], who=who, tries=jnp.where(made["tidying"], PATIENCE, 0),
-                                           who_uid=w.ppl.uid[jnp.clip(who, 0)]))
-    mem_shown = {**mem, "yard": mem["yard"]}
+    # a tidied one is as finished as the one it came from
+    row = dict(blocks=yard.pack(made["blocks"], jnp.abs(mine.omega.reshape(P, K.N_BLOCKS)) > .05), g=g_, heat=heat, run=run, make=make,
+               parent=made["parent"], who=who, who_uid=w.ppl.uid[jnp.clip(who, 0)], tries=jnp.where(made["tidying"], PATIENCE, 0))
+    yd, won, gain = yard.bring(yd, s, q, n, row)
     won = won.any(1)
     arm = jnp.where(made["guided"], 1, 0)
     count = lambda x: jnp.stack([(x & (arm == j) & (s >= 0) & ~made["tidying"]).sum() for j in (0, 1)]).astype(jnp.int32)
@@ -330,8 +336,9 @@ def step(w, cfg, g, key):
     lib = lib.replace(prof=jax.tree.map(lambda x, v: x.at[old].set(jnp.where(moved, v, x[old])), lib.prof, again))
     w = w.replace(lib=lib)
     # the show works on the yard as it stood when it was called
-    w, mem = _admit(w, mem_shown, shown, blocks[P:P + A], rs, rn, show, bar, people)
-    adm, was = mem["yard"], mem_shown["yard"]
+    was = mem["yard"]
+    w, mem = _admit(w, mem, shown, blocks[P:P + A], rs, rn, show, bar, people)
+    adm = mem["yard"]
     changed = (yd["q"] != was["q"])                                         # niches retaken this very week keep the newcomer
     yd = {**yd, "q": jnp.where(changed, yd["q"], adm["q"]), "parent": jnp.where(changed[..., None], yd["parent"], adm["parent"])}
     mem = {**mem, "yard": yd, "hunch": h, "tries": mem["tries"] + count(s >= 0), "wins": mem["wins"] + count(won)}

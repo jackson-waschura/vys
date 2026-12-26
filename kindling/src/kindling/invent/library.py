@@ -39,7 +39,7 @@ def count_bits(sets, D):
     return jax.lax.map(lambda b: ((sets[:, :-(-D // 32)] >> b) & 1).sum(0).astype(jnp.int32), jnp.arange(32, dtype=jnp.uint32)).T.reshape(-1)[:D]
 
 
-def survey(w, known, air, gap, hot, usual):
+def survey(w, known, air, gap, hot, usual, price):
     """What each place can already make: (best worth in each niche [S, 36], designs that are the best at something [S, W])."""
     lib, D, W = w.lib, w.lib.alive.shape[0], w.ppl.know.shape[1]
     src = Y.source_of(lib.prof, Y.has_handle(lib.design))[:, :K.N_EFFECTS]
@@ -47,9 +47,9 @@ def survey(w, known, air, gap, hot, usual):
     drop = jnp.arange(D)
 
     def one(x):
-        known, air, gap, hot, usual = x
+        known, air, gap, hot, usual, price = x
         g, heat, _, run, make = jax.vmap(lambda p: Y.at_place(p, air))(lib.prof)
-        u, add = Y.saving(g, heat, run, make, gap, hot)
+        u, add = Y.saving(g, heat, run, make, gap, hot, price)
         can = kn.unpack(known, D) & lib.alive & lib.prof.ok & ~(uses & ~usual).any(-1)
         n = Y.niches(jnp.concatenate([src, src[:, :1]], 1), heat)[:, :K.N_EFFECTS]                     # [D, 8]
         on = can[:, None] & (add > .3 * jnp.maximum(add.sum(-1, keepdims=True), 1e-6)) & (add > 0)
@@ -60,7 +60,7 @@ def survey(w, known, air, gap, hot, usual):
         first = jax.ops.segment_min(jnp.where((v > 0) & (v == best[n.reshape(-1)]), row, D), n.reshape(-1), num_segments=Y.N_NICHE)
         top = jnp.zeros(D + 1, bool).at[jnp.clip(first, 0, D)].set(True)[:D]
         return jnp.maximum(best, 0), bits(top, W)
-    x = (known, air, gap, hot, usual)
+    x = (known, air, gap, hot, usual, price)
     if known.shape[0] <= AT_ONCE:
         return jax.vmap(one)(x)
     return jax.lax.map(one, x, batch_size=AT_ONCE)

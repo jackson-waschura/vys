@@ -36,32 +36,35 @@ def has_handle(design):
 
 
 def at_place(prof: Profile, air):
-    """One design under one place's year. air [8] weights of the bench's probes -> (g [8] ww/week before need, heat C, watts, run, make)."""
+    """One design under one place's year. air [8] weights of the bench's probes -> (g [8] ww/week before need, heat C, watts,
+    [people's ww, t of fuel] a week, ww a week to build and replace it)."""
     g = (air @ prof.effect) * UNIT
     t = prof.mass.sum() / 1000
     make = (4 * t + .5) / jnp.clip(prof.life, 10, 500) + 8 * prof.burst
-    run = .6 * prof.crew + (air @ prof.fuel) / 1000 * 2.
+    run = jnp.stack([.6 * prof.crew, (air @ prof.fuel) / 1000])
     ok = prof.ok.astype(jnp.float32)
     return g * ok, air @ prof.temp, (air @ prof.power) * ok, run, make
 
 
-def saving(g, heat, run, make, gap, hot):
-    """(net worth of one copy, what each output adds [..., 8]) where only `gap` [..., 8] ww of each output is still wanted."""
+def saving(g, heat, run, make, gap, hot, price):
+    """(net worth of one copy, what each output adds [..., 8]) where only `gap` [..., 8] ww of each output are called for
+    and a tonne of fuel costs `price` ww."""
     # a hotter furnace than the place has opens new metals, not just more of the same (as economy judges it)
     boost = (heat > OPEN_FIRE) * jnp.clip((heat - 300) / 900, 0, 1.3) * (1 + jnp.clip((heat - jnp.maximum(hot, OPEN_FIRE)) / 300, 0, 2))
     add = jnp.minimum(g, gap)
     used = jnp.clip(add.sum(-1) / jnp.maximum(g.sum(-1), 1e-6), 0, 1)
     add = add.at[..., SMELT].multiply(boost)
-    return add.sum(-1) - used * run - make, add
+    return add.sum(-1) - used * (run[..., 0] + price * run[..., 1]) - make, add
 
 
-def quality(g, heat, watts, run, make, pop, blocks):
+def quality(g, heat, watts, run, make, pop, blocks, price):
     """[9] how good a contraption is at each output, wanted or not, for its cost. Only used to compare within a niche."""
     most = 2 + .25 * pop                                                                 # more than a place can use counts little
     v = jnp.concatenate([g, .01 * watts[None]])
     v = v * most / (v + most)
     v = v.at[SMELT].set(jnp.where(heat > OPEN_FIRE, v[SMELT] / (v[SMELT] + .3) * (heat - 600) / 200, 0.))
-    q = v / (run + make + .25) * .965 ** blocks.astype(jnp.float32)                       # every block is one more thing to make and to break
+    # every block is one more thing to make and to break
+    q = v / (run[0] + price * run[1] + make + .25) * .965 ** blocks.astype(jnp.float32)
     return jnp.where(v > .004, q, 0.)
 
 
@@ -87,7 +90,7 @@ def moving(b):
 
 def fresh(S):
     f, i = lambda *s: jnp.zeros((S, N_NICHE, *s), jnp.float32), lambda *s: jnp.full((S, N_NICHE, *s), -1, jnp.int32)
-    return dict(blocks=jnp.zeros((S, N_NICHE, 2, K.N_BLOCKS), jnp.uint8), q=f(), g=f(K.N_EFFECTS), heat=f(), run=f(), make=f(),
+    return dict(blocks=jnp.zeros((S, N_NICHE, 2, K.N_BLOCKS), jnp.uint8), q=f(), g=f(K.N_EFFECTS), heat=f(), run=f(2), make=f(),
                 tries=i() + 1, parent=i(2), who=i(), who_uid=i())
 
 
