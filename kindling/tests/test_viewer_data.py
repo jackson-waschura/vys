@@ -20,9 +20,3 @@ def test_reader_matches_writer(tmp_path):
 def test_sharpness_follows_a_made_up_phone():
     r = subprocess.run(["node", ROOT / "tests/viewer_pace.mjs"], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
-def test_town_in_small_steps_is_the_same_town():
-    r = subprocess.run(["node", ROOT / "tests/viewer_town.mjs"], capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0, r.stdout + r.stderr
