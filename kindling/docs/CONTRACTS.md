@@ -85,7 +85,7 @@ A directory. All multi-byte values little-endian. `.bin` files are gzip-compress
   `grid.nbr`: +i, -i, +j, -j) takes its water, 255 for the sea and for hollows without an outlet; and Int8 [C] `fine`: 1/256 m to
   add to height, because water finds its way over plains by centimetres and whole metres made some of them level. A file of
   4 C bytes is an old one without the last two; readers must live with both (the simulation in the browser still writes the old).
-  - An entry marked `steady` in the manifest: rivers have the size they are over many years (the planet's weather run 20 years
+  - An entry marked `steady` in the manifest: rivers have the size they are over many years (the planet's weather run 20 or more years
     ahead without people when it is made, and again when a god changes the climate), and a new file is written only when
     the ground (a cell by 5 m, all by .5 m on average), a coast, the drainage or the climate changed. So whatever differs between two
     `steady` files was changed by the simulation. Files without the mark hold the rivers of *one year*, which differ by half

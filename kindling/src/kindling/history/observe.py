@@ -140,7 +140,7 @@ def bed(w, runoff):
     return _river(gather_rivers(jnp.clip(runoff, 0, 1e4), w.land.down, h > 0, _side(C)), h)
 
 
-COARSE, AHEAD = 48, 20       # cells along a face, years
+COARSE, AHEAD = 48, 20       # cells along a face; ordinary years at least
 
 
 def climate_runoff(w, cfg):
@@ -166,7 +166,8 @@ def climate_runoff(w, cfg):
     def week(i, c):
         s, x = _climate(c[0], small, (w.step + i).astype(jnp.float32))
         return s, c[1] + x["runoff"]
-    weeks = AHEAD * K.STEPS_PER_YEAR
+    year = K.STEPS_PER_YEAR * jnp.maximum(w.causes.year_scale, .05)                       # of this planet: whole ones, so that no season counts twice
+    weeks = (jnp.ceil(AHEAD * K.STEPS_PER_YEAR / year) * year).astype(jnp.int32)
     _, mm = jax.lax.fori_loop(0, weeks, week, (s, jnp.zeros(6 * m * m)))
     mm = _under_sea(mm / weeks, dry).reshape(6, m, 1, m, 1)
     mm = jnp.broadcast_to(mm, (6, m, k, m, k)).reshape(C)
