@@ -116,6 +116,11 @@ def _describers(cfg):
             out[name] = getattr(__import__(f"kindling.{mod}", fromlist=[fn]), fn)
         except (ImportError, AttributeError):
             pass
+    try:
+        from ..watcher import Teller
+        out["teller"] = Teller()
+    except ImportError:
+        pass
     return out
 
 
@@ -227,7 +232,9 @@ class Recorder:
         m["summary"] = {k: v[:frame + 1] for k, v in m["summary"].items()}
         m["land"] = [x for x in m["land"] if x["frame"] <= frame]
         self.book = Book(self.seed, self.cfg, cap, **(_describers(self.cfg) if describe else {}))
-        self.book.load(self.dir, self.step, tail[-1][1], frame, m["mats"])
+        self.book.load(self.dir, self.step, tail[-1][1], frame, m["mats"], tail[-1][2])
+        if self.book.teller:
+            self._remind(frame, args)
         had = lambda k, whole: m["summary"][k][-1] if m["summary"].get(k) else m.get(whole, 0)
         self.book.dropped, m["bad_numbers"] = had("dropped", "events_dropped"), had("bad", "bad_numbers")
         run = store.read_json(self.dir / "run.json")
@@ -237,6 +244,15 @@ class Recorder:
             run["made_by"].append(now)
             store.write_atomic(self.dir / "run.json", store.dumps(run))
         store.write_atomic(self.dir / "actions.json", store.dumps(self.actions))
+
+    def _remind(self, frame, args):
+        """Show the teller the last years again: it finds stories by comparing seasons."""
+        m, per = self.manifest, self.manifest["frames_per_chunk"]
+        first, teller = max(0, frame + 1 - self.book.teller.LOOK), self.book.teller
+        for c in range(first // per, frame // per + 1):
+            for k, x in enumerate(store.read_chunk(self.dir / m["chunks"][c], min(per, frame + 1 - c * per), *args)):
+                if c * per + k >= first:
+                    teller.remember(c * per + k, self.step0 + (c * per + k) * SEASON, x[1])
 
     # --- simulation side ------------------------------------------------------------------------------------------------
     def run(self, steps):
@@ -388,7 +404,8 @@ class Recorder:
     def _write_frame(self, x, f):
         heavy = {k: x.pop(k) for k in ("height", "plate", "river")}
         x = jax.device_get(x)
-        rows, cast = x["sites"][:int(x["n_sites"])], x["cast"][:int(x["n_cast"])]
+        # fewer columns when an older recording goes on: its rows keep the width they began with
+        rows, cast = x["sites"][:int(x["n_sites"]), :len(self.manifest["site_fields"])], x["cast"][:int(x["n_cast"])]
         self.chunks.add(x["fields"], rows, cast)
         m = self.manifest
         if f == 0 or x["land"]:
@@ -529,6 +546,8 @@ def _fork(run_dir, frame, new_dir):
                 pass
     for n in ("events.json", "designs.json", "cast.json", "sites.json", "peoples.json", "run.json", "digests.u32"):
         shutil.copy2(run_dir / n, new_dir / n)
+    if (run_dir / "notices.json").exists():         # not in recordings from before there were any
+        shutil.copy2(run_dir / "notices.json", new_dir / "notices.json")
     store.write_atomic(new_dir / "why.json", b"{}")
     return m
 

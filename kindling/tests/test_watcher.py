@@ -7,7 +7,9 @@ from kindling.core import config as K, events
 from kindling.core.names import EV, EVENTS
 from kindling.core.state import empty_world
 from kindling.history.book import Book
-from kindling.watcher import ask, links, odds as J, rerun
+from kindling.history.observe import SITE_FIELDS
+from kindling.watcher import ask, links, odds as J, rerun, words
+from kindling.watcher.stories import COL
 from kindling.watcher.chronicle import Chronicle, chronicle
 
 CFG = K.Cfg(8, 64, 8, 8, 8, 4)
@@ -84,6 +86,129 @@ def test_people_touched_count():
     c = Chronicle(cfg=CFG)
     e = {"kind": "famine", "step": 9, "cell": 0, "a": 0, "b": -1, "mag": .3, "site_uid": 0, "design": -1}
     assert c.score(e, {0: 300, 1: 100}) > c.score(e, {0: 10, 1: 390})
+
+
+# --- plain words, folding and stories -----------------------------------------------------------------------------------
+
+def design(i, step, amount, maker=10, source="hand", parent=(), what="hand spinner", effect=7, parts=4):
+    eff = [[0.] * 8 for _ in range(8)]
+    eff[0][effect] = amount
+    return {"id": i, "name": f"machine {i}", "what": what, "text": "", "step": step, "site_uid": 0, "maker_uid": maker, "parent": list(parent),
+            "effect": eff, "temp": [0.] * 8, "part": [1] * parts, "mat": [4] * parts, "source": source, "mass": {}, "crew": 1.}
+
+
+def test_amounts_are_ones_people_can_picture():
+    assert [words.weight(x) for x in (.0036, .0000054, .054, 1.4, 2300, 0)] == ["3.6 kg", "5.4 g", "54 kg", "1.4 t", "2,300 t", "0 g"]
+    assert [words.ordinal(n) for n in (2, 11, 12, 13, 21, 50, 103)] == ["second", "11th", "12th", "13th", "21st", "50th", "103rd"]
+    from kindling.economy import needs
+    assert np.allclose(words.HANDS, needs.UNIT)
+
+
+def full(people=(200, 150, 100, 60), **kw):
+    b = book()
+    b.teller = watcher.Teller()
+    b.pop = dict(enumerate(people))
+    return b
+
+
+def test_small_events_are_counted_but_not_told():
+    b = full()
+    b.designs[2] = design(2, 90, .0036)
+    say(b, 100, ("machine_built", 0, 0, 2, .7), ("site_founded", 1, 1, -1, .1), ("leader_rises", 0, 11, 0, .3))
+    n = len(b.events)
+    assert say(b, 110, ("machine_built", 1, 1, 2, .7), ("site_founded", 1, 1, -1, .1), ("leader_rises", 0, 12, 0, .2)) == []
+    assert len(b.events) == n and [x[0] for x in b.notices[-3:]] == [n] * 3
+    assert chronicle(b).kinds["machine_built"].n > 1.9                 # yet the ranking knows how common they are
+    kept = say(b, 120, ("conquest", 0, 10, 11, .01), ("famine", 0, 0, -1, .01), ("knowhow_lost", 0, 2, 10, .1))
+    assert len(kept) == 3
+    b.pop = {}
+    assert len(say(b, 130, ("machine_built", 1, 1, 2, .7))) == 1       # nothing is called small before a frame has been seen
+
+
+def test_the_same_machine_again_is_no_news_to_those_who_had_it():
+    b = full()
+    b.designs[2] = design(2, 90, .0036)
+    say(b, 90, ("invention", 0, 2, 10, .5))
+    b.designs[3] = design(3, 200, .0037, maker=11, parent=[2])
+    assert say(b, 200, ("invention", 0, 3, 11, .5)) == []
+    b.designs[4] = design(4, 1300, .0037, maker=12)                     # not learned from anyone
+    e, = say(b, 1300, ("invention", 0, 4, 12, .5))
+    assert "again" in e["title"] and "not by copying" in e["text"]
+    b.designs[5] = design(5, 2200, .0100, maker=12, parent=[2])
+    e, = say(b, 2200, ("invention", 0, 5, 12, .5))
+    assert "best" in e["title"] and "three times as much" in e["text"]
+
+
+def test_a_lost_machine_found_again():
+    b = full()
+    b.designs[2] = design(2, 90, .0036)
+    say(b, 90, ("invention", 0, 2, 10, .5))
+    say(b, 500, ("knowhow_lost", 0, 2, 10, .5))
+    b.designs[3] = design(3, 520 + 52 * 30, .0036, maker=12)
+    e, = say(b, 520 + 52 * 30, ("invention", 0, 3, 12, .5))
+    assert e["title"].endswith("finds machine 2 again") and "30 years ago" in e["text"]
+
+
+def rows(*sites):
+    """Frame rows; each site is {column: value}."""
+    out = np.zeros((len(sites), len(SITE_FIELDS)), np.float32)
+    for n in ("root_uid", "head", "sells", "buys", "craft", "l0", "l1", "l2", "l3", "l4", "l5", *(f"{x}{k}" for x in "du" for k in range(K.MACHINE_SLOTS))):
+        if n in COL:
+            out[:, COL[n]] = -1
+    out[:, COL["fed"]] = 1
+    for r, s in zip(out, sites):
+        for n, v in s.items():
+            r[COL[n]] = v
+    return out
+
+
+def season(b, f, r):
+    """One frame without events; the stories it brought up."""
+    n = len(b.events)
+    b.pop = {int(x[0]): int(x[2]) for x in r}
+    b._count(r)
+    b._stories(f, 13 * f, r, 0)
+    return b.events[n:]
+
+
+def test_a_place_that_lives_by_one_good():
+    b = full()
+    def frames(food):
+        town = dict(uid=0, pop=50, led=10, sells=0, sole=.9, sold=.5, food_in=food, farmers=.1)
+        return rows(town, dict(uid=1, pop=60, led=10))
+    told = [e for f in range(20) for e in season(b, f, frames(.8))]
+    e, = [e for e in told if e["story"] == "one_good"]
+    assert e["site_uid"] == 0 and e["frame"] >= 11 and "lives by selling" in e["title"] and "500 kg" in e["text"]
+    b = full()
+    assert not [e for f in range(20) for e in season(b, f, frames(.1)) if e["story"] == "one_good"]
+
+
+def test_a_place_empties_and_comes_back():
+    b = full()
+    size = [80] * 20 + [30] * 12 + [85] * 8 + [80] * 8
+    told = [e for f, n in enumerate(size) for e in season(b, f, rows(dict(uid=0, pop=n), dict(uid=1, pop=70), dict(uid=2, pop=60)))]
+    down, back = [e for e in told if e["story"] in ("downfall", "comeback")]
+    assert (down["story"], back["story"]) == ("downfall", "comeback") and down["id"] in back["causes"]
+    assert "80 people" in down["text"] and "30" in down["text"] and "85" in back["text"]
+
+
+def test_a_machine_kept_for_its_side_work():
+    b = full()
+    b.designs[2] = design(2, 0, 1.)
+    b.designs[2]["effect"][1][0] = .3                                  # grinds on the side
+    town = lambda u, use: dict(uid=u, pop=50, led=5, d0=2, n0=3, u0=use)
+    odd = [e for f in range(12) for e in season(b, f, rows(*(town(u, 0) for u in range(4)))) if e["story"] == "other_use"]
+    assert len(odd) == 1 and "kept for grinding" in odd[0]["title"]
+    b = full()
+    b.designs[2] = design(2, 0, 1.)
+    assert not [e for f in range(12) for e in season(b, f, rows(*(town(u, 7) for u in range(4)))) if e["story"] == "other_use"]
+
+
+def test_stories_bear_old_recordings_without_the_new_columns():
+    b = full()
+    for f in range(100):
+        season(b, f, rows(dict(uid=0, pop=50, root_uid=10, d0=2, n0=3), dict(uid=1, pop=70, root_uid=11))[:, :33])
+    assert "stories" not in b.warned and all(0 <= e["score"] <= 1 for e in b.events)
 
 
 # --- causes -----------------------------------------------------------------------------------------------------------
@@ -193,6 +318,12 @@ def recorded(tmp_path_factory):
     with history.Recorder(w, CFG, d, step_fn=toy_step, publish_s=0, ckpt_every=1) as rec:
         rec.run(65)
     return d
+
+
+def test_a_summary_has_no_moment_to_rerun(recorded):
+    e = {"id": 0, "kind": "collapse", "story": "downfall", "key": "downfall:1#1", "causes": [], "step": 40}
+    a = watcher.why(e, recorded)
+    assert a["trials"] == 0 and "no single week" in a["text"] and watcher.candidates(e, recorded) == []
 
 
 def ask_toy(recorded, kind, **kw):

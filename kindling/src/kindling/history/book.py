@@ -3,7 +3,10 @@
 Everything here is plain Python fed by the notes of `observe.py` in step order. `Book.load` rebuilds the same state from
 the files, cut off at any step, which is how branches and resumed runs continue one unbroken story.
 Extra keys beyond docs/CONTRACTS.md are additions only: cast.folk/seen_step/people/site_uid, sites.folk, designs.mass/
-source/what, events.act/site2_uid, mats.name/found_step, and the file peoples.json. For split and merge, events.uid is the
+source/what, events.act/site2_uid, mats.name/found_step/made, and the file peoples.json. With a `teller` (kindling.watcher)
+there are also events.story/key, and notices.json: small events that were folded into larger ones, as rows of
+[id of the event told next, step, kind index, cell, a, b, mag, from outside 0/1], so that a resumed run knows all that a
+continuous one does. For split and merge, events.uid is the
 one who acts: who leaves, or who joins.
 """
 import collections
@@ -37,6 +40,12 @@ _WEIGHT = dict(first_people=1, site_founded=.45, site_abandoned=.5, invention=.5
                meteor=1, collapse=1)
 _MAKES = dict(crush="crusher", cut="cutter", lift="water lifter", warm="heater", smelt="furnace", haul="hauler",
               press="press", spin="spinner")
+# People whose week a unit of each effect saves (economy.needs.UNIT). Any fire warms a room; what else it does says more.
+WORTH = np.array([20., 1.6, 2., .16 * .15, 2. * .6, 10., 10., 300.])
+_MOVES = "broke away with their followers", "took their followers to another leader"
+# How a material was made, by process; "fibre rotted out of wood"
+_MADE = dict(heat="baked from", crush="ground from", mix="stirred together from", burn="burnt from", spin="spun from", press="pressed from",
+             ferment="rotted out of")
 _ORDINAL = ["", "second ", "third ", "fourth ", "fifth ", "sixth ", "seventh ", "eighth ", "ninth "]
 
 
@@ -74,15 +83,17 @@ def power_source(effect, power, fuel, crew):
 
 class Book:
     def __init__(self, seed=0, cfg=None, max_events_per_frame=24, describe=None, describe_design=None, describe_material=None,
-                 describe_action=None):
+                 describe_action=None, teller=None):
         self.seed, self.cfg, self.cap = seed, cfg, max_events_per_frame
         self.describe, self.describe_design, self.describe_material = describe, describe_design, describe_material
         self.describe_action = describe_action
+        self.teller = teller                          # finds stories in the frames and says which events are too small to tell
+        self.notices = []
         self.cast, self.sites, self.designs, self.peoples = {}, {}, {}, {}
         self.events, self.mats, self.waiting = [], [], []
-        self.enc = {"cast": {}, "sites": {}, "designs": {}, "events": {}}   # encoded lines, rebuilt only when changed
+        self.enc = {"cast": {}, "sites": {}, "designs": {}, "events": {}, "notices": {}}   # encoded lines, rebuilt only when changed
         self.touched = {k: set() for k in self.enc}
-        self.changed = {"cast", "sites", "designs", "events", "peoples"}
+        self.changed = {"cast", "sites", "designs", "events", "peoples"} | ({"notices"} if teller else set())
         self.deeds = collections.defaultdict(list)    # uid -> [(weight, step, text)]
         self.kinds = collections.Counter()
         self.made = collections.Counter()             # (maker, noun) -> count, for "second"
@@ -94,7 +105,9 @@ class Book:
         self.dropped = 0
         self.warned = set()
         self.buried = set()                           # uids whose leader_dies has been told
+        self.copies = {}                              # design id -> copies standing at the last frame
         self.pop = {}                                 # site uid -> people at the last frame, for the watcher's scores
+        self.ranks, self._ranks = {}, {}              # person uid -> people below them, before this season's events where known
         self.kids = collections.defaultdict(set)      # uid -> recorded children, whose text names them
 
     # --- lookups, also handed to watcher.describe_event as its context -------------------------------------------------
@@ -109,6 +122,23 @@ class Book:
 
     def material(self, slot):
         return next((m["name"] for m in reversed(self.mats) if m["slot"] == slot), "an unknown stuff")
+
+    def plain_stuff(self, slot):
+        """What a material is in a few words, without its invented name: 'tough cord', 'clean coal'."""
+        if 0 <= slot < len(LIVING):
+            return LIVING[slot]
+        m = next((m for m in reversed(self.mats) if m["slot"] == slot), None)
+        t = (m["text"] if m else "").split(" that ")[0].strip()
+        for a in ("a ", "an "):
+            t = t.removeprefix(a)
+        return t or "an unknown stuff"
+
+    def made_from(self, src):
+        """'spun from fibre'; '' for what the ground gives."""
+        a, b, p = src
+        if a < 0 or not 0 <= p < len(I.PROCESSES):
+            return ""
+        return f"{_MADE[I.PROCESSES[p]]} {self.plain_stuff(a)}" + (f" and {self.plain_stuff(b)}" if b >= 0 else "")
 
     def people(self, root_uid):
         """Name of the people led by this person, or led by them last."""
@@ -173,17 +203,10 @@ class Book:
             return
         prof, block = jax.tree.map(_finite, d["prof"]), d["design"]
         eff = np.asarray(prof.effect)
-        # the effect it is best at, relative to a useful week's work of each kind
-        useful = np.array([5, 5, 1, 5, 1, 1, 1, .1])
-        best = eff.max(0) / useful
-        noun = _MAKES[I.EFFECTS[int(best.argmax())]] if best.max() > 0 else "contraption"
+        best = eff.max(0) * WORTH
         src = power_source(eff, prof.power, prof.fuel, float(prof.crew))
-        what = f"{src} {noun}".strip()
         maker, step = int(d["maker_uid"]), int(d["step"])
-        k = self.made[maker, what]
-        self.made[maker, what] += 1
-        nth = _ORDINAL[k] if k < len(_ORDINAL) else f"{k + 1}th "
-        name = f"{self.person(maker)}'s {nth}{what}" if maker >= 0 else what
+        name, what = self.call_it(maker, src, eff)
         text = ""
         if self.describe_design:
             text = self._try("describe_design", self.describe_design, block, prof) or ""
@@ -204,6 +227,15 @@ class Book:
                            "source": src, "what": what, "mass": {int(m): _r(mass[m], 3) for m in np.nonzero(mass > 0)[0]}}
         self._touch("designs", i)
 
+    def call_it(self, maker, src, eff):
+        """(name, plain kind) of a machine: whose it is, what drives it, and the work it saves people the most of."""
+        best = np.asarray(eff).max(0) * WORTH
+        what = f"{src} {_MAKES[I.EFFECTS[int(best.argmax())]] if best.max() > 0 else 'contraption'}".strip()
+        k = self.made[maker, what]
+        self.made[maker, what] += 1
+        nth = _ORDINAL[k] if k < len(_ORDINAL) else f"{k + 1}th "
+        return f"{self.person(maker)}'s {nth}{what}" if maker >= 0 else what, what
+
     def set_mats(self, m, frame):
         for s in np.nonzero(m["alive"])[0]:
             last = next((x for x in reversed(self.mats) if x["slot"] == s), None)
@@ -212,7 +244,7 @@ class Book:
             if last and last["props"] == props and last["src"] == [int(v) for v in m["src"][s]]:
                 continue
             text = self.describe_material and self._try("describe_material", self.describe_material, p)
-            self.mats.append({"slot": int(s), "alive_from_frame": int(frame), "text": text or self._plain_stuff(p),
+            self.mats.append({"made": self.made_from([int(v) for v in m["src"][s]]), "slot": int(s), "alive_from_frame": int(frame), "text": text or self._plain_stuff(p),
                               "props": props, "src": [int(v) for v in m["src"][s]], "found_step": int(m["found"][s]),
                               "name": last["name"] if last else LIVING[s] if s < 4 else names.mineral(int(s), self.seed)})
 
@@ -325,9 +357,21 @@ class Book:
                 self.sites[u]["ended_step"] = self.steps_ended.pop(u, step)
                 self._touch("sites", u)
         self.present, self._spots = here, None
+        self._count(rows)
         self.pop = {int(u): int(n) for u, n in rows[:, [0, 2]].tolist()} if len(rows) else {}
         self._allegiance(rows, step)
+        ranks = {int(u): int(n) for u, n in cast[:, [0, 6]].tolist()} if len(cast) else {}
+        self.ranks, self._ranks = {**ranks, **self._ranks}, ranks
         self._publish_events(f, step0)
+        if self.teller:
+            self._stories(f, step, rows, step0)
+
+    def _count(self, rows):
+        self.copies = collections.defaultdict(float)
+        for k in range(K.MACHINE_SLOTS if len(rows) else 0):
+            for d, n in rows[:, [9 + 2 * k, 10 + 2 * k]].tolist():
+                if d >= 0 and n > 0:
+                    self.copies[int(d)] += n
 
     def _allegiance(self, rows, step):
         """A people outlives its leaders: when a new person stands at the top, they inherit the name of the people most
@@ -374,16 +418,23 @@ class Book:
             e["score"] = self._plain_score(e)
         self.kinds = before
         for e in self.waiting:
-            if e["site_uid"] < 0 and e["uid"] in self.cast:
-                e["site_uid"] = self.cast[e["uid"]]["site_uid"]
+            self._place(e)
             self._introduce(e)
             self._word(e)
-        if len(self.waiting) > self.cap:
-            keep = sorted(range(len(self.waiting)), key=lambda i: (-self.waiting[i]["score"], i))[:self.cap]
+        told, self.waiting = self.waiting, []
+        tell = [i for i, e in enumerate(told) if not e.get("_fold")]
+        if len(tell) > self.cap:
+            keep = set(sorted(tell, key=lambda i: (-told[i]["score"], i))[:self.cap])
             # the first of a kind stays whatever its score: later machines point back at it
-            keep = sorted(set(keep) | {i for i, e in enumerate(self.waiting) if e["kind"] == "first_of_kind"})
-            self.dropped += len(self.waiting) - len(keep)
-            self.waiting = [self.waiting[i] for i in keep]
+            keep |= {i for i in tell if told[i]["kind"] == "first_of_kind"}
+            self.dropped += len(tell) - len(keep)
+        else:
+            keep = set(tell)
+        for i, e in enumerate(told):
+            if i in keep:
+                self.waiting.append(e)
+            elif e.pop("_fold", False):
+                self._notice(e, len(self.events) + len(self.waiting))
         for e in self.waiting:
             e["id"] = len(self.events)
             self.kinds[e["kind"]] += 1
@@ -396,6 +447,29 @@ class Book:
             self._remember(e)
             self._touch("events", e["id"])
         self.waiting = []
+
+    def _notice(self, e, before):
+        """Set a small event down without making an entry of it. What people did still counts in their lives."""
+        e.pop("_from", None)
+        self._credit(e)
+        self.notices.append([before, e["step"], I.EVENTS.index(e["kind"]), e["cell"], e["a"], e["b"], e["mag"], int(bool(e.get("act")))])
+        self._touch("notices", len(self.notices) - 1)
+
+    def _stories(self, f, step, rows, step0):
+        """What the season's frame shows that no single event says."""
+        for x in self._try("teller", self.teller.season, self, f, step, rows) or []:
+            e = {"id": len(self.events), "step": step, "frame": f, "kind": x["kind"], "cell": -1, "a": -1, "b": -1, "mag": _r(x["mag"], 3),
+                 "score": min(max(_r(x["score"], 3), 0.), 1.), "title": x["title"], "text": x["text"], "uid": x.get("uid", -1),
+                 "design": x.get("design", -1), "site_uid": x.get("site", -1), "causes": sorted({c for c in x.get("causes", ()) if 0 <= c < len(self.events)}),
+                 "story": x["story"], "key": x["key"]}
+            if e["site_uid"] in self.sites:
+                e["cell"] = self.sites[e["site_uid"]]["cell"]
+            self.events.append(e)
+            self._touch("events", e["id"])
+
+    def _place(self, e):
+        if e["site_uid"] < 0 and e["uid"] in self.cast:
+            e["site_uid"] = self.cast[e["uid"]]["site_uid"]
 
     def _introduce(self, e):
         """Nobody and nowhere is named without an entry: a place can be founded and given up between two frames, and a
@@ -421,6 +495,8 @@ class Book:
         return []
 
     def _remember(self, e):
+        if "story" in e:                 # sums up what others say already
+            return
         k, u, d = e["kind"], e["uid"], e["design"]
         if k in ("invention", "first_of_kind"):
             self.born_of.setdefault(d, e["id"])
@@ -428,9 +504,14 @@ class Book:
             self.born_of.setdefault(d, e["id"])
         if k == "leader_rises":
             self.rose[u] = e["id"]
-        what = {"invention": f"made {self._own(u, d)}", "first_of_kind": f"made {self._own(u, d)}, the first of its kind",
-                "leader_rises": f"rose to lead {self.site(e['site_uid'])}", "split": "broke away with their followers",
-                "merge": "joined their followers to another people", "raid": "led a raid", "conquest": "led a conquest",
+        self._credit(e)
+
+    def _credit(self, e):
+        k, u, d = e["kind"], e["uid"], e["design"]
+        new = self.designs.get(d, {}).get("what") or "machine"
+        new = f"a{'n' if new[0] in 'aeiou' else ''} {new}"
+        what = {"invention": f"worked out {new}", "first_of_kind": f"worked out {new}, the first of its kind",
+                "leader_rises": f"rose to lead {self.site(e['site_uid'])}", "split": _MOVES[0], "merge": _MOVES[1], "raid": "led a raid", "conquest": "led a conquest",
                 "knowhow_lost": f"was the last to understand {self._own(u, d)}"}.get(k)
         if u >= 0 and what:
             self.deeds[u].append((_WEIGHT[k], e["step"], what))
@@ -464,6 +545,8 @@ class Book:
                 new[k] = str(r[k])
         if r.get("score") is not None:
             new["score"] = min(max(_r(r["score"], 3), 0.), 1.)
+        if r.get("fold"):
+            new["_fold"] = True
         if r.get("causes") is not None:
             new["causes"] = r["causes"]        # may be lazy: events of this season have no numbers yet
         e.update(new)
@@ -538,14 +621,21 @@ class Book:
         out = [" and ".join(words).capitalize() + "."] if words else []
         if c["mum"] >= 0 and c["mum"] in self.cast:
             out.append(f"Child of {self.person(c['mum'])}.")
-        best = sorted(sorted(self.deeds.get(uid, []), key=lambda d: -d[0])[:4], key=lambda d: d[1])
+        deeds = self.deeds.get(uid, [])
+        moves = [s for _, s, x in deeds if x in _MOVES]
+        if len(moves) > 2:
+            deeds = [d for d in deeds if d[2] not in _MOVES]
+        best = sorted(sorted(deeds, key=lambda d: -d[0])[:4], key=lambda d: d[1])
         best = [d for n, d in enumerate(best) if not n or d[2] != best[n - 1][2]]
         for n, (_, s, x) in enumerate(best):
-            again = n and x.startswith("rose to lead") and best[n - 1][2].startswith("rose to lead")
-            if again:
-                out[-1] = f"{out[-1][:-1]}, then {x[len('rose to lead '):]} in {year(s)}."
+            verb = next((v for v in ("rose to lead ", "worked out ") if n and x.startswith(v) and best[n - 1][2].startswith(v)), None)
+            if verb:
+                out[-1] = f"{out[-1][:-1]}, then {x[len(verb):]} in {year(s)}."
             else:
                 out.append(f"{x[0].upper() + x[1:]} in {year(s)}.")
+        if len(moves) > 2:
+            a, z = year(min(moves)), year(max(moves))
+            out.append(f"Changed sides {len(moves)} times, " + (f"all in {a}." if a == z else f"from {a} to {z}."))
         if c["died_step"] is not None:
             out.append(f"Died in {year(c['died_step'])}, aged {max(0, c['died_step'] - c['born_step']) // YEAR}.")
         return " ".join(out)
@@ -567,7 +657,7 @@ class Book:
                 store.write_atomic(root / "peoples.json", store.dumps(self.peoples))
                 continue
             data, enc = getattr(self, what), self.enc[what]
-            listed = what in ("events", "designs")
+            listed = what in ("events", "designs", "notices")
             for k in sorted(self.touched[what]):        # a set has no order, and events.json promises one
                 if what == "cast":
                     data[k]["text"] = self.life(k)
@@ -578,7 +668,7 @@ class Book:
             store.write_atomic(root / f"{what}.json", (b"[" + body + b"]") if listed else (b"{" + body + b"}"))
         self.changed.clear()
 
-    def load(self, root, step, last_rows, frame, mats):
+    def load(self, root, step, last_rows, frame, mats, last_cast=()):
         """Rebuild from the files as things stood at `step`, a frame boundary, before any god action there."""
         root = Path(root)
         rd = lambda n, d: store.read_json(root / n, d)
@@ -607,13 +697,23 @@ class Book:
                 self.events.append(e)
                 self.kinds[e["kind"]] += 1
                 self._remember(e)
-                if e["kind"] == "site_abandoned":
+                if e["kind"] == "site_abandoned" and "story" not in e:
                     self.steps_ended[e["a"]] = e["step"]
+                if e["kind"] == "leader_dies" and "story" not in e:
+                    self.buried.add(e["a"])
+        for k, x in enumerate(rd("notices.json", [])):
+            if x[1] < step or (x[1] == step and not x[7]):
+                self.notices.append(x)
+                e = self._event(*x[1:7], bool(x[7]))
+                self._place(e)
+                self._credit(e)
                 if e["kind"] == "leader_dies":
                     self.buried.add(e["a"])
         self.mats = [m for m in mats if m["alive_from_frame"] <= frame]
         self.present = {int(r[0]) for r in last_rows}
         self.pop = {int(r[0]): int(r[2]) for r in last_rows}
+        self._ranks = {int(r[0]): int(r[6]) for r in last_cast}
+        self._count(np.asarray(last_rows))
         tops = {int(r[4]) for r in last_rows if r[4] >= 0}
         latest = {}
         for p, v in self.peoples.items():
@@ -625,6 +725,6 @@ class Book:
         self.site2pid = {int(r[0]): self.root2pid[int(r[4])] for r in last_rows if int(r[4]) in self.root2pid}
         for what in self.touched:
             v = getattr(self, what)
-            self.touched[what] = set(range(len(v)) if what == "events" else v)
-        self.changed = {*self.enc, "peoples"}
+            self.touched[what] = set(range(len(v)) if what in ("events", "notices") else v)
+        self.changed = {*self.enc, "peoples"} - (set() if self.teller or self.notices else {"notices"})
 

@@ -26,7 +26,7 @@ def same(a, b):
 
 
 def files_equal(a, b, skip=()):
-    for n in ("events", "cast", "sites", "designs", "peoples"):
+    for n in ("events", "notices", "cast", "sites", "designs", "peoples"):
         x, y = (json.loads((d / f"{n}.json").read_bytes()) for d in (a, b))
         assert x == y, n
     A, B = Recording(a), Recording(b)
@@ -124,7 +124,7 @@ def test_events_and_lives(run):
     for e in made:
         x = R.designs[e["design"]]
         assert (x["step"], x["maker_uid"]) == (e["step"], e["uid"]) and len(x["part"]) == 120
-    dead = [e for e in ev if e["kind"] == "leader_dies"]
+    dead = [e for e in ev if e["kind"] == "leader_dies" and "story" not in e]
     assert dead and all(R.cast[e["uid"]]["died_step"] == e["step"] for e in dead)
     gone = {u for u, c in R.cast.items() if c["died_step"] is not None}
     w = kept[624]

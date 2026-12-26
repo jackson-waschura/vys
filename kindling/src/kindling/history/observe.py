@@ -13,6 +13,7 @@ from ..core import config as K
 from ..core.det import segcount, segsum
 from ..core.names import EV, PROBES
 from ..core.struct import struct
+from .ways import WAYS, ways
 
 SEASON = K.STEPS_PER_SEASON
 CAST = 256                 # people per frame
@@ -36,7 +37,7 @@ FIELDS = [("temp", -80., 80., False),        # C
           ("power", 1e-2, 1e5, True),        # kW
           ("flowgoods", 1e-2, 1e4, True)]    # t/week
 SITE_FIELDS = ["uid", "cell", "pop", "folk", "root_uid", "head_uid", "fed", "warm", "power",
-               *[f"{k}{i}" for i in range(K.MACHINE_SLOTS) for k in "dn"], *[f"{k}{i}" for i in range(K.LINKS) for k in "lt"]]
+               *[f"{k}{i}" for i in range(K.MACHINE_SLOTS) for k in "dn"], *[f"{k}{i}" for i in range(K.LINKS) for k in "lt"], *WAYS]
 PERSON_FIELDS = ["uid", "cell", "site_uid", "job", "health", "leader_uid", "rank", "folk", "age_years", "fame"]
 RIVER_LO, RIVER_HI = .1, 1e4   # m3/s at byte 1 and 255
 
@@ -258,8 +259,9 @@ def digest(w):
     return total
 
 
-def snap(w, eye, area):
-    """One frame. Rows of live sites and chosen people are packed to the front."""
+def snap(w, eye, area, living=None):
+    """One frame. Rows of live sites and chosen people are packed to the front. living: `ways.ways` of this world; without it
+    those columns say -1, not known."""
     s, p, lib = w.sites, w.ppl, w.lib
     S, Q, C, D = s.alive.shape[0], p.alive.shape[0], area.shape[0], lib.alive.shape[0]
     height = w.land.height
@@ -308,7 +310,8 @@ def snap(w, eye, area):
     pair = lambda a, b: jnp.stack([f(a), _short(b)], 2).reshape(S, -1)
     rows = jnp.concatenate([jnp.stack([f(s.uid), f(s.cell), f(s.pop), _short(hue, 12), f(root_uid), f(head_uid),
                                        _short(s.fed, 7), _short(s.warm, 7), _short(power)], 1),
-                            pair(mach, n), pair(link, sent)], 1)
+                            pair(mach, n), pair(link, sent),
+                            jnp.full((S, len(WAYS)), -1.) if living is None else _short(living)], 1)
     order = jnp.argsort(~s.alive, stable=True)
     n_sites = s.alive.sum()
     site_rows = jnp.where((jnp.arange(S) < n_sites)[:, None], jnp.nan_to_num(rows[order]), 0)
@@ -370,7 +373,10 @@ def own(tree):
 class Engine:
     def __init__(self, step_fn, cfg):
         from ..core.grid import make_grid
-        self.step_fn, self.cfg, self.area = step_fn, cfg, jnp.asarray(make_grid(cfg.n_face).area)
+        from ..economy import blend, market, needs, roles  # noqa: F401  `ways` uses them; their constants must not be made while tracing
+        from ..lead import tree  # noqa: F401
+        g = jax.tree.map(jnp.asarray, make_grid(cfg.n_face))
+        self.step_fn, self.cfg, self.area = step_fn, cfg, g.area
 
         def advance(w, eye, n):
             shape = jax.eval_shape(lambda w, e: observe(w, w, e)[1], w, eye)
@@ -385,7 +391,7 @@ class Engine:
             _, w, eye, notes = jax.lax.while_loop(lambda c: c[0] < n, body, (jnp.int32(0), w, eye, notes))
             return w, eye, notes
         self._advance = jax.jit(advance, donate_argnums=(0, 1))
-        self._snap = jax.jit(lambda w, eye, area: snap(w, eye, area))
+        self._snap = jax.jit(lambda w, eye, area: snap(w, eye, area, ways(w, cfg, g)))
         self._first = jax.jit(lambda w, eye: observe(w, w, eye))
         self.digest = jax.jit(digest)
 

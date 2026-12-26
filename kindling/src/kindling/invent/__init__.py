@@ -36,6 +36,7 @@ CANDIDATES = 12           # changes a person turns over in mind before making on
 PER_HAND = 2.             # prototypes a worker-week of inventing is good for
 VISIT = .15               # share of ideas that come from a contraption seen on the road, where trade is brisk
 PATIENCE = 10             # fruitless tries before a contraption counts as finished
+CHORE = 1.                # weight of work that machines do already, against work still missed
 TIDY = 16                 # then this many tries at leaving things off, before it is shown
 BETTER = 1.5              # a new machine must serve this much better than what is known, or
 LEAST = (.15, .008)       # at least by this many worker-weeks a week, and by this share of everybody's time
@@ -71,7 +72,7 @@ def _places(w, mem):
     air = jnp.where(gone[:, None], now, mem["air"])
     usual = jnp.where(gone[:, None], 0., mem["usual"])
     # work there is to save by each kind of machine: what is still missed, and what the present ones take off people's hands
-    calls = gap_of(si.want, jnp.where(si.alive, si.pop, 0)) + si.output * UNIT
+    calls = gap_of(si.want, jnp.where(si.alive, si.pop, 0)) + CHORE * si.output * UNIT
     need = jnp.where(gone[:, None], calls, mem["need"])
     wood = jnp.minimum(si.value[:, K.WOOD], 20)               # what a tonne of fuel is worth here
     price = jnp.where(gone, wood, mem["price"])

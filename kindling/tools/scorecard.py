@@ -40,7 +40,8 @@ import numpy as np
 from kindling import economy, lead, people, world
 from kindling.core import config as K
 from kindling.core.names import E, EFFECTS, EVENTS, JOBS, PART, PROCESSES
-from kindling.economy import blend, machines, make, needs, recipes
+from kindling.economy import machines, make, needs, recipes
+from kindling.economy.blend import weights
 from kindling.history import store
 from kindling.lead import raid
 from kindling.people.bodies import CAUSES
@@ -90,7 +91,7 @@ def _sources(w, n, d):
     """[S,6,6] share of each machine's turning that comes from each of SOURCES, and its power in W a copy [S,6]. What a
     machine would still turn in calm air and still water is people's or the fire's; river and wind get what they add."""
     prof, cell = w.lib.prof, n.cell
-    p = lambda speed, wind: jnp.einsum("sp,skp->sk", blend.weights(speed, wind, n.temp), prof.power[d])
+    p = lambda speed, wind: jnp.einsum("sp,skp->sk", weights(speed, wind, n.temp), prof.power[d])
     v, u = w.water.speed[cell], w.sky.wind[cell]
     still, breeze = jnp.zeros_like(v), jnp.ones_like(u)
     calm = p(still, breeze)
@@ -120,7 +121,7 @@ def watch(w, cfg, luck):
         on = (si.machine >= 0) & (si.count > 0) & si.alive[:, None] & lib.alive[d]
         copies = jnp.where(on, si.count * share, 0.)
         src, watts = _sources(w, n, d)
-        eff = jnp.einsum("sp,skpe->ske", blend.weights(w.water.speed[n.cell], w.sky.wind[n.cell], n.temp), lib.prof.effect[d])
+        eff = jnp.einsum("sp,skpe->ske", weights(w.water.speed[n.cell], w.sky.wind[n.cell], n.temp), lib.prof.effect[d])
         eff = eff * copies[..., None]
         # the site's own total is right; share it out by what each machine could give
         eff = eff * (got / jnp.maximum(eff.sum(1), 1e-9))[:, None]
@@ -134,7 +135,7 @@ def watch(w, cfg, luck):
                     d_source=_by_design((saved[..., None] * by).sum(2), d, on, D),
                     kw=((watts * copies / 1000)[..., None] * src).sum((0, 1)), saved=(saved[..., None] * by).sum((0, 1, 2)),
                     effect=got.sum(0), hot=hot.max(), charge=jnp.where(hot > needs.OPEN_FIRE, cap, 0.).sum(),
-                    needs_furnace=(n.book.out[:, int(recipes.heat_index(needs.OPEN_FIRE))] <= 0) & (n.book.out.max(1) > 0))
+                    needs_furnace=(n.book.out[:, int((recipes.HEATS <= needs.OPEN_FIRE).sum()) - 1] <= 0) & (n.book.out.max(1) > 0))
         mid["before"] = jnp.where(si.alive[:, None], si.stock, 0.)
 
     def ate(a, out):
