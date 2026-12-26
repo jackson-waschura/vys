@@ -512,7 +512,7 @@ export class DyeBake {
         run(i, i, m, e + 10); run(m, i, m, e + 13);
       }
     }
-    this.roads.g.instanceCount = k; this.roads.buf.needsUpdate = true;
+    this.roads.g.instanceCount = k; this.roads.buf.clearUpdateRanges(); this.roads.buf.addUpdateRange(0, Math.max(1, k) * STRIDE); this.roads.buf.needsUpdate = true;
     // towns
     const b = this.townBuf.array, T = frame.sites, S = data.S, n = Math.min(T.n, b.length / 10);
     for (let r = 0; r < n; r++) {
@@ -522,7 +522,7 @@ export class DyeBake {
       b[o + 6] = Math.max(.16 + .62 * big * big, (7.5 + 5 * big * big) / grid.cell_km);      // even the first camp must show from space
       b[o + 7] = .3 + .7 * big; b[o + 8] = pw > 0 ? Math.min(1, Math.max(0, Math.log(pw / .01) / Math.log(5e5) * 1.5 - .5)) : 0; b[o + 9] = c % 63;
     }
-    this.towns.instanceCount = n; this.townBuf.needsUpdate = true;
+    this.towns.instanceCount = n; this.townBuf.clearUpdateRanges(); this.townBuf.addUpdateRange(0, Math.max(1, n) * 10); this.townBuf.needsUpdate = true;
   }
 
   /** Work towards having dye for frames a and b. Draws at most `faces` faces. */

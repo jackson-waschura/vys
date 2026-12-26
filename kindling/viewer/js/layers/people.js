@@ -29,7 +29,7 @@ export function create(ctx) {
   let crowd = null, yard = null, folk = [], epoch = -1, uid = -1, plan = null, homes = [], seats = [], fields = [], tick = 0, near = null, chosen = -1, frameRef = null, head = -1;
   const v = new THREE.Vector3();
   const names = document.createElement('div'); names.className = 'yard-names'; names.setAttribute('aria-hidden', 'true');
-  names.style.cssText = 'position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:1;contain:strict'; (document.querySelector('#view')?.parentNode || document.body).insertBefore(names, document.querySelector('#view')?.nextSibling || null);
+  names.style.cssText = 'position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:0;contain:strict'; (document.querySelector('#view')?.parentNode || document.body).insertBefore(names, document.querySelector('#view')?.nextSibling || null);
   const tags = Array.from({ length: 9 }, () => { const e = document.createElement('div'); e.style.cssText = 'position:absolute;left:0;top:0;display:none;white-space:nowrap;font:500 15px/1.2 var(--serif,serif);color:var(--on-night,#efe7d6);text-shadow:0 1px 2px #000c,0 0 6px #0009;will-change:transform'; names.append(e); return { e, who: -1, w: 0 }; });
 
   // ---- where things are in the yard frame ---------------------------------------------------------------------------

@@ -38,7 +38,7 @@ def farm_share(w):
     return jnp.clip((field + .01) / (field + wild + .02), .03, .97)
 
 
-def assign(w, leader, trust, root, order, seed):
+def assign(w, leader, trust, order, seed):
     p = w.ppl
     Q = p.alive.shape[0]
     years = age(p, w.step) / K.STEPS_PER_YEAR
@@ -52,36 +52,31 @@ def assign(w, leader, trust, root, order, seed):
                       o("trade"), o("raid")], 1)
     old = jnp.clip((years - 50) / 20, 0, 1)
     heavy = jnp.array([.3, .2, .8, .8, 1.2, .4, -.8, .4, 1.8])
-    taste = 2.2 * p.skill[:, WORK] + .5 * (p.job[:, None] == WORK) - heavy * old[:, None]
+    skill = jnp.where(p.alive[:, None], p.skill, 0.)              # `people` keeps other notes in dead rows
+    taste = 2.2 * skill[:, WORK] + .8 * (p.job[:, None] == WORK) - heavy * old[:, None]
     taste = taste.at[:, 6].add(.4 * p.temper[:, T["curious"]]).at[:, 8].add(.4 * p.temper[:, T["bold"]])
     taste = taste - 6. * child[:, None] * (jnp.arange(9) > 2)
     lean = (base + 1e-5) * jnp.exp(taste)
 
-    # A work group is everyone in one place under one top leader. Scale each job until the group's total fits its orders.
-    S = w.sites.alive.shape[0]
-    gkey = jnp.where(works, site, S)
-    srt = tree.order_pairs(gkey, root, S, Q)
-    a, b = gkey[srt], root[srt]
-    newg = jnp.concatenate([jnp.ones(1, bool), (a[1:] != a[:-1]) | (b[1:] != b[:-1])])
-    gid_s = (jnp.cumsum(newg) - 1).astype(jnp.int32)
-    gid = jnp.zeros(Q, jnp.int32).at[srt].set(gid_s)
-    first = jax.ops.segment_min(jnp.arange(Q, dtype=jnp.int32), gid_s, num_segments=Q)
-    place = jnp.zeros(Q, jnp.int32).at[srt].set(jnp.arange(Q, dtype=jnp.int32) - first[gid_s])
-    seg = jnp.where(works, gid, -1)
+    # A crew is everyone in one place whose orders come through the same person there. Scale each job until the crew's
+    # total fits its orders.
+    boss = jnp.clip(leader, 0)
+    crew = tree.stats(jnp.where((leader >= 0) & (p.site[boss] == p.site), leader, -1))[0]
+    seg = jnp.where(works, crew, -1)
     quota = segsum(base, seg, Q) + 1e-3
     scale = jnp.ones((Q, 9))
-    share = lambda: (lambda v: v / v.sum(1, keepdims=True))(lean * scale[gid])
+    share = lambda: (lambda v: v / v.sum(1, keepdims=True))(lean * scale[crew])
     for _ in range(4):
         scale = jnp.clip(scale * quota / (segsum(share(), seg, Q) + 1e-3), 1e-4, 1e4)
     prob = share()
-    # Evenly spread draws: a group of ten told "30% wood" sends three, not a lucky one or six.
-    season = w.step // K.STEPS_PER_SEASON
-    x = jnp.mod(unit(root, season, seed + 61) + place * .6180340, 1.)
+    # The crew lines up in an order fixed for life and is cut into jobs along the line. Ten people told "30% wood" send
+    # three, and the same three next season, so crafts are kept; one person joining moves the others by one place at most.
+    place, _, _, count = tree.order_in(crew, 16 * unit(p.uid, 0, seed + 61) - 8, Q, works)
+    x = (jnp.where(works, place, 0) + unit(p.uid[crew], 0, seed + 63)) / jnp.maximum(count[crew], 1)
     k = jnp.clip((jnp.cumsum(prob, 1) < x[:, None]).sum(1), 0, 8)
     job = WORK[k]
 
     # People who do not trust their leader stay home; a harsh leader can force them, at a price in trust.
-    boss = jnp.clip(leader, 0)
     slack = jnp.clip(.9 * (.4 - trust), 0, .4) * (1 - .7 * jnp.clip(p.temper[boss, T["harsh"]], 0, 1)) * (leader >= 0)
     idle = unit(p.uid, w.step // 2, seed + 62) < jnp.where(child, 0., slack)
     return jnp.where(works & ~idle, job, J["rest"]).astype(jnp.int32)

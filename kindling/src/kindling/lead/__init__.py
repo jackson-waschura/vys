@@ -16,7 +16,7 @@ from .tree import stats
 __all__ = ["init", "step", "set_fixed_plan", "stats", "span", "describe_leader", "CUSTOMS", "FIXED", "GROWN"]
 
 RISE = 12.                # followers (all levels) at which someone counts as a leader worth an event; then x3.3 each time
-_SITE_ZERO = ("threat", "sum_r", "pop0", "wealth0", "weeks", "tall")
+_SITE_ZERO = ("threat", "sum_r", "pop0", "wealth0", "weeks", "tall", "muster")
 
 
 def _seed(key):
@@ -38,15 +38,17 @@ def init(w, cfg, g):
         "boss": n(Q), "uid": n(Q), "home": n(Q), "folk": p.folk, "rank": jnp.zeros(Q, jnp.int32),
         "root": jnp.arange(Q, dtype=jnp.int32), "peak": jnp.zeros(Q, jnp.int32), "custom": jnp.zeros(Q, jnp.int32),
         "hope": f(Q), "trust": jnp.full(Q, .5, jnp.float32), "craft": f(Q), "creed": f(Q, K.N_PLAN),
+        "raw": jnp.zeros(Q, bool), "roster": jnp.zeros(Q, jnp.int32),
         # per settlement
         "suid": w.sites.uid, "fare": jnp.full(S, .7, jnp.float32), "threat": f(S), "raid_after": jnp.zeros(S, jnp.int32),
         "calendar": jnp.broadcast_to(temp[:, None], (S, policy.BINS)) + 0., "sum_x": f(S, policy.F), "x0": f(S, policy.F),
         "sum_r": f(S),
-        "weeks": f(S), "pop0": f(S), "wealth0": f(S), "tall": f(S),
+        "weeks": f(S), "pop0": f(S), "wealth0": f(S), "tall": f(S), "muster": f(S), "first": jnp.zeros(S, jnp.int32), "known": jnp.zeros(S, jnp.int32),
     }
     seed = _seed(w.key)
     leader = n(Q)
-    leader, trust, mem = follow.welcome_new(w, mem, leader, jnp.full(Q, .5), seed)
+    leader, trust, mem = follow.welcome_new(w, mem, leader, jnp.full(Q, .5, jnp.float32), seed, always=True)
+    leader = follow.shed(w, mem, leader, trust)
     root, _, rank = stats(leader)
     head = follow.heads(w, mem, leader, rank, cfg)
     mem = {**mem, "boss": leader, "uid": jnp.where(p.alive, p.uid, -1), "home": p.site, "rank": rank, "root": root}
@@ -54,7 +56,7 @@ def init(w, cfg, g):
     x = policy.features(w, cfg, mem)
     plan, z = policy.plans(w, mem, x, seed)
     order, _ = jobs.orders(w, leader, trust, plan, z)
-    job = jobs.assign(w, leader, trust, root, order, seed)
+    job = jobs.assign(w, leader, trust, order, seed)
     return w.replace(ppl=w.ppl.replace(plan=plan, job=job), learn=w.learn.replace(lead=mem))
 
 
@@ -74,10 +76,15 @@ def _fresh_sites(w, mem):
     return {**mem, **{k: jnp.where(new, 0., mem[k]) for k in _SITE_ZERO}}
 
 
-def _emit(ev, kind, where, cell, a, b, mag):
-    """Sort only the 16 biggest candidates, not a million rows."""
-    _, i = jax.lax.top_k(jnp.where(where, mag, -1.), min(K.EVENTS_PER_STEP, where.shape[0]))
-    return emit(ev, EV[kind], cell[i], a[i], b[i], jnp.clip(mag[i], 0, 1), where[i])
+def _tell(ev, *rows):
+    """rows: (kind, where, cell, a, b, mag, urgency). One top-k over everything instead of a sort per kind; with too few
+    places left this week the more urgent and then the bigger news is kept."""
+    n = min(K.EVENTS_PER_STEP, sum(r[1].shape[0] for r in rows))
+    cat = lambda i, t: jnp.concatenate([jnp.broadcast_to(jnp.asarray(r[i], t), r[1].shape) for r in rows])
+    where, mag = cat(1, bool), jnp.clip(cat(5, jnp.float32), 0, 1)
+    _, i = jax.lax.top_k(jnp.where(where, mag + cat(6, jnp.float32), -1.), n)
+    fits = jnp.arange(n) < K.EVENTS_PER_STEP - ev.n
+    return emit(ev, *[cat(k, jnp.int32)[i] for k in (0, 2, 3, 4)], mag[i], where[i] & fits)
 
 
 def _season(w, mem, x, leader, root, z, seed, week, head):
@@ -88,7 +95,7 @@ def _season(w, mem, x, leader, root, z, seed, week, head):
     zbar = policy.site_mean(z, p.site, grown, S)
     h = jnp.clip(head, 0)
     xbar = mem["sum_x"] / jnp.maximum(mem["weeks"], 1.)[:, None]
-    mem, adv = policy.learn(w, mem, x, xbar, zbar, p.temper[root[h]])
+    mem, adv = policy.learn(w, mem, x, xbar[jnp.clip(p.site[root[h]], 0)], zbar, p.temper[root[h]])
 
     # Leaders keep the hunches that paid; the poorer copy the creed and the succession custom of a better-off neighbour.
     live = mem["learning"] * (1 - mem["fixed"])
@@ -158,7 +165,7 @@ def step(w, cfg, g, key):
     x = policy.features(w, cfg, mem)
     plan, z = policy.plans(w, mem, x, seed)
     order, zz = jobs.orders(w, leader, trust, plan, z)
-    job = jobs.assign(w, leader, trust, root, order, seed)
+    job = jobs.assign(w, leader, trust, order, seed)
     living = w.sites.alive
     mem = {**mem, "sum_x": mem["sum_x"] + x, "sum_r": mem["sum_r"] + jnp.where(living, now, 0.), "weeks": mem["weeks"] + living}
     mem = jax.lax.cond((w.step + 1) % K.STEPS_PER_SEASON == 0,
@@ -166,35 +173,39 @@ def step(w, cfg, g, key):
 
     # 5. what the chronicle should know
     s = w.sites
-    cell = lambda rows: jnp.clip(s.cell[jnp.clip(p.site[rows], 0)], 0)
-    me = jnp.arange(Q, dtype=jnp.int32)
     size = jnp.maximum(s.pop[jnp.clip(p.site, 0)], 1)
     level = jnp.where(rank >= RISE, jnp.floor(jnp.log(jnp.maximum(rank, 1) / RISE) / jnp.log(3.3) + 1e-4) + 1, 0).astype(jnp.int32)
-    ev = w.ev
     home0 = jnp.clip(was["home"], 0)
     died = (dead1 | (p0.alive & ~p.alive)) & (was["uid"] >= 0) & (was["rank"] >= 8)
-    ev = _emit(ev, "leader_dies", died, jnp.clip(s.cell[home0], 0), was["uid"], s.uid[home0],
-               was["rank"] / (was["rank"] + jnp.maximum(s.pop[home0], 1.)) * 1.5)
     f = jnp.clip(war["foe"], 0)
     au, bu, fc = p0.uid[war["root"]], p0.uid[war["foe_root"]], jnp.clip(s.cell[f], 0)
-    ev = _emit(ev, "conquest", war["taken_by_me"], fc, au, bu, war["size"])
-    ev = _emit(ev, "raid", war["go"], fc, au, bu, war["mag"])
     tall = jnp.maximum(mem["tall"] * .998, 0)
     hr = jnp.where(head >= 0, rank[jnp.clip(head, 0)], 0).astype(jnp.float32)
     fell = s.alive & (tall >= 24) & (hr < .45 * tall)
-    ev = _emit(ev, "collapse", fell, jnp.clip(s.cell, 0), s.uid, jnp.full(S, -1), (1 - hr / jnp.maximum(tall, 1)) * tall / (tall + 40))
-    mem = {**mem, "tall": jnp.where(fell | ~s.alive, hr, jnp.maximum(tall, hr))}
-    ev = _emit(ev, "leader_rises", p.alive & (leader < 0) & (level > mem["peak"]), cell(me), p.uid,
-               s.uid[jnp.clip(p.site, 0)], jnp.log2(1. + rank) / 12)
-    mem = {**mem, "peak": jnp.maximum(mem["peak"], jnp.where(leader < 0, level, 0))}
     same = p.alive & (was["uid"] == p.uid)
     old = was["root"]
     old_here = p.alive[old] & (p.uid[old] == was["uid"][old])
-    left = (same & (was["boss"] >= 0) & ~heir1 & ~heir2 & (rank >= 4)
-            & ((leader < 0) | (old_here & (root != root[old]) & (leader != was["boss"]) & ~war["conquered"])))
-    ev = _emit(ev, "split", left, cell(me), was["uid"][old], p.uid, (rank + 1) / jnp.maximum(was["rank"][old] + 1, rank + 1))
-    joined = same & (was["boss"] < 0) & (leader >= 0) & (rank >= 4) & ~war["conquered"]
-    ev = _emit(ev, "merge", joined, cell(me), p.uid[root], p.uid, (rank + 1) / jnp.maximum(rank[root], 1))
+    forced = war["conquered"] | war["captive"]
+    left = (same & (was["boss"] >= 0) & ~heir1 & ~heir2 & (rank >= 4) & ~forced
+            & ((leader < 0) | (old_here & (root != root[old]) & (leader != was["boss"]))))
+    joined = same & (was["boss"] < 0) & (leader >= 0) & (rank >= 4) & ~forced
+    # A person makes one piece of news a week; a rise that coincides with a split is told the week after.
+    risen = p.alive & (leader < 0) & (level > mem["peak"]) & ~left & ~died
+    pick = lambda d, l, j, r: jnp.where(died, d, jnp.where(left, l, jnp.where(joined, j, r)))
+    here = jnp.clip(s.cell[jnp.clip(p.site, 0)], 0)
+    ev = _tell(
+        w.ev,
+        (pick(EV["leader_dies"], EV["split"], EV["merge"], EV["leader_rises"]), died | left | joined | risen,
+         jnp.where(died, jnp.clip(s.cell[home0], 0), here), pick(was["uid"], was["uid"][old], p.uid[root], p.uid),
+         pick(s.uid[home0], p.uid, p.uid, s.uid[jnp.clip(p.site, 0)]),
+         pick(was["rank"] / (was["rank"] + jnp.maximum(s.pop[home0], 1.)) * 1.5,
+              (rank + 1) / jnp.maximum(was["rank"][old] + 1, rank + 1), (rank + 1) / jnp.maximum(rank[root], 1),
+              jnp.log2(1. + rank) / 12), 0.),
+        (EV["conquest"], war["taken_by_me"], fc, au, bu, war["size"], 2.),
+        (EV["raid"], war["go"], fc, au, bu, war["mag"], 1.),
+        (EV["collapse"], fell, jnp.clip(s.cell, 0), s.uid, -1, (1 - hr / jnp.maximum(tall, 1)) * tall / (tall + 40), 1.))
+    mem = {**mem, "tall": jnp.where(fell | ~s.alive, hr, jnp.maximum(tall, hr)),
+           "peak": jnp.maximum(mem["peak"], jnp.where((leader < 0) & ~left, level, 0))}
 
     fame = p.fame + .002 * jnp.where(rank >= 4, jnp.log2(1. + rank) * rank / (rank + size), 0.)
     mem = {**mem, "boss": leader, "uid": jnp.where(p.alive, p.uid, -1), "home": p.site, "rank": rank, "root": root, "trust": trust}

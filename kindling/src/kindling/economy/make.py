@@ -55,7 +55,7 @@ def wild(w, n, cfg, g):
     shore = (~land & (w.land.height[around] > -400)) * (1 - w.sky.ice[around]) * .5
     river = (jnp.clip(jnp.log1p(w.water.flow[around]) / 6, 0, 1) * .3) * (1 - w.sky.ice[around]) * land
     bearing = game * land + shore + river                                # share of the best country's plenty
-    limit = (bearing * g.area[around] * jnp.array([1., .5, .5, .5, .5])).sum(1) * .16 * n.share   # person-weeks/week
+    limit = (bearing * g.area[around] * jnp.array([1., .5, .5, .5, .5])).sum(1) * .22 * n.share   # person-weeks/week: one mouth to 5 km2
     ask = hands * 4.5 * (.8 + .2 * n.mult) * jnp.clip(bearing.mean(1) * 2.5, .1, 1)
     got = limit * (1 - jnp.exp(-ask / jnp.maximum(limit, 1e-3)))
     meat = got / jnp.maximum(1000 * w.mats.props[K.MEAT, P["food"]], 20)
@@ -239,9 +239,12 @@ def workshops(w, n, out, hot, cap, stock, hands, key):
         temp = jnp.where(warm, warmth, recipes.HEATS[0])
         have = stock[s] > .002
         kind = jnp.where(jnp.arange(M) < K.N_LIVING, -.7, 0.).at[K.WOOD].set(.4) + .3 * jnp.log1p(stock[s])
+        # whoever stands at a real furnace wants to see what stones do in it, with something that burns
+        forge = hotp & (temp > OPEN_FIRE)
+        kind = kind + 1.2 * forge * (jnp.arange(M) >= K.N_LIVING)
         la = jnp.where(have, kind, -1e9)
         x = jax.random.categorical(kj[1], la).astype(jnp.int32)
-        lb = jnp.where(have & (jnp.arange(M) != x), kind + jnp.where(roles.fuel_gj(pr) > 0, .8, 0.), -1e9)
+        lb = jnp.where(have & (jnp.arange(M) != x), kind + jnp.where(roles.fuel_gj(pr) > 0, .8 + 1.2 * forge, 0.), -1e9)
         lb = jnp.concatenate([lb, jnp.where(have.any(), jnp.float32(1.2), 0.)[None]])
         z = jax.random.categorical(kj[2], lb).astype(jnp.int32)
         z = jnp.where(z == M, -1, z)

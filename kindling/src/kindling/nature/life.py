@@ -11,7 +11,7 @@ from .water import smooth01
 WOOD_PER_KM2 = 15000.0           # t standing in a closed forest
 YEAR = 52.0
 ROAM = 16.0                      # km2: spread of daily walks along each axis is sqrt(2 * ROAM), about 6 km
-FIRES = .85 * .03 / YEAR          # share of dry forest lost to fire per week; measured by running `hazard.fires`
+FIRES = .85 * .05 / YEAR         # share of dry forest lost to fire per week; measured by running `hazard.fires`
 SOIL_AGE = 500 * YEAR            # how long good ground takes to build
 FOREST_GROW = 1 / (9 * YEAR)     # so a clearing closes again in a few decades
 
@@ -39,7 +39,7 @@ def workers_near(w, cfg, per_site):
 
 def forest_rates(suit, T, moist):
     """(growth, loss) per week. Drought and killing cold or heat thin a forest faster than age does."""
-    loss = .13 * (.25 + .75 * smooth01(T, -8, 8)) + .35 * smooth01(-moist, -.10, -.02) + 1.2 * smooth01(-T, 45, 65) + .8 * smooth01(T, 38, 50)
+    loss = .10 * (.25 + .75 * smooth01(T, -8, 8)) + .25 * smooth01(-moist, -.10, -.02) + 1.2 * smooth01(-T, 45, 65) + .8 * smooth01(T, 38, 50)
     return FOREST_GROW * suit, FOREST_GROW * loss
 
 
@@ -80,7 +80,7 @@ def soil(s, f, suit, farm, dirt, runoff, slope, ash, silt, land):
     fade = jnp.maximum(s - best, 0) * .4 / SOIL_AGE                 # rich old soils under thin plants fade even more slowly
     tilled = farm * suit * s / (70 * YEAR)
     wash = s * (1 - cover) * jnp.clip(slope / .05, 0, 1.5) * jnp.clip(runoff / 25, 0, 2) / (60 * YEAR)
-    s = s + gain - fade - tilled - wash - s * dirt / (40 * YEAR) + .0012 * ash * (1 - s) + silt * (1 - s)
+    s = s + gain - fade - tilled - wash - s * dirt / (40 * YEAR) + .0004 * ash * (1 - s) + silt * (1 - s)
     return jnp.where(land, jnp.clip(s, 0, 1), 0.0)
 
 

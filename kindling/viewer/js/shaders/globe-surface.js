@@ -179,7 +179,7 @@ void main() {
   col = mix(sea, col, ground);
   col = mix(col, vec3(.965,.925,.855), smoothstep(26., 0., h) * ground * .4);                   // hem of sand
   // rivers
-  float lowR = smoothstep(60., 16., uEyeH);                                                     // region.js draws the real bed from about 25 km down
+  float lowR = smoothstep(38., 23., uEyeH);                                                     // region.js draws the real bed from about 25 km down
   float river = smoothstep(.08 + .64 * lowR, .34 + .52 * lowR, aux.r + fine * .10 * lowR) * ground;
   col = mix(col, mix(vec3(.400,.560,.580), vec3(.860,.900,.900), smoothstep(.25, .7, F0.b)), river * .80);
 

@@ -71,7 +71,7 @@ def tools(w):
 def sensible(w):
     """[S, jobs] Labour as it is really spent, whatever was ordered. Fellers beside a mountain of logs and miners digging
     what nobody wants drift to the workshops: nearly all of them once a week's work is worth under a tenth of a week.
-    And people who went hungry or cold last week do not wait to be told: up to two thirds of those at other work go out
+    And people who went hungry or cold last week do not wait to be told: up to three quarters of those at other work go out
     for food or firewood, more of them the worse it was."""
     si, lab = w.sites, w.sites.labour
     cell = jnp.clip(si.cell, 0)
@@ -81,9 +81,9 @@ def sensible(w):
     a, b = lab[:, J["wood"]] * off(pay_wood), lab[:, J["mine"]] * off(pay_ore)
     lab = lab.at[:, J["wood"]].add(-a).at[:, J["mine"]].add(-b).at[:, J["work"]].add(a + b)
 
-    hungry, cold = jnp.clip(4 * (.96 - si.fed), 0, 1), jnp.clip(3 * (.92 - si.warm), 0, 1)
+    hungry, cold = jnp.clip(6 * (.97 - si.fed), 0, 1), jnp.clip(4 * (.93 - si.warm), 0, 1)
     other = jnp.array([J[j] for j in ("mine", "haul", "build", "work", "invent")])
-    go = jnp.where(si.alive, .67 * jnp.maximum(hungry, cold), 0.)
+    go = jnp.where(si.alive, .75 * jnp.maximum(hungry, cold), 0.)
     gone = (lab[:, other] * go[:, None]).sum(1)
     food = gone * hungry / jnp.maximum(hungry + cold, 1e-6)
     reap = ((w.life.farm[cell] > 0) & (w.life.crop[cell] > .75)).astype(jnp.float32) * .5

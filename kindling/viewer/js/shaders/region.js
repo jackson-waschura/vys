@@ -93,7 +93,7 @@ void main() {
   Town t = town(aA.w);
   vec2 st = standing(t, aB.z, aB.w, aC.x);
   float vis = st.x * kept(aC.y, t.q);
-  if (t.K > 1.5 && aC.w > 0. && aB.z < 1.5) vis *= smoothstep(-2., 3., shoreAt(normalize(t.Y + (t.X * aA.x + t.Z * aA.y) * t.K * M)));      // larger than life, a town may overhang its shore
+  if (t.K > 1.5 && aC.w > 0. && (aB.z < 1.5 || aB.z > 6.5)) vis *= smoothstep(-2., 3., shoreAt(normalize(t.Y + (t.X * aA.x + t.Z * aA.y) * t.K * M)));      // larger than life, a town may overhang its shore
   if (vis <= .002 || t.K <= 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float part = aPart.x, pivot = aPart.w; vec3 p = position, n = normal;
   if (pivot > 0.) {
@@ -181,7 +181,7 @@ export const SHADE_VERT = `${FIELD_GLSL}${GROUND_GLSL}${SITE_GLSL}${LIGHT_GLSL}$
 out vec2 vQ; flat out vec2 vL; out float vA;
 void main() {
   Town t = town(aA.w); vec2 st = standing(t, aB.z, aB.w, aC.x); float vis = st.x * kept(aC.y, t.q);
-  if (t.K > 1.5 && aB.z < 1.5) vis *= smoothstep(-2., 3., shoreAt(normalize(t.Y + (t.X * aA.x + t.Z * aA.y) * t.K * M)));
+  if (t.K > 1.5 && (aB.z < 1.5 || aB.z > 6.5)) vis *= smoothstep(-2., 3., shoreAt(normalize(t.Y + (t.X * aA.x + t.Z * aA.y) * t.K * M)));
   if (vis <= .002 || t.K <= 0. || aC.w <= 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float day = dayAt(t.Y), r = aC.z * aB.x * 1.12, tall = aC.w * aB.y * vis * mix(1., .35, st.y);
   vec3 L = lampDir(t.Y); vec2 to = -vec2(dot(L, t.X), dot(L, t.Z)) / max(dot(L, t.Y), .35), e = normalize(to + 1e-5);
@@ -207,7 +207,7 @@ void main() {
   float cy = cos(aA.z), sy = sin(aA.z); vec2 size = aB.xy * (type < .5 ? vec2(1., mix(.5, 1., vis) * sqrt(t.q)) : vec2(1.)), q = position.xy * size;
   vec2 xz = aA.xy + vec2(cy * q.x + sy * q.y, -sy * q.x + cy * q.y);
   vec3 rel = stand(t, xz * t.K, .05) * (.9975 - aC.x * .0005);
-  if (type > 1.5 && type < 2.5) vis *= smoothstep(2., 9., shoreAt(normalize(t.Y + (t.X * aA.x + t.Z * aA.y) * t.K * M)));                 // nobody ploughs the sea
+  if (type > 1.5 && (type < 2.5 || t.K > 1.5)) vis *= smoothstep(2., 9., shoreAt(normalize(t.Y + (t.X * aA.x + t.Z * aA.y) * t.K * M)));                 // nobody ploughs the sea
   vRel = rel; vQ = q; vSize = size; vD = t.Y; vFolk = t.folk.rgb; vI = vec4(aC.x, type, vis * t.d.w, was * (1. - alive)); vB = t.b; vC = vec4(t.c.xy, t.d.z, t.c.w);
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
@@ -358,7 +358,10 @@ void main() {
   float half0 = aS.z, cap = .42 * uCell / (2. * half0 + 260.), k = pow(pow(uK, -4.) + pow(cap, -4.), -.25), wide = half0 * k;
   vec3 d = normalize(position); float m = max(metresAt(d), 0.);
   vec3 rel = (onSphere() + aAcross * (aS.x * (wide * 1.35 + 1.2 * k) * M) + d * (m * RELIEF * M + .02 * M)); rel *= .9968 - 1.2 * M / max(length(rel), 6. * M);
-  vRel = rel; vD = d; vD0 = d; vV = vec4(aS.x * 1.35, aS.y, aS.w, k); vF = field(0, d); vWide = wide;
+  vRel = rel; vD = d; vD0 = d; float side = floor(aS.w * .5); vV = vec4(aS.x * 1.35, aS.y, (aS.w - side * 2.) * (1. - side / 16. * smoothstep(1.7, 3.2, uK)), k); vF = field(0, d); vWide = wide;
+#ifdef BAKED
+  vV.z *= smoothstep(-70., -4., shoreAt(d));                                            // past the painted shore it is sea
+#endif
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
 export const RIVER_FRAG = `precision highp float; ${NOISE_GLSL}${GROUND_GLSL.slice(GROUND_GLSL.indexOf('float sat'))}${LIGHT_GLSL}

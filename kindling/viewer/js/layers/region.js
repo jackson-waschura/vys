@@ -357,8 +357,8 @@ export function create(ctx) {
   function baked() {
     const m = ctx.globe?.land; if (!m || m === globeMat || m.packed) return; globeMat = m;
     for (const s of [woods, wild]) for (const k of s.kinds) { k.own.uGeo = m.uGeo; k.own.uGeoRes = m.uGeoRes; for (const x of [k.mesh, k.shade]) if (x) { x.material.uniforms.uGeo = m.uGeo; x.material.uniforms.uGeoRes = m.uGeoRes; x.material.defines.BAKED = 1; x.material.needsUpdate = true; } }
-    U.uGeo = m.uGeo; U.uGeoRes = m.uGeoRes; for (const x of [paintMesh, shadeMesh]) { x.material.uniforms.uGeo = U.uGeo; x.material.uniforms.uGeoRes = U.uGeoRes; }
-    for (const x of [solid, paintMesh.material, shadeMesh.material]) { x.defines = { ...x.defines, BAKED: 1 }; x.needsUpdate = true; }
+    U.uGeo = m.uGeo; U.uGeoRes = m.uGeoRes; for (const x of [paintMesh, shadeMesh, riverMesh]) { x.material.uniforms.uGeo = U.uGeo; x.material.uniforms.uGeoRes = U.uGeoRes; }
+    for (const x of [solid, paintMesh.material, shadeMesh.material, riverMesh.material]) { x.defines = { ...x.defines, BAKED: 1 }; x.needsUpdate = true; }
   }
   function grow(dist) {
     const fade = smooth(26, 13, dist), k = larger(dist), lv = Math.max(0, Math.log2(k)), level = Math.floor(lv) + 1, thin = lv + 1 - level, reach = Math.max(950, 1250 * Math.min(k, 1.28 * dist + .7)) * T.reach;
@@ -424,9 +424,11 @@ export function create(ctx) {
         const X0 = x + cx * w, Y0 = y + cy * w, Z0 = z + cz * w;
         // the spring starts as a thread; the mouth fades into the sea, a side stream into the main one
         const a = land.height[to] <= 0 ? smooth(1, .72, t) : map.from[to] !== c ? smooth(1, .965, t) : 1, thin = pre ? smooth(-.3, .02, t) * .9 + .1 : map.from[c] < 0 ? smooth(0, .5, t) * .85 + .15 : 1;
+        // a side stream that joins inside a town: how far in, in sixteenths, for the shader to hide while the town is drawn larger than life
+        const side = map.from[to] !== c && born.has(to) ? Math.floor(smooth(.45, .7, t) * 16) * 2 : 0;
         for (const sd of [-1, 1]) {
           const o = nv * 3; rv.p[o] = X0; rv.p[o + 1] = Y0; rv.p[o + 2] = Z0; rv.lo[o] = X0 - rv.p[o]; rv.lo[o + 1] = Y0 - rv.p[o + 1]; rv.lo[o + 2] = Z0 - rv.p[o + 2]; rv.ac[o] = cx; rv.ac[o + 1] = cy; rv.ac[o + 2] = cz;
-          rv.s[nv * 4] = sd; rv.s[nv * 4 + 1] = (t - map.down[c]) * cellKm; rv.s[nv * 4 + 2] = half * thin; rv.s[nv * 4 + 3] = a; nv++;
+          rv.s[nv * 4] = sd; rv.s[nv * 4 + 1] = (t - map.down[c]) * cellKm; rv.s[nv * 4 + 2] = half * thin; rv.s[nv * 4 + 3] = a + side; nv++;
         }
         { const e = (nv - 2) >> 1, o = e * 6, h = hk(Math.floor(rv.p[o] / BOX), Math.floor(rv.p[o + 1] / BOX), Math.floor(rv.p[o + 2] / BOX)); after[e] = first[h]; first[h] = e; if (i > 0) for (let d = 0; d < 3; d++) after2[e * 3 - 3 + d] = rv.p[o + d] - rv.p[o - 6 + d]; after2[e * 3] = after2[e * 3 + 1] = after2[e * 3 + 2] = 0; }
         if (i < n) { const e = nv - 2; rv.ix[ni++] = e; rv.ix[ni++] = e + 1; rv.ix[ni++] = e + 3; rv.ix[ni++] = e; rv.ix[ni++] = e + 3; rv.ix[ni++] = e + 2; }
@@ -482,7 +484,7 @@ export function create(ctx) {
       if (dirty && (ctx.app.opts.shot || ctx.upload.take(400000))) fill();
       if (byUid.size !== hadTowns) { hadTowns = byUid.size; dyn++; }
       grow(dist);
-      U.uShow.value = smooth(28, 17, dist); riverMesh.visible = U.uShow.value > .01;
+      U.uShow.value = smooth(33, 20, dist); riverMesh.visible = U.uShow.value > .01;
       if (riverMesh.visible && (riverKey !== view.land.key || riverAt.distanceTo(rig.focus) * RADIUS_KM > Math.max(9, cellKm * .8)) && (riverKey === null || ctx.upload.take(500000))) rivers();
       smokeMesh.visible = smokeMesh.visible && smokePool.n > 0 && dist < 30; if (dist < 30 && smokePool.n) smokeMesh.visible = true;
       glowMesh.visible = shadePool.n > 0 && view.day < .98;

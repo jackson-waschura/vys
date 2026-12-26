@@ -86,14 +86,6 @@ def order_in(seg, score, n, where):
     return pos, roster, start, count
 
 
-def order_pairs(a, b, na, nb):
-    """Stable order by (a, b) for ints 0 <= a <= na, 0 <= b < nb."""
-    if int(na).bit_length() + int(nb).bit_length() <= 32:
-        return sorted_rows((a.astype(jnp.uint32) << int(nb).bit_length()) | b.astype(jnp.uint32))
-    r = sorted_rows(b.astype(jnp.uint32))
-    return r[sorted_rows(a[r].astype(jnp.uint32))]
-
-
 def admit(want, score, room, where):
     """Each leader takes its best-scoring applicants while it has room."""
     pos, *_ = order_in(want, score, want.shape[0], where)

@@ -155,7 +155,7 @@ def survey(w, n, hot, G, wt, can):
     si, lib, pr = w.sites, w.lib, w.lib.prof
     t = pr.mass.sum(-1) / 1000
     make = (4 * t + .5) / jnp.clip(pr.life, 10, 500)
-    uses = pr.mass > .5                                                              # kg
+    uses = (pr.mass > .5).astype(jnp.float32)                                        # kg
 
     def one(x):
         wt, G, hot, labour, stock, machine, count, can, log = x
@@ -172,7 +172,7 @@ def survey(w, n, hot, G, wt, can):
         use = jnp.clip(save / jnp.maximum(eff.sum(-1), 1e-6), 0, 1)                  # idle machines need no crew
         sc = save - use * (.6 * pr.crew + fuel / 1000 * log) - make - pr.burst * 8
         sc = jnp.where(can, sc, -1e9)
-        none = (uses & (stock < .003)).any(-1)
+        none = uses @ (stock < .003).astype(jnp.float32) > 0
         best, pick = jax.lax.top_k(jnp.where(none, -1e9, sc), 6)
         dream = jnp.argmax(sc)
         return pick, best, dream, sc[dream]
@@ -196,6 +196,8 @@ def build(w, n, hot, hands, key):
     each = jnp.einsum("sp,skpe->ske", wt, lib.prof.effect[jnp.clip(si.machine, 0)])
     own = (jnp.where(si.machine >= 0, si.count, 0.)[..., None] * each).sum(1)
     G = jnp.maximum(gap(si.want, n.pop) - jnp.maximum(own - si.output, 0) * UNIT, 0)
+    # longing lingers, but nobody builds another mill in a week when those they have keep up
+    G = G * jnp.clip((n.load - si.output) / (.1 * n.load + 1e-6), 0, 1)
     can = all_known(w, D) & lib.alive & lib.prof.ok & (t > 1e-4) & si.alive[:, None]
     pick, psc, dream, ds = survey(w, n, hot, G, wt, can)
     # enough of everything for the best few?

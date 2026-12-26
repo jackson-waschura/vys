@@ -27,6 +27,8 @@ BINS = 16                 # a settlement remembers how warm each sixteenth of th
 FORESIGHT = 0.85          # weight of next season's worth against this one's
 HUNCH = 0.15              # size of the seasonal lean, in logits (training uses more; the value lives in learn.lead)
 
+CALL = 2.5                # logits a call to arms adds to raiding while it lasts
+
 FIXED = jnp.array([.50, .15, .08, .07, .06, .05, .05, .04], jnp.float32)   # the baseline split, in PLAN order
 
 
@@ -139,7 +141,9 @@ def plans(w, mem, x, seed):
     """[Q, N_PLAN] what each person would order, and their hunch."""
     p = w.ppl
     z = hunch(p.uid, w.step, seed)
-    m = logits(mem["net"], x, p.temper, jnp.clip(p.site, 0)) + drive(x)[jnp.clip(p.site, 0)] + p.temper @ NATURE + mem["creed"] + mem["hunch"] * z * mem["learning"]
+    at = jnp.clip(p.site, 0)
+    push = drive(x).at[:, PL["raid"]].add(CALL * jnp.clip(mem["muster"] / 4, 0, 1))
+    m = logits(mem["net"], x, p.temper, at) + push[at] + p.temper @ NATURE + mem["creed"] + mem["hunch"] * z * mem["learning"]
     plan = jax.nn.softmax(jnp.clip(m, -8, 8), -1)
     return jnp.where(mem["fixed"] > 0, FIXED, plan), z
 
@@ -153,11 +157,12 @@ def wealth(w):
     return fw / (fw + 10) + .5 * jnp.clip(s.house / heads, 0, 1) + n / (n + .1)
 
 
-def learn(w, mem, x1, xbar, zbar, temper):
+def learn(w, mem, x1, seen, zbar, temper):
     """End of a season: score every settlement against the critic, move critic and shared net, return the advantage.
 
     Sowing pays two seasons later, so the score is this season's life plus what the critic thinks the present state
     is worth from here on, minus what it thought a season ago (one-step actor-critic with seasons as steps).
+    seen and temper belong to whoever gave the orders here, who may live elsewhere and judge by their own home.
     """
     s = w.sites
     n = jnp.maximum(mem["weeks"], 1.)
@@ -174,7 +179,7 @@ def learn(w, mem, x1, xbar, zbar, temper):
     a = jnp.clip((adv - mean) / jnp.sqrt(var + 1e-4), -2.5, 2.5) * ok
 
     def loss(net):
-        mu = logits(net, xbar, temper)
+        mu = logits(net, seen, temper)
         pg = -(size * a * (mu * zbar).sum(1)).sum() / tot / mem["hunch"]
         # Weak pull toward an even split: a job nobody does can never be found useful again.
         even = (size[:, None] * jax.nn.log_softmax(mu)).sum() / tot

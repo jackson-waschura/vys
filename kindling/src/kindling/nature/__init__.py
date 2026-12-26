@@ -135,7 +135,7 @@ def _climate(w, cfg, t, pace=1.0):
     pit = land & (land_.down == me)
     flow = jnp.where(land, wat.flow + .55 * (q - wat.flow), 0.0)
     surge = q / (wat.flow + 6 * jnp.sqrt(jnp.maximum(wat.flow, 0)) + 25)
-    over = jnp.where(land & ~pit, jnp.clip(surge - 1.25, 0, 4) * smooth01(q, 15, 120), 0)
+    over = jnp.where(land & ~pit, jnp.clip(surge - 1.05, 0, 4) * smooth01(q, 15, 120), 0)
     stage = wat.lake * .45 + 1.1 * over
     # Inland sea: spreads as it deepens, so evaporation eventually balances the river; above 40 m it finds a way out.
     fill = jnp.maximum(wat.lake + (q * WEEK_S - drawn[1]) / (g.area * 1e6), 0)
@@ -282,20 +282,21 @@ def _hazards(w, w0, x, lost, cfg, key):
     weight = x["over"] * smooth01(x["q"], 60, 900) * (.12 + care)
     f = jnp.argmax(weight)
     was = w0.water.lake[f]
-    ev = events.emit(ev, EV["flood"], f, -1, -1, jnp.clip(weight[f] * .8, 0, 1), (weight[f] > .3) & (was < .25))
+    ev = events.emit(ev, EV["flood"], f, -1, -1, jnp.clip(weight[f] * .8, 0, 1), (weight[f] > .2) & (was < .25))
     game = jnp.where(x["over"] > 1, game * .9, game)
 
     c = jnp.clip(s.cell, 0)
     farmed = s.alive * smooth01(w.life.farm[c] * jnp.asarray(g.area)[c] / (s.pop + 1.0), .0005, .004) * (s.pop / (s.pop + 40.0))
     # A drought is a long dry spell and thirsty soil under fields that could otherwise be growing, not every dry season.
     al, t = air.aloft(n), w.step.astype(jnp.float32)
-    # Dry enough now, and not yet when the spell was a week younger: told once as the spell deepens.
     dry_by = lambda t: -air.fine(_odd_years(w.key, t, al)[1], al)[c]
     now, before = dry_by(t), dry_by(t - 1)
     thirst = farmed * smooth01(-w.water.moist[c], -.42, -.12) * smooth01(w.sky.temp[c], -5, 5)
-    thirst = jnp.where((now >= DROUGHT) & (before < DROUGHT), thirst, 0)
-    d = jnp.argmax(thirst)
-    ev = events.emit(ev, EV["drought"], c[d], -1, -1, jnp.clip(.2 + .8 * thirst[d], 0, 1), thirst[d] > .2)
+    # Told once, where it first bites; not again as the same spell creeps over the neighbours.
+    d = jnp.argmax(jnp.where((now >= DROUGHT) & (before < DROUGHT), thirst, 0))
+    known = (before >= DROUGHT) & (thirst > .1) & (jnp.asarray(g.xyz)[c] @ jnp.asarray(g.xyz)[c[d]] > .8)     # within 190 km
+    ev = events.emit(ev, EV["drought"], c[d], -1, -1, jnp.clip(.2 + .8 * thirst[d], 0, 1),
+                     (thirst[d] > .2) & (now[d] >= DROUGHT) & (before[d] < DROUGHT) & ~known.any())
     # frost is news when a cold snap (W/m2 below the season's normal) takes green crops, not when autumn does
     snap = air.fine(x["chill"], al)[c] > 17
     frost = farmed * lost["killed"][c] * (w.sky.temp[c] < -.5) * (w0.life.crop[c] > .3) * snap
@@ -425,7 +426,7 @@ def init(w, cfg, g):
         sky=w.sky.replace(temp=T, rain=both(small.sky.rain), snow=jnp.where(land, held, 0), ice=both(small.sky.ice), wind=both(small.sky.wind),
                           uv=jnp.zeros(C), ash=jnp.zeros(C)),
         water=w.water.replace(flow=jnp.where(land, flow, 0), speed=jnp.zeros(C), moist=m0, lake=lake),
-        life=w.life.replace(forest=forest, game=jnp.where(land, .25 + .3 * forest, .4 * smooth01(h, -900, -20)),
+        life=w.life.replace(forest=forest, game=jnp.where(land, .31 + .35 * forest, .4 * smooth01(h, -900, -20)),
                             farm=jnp.zeros(C), crop=jnp.zeros(C), dirt=jnp.zeros(C), plague=jnp.zeros(cfg.max_sites)))
     w = w.replace(land=w.land.replace(stress=_strain(w, cfg)))
     start = w.step

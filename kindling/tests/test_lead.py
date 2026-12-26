@@ -174,11 +174,11 @@ def test_temper_changes_plans_and_jobs_match_orders():
     assert share["curious"][PL["invent"]] > 1.5 * share["bold"][PL["invent"]]
     v = linked(w, [-1] + [0] * 199)
     order = jnp.broadcast_to(jnp.array([.3, .2, .1, .1, .1, .1, .05, .05]), (CFG.max_people, 8))
-    job = np.asarray(jobs.assign(v, v.ppl.leader, jnp.ones(CFG.max_people), v.ppl.root, order, 3))[:200]
+    job = np.asarray(jobs.assign(v, v.ppl.leader, jnp.ones(CFG.max_people), order, 3))[:200]
     n = np.bincount(job, minlength=10) / 200
     assert abs(n[J["farm"]] + n[J["forage"]] - .3) < .06 and abs(n[J["wood"]] - .2) < .05 and abs(n[J["fight"]] - .05) < .03
     skilled = v.replace(ppl=v.ppl.replace(skill=v.ppl.skill.at[:20, J["mine"]].set(1.)))
-    job = np.asarray(jobs.assign(skilled, v.ppl.leader, jnp.ones(CFG.max_people), v.ppl.root, order, 3))[:200]
+    job = np.asarray(jobs.assign(skilled, v.ppl.leader, jnp.ones(CFG.max_people), order, 3))[:200]
     assert (job[:20] == J["mine"]).mean() > 3 * (job[20:] == J["mine"]).mean()
 
 

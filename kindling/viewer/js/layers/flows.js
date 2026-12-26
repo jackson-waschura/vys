@@ -21,7 +21,7 @@ import * as G from '../shaders/flows.js';
 const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
 
 const P = 80, ROWS = 32;                                                           // points per way; ways per texture layer
-const TIER = [{ ways: 256, roads: 14, carts: 40 }, { ways: 512, roads: 24, carts: 90 }, { ways: 1024, roads: 40, carts: 160 }, { ways: 1536, roads: 56, carts: 240 }];
+const TIER = [{ ways: 256, roads: 26, carts: 40 }, { ways: 512, roads: 40, carts: 90 }, { ways: 1024, roads: 48, carts: 160 }, { ways: 1536, roads: 56, carts: 240 }];
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), smooth = (a, b, x) => { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
 
 // Event kind (core/names.py EVENTS) -> mark. s: style in MARK_FRAG, c: colour or 'folk', km: true size, or 0 for a town-sized

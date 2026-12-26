@@ -8,6 +8,7 @@ from . import tree
 from .tree import unit
 
 GROWN = 14 * K.STEPS_PER_YEAR      # younger people follow a parent
+MONTH = 4                          # weeks between rounds of the slower social business
 HEIR, MOST_FOLLOWED, STRONGEST = 0, 1, 2
 CUSTOMS = ["heir", "most followed", "strongest"]
 
@@ -96,25 +97,33 @@ def succeed(w, mem, seed):
     return leader, trust, {**mem, "creed": taught, "hope": hope}, dead, chosen, lost
 
 
-def welcome_new(w, mem, leader, trust, seed):
-    """Set up newborns and strangers in their rows; children join a parent who has room."""
+def welcome_new(w, mem, leader, trust, seed, always=False):
+    """Set up newborns and strangers in their rows. Once a month new children are taken in by a parent who has room, and
+    take over the parent's habits; finding parents needs a sort, so it is not done every week."""
     p = w.ppl
     Q = p.alive.shape[0]
     new = p.alive & (p.uid != mem["uid"])
-    mum = rows_of(p.mum, p)
-    m = jnp.clip(mum, 0)
-    raised = new & (mum >= 0)
     craft0 = jnp.clip(.25 + .5 * unit(p.uid, 0, seed + 11) ** 2 + .1 * p.temper[:, T["patient"]], .05, .8)
-    pick = lambda a, b: jnp.where(raised, a, b)
     init = lambda old, val: jnp.where(new.reshape(-1, *[1] * (old.ndim - 1)), val, old)
-    mem = {**mem, "craft": init(mem["craft"], craft0), "hope": init(mem["hope"], .7),
-           "creed": init(mem["creed"], jnp.where(raised[:, None], .8 * mem["creed"][m], 0.)),
-           "custom": init(mem["custom"], pick(mem["custom"][m], (unit(p.uid, 1, seed + 12) * 3).astype(jnp.int32))),
-           "peak": init(mem["peak"], 0), "folk": jnp.where(p.alive, p.folk, mem["folk"])}
-    room = span(mem["craft"], p.temper) - segcount(leader, Q)
-    want = jnp.where(raised & (age(p, w.step) < GROWN) & (p.site == p.site[m]) & ~new[m], mum, -1)
-    ok = tree.admit(want, -age(p, w.step) / GROWN, room, want >= 0)
-    return jnp.where(ok, want, leader), jnp.where(ok, .85, jnp.where(new, .5, trust)), mem
+    mem = {**mem, "craft": init(mem["craft"], craft0), "hope": init(mem["hope"], .7), "creed": init(mem["creed"], 0.),
+           "custom": init(mem["custom"], (unit(p.uid, 1, seed + 12) * 3).astype(jnp.int32)), "peak": init(mem["peak"], 0),
+           "raw": p.alive & (mem["raw"] | new), "folk": jnp.where(p.alive, p.folk, mem["folk"])}
+    trust = jnp.where(new, .5, trust)
+
+    def adopt(leader, trust, mem):
+        mum = rows_of(p.mum, p)
+        m = jnp.clip(mum, 0)
+        years = age(p, w.step)
+        raised = mem["raw"] & (mum >= 0)
+        room = span(mem["craft"], p.temper) - segcount(leader, Q)
+        # A child has no followers, so hanging it under a grown person can never close a circle.
+        want = jnp.where(raised & (years < GROWN) & (years[m] >= GROWN) & (p.site == p.site[m]), mum, -1)
+        ok = tree.admit(want, -years / GROWN, room, want >= 0)
+        ways = {"creed": jnp.where(raised[:, None], .8 * mem["creed"][m], mem["creed"]),
+                "custom": jnp.where(raised, mem["custom"][m], mem["custom"]), "raw": jnp.zeros(Q, bool)}
+        return jnp.where(ok, want, leader), jnp.where(ok, .85, trust), {**mem, **ways}
+
+    return jax.lax.cond(always | (w.step % MONTH == 0), adopt, lambda *a: a, leader, trust, mem)
 
 
 def fare_now(w):
@@ -168,7 +177,11 @@ def choose(w, cfg, g, mem, leader, trust, head, seed):
 
     # Everyone hears of the few people with most standing at home, and of someone at random.
     standing = .2 * jnp.log2(1. + rank) + mem["craft"] + .4 * p.skill.max(1) + .3 * c_trust + .2 * t("bold")
-    _, roster, start, count = tree.order_in(p.site, standing, S, grown)
+    # Reputations travel slowly: the list is a month old at worst, which also saves a sort in most weeks.
+    roster, start, count = jax.lax.cond((step % MONTH == 0) | (mem["known"].sum() == 0),
+                                        lambda: tree.order_in(p.site, standing, S, grown)[1:],
+                                        lambda: (mem["roster"], mem["first"], mem["known"]))
+    mem = {**mem, "roster": roster, "first": start, "known": count}
     n = count[site]
     u = lambda k: unit(p.uid, step, seed + 31 + k)
     nth = lambda x, m: roster[jnp.clip(start[site] + jnp.minimum((x * jnp.minimum(n, m)).astype(jnp.int32), n - 1), 0, Q - 1)]
@@ -214,7 +227,7 @@ def choose(w, cfg, g, mem, leader, trust, head, seed):
     pick = jnp.take_along_axis(cand, best[:, None], 1)[:, 0]
 
     chance = jnp.where(has, jnp.where(trust < .25, .5, .12), jnp.where(rank > 2, .12, .5))
-    think = p.alive & (u(4) < chance) & (grown | ~has)
+    think = p.alive & (u(4) < chance) & (grown | ~(has | mem["raw"]))
     mood = .25 * (u(5) - .5)
     bar = jnp.where(has, stay, alone) + .12 + mood
     want = jnp.where(think & (top > jnp.where(grown, bar, -5.)) & (top >= jnp.where(grown, alone, -5.)), pick, -1)
@@ -234,9 +247,9 @@ def choose(w, cfg, g, mem, leader, trust, head, seed):
 
 def shed(w, mem, leader, trust):
     """Nobody keeps more direct followers than they can hold: the least trusting go."""
-    Q = leader.shape[0]
-    keep = tree.admit(leader, trust, span(mem["craft"], w.ppl.temper), leader >= 0)
-    return jnp.where(keep, leader, -1)
+    room = span(mem["craft"], w.ppl.temper)
+    cut = lambda: jnp.where(tree.admit(leader, trust, room, leader >= 0), leader, -1)
+    return jax.lax.cond((segcount(leader, leader.shape[0]) > room).any(), cut, lambda: leader)
 
 
 def heads(w, mem, leader, rank, cfg):

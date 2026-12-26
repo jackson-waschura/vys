@@ -11,6 +11,8 @@ from .policy import food_weeks
 from .tree import unit
 
 CARRY = .06              # tonnes one raider can bring home
+LEVY = .33               # share of the adults a leader can hope to call up
+PATIENCE = 17.           # weeks a called-up host waits for its chance
 Q_T = 1e-4               # goods move in steps of 0.1 kg so that nothing is created
 
 
@@ -81,27 +83,41 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     t = lambda n: p.temper[h, T[n]][:, None]
     v = jnp.clip(s.link, 0)
     key = tree.mix(p.uid[top], step, seed + 71)
-    could = (s.alive[:, None] & (s.link >= 0) & (v != me[:, None]) & s.alive[v] & (head[v] >= 0) & (head[:, None] >= 0)
-             & (top[v] != top[:, None]) & (key[v] < key[:, None])
-             & (nf >= 3)[:, None] & (step >= mem["raid_after"])[:, None] & (s.pop[v] > 0))
+    ready = step >= mem["raid_after"]
+    foes = (s.alive[:, None] & (s.link >= 0) & (v != me[:, None]) & s.alive[v] & (head[v] >= 0) & (head[:, None] >= 0)
+            & (top[v] != top[:, None]) & ready[:, None] & (s.pop[v] > 0))
     # What the leader thinks: boldness flatters the odds, and nobody knows the other side's strength exactly.
     guess = dfn[v] * jnp.exp(.5 * (unit(me[:, None] * K.LINKS + jnp.arange(K.LINKS), step // 4, seed + 72) - .5) - .3 * t("bold"))
-    odds = att[:, None] ** 2 / (att[:, None] ** 2 + guess ** 2)
     pop = jnp.maximum(s.pop, 1).astype(jnp.float32)
     # Take what is worth most at home; fall back on food if no prices exist yet.
     food = w.mats.props[:, P["food"]] > .02
     price = jnp.where(s.value.max(1, keepdims=True) > 0, s.value, food * 1.)
     like = price / (price + .5 * jnp.max(price * food, 1, keepdims=True) + 1e-6)
     heap = s.stock[v] * like[:, None, :]                           # [S, 6, M]
-    carry = CARRY * nf[:, None]
-    part = jnp.minimum(.7, carry / jnp.maximum(heap.sum(-1), 1e-6))
-    meals = (heap * part[..., None] * w.mats.props[:, P["food"]] * 1000).sum(-1)
+    heavy = jnp.maximum(heap.sum(-1), 1e-6)
+    meals = (heap * w.mats.props[:, P["food"]] * 1000).sum(-1) / heavy     # person-weeks in a tonne of loot
     hunger = 1 - mem["fare"]
-    gain = (meals / pop[:, None] / 6 * (.4 + 4 * hunger[:, None]) + .5 * jnp.minimum(heap.sum(-1) / carry.clip(.01), 1) * (.5 + .5 * t("greedy"))
-            + .35 * (1 + t("greedy")) * pop[v] / (pop[v] + pop[:, None]))
-    pain = (1 - odds) * (.45 + 3 * nf[:, None] / pop[:, None] * (1 - .5 * t("harsh"))) + .06 * s.cost + .15
     blood = .5 * pos(2 * kin(p.folk[h][:, None], p.folk[h[v]]) - 1)
-    judge = jnp.where(could, odds * gain - pain - blood + .1 * t("bold") - .1 * t("patient"), -jnp.inf)
+    lure = .35 * (1 + t("greedy")) * pop[v] / (pop[v] + pop[:, None])
+
+    def weigh(att, nf):
+        """How well a raid by nf people of strength att on each neighbour looks to the leader; also the share of loot."""
+        odds = att[:, None] ** 2 / (att[:, None] ** 2 + guess ** 2)
+        carry = CARRY * nf[:, None]
+        part = jnp.minimum(.7, carry / heavy)
+        gain = (meals * part * heavy / pop[:, None] / 6 * (.4 + 4 * hunger[:, None])
+                + .5 * jnp.minimum(heavy / carry.clip(.01), 1) * (.5 + .5 * t("greedy")) + lure)
+        pain = (1 - odds) * (.45 + 3 * nf[:, None] / pop[:, None] * (1 - .5 * t("harsh"))) + .06 * s.cost + .15
+        return odds * gain - pain - blood + .1 * t("bold") - .1 * t("patient"), part
+
+    look, part = weigh(att, nf)
+    judge = jnp.where(foes & (key[v] < key[:, None]) & (nf >= 3)[:, None], look, -jnp.inf)
+
+    # Would it be worth it with every third adult under arms? Then call them up (`policy.plans` reads `muster`).
+    able = segsum(jnp.where(mine, punch * (.4 + .6 * trust), 0.), p.site, S) * kit
+    levy = LEVY * segcount(p.site, S, mine)
+    eager = jnp.where(foes, weigh(jnp.maximum(LEVY * able, att), jnp.maximum(levy, nf))[0], -jnp.inf).max(1) > 0
+    eager = eager & (levy >= 3)
     k = jnp.argmax(judge, 1)
     go = jnp.take_along_axis(judge, k[:, None], 1)[:, 0] > 0
     at = lambda x: jnp.take_along_axis(x, k[:, None], 1)[:, 0]
@@ -132,7 +148,7 @@ def raids(w, cfg, mem, leader, trust, head, seed):
 
     # goods
     loot = jnp.where(won[:, None], jnp.take_along_axis(heap * part[..., None], k[:, None, None], 1)[:, 0], 0.)
-    loot = jnp.round(loot / Q_T) * Q_T
+    loot = jnp.floor(loot / Q_T) * Q_T
     stock = jnp.maximum(s.stock + loot - jnp.where(hit[:, None], loot[a], 0.), 0.)
 
     # captives go home with the raiders; a harsh victor drives others out to the nearest other neighbour
@@ -161,11 +177,15 @@ def raids(w, cfg, mem, leader, trust, head, seed):
 
     pop = segcount(jnp.where(alive, new_site, -1), S)
     threat = jnp.where(hit, 1., jnp.where(go, jnp.maximum(mem["threat"], .4), mem["threat"]))
-    after = jnp.where(go, step + 26, mem["raid_after"]).astype(jnp.int32)
+    # A host that finds no chance in a third of a year goes home, and is not called up again for half a year.
+    muster = jnp.where(eager & ~go, mem["muster"] + 1, jnp.where(go, 0., jnp.maximum(mem["muster"] - 2, 0)))
+    tired = muster > PATIENCE
+    after = jnp.where(go | tired, step + 26, mem["raid_after"]).astype(jnp.int32)
+    muster = jnp.where(tired | ~s.alive, 0., muster)
     fallen = segcount(p.site, S, dies)
     out = {"go": go, "won": won, "foe": foe, "taken_by_me": won & taken[f], "root": top, "foe_root": top[f],
            "deaths": fallen + fallen[f], "loot": loot.sum(1),
-           "conquered": lord >= 0, "mag": jnp.clip((fallen + fallen[f]) / (.1 * (s.pop + s.pop[f]) + 1) * .5 + .3 * won, 0, 1),
+           "conquered": lord >= 0, "captive": cap, "mag": jnp.clip((fallen + fallen[f]) / (.1 * (s.pop + s.pop[f]) + 1) * .5 + .3 * won, 0, 1),
            "size": s.pop[f] / jnp.maximum(s.pop + s.pop[f], 1)}
     fame = p.fame.at[jnp.where(go, h, Q)].add(jnp.where(won, 1.5, .5), mode="drop")   # one head per site: no repeats
     w = w.replace(ppl=p.replace(health=jnp.clip(jnp.where(dies, 0., p.health - hurt), 0, 1),
@@ -173,4 +193,4 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     if bury:                                                       # lets `people` record the cause of death
         w = bury(w, dies, "violence")
     w = w.replace(ppl=w.ppl.replace(alive=alive), sites=w.sites.replace(pop=pop.astype(jnp.int32)))
-    return w, leader, trust, {**mem, "threat": threat, "raid_after": after, "hope": hope}, out
+    return w, leader, trust, {**mem, "threat": threat, "raid_after": after, "hope": hope, "muster": muster}, out
