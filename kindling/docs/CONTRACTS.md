@@ -424,7 +424,7 @@ finer or coarser without a seam: streets become thin lines, roofs a texture, the
 
 ## Town plans (`viewer/js/town.js`): owner "town"
 
-*First version, written before the code so that others can build on it. If you need something else, write it under "Wishes" below.*
+*The code is in the repository (`source.town` works). `laying` and `hearthOf` are still there for the old region layer and go with it (`town_old.js`). If you need something else, write it under "Wishes" below.*
 ```js
 import { at, foot, route, Cleared, homes, CAT, MAX, KIND, PAINT } from './town.js';
 const plan = await source.town(S.get(uid), uid, urgency);   // S = seats(data.sites). Laid out in the land worker, like a way or fields; null for a drowned town

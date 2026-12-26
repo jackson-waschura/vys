@@ -119,3 +119,28 @@ vec4 cloudTex(vec3 d) {
 float cloudAmount(vec4 c, float cover) { return smoothstep(.0, .30, c.r - (1.02 - cover)) ; }`;
 
 export { RGB as FOLK_RING };
+
+/** The lamp, warmth, night and haze of the ground, for everything that stands on it. Needs `float sat(float)`. */
+export const LIGHT_GLSL = /* glsl */`
+uniform vec3 uSunDir, uRight, uUp; uniform vec4 uAir; uniform float uEyeH;
+vec3 lampDir(vec3 d) { return normalize(normalize(uUp * .78 - uRight * .72) * .80 + (uSunDir - d * dot(d, uSunDir)) * .55 + d * .72); }
+float dayAt(vec3 d) { return smoothstep(-.10, .20, dot(d, uSunDir)); }
+vec3 light(vec3 col, vec3 N, vec3 d, float ao) {
+  float nl = dot(d, uSunDir), day = smoothstep(-.10, .20, nl);
+  vec3 lamp = lampDir(d);
+  float lit = dot(N, lamp), wrap = max(0., lit * .78 + .22), shade = (.40 + .72 * wrap) * ao;
+  vec3 warm = mix(vec3(1.09,.90,.70), vec3(1.), smoothstep(-.02, .42, nl));
+  vec3 cool = mix(vec3(.90,.94,1.06), vec3(1.), smoothstep(.0, .6, wrap));               // shadows lean blue
+  vec3 c = col * shade * warm * cool;
+  vec3 grey = vec3(dot(col, vec3(.3, .55, .15)));
+  vec3 night = mix(grey, col, .45) * vec3(.255,.315,.460) * (.45 + .8 * wrap) * ao + vec3(.009,.013,.024) * (.4 + .6 * ao);
+  return mix(night, c, day);
+}
+vec3 haze(vec3 c, vec3 rel, vec3 d, float k) {
+  float nl = dot(d, uSunDir), day = smoothstep(-.10, .20, nl), dist = length(rel), ndv = sat(dot(d, -rel / dist));
+  vec3 skyC = mix(vec3(.93,.60,.42), mix(vec3(.63,.76,.83), vec3(.80,.79,.74), uAir.w * .5), smoothstep(-.02, .38, nl));
+  float rim = pow(1. - ndv, 3.4) * .62 * min(1.3, uAir.x);
+  float h = 1. - exp(-dist * 300. / (430. / uAir.x) * smoothstep(400., 8., uEyeH) * (.35 + 1.7 * (1. - ndv)));
+  k = mix(k, 1., smoothstep(.0008, .03, dist));                                                  // what is near keeps its colour
+  return mix(c, skyC * day + vec3(.035,.050,.085) * (1. - day), sat(max(rim, h)) * smoothstep(-.22, .12, nl + .05) * k);
+}`;

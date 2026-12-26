@@ -15,6 +15,7 @@ export { grove, soft, cover, COVER_GLSL, trees, fields, TREES } from './wood.js'
 
 const same = (a, b) => { if (a === b) return true; if (!a || !b || a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; };
 const alike = (a, b) => a === b || same(a.z || a.height, b.z || b.height) && same(a.down, b.down);
+const ROADS = new Set(['way', 'fields', 'town']);                          // what only the builder can answer
 const bytes = r => { let n = 200; for (const b of buffers(r)) n += b.byteLength; return n; };
 const cores = () => typeof navigator !== 'undefined' && navigator.hardwareConcurrency || 2;
 
@@ -60,6 +61,8 @@ export class LandSource {
   way(a, b, urgency = 50) { return this.ask('r' + Math.min(a, b) + '-' + Math.max(a, b), { do: 'way', a, b }, urgency, null); }
   /** The fields of the town at a place, clear of its roads to the places in `to`: see wood.js `fields`. */
   fields(seat, to = [], urgency = 60, most = 260) { to = [...to].sort((a, b) => a - b); return this.ask('f' + seat + ':' + to + ':' + most, { do: 'fields', seat, to, most }, urgency, null); }
+  /** The plan of the town `uid` at a place: see town.js. null for a drowned one. */
+  town(seat, uid, urgency = 40) { return this.ask('p' + seat + ':' + uid, { do: 'town', seat, uid }, urgency, null); }
   ask(key, q, urgency, at) {
     let t = this.asked.get(key); if (t) { if (t.done) { this.asked.delete(key); this.asked.set(key, t); } else t.urgency = urgency; return t.p; }
     t = { key, q, at, urgency, done: false, sent: 0, size: 0, p: null, give: null }; t.p = new Promise(give => { t.give = give; }); t.p.landKey = key; if (this.closed) { t.give(null); return t.p; } this.asked.set(key, t); this.line.push(t); this.pump(); return t.p;
@@ -74,13 +77,13 @@ export class LandSource {
     if (!this.shown || this.closed) return; const hands = this.crew.length || 1;
     for (;;) {
       // the most urgent for which somebody is free: only the builder knows roads, and it draws squares when it has nothing else to do
-      let best = null, who = -1; for (const t of this.line) { if (best && t.urgency >= best.urgency) continue; const road = t.q.do === 'way' || t.q.do === 'fields'; let w = -1; for (let h = hands - 1; h >= 0; h--) if ((!road || !h) && (h || hands < 2 || road || !this.building && !this.roads) && this.room(h, road)) { w = h; break; } if (w >= 0) { best = t; who = w; } }
+      let best = null, who = -1; for (const t of this.line) { if (best && t.urgency >= best.urgency) continue; const road = ROADS.has(t.q.do); let w = -1; for (let h = hands - 1; h >= 0; h--) if ((!road || !h) && (h || hands < 2 || road || !this.building && !this.roads) && this.room(h, road)) { w = h; break; } if (w >= 0) { best = t; who = w; } }
       if (!best) return; this.line.splice(this.line.indexOf(best), 1); this.give(best, who);
     }
   }
   room(h, road) { const c = this.crew[h]; if (!c) return !this.mine; return road ? !this.roads : c.busy < 2; }
   give(t, h) {
-    const version = this.shown, road = t.q.do === 'way' || t.q.do === 'fields'; if (road) this.roads = true; const from = this.now;
+    const version = this.shown, road = ROADS.has(t.q.do); if (road) this.roads = true; const from = this.now;
     this.send({ ...t.q, version }, h, (r, error) => {
       if (road) this.roads = false; if (this.asked.get(t.key) !== t) { this.pump(); return; }
       if (this.now !== from && !error && !(t.at && this.unchanged(version, t.at))) { this.line.push(t); this.pump(); return; }          // the land changed under it: once more
@@ -92,7 +95,7 @@ export class LandSource {
   // ---- the crew
   send(q, h, done) {
     q.id = ++this.next; const c = this.crew[h]; this.jobs.set(q.id, { q, h, done }); if (c) { c.busy++; c.w.postMessage(q); return; }
-    this.mine = q.do === 'tile' || q.do === 'trees' || q.do === 'way' || q.do === 'fields' ? q.id : this.mine;
+    this.mine = q.do === 'tile' || q.do === 'trees' || ROADS.has(q.do) ? q.id : this.mine;
     setTimeout(async () => { let r = null, error = null; try { const g = this.own[q.do](q); if (g && typeof g.next === 'function') { let s; for (let t = now(); !(s = g.next()).done;) if (now() - t > 8) { await new Promise(f => setTimeout(f)); t = now(); } r = s.value; } else r = g; } catch (e) { error = String(e.stack || e); } this.answer({ id: q.id, r, error }); });
   }
   answer({ id, r, error }) { const j = this.jobs.get(id); if (!j) return; this.jobs.delete(id); const c = this.crew[j.h]; if (c) c.busy--; else if (this.mine === id) this.mine = 0; if (error) console.error('land:', error); if (j.q.do === 'build' && r) this.lastChanged = r.changed; j.done(error ? null : r, error); }

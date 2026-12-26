@@ -4,6 +4,7 @@ import { Grid } from '../grid.js';
 import { Land } from './land.js';
 import { Roads } from './roads.js';
 import { trees, fields } from './wood.js';
+import { roadsBy, layTown } from '../town.js';
 
 export class Work {
   constructor() { this.grid = null; this.land = null; this.roads = null; this.version = 0; this.before = null; }
@@ -20,6 +21,8 @@ export class Work {
   trees(q) { const L = this.has(q.version); return L ? trees(L, q.face, q.level, q.i, q.j) : null; }
   *way(q) { return yield* this.roads.walk(q.a, q.b); }
   *fields(q) { const ways = []; for (const b of q.to) { const w = yield* this.roads.walk(q.seat, b); if (w) ways.push(w); } return fields(this.land, this.land.seat(q.seat), { ways, most: q.most }); }
+  /** The plan of a town: town.js. */
+  *town(q) { const ways = yield* roadsBy(this.roads, q.seat); return yield* layTown(this.land, q.seat, q.uid, ways); }
 }
 export const buffers = (o, out = new Set()) => { if (ArrayBuffer.isView(o)) out.add(o.buffer); else if (o && typeof o === 'object') for (const k in o) buffers(o[k], out); return out; };
 
@@ -34,7 +37,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
     for (let q; q = next();) {
       try {
         if (q.do === 'build') { const r = W.build(q); for (const p of others) { const c = structuredClone(r.pack); p.postMessage({ do: 'adopt', n: q.n, pack: c, version: q.version }, [...buffers(c)]); } send(q.id, r, true); }
-        else if (q.do === 'way' || q.do === 'fields') { if (W.version !== q.version) { send(q.id, null); continue; } const g = W[q.do](q); let r; do { r = g.next(); if (!r.done) { await pause(); if (line.some(e => e.do === 'build')) break; } } while (!r.done); if (r.done) send(q.id, r.value ?? null, true); else line.unshift(q); }
+        else if (q.do === 'way' || q.do === 'fields' || q.do === 'town') { if (W.version !== q.version) { send(q.id, null); continue; } const g = W[q.do](q); let r; do { const until = performance.now() + 5; do r = g.next(); while (!r.done && performance.now() < until); if (!r.done) { await pause(); if (line.some(e => e.do === 'build')) break; } } while (!r.done); if (r.done) send(q.id, r.value ?? null, true); else line.unshift(q); }
         else send(q.id, W[q.do](q));
       } catch (e) { self.postMessage({ id: q.id, error: String(e.stack || e) }); }
       await pause();
