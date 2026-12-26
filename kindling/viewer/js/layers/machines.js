@@ -158,7 +158,7 @@ export function create(ctx) {
   // ---- every frame -------------------------------------------------------------------------------------------------------
   const inYard = (p, out) => { v.copy(p).sub(origin); out[0] = v.dot(ax[0]) / M; out[1] = v.dot(ax[1]) / M; out[2] = v.dot(ax[2]) / M; return out; };
   const foot = new THREE.Vector3(), byNear = (a, b) => a.near - b.near, order = [];
-  const offs = [bus.on('quality', () => scrap()), bus.on('loaded', () => scrap()), bus.on('data', e => { if (e.name === 'designs' || e.name === 'mats') { looks = null; scrap(); } })];
+  const offs = [bus.on('quality', () => scrap()), bus.on('data', e => { if (e.name === 'designs' || e.name === 'mats') { looks = null; scrap(); } })];
 
   return {
     update(vw, dt) {
@@ -202,6 +202,12 @@ export function create(ctx) {
         if (q < ray.radius && (!best || q < best.distance)) best = { kind: 'design', id: m.design.id, distance: q };
       }
       return best;
+    },
+    /** Everything needed near the ground, for app.js to build the shaders of ahead of time; people.js wears the same cloth. */
+    warm() {
+      if (!data.designs.length || !data.mats.length) return []; if (!yard) kit();
+      const none = new THREE.BufferGeometry(), on = (mat, target = null) => [new THREE.Mesh(none, mat), target];
+      return [on(yard.machineMat), on(yard.material(yard.bones, { PEOPLE: 1 })), ...(yard.target ? [on(yard.machineDepth, yard.target), on(yard.depthMaterial(yard.bones, { PEOPLE: 1 }), yard.target)] : [])];
     },
     ready() { return dist() > FAR || !view.a || !data.designs.length || !data.mats.length || (!busy && tick > 2); },
     dispose() { offs.forEach(f => f()); scrap(); scene.remove(group); }

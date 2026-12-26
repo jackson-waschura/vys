@@ -6,13 +6,14 @@
     rerank(run_dir) -> list                  the same as a list of events under their recorded ids
     why(event, run_dir, ...) -> dict         reruns the past with one thing changed and counts what still happens; saved in why.json
     candidates(event, run_dir) -> list       what could be changed to test an event
-    ensemble(...), judge(...), Change        the pieces of `why`, for experiments
+    questions(run_dir) -> list               the events where one person most likely mattered, best first
+    lane(...), together(...), judge(...), Change     the pieces of `why`, for experiments
 """
 from .chronicle import describe_event
 from .odds import judge
 from .stories import Teller
 
-__all__ = ["Change", "Teller", "candidates", "describe_event", "ensemble", "judge", "rerank", "retell", "why"]
+__all__ = ["Change", "Teller", "candidates", "describe_event", "judge", "lane", "questions", "rerank", "retell", "together", "why"]
 
 
 def rerank(run_dir):
@@ -48,8 +49,13 @@ def candidates(event, run_dir, **kw):
     return [] if _find(event, run_dir).get("story") else ask.candidates(event, run_dir, **kw)
 
 
+def questions(run_dir, *a, **kw):
+    from . import ask
+    return ask.questions(run_dir, *a, **kw)
+
+
 def __getattr__(name):              # JAX and the simulation are only loaded when something is rerun
-    if name in ("ensemble", "Change"):
+    if name in ("lane", "together", "Change"):
         from . import rerun
         return getattr(rerun, name)
     raise AttributeError(name)

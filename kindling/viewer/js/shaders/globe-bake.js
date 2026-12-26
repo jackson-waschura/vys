@@ -352,7 +352,7 @@ export class TerrainBake {
         a[o + 10 + d] = (node[to * 3 + d] - node[up * 3 + d]) * (up === i ? 1 : .5); a[o + 13 + d] = (node[on * 3 + d] - node[i * 3 + d]) * (on === to ? 1 : .5);
       }
     }
-    this.rivers.g.instanceCount = k; this.rivers.buf.needsUpdate = true;
+    this.rivers.g.instanceCount = k; this.rivers.buf.clearUpdateRanges(); this.rivers.buf.addUpdateRange(0, Math.max(1, k) * STRIDE); this.rivers.buf.needsUpdate = true;
   }
 
   step() {

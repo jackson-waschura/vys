@@ -447,7 +447,7 @@ def result(t, w, years):
     def mean(k, last=None):
         """Over all years or the last few, each year counting by how many people lived it."""
         v = [(x, n) for x, n in list(zip(y[k], y["person_years"]))[-(last or 0):] if x is not None]
-        return round(sum(x * n for x, n in v) / sum(n for _, n in v), 5) if sum(n for _, n in v) else 0. if v else None
+        return round(sum(x * n for x, n in v) / sum(n for _, n in v), 5) if sum(n for _, n in v) else None
 
     rate = lambda n: round(float(1000 * n / py), 3) if py else None
     lives = lambda xs: [(((x["end"] if x["end"] is not None else end) - x["born"]) / YEAR, x["end"] is not None) for x in xs]
@@ -612,8 +612,9 @@ def run_one(f, cfg, seed, luck, years, path, stop, save_years=10, say=print):
             for n, v in t.year.items():              # nobody left: the rest of the story is empty
                 v += [0 if n == "people" else None if n in ("fed", "warm", "in_old", "change", "change_dead", "alone", "watts", "saved", "trade_each") else 0.] * (round(years) - len(v))
             t.weeks = end
+            save(path, w, t)
             break
-        if stop or t.weeks % (save_years * YEAR) == 0:
+        if stop or t.weeks % (save_years * YEAR) == 0 or t.weeks >= end:
             save(path, w, t)
         if stop and t.weeks < end:
             return None
@@ -625,7 +626,7 @@ def run(a):
     cfg = K.TIERS[a.tier]
     stop, fp = Stop(a.minutes), fingerprint()
     out = a.out or ROOT / "runs/score" / f"{a.tier}-{'-'.join(map(str, a.seeds))}-{a.years:g}y.json"
-    work = a.work or out.parent / "work" / f"{fp}-{a.tier}"
+    work = (a.work or out.parent / "work") / f"{fp}-{a.tier}"
     f, runs, done = compile_watch(cfg), [], True
     # first every planet once, then the reruns with other dice, so that a run cut short is still useful
     for seed, luck in [(s, 0) for s in a.seeds] + [(s, 1) for s in a.seeds[:a.twins]]:
@@ -748,6 +749,7 @@ LINES = [
     "PEOPLE",
     ("people at the end", _at("people", "end"), num),
     ("died out (1 = yes)", lambda r: float(r["people"]["extinct"]), num),
+    ("years with anyone alive", lambda r: float(sum(x > 0 for x in r["people"]["headcount"])), num),
     ("fed, share of need", _at("people", "fed"), pct),
     ("warm, share of need", _at("people", "warm"), pct),
     ("fed in the worst year", _at("people", "fed_worst_year"), pct),
@@ -786,7 +788,7 @@ LINES = [
     ("new materials", _at("industry", "new_materials"), num),
     ("hottest furnace, C (0 = open fires, 700)", _at("industry", "hottest"), num),
     ("machine power, W a person*", _at("industry", "watts"), num),
-    ("work machines save, share of adults*", _at("industry", "saved"), pct),
+    ("work machines do, hands per 100 adults*", lambda r: None if _dig(r, ("industry", "saved")) is None else 100 * r["industry"]["saved"], num),
     ("different machines ever used", _at("industry", "designs_used"), num),
     ("  in the last year", _at("industry", "designs_now"), num),
     ("kinds (task and power) ever", _at("industry", "kinds"), num),

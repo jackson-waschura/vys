@@ -175,7 +175,7 @@ export function create(ctx) {
   // ---- layer ----------------------------------------------------------------------------------------------------------------
   function gone() { crowd?.dispose(); crowd = null; folk = []; seats = []; epoch = -1; uid = -1; tags.forEach(hide); ctx.crew = null; }
   function hide(t) { if (t.who !== -1) { t.who = -1; t.e.style.display = 'none'; } }
-  const offs = [bus.on('select', e => { chosen = e?.kind === 'person' ? e.id : -1; }), bus.on('quality', gone), bus.on('loaded', gone)];
+  const offs = [bus.on('select', e => { chosen = e?.kind === 'person' ? e.id : -1; }), bus.on('quality', gone)];
   const order = [], byD = (a, b) => a.far - b.far;
 
   return {

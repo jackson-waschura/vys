@@ -1,6 +1,6 @@
 // Time in recording frames (one frame = one season = 13 weeks). `t` is a float.
 // The further you zoom in, the slower the seasons go by, so that watching a workshop feels like watching.
-export const SPEEDS = [.25, .5, 1, 2, 4, 8];
+export const SPEEDS = [.25, .5, 1, 2, 4, 8, 16, 32, 64];
 const FAR_RATE = 5, NEAR_RATE = .02;       // frames per second at speed 1, whole planet .. workshop
 
 export class Clock {
@@ -46,7 +46,7 @@ export class Clock {
   }
   toggle() { this.playing ? this.pause() : this.play(); }
   setSpeed(x) {
-    this.speed = Math.min(16, Math.max(.05, +x || 1));
+    this.speed = Math.min(64, Math.max(.05, +x || 1));
     this.bus.emit('clock', this);
   }
   faster(d = 1) {

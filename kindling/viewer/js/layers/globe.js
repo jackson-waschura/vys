@@ -149,6 +149,7 @@ export async function create(ctx) {
   let mix = 0;
   function soak(dt) {
     dye.step(view.a, view.b, ctx.opts.quality < 2 ? 3 : 6);
+    if (view.next && dye.has(view.a) && dye.has(view.b)) dye.step(view.b, view.next, 1);          // the one after, a face a picture
     const a = dye.has(view.a), b = dye.has(view.b);
     const sa = a || pair[1] || pair[0], sb = b || sa;
     if (!sa) return;

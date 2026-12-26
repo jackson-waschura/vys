@@ -142,3 +142,32 @@ def test_debug_panel_is_whole():
     for f in ("unhandledrejection", "addEventListener('error'", "'warn'", "K.fatal", "touch-action: pan-x pan-y"):
         assert f in page, f"index.html lost {f}"
     assert "onShaderError" in VIEWER["app.js"] and "contextlost" in VIEWER["app.js"]
+
+
+def test_coarse_files_hold_the_very_same_frames(built):
+    d = built[0] / "recording"
+    m = json.loads((d / "manifest.json").read_text())
+    F, C, ns, np_ = len(m["fields"]), 6 * m["n_face"] ** 2, len(m["site_fields"]), len(m["person_fields"])
+    every = []
+    for k, p in enumerate(m["chunks"]):
+        every += B.frames_of(gzip.decompress((d / p).read_bytes()), F, C, ns, np_, m["frames_per_chunk"])
+    at = []
+    for c in m["coarse"]:
+        fr = B.frames_of(gzip.decompress((d / c["path"]).read_bytes()), F, C, ns, np_, len(c["frames"]))
+        assert len(fr) == len(c["frames"])
+        for i, f in zip(c["frames"], fr):
+            assert (f[0] == every[i][0]).all() and f[1] == every[i][1]
+        at += c["frames"]
+        assert set(at) >= set(range(0, m["n_frames"], c["every"]))
+    assert len(at) == len(set(at))
+
+
+def test_terrains_with_the_same_hills_are_joined(tmp_path):
+    import numpy as np
+    C, land = 6, []
+    for i, (h, river) in enumerate([(100, 0), (104, 90), (200, 50), (200, 50)]):
+        (tmp_path / f"l{i}").write_bytes(np.full(C, h, "<i2").tobytes() + bytes([7]) * C + bytes([river]) * C)
+        land.append(dict(frame=[0, 4, 12, 180][i], path=f"l{i}"))
+    got = B.ground(dict(land=land, n_frames=200), tmp_path, C)
+    assert [f for f, _ in got] == [0, 12, 180]                       # the last one: a river bed is redrawn after BED frames
+    assert got[0][1] == np.full(C, 100, "<i2").tobytes() + bytes([7]) * C + bytes([60]) * C      # 4 frames of 0, 8 of 90

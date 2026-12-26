@@ -1,14 +1,12 @@
 import json
-import math
 import random
-import jax, jax.numpy as jnp, numpy as np, pytest
-from kindling import history, watcher
-from kindling.core import config as K, events
+import numpy as np
+from kindling import watcher
+from kindling.core import config as K
 from kindling.core.names import EV, EVENTS
-from kindling.core.state import empty_world
 from kindling.history.book import Book
 from kindling.history.observe import SITE_FIELDS
-from kindling.watcher import ask, links, odds as J, rerun, words
+from kindling.watcher import links, words
 from kindling.watcher.stories import COL
 from kindling.watcher.chronicle import Chronicle, chronicle
 
@@ -310,121 +308,9 @@ def test_events_the_book_leaves_out_are_never_named():
     assert len(out) == 1 and all(0 <= c < e["id"] for e in b.events for c in e["causes"])
 
 
-# --- judging ----------------------------------------------------------------------------------------------------------
+# --- asking why (the reruns themselves are tested in test_why.py) ------------------------------------------------------
 
-def test_verdicts():
-    v = lambda *a, **k: J.judge(*a, **k)["verdict"]
-    assert v(12, 12, 0, 12) == "needed" and v(1, 12, 11, 12) == "held_back"
-    assert v(12, 12, 11, 12) == "anyway" and v(1, 12, 0, 12) == "luck" and v(6, 12, 4, 12) == "unclear"
-    assert v(5, 12, 5, 12, flips=0) == "untouched" and v(5, 12, 5, 12, flips=4) == "unclear" and v(12, 12, 0, 12, flips=12) == "needed"
-    assert v(1, 1, 0, 1) == "unclear" and v(0, 0, 0, 0) == "unclear"
-    assert v(8, 12, 2, 12) == "needed" and v(8, 12, 2, 12, tests=3) != "needed"
-    assert math.isclose(J.fisher(3, 4, 1, 4), 34 / 70)
-
-
-def test_seldom_fooled():
-    """Both arms alike: how often is a difference claimed?"""
-    rng = np.random.default_rng(0)
-    for rate in (.1, .5, .9):
-        x = rng.binomial(12, rate, (4000, 2))
-        table = {(a, b): J.judge(a, 12, b, 12)["verdict"] in ("needed", "held_back") for a in range(13) for b in range(13)}
-        assert np.mean([table[a, b] for a, b in x.tolist()]) <= .05
-
-
-# --- reruns in a tiny made-up world -------------------------------------------------------------------------------------
-
-class Toy:
-    """Person 3 founds a breakaway in week 45 if alive (planted cause). Hunger strikes site 1 then too, whoever lives, and
-    its head is person 5 (planted non-cause). Rule over person 0's place falls in week 45 if person 0 is alive, but also in the
-    weeks right after they are taken away: the shock of the removal itself, which must not pass for the event."""
-    __name__ = "toy"
-
-    @staticmethod
-    def step(w, cfg, g, key):
-        u = jax.random.uniform(key, (3,))
-        now = w.step == 44
-        live = (w.ppl.alive & (w.ppl.uid == 3)).any()
-        ev = events.emit(w.ev, EV["split"], 0, 0, 3, .5, now & live & (u[0] < .95))
-        ev = events.emit(ev, EV["famine"], 30, 1, -1, .4, now & (u[1] < .95))
-        lead = (w.ppl.alive & (w.ppl.uid == 0)).any()
-        ev = events.emit(ev, EV["collapse"], 0, 0, 0, .5, jnp.where(lead, now & (u[2] < .95), w.step < 32))
-        return w.replace(ev=ev)
-
-
-SYSTEMS = (Toy(),)
-
-
-def toy_step(w):
-    key = jax.random.fold_in(w.key, w.step)
-    w = w.replace(ev=events.clear(w.ev))
-    return Toy.step(w, CFG, None, jax.random.fold_in(key, 0)).replace(step=w.step + 1)
-
-
-@pytest.fixture(scope="module")
-def recorded(tmp_path_factory):
-    w = empty_world(CFG, jax.random.PRNGKey(4))
-    Q, S = CFG.max_people, CFG.max_sites
-    r, s = jnp.arange(Q), jnp.arange(S)
-    p, t = w.ppl, w.sites
-    on = r < 8
-    w = w.replace(ppl=p.replace(alive=on, uid=jnp.where(on, r, -1), born=jnp.full(Q, -1000), site=jnp.where(on, jnp.minimum(r // 4, 1), -1), health=on * 1.),
-                  sites=t.replace(alive=s < 2, uid=jnp.where(s < 2, s, -1), cell=jnp.where(s < 2, s * 30, -1), pop=(s < 2) * 4,
-                                  head=jnp.where(s == 0, 0, jnp.where(s == 1, 5, -1))), next_uid=jnp.int32(8))
-    d = tmp_path_factory.mktemp("w") / "run"
-    with history.Recorder(w, CFG, d, step_fn=toy_step, publish_s=0, ckpt_every=1) as rec:
-        rec.run(65)
-    return d
-
-
-def test_a_summary_has_no_moment_to_rerun(recorded):
+def test_a_summary_has_no_moment_to_rerun(tmp_path):
     e = {"id": 0, "kind": "collapse", "story": "downfall", "key": "downfall:1#1", "causes": [], "step": 40}
-    a = watcher.why(e, recorded)
-    assert a["trials"] == 0 and "no single week" in a["text"] and watcher.candidates(e, recorded) == []
-
-
-def ask_toy(recorded, kind, **kw):
-    e = next(e for e in history.Recording(recorded).events if e["kind"] == kind)
-    return e, watcher.why(e, recorded, systems=SYSTEMS, step_fn=toy_step, lead=20, **{"trials": 12, **kw})
-
-
-def test_planted_cause_is_found(recorded):
-    seen = []
-    e, a = ask_toy(recorded, "split", progress=lambda x, t: seen.append(x), max_tries=1)
-    assert a["verdict"] == "needed" and a["without_uid"] == 3 and a["same"] == 0 and a["with_same"] >= 9 and a["trials"] == 12
-    assert seen == sorted(seen) and seen[-1] == 1.
-    saved = history.Recording(recorded).why[e["id"]]
-    assert saved == json.loads(json.dumps(a)) and {"text", "chain", "trials", "same", "without_uid"} <= set(saved)
-    assert e["id"] in saved["chain"] and f"in {a['same']} of 12" in saved["text"]
-
-
-def test_planted_non_cause_is_cleared(recorded):
-    _, a = ask_toy(recorded, "famine")
-    assert a["without_uid"] == 5 and a["verdict"] == "anyway" and "probably have happened anyway" in a["text"]
-
-
-def test_shock_of_the_removal_is_not_counted(recorded):
-    from kindling.watcher.ask import Try
-    e, a = ask_toy(recorded, "collapse", save=False, only=[Try("person", "without the leader,", 25, {}, {"kill": 0}, uid=0)])
-    assert a["split_step"] == 25 and a["from_step"] >= 32 and a["with_same"] >= 9 and a["same"] == 0
-
-
-def test_time_budget_and_no_culprit(recorded):
-    _, a = ask_toy(recorded, "famine", trials=5000, budget_s=1.)
-    assert 1 < a["trials"] < 5000 and a["trials"] == a["with_trials"]
-    fire = {"id": 9, "kind": "fire", "step": 45, "cell": 60, "a": -1, "b": -1, "site_uid": -1, "causes": [], "mag": .5, "design": -1, "uid": -1}
-    x = watcher.why(fire, recorded, save=False)
-    assert x["trials"] == 0 and x["text"]
-
-
-def test_changes_touch_one_thing():
-    w = empty_world(CFG, jax.random.PRNGKey(0))
-    r = jnp.arange(CFG.max_people)
-    w = w.replace(ppl=w.ppl.replace(alive=r < 4, uid=jnp.where(r < 4, r, -1), site=jnp.where(r < 4, 0, -1), know=w.ppl.know.at[:4, 0].set(0b110)),
-                  lib=w.lib.replace(alive=jnp.arange(8) < 3), sites=w.sites.replace(alive=jnp.arange(8) < 1, machine=w.sites.machine.at[0, :2].set(jnp.array([1, 2])),
-                                                                                  count=w.sites.count.at[0, :2].set(3.)))
-    same = jax.tree.map(lambda a, b: bool((a == b).all()), rerun._begin(w, rerun.change()).replace(sites=w.sites), w)
-    assert all(jax.tree.leaves(same))
-    x = rerun._begin(w, rerun.change(kill=2))
-    assert x.ppl.alive[:4].tolist() == [True, True, False, True]
-    x = rerun._begin(w, rerun.change(forget=1))
-    assert int(x.ppl.know[0, 0]) == 0b100 and x.lib.alive[:3].tolist() == [True, False, True] and x.sites.machine[0, :2].tolist() == [-1, 2]
+    a = watcher.why(e, tmp_path)
+    assert a["trials"] == 0 and "no single week" in a["text"] and watcher.candidates(e, tmp_path) == []

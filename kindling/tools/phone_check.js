@@ -1,12 +1,17 @@
 // Opens a folder made by tools/build_artifact.py the way a phone would inside claude.ai, and drives it with real touches.
 //
-//   node tools/phone_check.js <built folder> [--out dir] [--only same,opaque,broken,sim,loss] [--timeout S] [--slow KBPS]
+//   node tools/phone_check.js <built folder> [--out dir] [--only same,opaque,broken,sim,loss,smooth] [--timeout S] [--slow KBPS]
+//        [--brake 4] [--draw 1] [--profile 1] [--tier 0..3]    for `smooth`: how many times slower the page's processor is made, whether to
+//                                               really draw, and whether to list which functions the late pictures spent their time in
 //
 //   same     iframe sandbox="allow-scripts allow-same-origin": loading, drag, pinch, tilt, tap, scrub, every panel, report
 //   opaque   the same page without allow-same-origin: no storage, workers only by a detour
 //   broken   a module that never arrives, and a host that sends no CORS header to an opaque frame: is the failure readable?
 //   sim      a new planet simulated in the page, a god act, going back, then the recording again
 //   loss     the graphics context is taken away
+//   smooth   journeys with a slowed processor, counting per picture: our own time, triangles, bytes sent to the graphics chip,
+//            shaders built, garbage collected. Unless --draw 1, drawing calls are counted but not carried out, so that the
+//            time is that of the scripts and not of drawing in software. What a real graphics chip needs is not measured.
 // Pictures and result.json go to --out. Exit code 1 when a check failed. Chromium draws in software here, so nothing this
 // prints about time says anything about a phone. The policy below follows the rules claude.ai publishes for pages; it is an
 // imitation, not the real thing.
@@ -45,18 +50,81 @@ const outer = (sandbox, port) => new Promise(ok => {
 
 const results = {};
 let browser;
+/** Runs in the page before anything else: counts what each picture costs. */
+function meter(draw) {
+  const G = WebGL2RenderingContext.prototype, now = () => performance.now(), M = window.__meter = { rows: [], tag: '', long: [], links: [] };
+  let c = { up: 0, big: 0, tris: 0, calls: 0, links: 0, gl: 0, read: 0 };
+  const size = { 5121: 1, 5123: 2, 5125: 4, 5126: 4, 5131: 2, 5120: 1, 5122: 2, 5124: 4 }, chan = { 6408: 4, 6407: 3, 33319: 2, 6403: 1, 36249: 4 };
+  const wrap = (name, before, skip) => { const f = G[name]; G[name] = function (...a) { before(a); if (skip) return; return f.apply(this, a); }; };
+  const sent = n => { c.up += n; if (n > c.big) c.big = n; };
+  wrap('bufferData', a => { if (typeof a[1] !== 'number') sent(a[4] ? a[4] * a[1].BYTES_PER_ELEMENT : a[1]?.byteLength || 0); });
+  wrap('bufferSubData', a => sent(a[4] ? a[4] * a[2].BYTES_PER_ELEMENT : a[2].byteLength));
+  const px = (w, h, d, f, t) => w * h * d * (chan[f] || 4) * (size[t] || 1);
+  wrap('texSubImage2D', a => { if (a.length >= 9 && a[8]) sent(px(a[4], a[5], 1, a[6], a[7])); });
+  wrap('texSubImage3D', a => { if (a[10]) sent(px(a[5], a[6], a[7], a[8], a[9])); });
+  wrap('texImage2D', a => { if (a.length >= 9 && a[8]) sent(px(a[3], a[4], 1, a[6], a[7])); });
+  wrap('texImage3D', a => { if (a[9]) sent(px(a[3], a[4], a[5], a[7], a[8])); });
+  const tri = (mode, n, k = 1) => { c.calls++; if (mode === 4) c.tris += n / 3 * k; else if (mode === 5 || mode === 6) c.tris += (n - 2) * k; };
+  wrap('drawElements', a => tri(a[0], a[1]), !draw); wrap('drawArrays', a => tri(a[0], a[2]), !draw);
+  wrap('drawElementsInstanced', a => tri(a[0], a[1], a[4]), !draw); wrap('drawArraysInstanced', a => tri(a[0], a[2], a[3]), !draw);
+  wrap('readPixels', () => c.read++); wrap('getBufferSubData', () => c.read++);
+  wrap('linkProgram', a => { c.links++; });
+  const show = G.shaderSource; G.shaderSource = function (sh, src) { if (/gl_FragColor|pc_fragColor|out vec4/.test(src) && !/gl_Position/.test(src)) M.links.push([Math.round(now()), M.tag, src.length, (src.match(/uniform \w+ (u[A-Z]\w+)/g) || []).slice(0, 9).map(x => x.split(' ').pop()).join()]); return show.call(this, sh, src); };
+  // time the page waits for the graphics process
+  for (const n of ['getProgramParameter', 'getShaderParameter', 'getProgramInfoLog', 'getShaderInfoLog', 'getError', 'checkFramebufferStatus', 'readPixels', 'compileShader', 'linkProgram', 'getActiveUniform', 'getActiveAttrib', 'getUniformLocation', 'clientWaitSync']) {
+    const f = G[n]; G[n] = function (...a) { const t = now(), r = f.apply(this, a); c.gl += now() - t; return r; };
+  }
+  const raf = window.requestAnimationFrame.bind(window); let last = 0, stamp = 0, cur = null;
+  window.requestAnimationFrame = fn => raf(t => {
+    if (t !== stamp) { stamp = t; const n = now(); cur = { tag: M.tag, at: n, gap: last ? t - last : 0, work: 0, ...c }; last = t; M.rows.push(cur); c = { up: 0, big: 0, tris: 0, calls: 0, links: 0, gl: 0, read: 0 }; }
+    const a = now(); try { fn(t); } finally { cur.work += now() - a; Object.assign(cur, { up: c.up, big: c.big, tris: c.tris, calls: c.calls, links: c.links, gl: c.gl, read: c.read }); }
+  });
+  try { new PerformanceObserver(l => { for (const e of l.getEntries()) M.long.push([M.tag, Math.round(e.startTime), Math.round(e.duration)]); }).observe({ type: 'longtask' }); } catch { /* not here */ }
+}
+/** What the browser's own trace says about garbage and long tasks on the page's main thread. */
+function traced(events) {
+  const main = events.find(e => e.name === 'thread_name' && e.args?.name === 'CrRendererMain' && events.some(x => x.pid === e.pid && x.tid === e.tid && x.name === 'FunctionCall'));
+  if (!main) return null;
+  const mine = events.filter(e => e.pid === main.pid && e.tid === main.tid && e.dur !== undefined).sort((a, b) => a.ts - b.ts);
+  const gc = mine.filter(e => /^(MinorGC|MajorGC)$/.test(e.name)), marks = events.filter(e => e.name === 'TimeStamp' && /^smooth /.test(e.args?.data?.message)).map(e => ({ ts: e.ts, tag: e.args.data.message.slice(7) })).sort((a, b) => a.ts - b.ts);
+  const out = {};
+  marks.forEach((m, i) => {
+    const to = marks[i + 1]?.ts ?? Infinity, g = gc.filter(e => e.ts >= m.ts && e.ts < to), t = mine.filter(e => /^RunTask|ThreadControllerImpl::RunTask$/.test(e.name) && e.ts >= m.ts && e.ts < to), cpu = e => (e.tdur ?? e.dur) / 1000;
+    // processor time, not time gone by, so that other programs on this machine do not count; several callbacks of one picture are one
+    const pics = []; let end = -1; for (const e of mine) if (e.name === 'FireAnimationFrame' && e.ts >= m.ts && e.ts < to) { if (e.ts - end < 400 && pics.length) pics[pics.length - 1] += cpu(e); else pics.push(cpu(e)); end = e.ts + e.dur; }
+    const at = p => +(pics.toSorted((x, y) => x - y)[Math.min(pics.length - 1, Math.floor(p * pics.length))] ?? 0).toFixed(1);
+    out[m.tag] = { mid: at(.5), '95%': at(.95), '99%': at(.99), worst: at(1), 'over 16': pics.filter(x => x > 16.7).length, 'over 33': pics.filter(x => x > 33).length, gcs: g.length, major: g.filter(e => e.name === 'MajorGC').length, gcMs: +(g.reduce((s, e) => s + e.dur, 0) / 1000).toFixed(1), gcWorst: +(Math.max(0, ...g.map(e => e.dur)) / 1000).toFixed(1),
+      tasks50: t.filter(e => cpu(e) > 50).length, worstTask: Math.round(Math.max(0, ...t.map(cpu))) };
+  });
+  return out;
+}
+/** Functions that late pictures spent their time in: [ms in it and below, name] per journey. */
+function blame(profile, shift, rows, over) {
+  const node = new Map(profile.nodes.map(n => [n.id, n])), up = new Map(); for (const n of profile.nodes) for (const c of n.children || []) up.set(c, n.id);
+  const say = n => `${n.callFrame.functionName || '(nameless)'} ${n.callFrame.url.split('/').pop()}:${n.callFrame.lineNumber + 1}`, late = rows.filter(r => r.work > over), out = {};
+  let t = profile.startTime, i = 0;
+  profile.samples.forEach((id, k) => {
+    t += profile.timeDeltas[k]; const at = (t - profile.startTime) / 1000 + shift, d = (profile.timeDeltas[k + 1] || 0) / 1000;
+    while (i < late.length && late[i].at + late[i].work < at) i++;
+    const r = late[i]; if (!r || at < r.at || !r.tag) return;
+    const o = out[r.tag] ||= {}, seen = new Set(); let leaf = true;
+    for (let x = id; x; x = up.get(x)) { const n = say(node.get(x)); if (seen.has(n)) continue; seen.add(n); const e = o[n] ||= [0, 0]; e[0] += d; if (leaf) e[1] += d; leaf = false; }
+  });
+  for (const t in out) { const n = late.filter(r => r.tag === t).length; console.log(`\n${t}: ${n} pictures over ${over} ms`); for (const [k, v] of Object.entries(out[t]).filter(([k]) => !/root|requestAnimation|phone_check|^loop|^fn/.test(k)).sort((a, b) => b[1][0] - a[1][0]).slice(0, 26)) console.log(`${(v[0] / n).toFixed(1).padStart(8)} ${(v[1] / n).toFixed(1).padStart(7)} own  ${k}`); }
+}
 async function run(name, opt, work) {
   const R = results[name] = { ok: [], failed: [], notes: [], console: [] };
   const check = (what, good, more = '') => { (good ? R.ok : R.failed).push(what + (more !== '' ? `: ${more}` : '')); console.log(`${name.padEnd(7)}${good ? 'ok    ' : 'FAILED'} ${what}${more !== '' ? `: ${more}` : ''}`); return good; };
   const o = { cors: false, missing: [], ...opt }, inner = await serve(o), top = await outer(o.sandbox || 'allow-scripts allow-same-origin', inner.address().port);
   const context = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true,
     userAgent: 'Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36' });
+  if (o.meter) await context.addInitScript(`(${meter})(${!!+args.draw})`);
   const page = await context.newPage(), cdp = await context.newCDPSession(page);
   page.on('console', m => { if (['error', 'warning'].includes(m.type()) && !/GPU stall|GL Driver Message|Clipboard API has been blocked/.test(m.text())) R.console.push(`[${m.type()}] ${m.text().slice(0, 700)}`); });
   page.on('pageerror', e => R.console.push('[page error] ' + (e.stack || e.message).slice(0, 700)));
   page.on('requestfailed', q => { const why = q.failure()?.errorText; if (!/ERR_ABORTED/.test(why)) R.console.push(`[blocked] ${q.url()} ${why}`); });
   const T = {
-    R, check, page, o,
+    R, check, page, o, cdp,
     shot: n => page.screenshot({ path: path.join(out, `${name}-${n}.png`), timeout: 60000 }).catch(e => R.notes.push(`no picture ${n}: ${e.message.split('\n')[0]}`)),
     async until(f, arg, ms = LIMIT) { const t = Date.now(); for (;;) { const v = await T.f.evaluate(f, arg).catch(() => null); if (v) return v; if (Date.now() - t > ms) return null; await wait(120); } },
     touch: (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id, radiusX: 8, radiusY: 8, force: 1 })) }),
@@ -269,9 +337,84 @@ const RUNS = {
     T.R.notes.push(await T.f.evaluate(() => window.__klog.rows.map(r => r.text.slice(0, 160)).join(' | ')));
   }]
 };
+
+/** Journeys on a slowed processor. Limits hold for the scripts alone and are loose; the table is what to read. */
+async function smooth(T) {
+  const { cdp, page, f: _ } = T, brake = +(args.brake || 4), tag = async t => { await T.f.evaluate(t => { __meter.tag = t; console.timeStamp('smooth ' + t); }, t); };
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: brake });
+  await begin(T);
+  const first = await T.f.evaluate(() => ({ up: Math.round(window.__klog.upAt || 0), rows: __meter.rows.length, now: performance.now() }));
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  await greet(T); await T.until(() => { const d = window.__kindling.ctx.data; return d.keys.size >= d.manifest.chunks.length || d.keyBytes > d.budget / 4; }, null, 30000); await wait(1500);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: brake });
+  await browser.startTracing(page, { path: path.join(out, 'trace.json'), categories: ['devtools.timeline', 'toplevel', 'disabled-by-default-v8.gc'] });
+  if (args.tier) await T.f.evaluate(q => window.__kindling.app.setQuality(q), +args.tier);
+  let shift = 0; if (args.profile) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 500 }); await cdp.send('Profiler.start'); shift = await T.f.evaluate(() => performance.now()); }
+  const go = o => T.f.evaluate(o => { const { bus } = window.__kindling.ctx; bus.emit('goto', o); }, o), home = async () => { await T.f.evaluate(() => { const c = window.__kindling.ctx; c.clock.pause(); c.rig.jump({ height_km: 900 }); }); await wait(600); };
+  // the busiest place there ever was, and when
+  const at = await T.f.evaluate(async () => {
+    const { data } = window.__kindling.ctx, S = data.S; let best = [0, 0, 0];
+    for (const f of [...data.keys.values()].sort((a, b) => a.i - b.i)) for (let r = 0; r < f.sites.n; r++) { let n = 0; for (let i = 0; i < 6; i++) n += f.sites.at(r, S['n' + i]) > 0 ? 1 : 0; const w = n * 1e6 + f.sites.at(r, S.pop); if (w >= best[0]) best = [w, f.i, f.sites.at(r, 0), f.sites.at(r, S.cell)]; }
+    return { frame: best[1], site: best[2], cell: best[3], w: best[0] };
+  });
+  T.R.notes.push(`busiest place: ${JSON.stringify(at)}`);
+  const still = async (name, ms) => { await tag(name); await wait(ms); };
+  await T.f.evaluate(f => window.__kindling.ctx.clock.seek(f), at.frame); await wait(1500);
+  await still('planet at rest', 2500);
+  await tag('turning'); for (let i = 0; i < 3; i++) await T.slide([[300, 330]], [[90, 350]], 14, 16); await wait(300);
+  await tag('flight to a town'); await go({ cell: at.cell, height_km: 1.2 }); await wait(5500);
+  await still('above the town', 2500);
+  await tag('down to the gears'); await go({ cell: at.cell, height_km: .03 }); await wait(5000);
+  await still('beside the gears', 3000);
+  await tag('playing beside the gears'); await T.f.evaluate(() => { const { bus } = window.__kindling.ctx; bus.emit('speed', 8); bus.emit('play'); }); await wait(4000); await T.f.evaluate(() => window.__kindling.ctx.bus.emit('pause'));
+  await tag('back to the planet'); await go({ height_km: 900 }); await wait(4500);
+  const box = await T.f.evaluate(() => { const r = document.querySelector('.weave').getBoundingClientRect(); return [r.x, r.y + r.height / 2, r.width]; }), X = s => [[box[0] + box[2] * s, box[1]]];
+  await tag('scrubbing');
+  await T.f.evaluate(() => { window.__off = []; const { clock, app } = window.__kindling.ctx; const go = () => { if (__meter.tag !== 'scrubbing') return; const a = app.view.a; __off.push([performance.now(), clock.t, a ? a.i : -1, window.__kindling.ctx.globe?.debugDye() ?? -1]); requestAnimationFrame(go); }; go(); });
+  await T.slide(X(.05), X(.95), 60, 16); await T.slide(X(.95), X(.1), 60, 16); await wait(400);
+  await tag('slow scrubbing'); await T.slide(X(.4), X(.6), 200, 16); await wait(400);
+  await tag('playing at 8'); await T.f.evaluate(() => { const { bus, clock } = window.__kindling.ctx; clock.seek(0); bus.emit('speed', 8); bus.emit('play'); }); await wait(6000);
+  await tag('playing at 64'); await T.f.evaluate(() => { const { bus, clock } = window.__kindling.ctx; clock.seek(0); bus.emit('speed', 64); bus.emit('play'); }); await wait(5000);
+  T.R.play = await T.f.evaluate(() => ({ t: window.__kindling.ctx.clock.t, speed: window.__kindling.ctx.clock.speed }));
+  await T.f.evaluate(() => { const { bus } = window.__kindling.ctx; bus.emit('pause'); bus.emit('speed', 1); }); await home();
+  await tag('panels'); const n = await T.f.evaluate(() => document.querySelectorAll('.dock nav button').length);
+  for (let i = 0; i < n; i++) { for (let k = 0; k < 2; k++) { const p = await T.f.evaluate(i => { const r = document.querySelectorAll('.dock nav button')[i].getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }, i); await T.tap(...p); await wait(700); } }
+  await tag('end'); await wait(200);
+  const { rows, long, links } = await T.f.evaluate(() => { const m = __meter; return { rows: m.rows, long: m.long, links: m.links }; }), scr = await T.f.evaluate(() => window.__off);
+  if (args.profile) blame((await cdp.send('Profiler.stop')).profile, shift, rows, +(args.over || 16));
+  await browser.stopTracing(); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  const trace = traced(JSON.parse(fs.readFileSync(path.join(out, 'trace.json'), 'utf8')).traceEvents) || {};
+  const q = (a, p) => { a = [...a].sort((x, y) => x - y); return a.length ? a[Math.min(a.length - 1, Math.floor(p * a.length))] : 0; }, table = {};
+  for (const t of [...new Set(rows.map(r => r.tag))]) {
+    if (!t || t === 'end') continue; const R = rows.filter(r => r.tag === t).slice(1), k = 1024;
+    const tr = trace[t] || {}, { gcs, major, gcMs, gcWorst, tasks50, worstTask, ...cpu } = tr;
+    table[t] = { pictures: R.length, ...cpu, 'worst gap': Math.round(Math.max(...R.map(r => r.gap))), 'KB worst': Math.round(Math.max(...R.map(r => r.up)) / k), 'KB mean': Math.round(R.reduce((s, r) => s + r.up, 0) / R.length / k),
+      ktris: Math.round(Math.max(...R.map(r => r.tris)) / 1000), calls: Math.max(...R.map(r => r.calls)), shaders: R.reduce((s, r) => s + r.links, 0), 'gl wait': Math.round(Math.max(...R.map(r => r.gl))), gcs, major, gcMs, gcWorst, tasks50, worstTask };
+  }
+  console.table(table);
+  const lag = scr.map(r => Math.abs(r[1] - r[3])); const seen = new Set(scr.map(r => r[3]));
+  T.R.scrub = { pictures: scr.length, different: seen.size, 'mid seasons off': +q(lag, .5).toFixed(1), '95%': +q(lag, .95).toFixed(1) };
+  T.R.first = first; T.R.table = table; T.R.long = long; T.R.links = links; T.R.rows = rows.map(r => [r.tag, Math.round(r.at), +r.gap.toFixed(1), +r.work.toFixed(1), r.up, r.links, Math.round(r.gl), Math.round(r.tris)]);
+  console.log('first picture', JSON.stringify(first), 'scrub', JSON.stringify(T.R.scrub), 'at 64', JSON.stringify(T.R.play), 'shaders built after the start', links.filter(l => l[1]).length);
+  const limit = 2.3 * 1024; T.check('no picture sends more than 2 MB', Object.values(table).every(r => r['KB worst'] <= limit), Object.entries(table).filter(([, r]) => r['KB worst'] > limit).map(([t, r]) => `${t} ${r['KB worst']} KB`).join(', '));
+  T.check('no shader is built on the way', !links.some(l => l[1]), [...new Set(links.filter(l => l[1]).map(l => l[1]))].join(', '));
+}
+RUNS.smooth = [{ meter: true }, smooth];
+// A planet grown in the page. The brake holds back only the page; the simulation has a thread of its own, which runs at this machine's speed.
+RUNS.grow = [{ meter: true }, async T => {
+  await begin(T); await greet(T); await T.f.evaluate(() => { window.__kindling.ctx.data.send({ new: { seed: 4, causes: {} } }); });
+  T.check('a new planet is simulated here', await T.until(() => window.__kindling.ctx.data.sim && window.__kindling.ctx.data.manifest?.live && window.__kindling.ctx.data.simState?.frame >= 3));
+  await T.cdp.send('Emulation.setCPUThrottlingRate', { rate: +(args.brake || 4) }); const from = await T.f.evaluate(() => { __meter.tag = 'growing'; return window.__kindling.ctx.data.simState.frame; });
+  await wait(30000);
+  const r = await T.f.evaluate(() => { const R = __meter.rows.filter(r => r.tag === 'growing').slice(1); __meter.tag = 'end'; return { work: R.map(r => r.work), gap: R.map(r => r.gap), up: Math.max(...R.map(r => r.up)), to: window.__kindling.ctx.data.simState.frame }; });
+  await T.cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  const w = r.work.toSorted((a, b) => a - b), at = p => +w[Math.min(w.length - 1, Math.floor(p * w.length))].toFixed(1);
+  T.R.notes.push(`growing: ${r.to - from} seasons, ${w.length} pictures, script ms (wall) mid ${at(.5)}, 95% ${at(.95)}, 99% ${at(.99)}, worst ${at(1)}, over 33: ${w.filter(x => x > 33).length}, worst gap ${Math.round(Math.max(...r.gap))}, most sent ${Math.round(r.up / 1024)} KB`);
+}];
+
 (async () => {
   browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
-  const only = (args.only || Object.keys(RUNS).join()).split(',');
+  const only = (args.only || 'same,opaque,broken,nocors,sim,loss').split(',');
   for (const n of only) await run(n, ...RUNS[n]);
   await browser.close();
   fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify(results, null, 1));

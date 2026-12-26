@@ -543,6 +543,7 @@ export function create(ctx) {
       }
       return best === null || d < .12 ? null : { kind: 'site', id: best, distance: bd + 2 };                    // people and machines win when they are hit exactly
     },
+    warm() { baked(); return []; },                          // so that the shaders built ahead are the ones that will be used
     ready() { return !group.visible || !dirty && !waitingPlans && !woods.job && (tick > 2); },
     dispose() {
       offs.forEach(f => f()); scene.remove(group); group.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); paintPool.geo.dispose(); paintPool.far.dispose(); for (const k of KIND) { pools[k].geo.dispose(); pools[k].far.dispose(); } for (const k of woods.kinds) { k.g.dispose(); k.far.dispose(); } siteTex.dispose(); if (ctx.region === api) ctx.region = null;

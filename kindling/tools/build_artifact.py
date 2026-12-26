@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+COARSE, BED = 24 * 2**20, 160                                # bytes in memory for moments of all times; frames a river bed lasts
 MAX_FILES, MAX_FILE, MAX_ALL, AIM = 256, 32 * 10**6, 64 * 10**6, 25 * 10**6
 KINDS = {".html", ".js", ".css", ".json", ".bin", ".woff2", ".txt", ".png", ".jpg", ".svg"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -70,6 +71,49 @@ def join(frames):
     return gzip.compress(b"".join(out), 9, mtime=0)
 
 
+def coarse(m, out, F, C, ns, np_):
+    """Moments spread over all of time, in two files: every chunk's first frame, then ones between them, as many as
+    COARSE bytes hold. A reader has them early, so that dragging through centuries never waits for a chunk, and so that
+    time can fly without reading everything it flies over. The chunks still hold these frames too."""
+    per, n, size = m["frames_per_chunk"], m["n_frames"], F * C
+    if n <= 3 * per or per % 4:
+        return
+    fine = next((e for e in (4, 8, 16, 32, 64) if e < per and per % e == 0 and (n // e + 2) * size <= COARSE), per)
+    first = sorted({*range(0, n, per), n - 1})
+    lists = [(per, first), (fine, [i for i in range(0, n, fine) if i not in set(first)])]
+    got = {}
+    for k, p in enumerate(m["chunks"]):
+        raw = (out / p).read_bytes()
+        fr = frames_of(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw, F, C, ns, np_, per)
+        got.update({k * per + j: f for j, f in enumerate(fr) if (k * per + j) % fine == 0 or k * per + j == n - 1})
+    m["coarse"] = []
+    for i, (every, at) in enumerate(lists):
+        if at:
+            (out / f"coarse_{i}.bin").write_bytes(join([got[j] for j in at]))
+            m["coarse"].append(dict(path=f"coarse_{i}.bin", every=every, frames=at))
+
+
+def ground(m, src, C):
+    """The recording writes a new terrain whenever the rivers of a year differ enough from the last, although the hills
+    are the same; a river's bed lies where it runs over many years. Terrains with the same hills (no cell moved by more than
+    10 m) are joined, up to BED frames, into one whose rivers are the mean over that time. Returns [(frame, bytes)]."""
+    import numpy as np
+    out, land = [], m["land"]
+    ends = [x["frame"] for x in land[1:]] + [m["n_frames"]]
+    for x, end in zip(land, ends):
+        raw = (src / x["path"]).read_bytes()
+        raw = gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw
+        h, rest, river = np.frombuffer(raw, "<i2", C), raw[C * 2:C * 3], np.frombuffer(raw, np.uint8, C, C * 3).astype(float)
+        w = max(1, end - x["frame"])
+        last = out[-1] if out else None
+        if last and x["frame"] - last["frame"] < BED and np.abs(h.astype(int) - last["h"]).max() <= 10:
+            last["river"] += river * w
+            last["w"] += w
+        else:
+            out.append(dict(frame=x["frame"], h=h, rest=rest, river=river * w, w=w))
+    return [(x["frame"], x["h"].tobytes() + x["rest"] + np.round(x["river"] / x["w"]).astype(np.uint8).tobytes()) for x in out]
+
+
 def recording(src, out, room, limit=None):
     """Copy what the manifest names. With more chunks than `room` files, neighbours are merged. Returns {name: bytes}."""
     if not (src / "manifest.json").is_file():
@@ -95,12 +139,13 @@ def recording(src, out, room, limit=None):
         trim = {last: n % per} if limit else {}
     else:
         trim = {}
+    F, C, ns, np_ = len(m["fields"]), 6 * m["n_face"] ** 2, len(m["site_fields"]), len(m["person_fields"])
+    lands = ground(m, src, C)
     k = 1
-    while -(-len(m["chunks"]) // k) + len(m["land"]) + 8 > room:
+    while -(-len(m["chunks"]) // k) + len(lands) + 10 > room:
         k *= 2
         if k > 16:
-            raise Wrong(f"{len(m['chunks'])} chunks and {len(m['land'])} terrains do not fit into {room} files even when merged")
-    F, C, ns, np_ = len(m["fields"]), 6 * m["n_face"] ** 2, len(m["site_fields"]), len(m["person_fields"])
+            raise Wrong(f"{len(m['chunks'])} chunks and {len(lands)} terrains do not fit into {room} files even when merged")
     if k == 1 and not trim:
         for p in m["chunks"]:
             shutil.copyfile(src / p, out / Path(p).name)
@@ -115,9 +160,11 @@ def recording(src, out, room, limit=None):
             names.append(f"chunk_{i // k:05d}.bin")
             (out / names[-1]).write_bytes(join(fr))
         m["chunks"], m["frames_per_chunk"] = names, per * k
-    for x in m["land"]:
-        shutil.copyfile(src / x["path"], out / Path(x["path"]).name)
-        x["path"] = Path(x["path"]).name
+    m["land"] = []
+    for frame, raw in lands:
+        m["land"].append(dict(frame=frame, path=f"land_{frame:05d}.bin"))
+        (out / m["land"][-1]["path"]).write_bytes(gzip.compress(raw, 9, mtime=0))
+    coarse(m, out, F, C, ns, np_)
     end = m.get("step0", 0) + n * m["steps_per_frame"]
     for name in ("events", "designs", "cast", "sites", "peoples", "why"):
         f = m.get(name, name + ".json")

@@ -21,6 +21,12 @@
 //     };
 //   }
 //
+// A layer that makes its materials only when they are first needed should also have
+//       warm() { return [[object3d, renderTarget or null], ...]; }
+// It is called while nothing else goes on, after opening and after a change of quality, and what it returns (as well as
+// everything already in the scene) gets its shaders built in the background. Otherwise they are built in the middle of a
+// flight, which on a phone means a standstill of a tenth of a second or more each.
+//
 // Missing modules are skipped with a console note. A layer whose update throws three times is switched off and
 // the rest carry on. Layers are updated in the order of LAYERS below, panels after them.
 //
@@ -33,7 +39,9 @@
 //       view      the object passed to update
 // view  t a b mix height_km focus zoom sun px       as in the contract. `a` and `b` are never null once anything
 //       loaded: while scrubbing they are the nearest frame in memory and `exact` is false.
-//       exact       a and b really are the frames around t
+//       exact       a and b really are frames on both sides of t. Usually neighbours; when years fly past they lie 4, 8, 16
+//                   ... recorded frames apart (b.i - a.i), so that no picture has to deal with more than a few of them
+//       next        while playing: the frame that will follow b, to get ready bit by bit; else null
 //       land        terrain in force {height, plate, river, key}
 //       px          world units per CSS pixel at the focus distance (multiply to size things in pixels)
 //       w h dpr     CSS size and the current render scale
@@ -69,6 +77,7 @@ import { Data } from './data.js';
 import { CameraRig } from './camera.js';
 import { Grid, groundRadius } from './grid.js';
 import { FieldTextures } from './textures.js';
+import { Governor, ChipClock, SCALES, strideFor, sameGround } from './pace.js';
 
 export const LAYERS = ['globe', 'sky', 'flows', 'region', 'machines', 'people'];
 export const PANELS = ['timeline', 'stream', 'inspector', 'god', 'setup'];
@@ -87,7 +96,6 @@ export const PHONE_TIERS = [
   { name: 'phone high', maxDpr: 2, detail: 1, shadows: false, instances: 1 },
   { name: 'phone ultra', maxDpr: 2.6, detail: 1.5, shadows: true, instances: 1.5 }];
 export const isPhone = () => matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600;
-const SCALES = [.5, .6, .72, .85, 1];
 const UPLOAD = 2 * (1 << 20);
 
 /** Object3D matrix with +y up and -z towards north at a ground point; children are in world units around it. */
@@ -116,7 +124,8 @@ export class App {
     r.debug.onShaderError = (gl, program, vs, fs) => this.shaderError(gl, program, vs, fs);
     if (this.opts.quality === null) this.opts.quality = this.phone ? 0 : guessQuality(r);
     this.opts.tier = this.tiers[this.opts.quality];
-    this.scaleStep = SCALES.length - 1;
+    this.governor = new Governor({ quality: this.opts.quality, most: this.phone ? 2 : this.opts.quality });
+    this.chipClock = new ChipClock(r.getContext());
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#14171c');
     this.camera = new THREE.PerspectiveCamera(30, 1, .1, 10);
@@ -150,7 +159,7 @@ export class App {
     this.tex = new FieldTextures(this.renderer, grid, data);
     this.view = {
       t: 0, a: null, b: null, mix: 0, exact: false, land: data.land(0), height_km: 900, focus: rig.focus, eye: rig.eye, zoom: 0,
-      sun: new THREE.Vector3(1, 0, 0), hour: 12, day: 1, px: 1, w: 1, h: 1, dpr: 1, time: 0, moved: true
+      next: null, sun: new THREE.Vector3(1, 0, 0), hour: 12, day: 1, px: 1, w: 1, h: 1, dpr: 1, time: 0, moved: true
     };
     this.sunLon = 0;
     const app = this;
@@ -232,7 +241,32 @@ export class App {
       if (name === 'timeline' && !layer) add('timeline', { name: 'transport', ...(await import('./fallback.js')).transport(this.ctx) });
     }));
     this.loaded = true;
+    this.warm();
+    this.bus.on('quality', () => this.warm());
+    this.bus.on('data', e => { if (e.name === 'designs') this.warm(); });
     this.bus.emit('layers', this.layers.map(l => l.name));
+  }
+
+  /** Line up every material there is, so that its shader is built before it is first drawn. */
+  warm() { clearTimeout(this.warmer); this.warmer = setTimeout(() => { this.cold ||= []; this.gather = true; }, 400); }
+  warmed = new WeakSet();
+  cold = null;
+  /** One shader a picture, in pictures that have time for it. */
+  heat() {
+    const { renderer, scene, camera } = this, cold = this.cold;
+    if (this.gather) {
+      this.gather = false;
+      const add = (o, target) => o.traverse(x => { for (const m of [x.material].flat()) if (m && !this.warmed.has(m)) { this.warmed.add(m); cold.push([x, target]); } });
+      for (const l of this.layers) if (!l.off && l.raw?.warm) try { for (const [o, target] of l.raw.warm() || []) add(o, target); } catch (e) { console.warn(`${l.name}: warm failed`, e); }
+      add(scene, null);                                     // last: warm() may just have put something there
+      return;
+    }
+    const [o, target] = cold.shift(), old = renderer.getRenderTarget();
+    // the object alone, without its children, with the lights of the whole scene
+    const kids = o.children; o.children = NONE;
+    try { renderer.setRenderTarget(target); renderer.compile(o, camera, scene); } catch (e) { console.warn('a shader could not be built ahead', e); }
+    finally { o.children = kids; renderer.setRenderTarget(old); }
+    if (!cold.length) this.cold = null;
   }
 
   wire() {
@@ -313,15 +347,14 @@ export class App {
     if (byHand) this.opts.adaptive = false;
     if (q === this.opts.quality) return;
     this.opts.quality = q; this.opts.tier = this.tiers[q];
-    this.scaleStep = SCALES.length - 1;
-    this.avg = undefined; this.since = 0; this.ceiling = undefined;
+    if (byHand) this.governor.set(q);
     this.resize();
     this.bus.emit('quality', q);
   }
 
   resize() {
     const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight, v = this.view;
-    const dpr = this.opts.dpr || Math.min(devicePixelRatio || 1, this.opts.tier.maxDpr) * SCALES[this.scaleStep];
+    const dpr = this.opts.dpr || Math.min(devicePixelRatio || 1, this.opts.tier.maxDpr) * SCALES[this.governor.scale];
     if (v.w === w && v.h === h && v.dpr === dpr) return;
     const size = v.w !== w || v.h !== h;
     v.w = w; v.h = h; v.dpr = dpr;
@@ -332,31 +365,68 @@ export class App {
     this.bus.emit('resize', { w, h, dpr });
   }
 
-  /** Drop render resolution when frames come late, raise it again when there is room. */
-  adapt(ms) {
-    if (!this.opts.adaptive || ms > 250) return;                  // a hidden tab, not a slow one
-    this.avg = this.avg === undefined ? ms : this.avg + (ms - this.avg) * .05;
-    if (++this.since < 60) return;
-    if (this.avg > 21) {
-      this.since = 0; this.ceiling = this.scaleStep; this.ceilingAt = performance.now();
-      if (this.scaleStep > 0) this.scaleStep--;
-      else if (this.opts.quality > 0) {
-        this.failedAt = { q: this.opts.quality, until: performance.now() + 60000 * (this.falls = (this.falls || 0) + 1) };
-        this.setQuality(this.opts.quality - 1, false);
-        return;
-      }
-      this.resize();
-    } else if (this.avg < 17.5 && this.since > 240 && this.scaleStep < SCALES.length - 1) {
-      // do not climb back to a level that failed within the last minute
-      if (this.scaleStep + 1 >= (this.ceiling ?? 99) && performance.now() - this.ceilingAt < 60000) return;
-      this.since = 0; this.scaleStep++; this.resize();
-    } else if (this.phone && this.loaded && this.avg < 17.5 && this.since > 300 && this.opts.quality < 2) {
-      // a phone climbs the quality steps too; one it fell from is not tried again for a minute, then two, then three
-      if (this.failedAt && this.opts.quality + 1 >= this.failedAt.q && performance.now() < this.failedAt.until) return;
-      this.setQuality(this.opts.quality + 1, false);
-    }
+  /** Fewer pixels when the chip is late, less detail when that is not enough, more of both when there is room (pace.js). */
+  adapt(ms, now) {
+    if (!this.opts.adaptive || !this.loaded) return;
+    const { rig, clock } = this, busy = rig.dragging || rig.flight || clock.playing || rig.moved || this.headSpeed > .1;
+    if (busy) this.busyAt = now;
+    const did = this.governor.tell(ms, this.lastWork || 0, now - (this.busyAt || 0) > 1500, now, this.chipClock.ms);
+    if (did === 'scale') this.resize();
+    else if (did === 'quality') this.setQuality(this.governor.quality, false);
   }
-  since = 0;
+
+  /** The debug panel's Auto button writes here: forget which levels failed. */
+  set since(_) { this.governor.set(this.opts.quality); this.governor.forget(); }
+
+  /** Which two recorded frames to draw between.
+   *
+   *  A new frame costs work before it can be seen: its fields go to the graphics chip and its dye is painted, over a few
+   *  pictures. So a pair stays until it has been shown (or a third of a second has passed). Dragging along the band of time
+   *  therefore shows as many moments as the phone manages, each complete, instead of beginning many and finishing none;
+   *  and time at 64 times the speed steps in years, blending between them, instead of rushing 300 frames a second. */
+  choose(dt, now) {
+    const { clock, data, view } = this, P = this.pair ||= { a: null, b: null, at: 0, epoch: 0 }, t = clock.t, last = data.frames - 1;
+    const v = Math.abs(t - (this.headAt ?? t)) / Math.max(dt, .008); this.headAt = t;
+    this.headSpeed = clock.playing ? clock.rate : Math.max(v, (this.headSpeed || 0) * Math.exp(-dt * 14));
+    if (this.headSpeed < .05) this.headSpeed = 0;
+    if (P.epoch !== data.epoch) { P.a = P.b = view.next = null; P.epoch = data.epoch; }                // history was rewritten
+    const get = i => P.a?.i === i ? P.a : P.b?.i === i ? P.b : view.next?.i === i ? view.next : data.frame(i);
+    const step = clock.playing ? strideFor(this.headSpeed) : 1, hurry = !clock.playing && this.headSpeed > 14;
+    let a, b;
+    if (hurry) { a = b = data.nearest(t); this.here = true; }
+    else {
+      const i = Math.floor(t / step) * step, j = Math.min(last, i + step);
+      a = get(i); b = t > i ? get(j) : a;
+      this.here = !!a && !!b;
+      if (!this.here) { a = data.nearest(t); b = a; }
+    }
+    if (a && (a !== P.a || b !== P.b) && (!P.a || this.seen() || now - P.at > 330)) { P.a = a; P.b = b; P.at = now; }
+    a = P.a; b = P.b;
+    view.t = t; view.a = a; view.b = b;
+    view.mix = a && b !== a ? Math.min(1, Math.max(0, (t - a.i) / (b.i - a.i))) : 0;
+    view.exact = !!a && a.i <= t && t <= b.i && b.i - a.i <= step;
+    view.next = clock.playing && view.exact && b !== a && b.i + step <= last ? get(b.i + step) : null;
+    data.focus(t, clock.dir, this.headSpeed, hurry || step >= data.every);
+    this.setLand(now);
+  }
+  /** Has the pair chosen last been on screen, dye and all? */
+  seen() {
+    if (!this.tex.settled) return false;
+    const g = this.globe ||= this.layers.find(l => l.name === 'globe');
+    return !g || g.off || !this.layers.includes(g) || !g.ready || g.ready();
+  }
+  /** The terrain in force. New hills show at once. Rivers that only run a little differently, as they do every few years,
+   *  mean the same rebuilding of land, banks and town plans, so they wait until time stands still, or twenty seconds. */
+  setLand(now) {
+    const { data, view, clock } = this;
+    if (this.headSpeed > 0) this.movedAt = now;
+    const calm = now - (this.movedAt || -1e9) > 500, i = Math.min(data.frames - 1, Math.floor(clock.t));
+    if (view.land && !calm && !clock.playing && this.headSpeed > 14) return;
+    const L = data.land(i);
+    if (!L || L === view.land) return;
+    if (view.land && !calm && now - (this.landAt || 0) < 20000 && (this.sameKey === L.key + view.land.key || sameGround(L, view.land))) { this.sameKey = L.key + view.land.key; return; }
+    view.land = L; this.landAt = now;
+  }
 
   /** The sun stands still while you turn the globe, drifts slowly, and close to the ground keeps to a day of its
    *  own: about four minutes long, most of it light. Seasons tilt it. */
@@ -385,24 +455,17 @@ export class App {
     if (this.phone && ms < 10 && !this.opts.shot) return;        // a 120 Hz screen: every other picture, for the battery's sake
     this.lastNow = now;
     const dt = Math.min(.1, Math.max(0, ms / 1000));
-    this.adapt(ms);
+    this.adapt(ms, now);
     const { view, clock, data, rig } = this;
-    clock.update(dt, view.zoom, view.exact);
-    const i = Math.min(data.frames - 1, Math.floor(clock.t)), mix = clock.t - i;
-    let a = data.frame(i), b = mix > 0 && i + 1 < data.frames ? data.frame(i + 1) : a;
-    view.exact = !!a && !!b;
-    if (!a) a = b = data.nearest(clock.t);
-    if (!b) b = a;
-    view.t = clock.t; view.a = a; view.b = b; view.mix = view.exact ? mix : 0;
-    data.focus(clock.t, clock.dir, clock.playing ? clock.rate : 0);
-    view.land = data.land(i) || view.land;
+    clock.update(dt, view.zoom, this.here);
+    this.choose(dt, now);
     rig.update(dt);
     view.height_km = rig.height_km; view.zoom = rig.zoom; view.moved = rig.moved;
     view.px = 2 * Math.tan(rig.fov * Math.PI / 360) * rig.dist / view.h;
     view.time += dt;
     this.moveSun(dt);
     const up = this.ctx.upload;
-    const sent = this.tex.update(view, UPLOAD * .6);
+    const sent = this.tex.update(view, UPLOAD * (this.phone ? .25 : .6));
     up.left = UPLOAD - sent; up.fresh = sent === 0;
     for (const l of this.layers) {
       if (l.off || !l.update) continue;
@@ -418,9 +481,12 @@ export class App {
     }
     this.hover(now);
     this.renderer.info.reset();
+    this.chipClock.begin();
     this.renderer.render(this.scene, this.camera);
+    this.chipClock.end();
+    if (this.cold && !rig.dragging && !rig.flight && performance.now() - t0 < 8) { this.cold.length || this.gather ? this.heat() : this.cold = null; }
     this.frames++;
-    P.gap[P.at] = ms; P.work[P.at] = performance.now() - t0; P.at = (P.at + 1) % P.gap.length;
+    P.gap[P.at] = ms; P.work[P.at] = this.lastWork = performance.now() - t0; P.at = (P.at + 1) % P.gap.length;
     this.settled = view.exact && this.tex.settled && this.loaded && !rig.flight
       && this.layers.every(l => l.off || !l.ready || l.ready()) ? (this.settled || 0) + 1 : 0;
   }
@@ -445,7 +511,7 @@ export class App {
   close() {
     if (this.closed) return;
     this.closed = true;
-    this.stop(); this.ends.abort(); this.watch?.disconnect();
+    this.stop(); this.ends.abort(); clearTimeout(this.warmer); this.watch?.disconnect();
     for (const l of this.layers) { try { l.dispose?.(); } catch (e) { console.warn(`${l.name}: dispose failed`, e); } }
     this.layers.length = 0;
     this.rig?.dispose(); this.data?.dispose();
@@ -454,6 +520,7 @@ export class App {
   }
 }
 
+const NONE = [];
 function bindLayer(l) {
   const out = { raw: l };
   for (const k of ['update', 'pick', 'resize', 'dispose', 'ready']) if (typeof l[k] === 'function') out[k] = l[k].bind(l);

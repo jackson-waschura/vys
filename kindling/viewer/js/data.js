@@ -7,6 +7,9 @@
 //   data.S, data.P   column numbers by name: frame.sites.rows[r * frame.sites.stride + data.S.pop]
 //   data.lut[name]   Float32Array(256): byte -> physical value. data.value(name, byte) does the same.
 //   data.land(i)     { height: Int16Array [C] m, plate, river: Uint8Array [C], key, index } or null
+//   data.keys        Map: frames kept in memory to scrub and to rush over, by i / frames per chunk, so keys.get(3) is the
+//                    first of chunk 3 and keys.get(3.25) one a quarter further; every one lies `data.every` after the last
+//   data.epoch       grows when history was rewritten and frames known by their number are no longer the same
 //   data.events, data.designs, data.cast, data.sites, data.why, data.mats   (empty until loaded; bus 'data' {name})
 //   data.eventById / designById: Map
 //
@@ -45,7 +48,8 @@ class Frame {
   }
   field(name) {
     const k = this.data.F[name], C = this.data.C;
-    return k === undefined ? null : this.raw.subarray(k * C, (k + 1) * C);
+    if (k === undefined) return null;
+    return (this.parts ||= [])[k] ||= this.raw.subarray(k * C, (k + 1) * C);          // asked for some hundred times a picture
   }
 }
 
@@ -59,7 +63,7 @@ export class Data {
     this.stats = { loaded: 0, evicted: 0, failed: 0, bytes: 0, lastMs: 0 };
     this.chunks = new Map();       // chunk index -> { frames, bytes, used }
     this.keys = new Map();         // chunk index -> first frame, kept for instant scrubbing
-    this.keyBytes = 0;
+    this.keyBytes = 0; this.every = Infinity; this.epoch = 0;
     this.lands = new Map();
     this.jobs = new Map();         // name -> { id, kind, ... }
     this.failed = new Map();       // name -> { until, tries }
@@ -86,7 +90,7 @@ export class Data {
     const land = this.landIndex(frame), first = this.loadLand(land);
     this.firstNeeds = [m.land[land].path, m.chunks[Math.floor(frame / this.perChunk)]];
     // the first picture gets the line to itself: names and stories come right after it
-    const later = () => { off?.(); clearTimeout(slow); if (!this.closed && !this.sided) { this.sided = true; this.side(); } };
+    const later = () => { off?.(); clearTimeout(slow); if (!this.closed && !this.sided) { this.sided = true; this.coarse(); } };
     const off = this.bus?.on('loaded', later), slow = setTimeout(later, off ? 6000 : 0);
     this.focus(frame, 1, 0);
     await first;
@@ -129,6 +133,32 @@ export class Data {
     this.bus?.emit('progress', { got: have, need: need > 1 ? need : 0, what: 'planet' });
   }
 
+  /** Moments spread over all of time, in one or two files (`coarse` in the manifest, made by tools/build_artifact.py), then
+   *  names and stories, then the moments between those. A recording without such files has the head of each chunk read. */
+  async coarse() {
+    const list = (this.manifest.coarse || []).filter(c => this.keyBytes + c.frames.length * this.manifest.fields.length * this.C < this.budget / 4);
+    this.sowing = list.length > 0;
+    const sow = async c => {
+      const m = this.manifest, t0 = performance.now();
+      try {
+        const d = await this.call({ type: 'chunk', path: c.path, F: m.fields.length, C: this.C, nSite: m.site_fields.length, nPerson: m.person_fields.length }, {});
+        if (this.closed) return;
+        for (const [j, f] of this.framesOf(d, j => c.frames[j]).entries()) { const k = c.frames[j] / this.perChunk; if (!this.keys.has(k)) { this.keys.set(k, f); this.keyBytes += f.raw.length; } }
+        this.every = Math.min(this.every, c.every);
+        this.note(c.path, t0); this.version++;
+        this.bus?.emit('loaded', { coarse: true });
+      } catch (e) { console.warn(`could not load ${c.path}: ${e.message}`); }
+    };
+    if (list[0]) await Promise.all([sow(list[0]), this.side()]); else this.side();
+    for (const c of list.slice(1)) await sow(c);
+    this.sowing = false; this.replan = true;
+  }
+  framesOf(d, number) {
+    const m = this.manifest, FC = m.fields.length * this.C;
+    return d.at.map((o, j) => new Frame(this, number(j), d.fields.subarray(o, o + FC), new Table(d.sites, m.site_fields.length, d.siteAt[j], d.siteAt[j + 1]),
+      new Table(d.people, m.person_fields.length, d.personAt[j], d.personAt[j + 1])));
+  }
+
   /** The side files. Each lands on its own; a missing one is noted, not fatal. */
   side(names = ['events', 'designs', 'cast', 'sites', 'why']) {
     return Promise.all(names.map(async name => {
@@ -155,9 +185,9 @@ export class Data {
       if (c.frames[j]) return c.frames[j];
       if (performance.now() - c.time > 1000) c.stale = true;       // live: the chunk has grown since we read it
     }
-    if (j === 0 && this.keys.has(k)) { this.ask(k); return this.keys.get(k); }
-    this.ask(k);
-    return null;
+    const key = this.keys.get(i / this.perChunk) || null;
+    if (!key || !this.rush) this.ask(k);
+    return key;
   }
   ask(k) {
     if (this.asked.has(k)) return;
@@ -178,11 +208,15 @@ export class Data {
     return best;
   }
 
-  /** Called every rendered frame with the playhead. Plans what to load and starts it. */
-  focus(t, dir = 1, rate = 0) {
+  /** Called every rendered frame with the playhead, which moves `rate` frames a second. Plans what to load and starts it.
+   *  rush: so fast that the moments kept in memory have to do, and whole chunks would come too late. */
+  focus(t, dir = 1, rate = 0, rush = false) {
     const k = Math.floor(t / this.perChunk);
-    if (k !== this.cur || dir !== this.dir || Math.abs(rate - this.rate) > this.rate * .3 + .01) this.replan = true;
-    this.cur = k; this.dir = dir; this.rate = rate; this.t = t;
+    const spread = this.keys.size * this.perChunk >= this.frames;
+    if (spread && this.every > this.perChunk) this.every = this.perChunk;
+    rush = rush && spread;
+    if (rush !== this.rush || k !== this.cur || dir !== this.dir || Math.abs(rate - this.rate) > this.rate * .3 + .01) this.replan = true;
+    this.cur = k; this.dir = dir; this.rate = rate; this.t = t; this.rush = rush;
     if (this.replan) this.plan();
     this.pump();
   }
@@ -196,15 +230,17 @@ export class Data {
       if (!w.some(x => x.name === name)) w.push({ name, k: c, first });
     };
     if (!this.pictured) add(k, true);           // the head of a chunk is enough for a first picture
-    add(k);
+    if (!this.rush) add(k);
     // the frame after the last one of this chunk is needed to blend
-    if (this.t % this.perChunk > this.perChunk - 1.5) add(k + 1);
     for (const c of this.asked.keys()) add(c);
-    const ahead = Math.min(4, 1 + Math.ceil(this.rate * 3 / this.perChunk));
-    for (let a = 1; a <= ahead; a++) add(k + a * this.dir);
-    add(k - this.dir);
+    if (!this.rush) {
+      if (this.t % this.perChunk > this.perChunk - 1.5) add(k + 1);
+      const ahead = Math.min(4, 1 + Math.ceil(this.rate * 3 / this.perChunk));
+      for (let a = 1; a <= ahead; a++) add(k + a * this.dir);
+      add(k - this.dir);
+    }
     // keyframes: coarse to fine over the whole recording, so any scrub lands near something
-    if (this.keyBytes < this.budget / 4) {
+    if (!this.sowing && this.keyBytes < this.budget / 4) {
       let step = 1; while (step <= last) step *= 2;
       for (; step >= 1; step /= 2) for (let c = 0; c <= last; c += step) if (!this.keys.has(c)) add(c, true);
     }
@@ -244,11 +280,9 @@ export class Data {
         nSite: this.manifest.site_fields.length, nPerson: this.manifest.person_fields.length, fresh: this.live || !!c?.stale }, job);
       if (job.aborted) return;
       this.failed.delete(name);
-      const FC = this.manifest.fields.length * this.C, frames = d.at.map((o, j) => new Frame(this, k * this.perChunk + j,
-        d.fields.subarray(o, o + FC), new Table(d.sites, this.manifest.site_fields.length, d.siteAt[j], d.siteAt[j + 1]),
-        new Table(d.people, this.manifest.person_fields.length, d.personAt[j], d.personAt[j + 1])));
+      const frames = this.framesOf(d, j => k * this.perChunk + j);
       if (!frames.length) throw new Error('empty chunk');
-      if (first) { this.keys.set(k, frames[0]); this.keyBytes += FC; }
+      if (first) { this.keys.set(k, frames[0]); this.keyBytes += frames[0].raw.length; }
       else {
         if (c) this.stats.bytes -= c.bytes;
         const bytes = d.fields.byteLength + d.sites.byteLength + d.people.byteLength;
@@ -277,7 +311,7 @@ export class Data {
 
   /** Copy a frame's fields so the keyframe does not hold its whole chunk in memory. */
   keep(k, f) {
-    if (!f || this.keyBytes >= this.budget / 4) return;
+    if (!f || this.keys.has(k) || this.keyBytes >= this.budget / 4) return;
     const t = f.sites, p = f.people;
     this.keys.set(k, new Frame(this, f.i, f.raw.slice(), new Table(t.rows.slice(), t.stride, 0, t.n), new Table(p.rows.slice(), p.stride, 0, p.n)));
     this.keyBytes += f.raw.byteLength;
@@ -434,7 +468,7 @@ export class Data {
     for (const i of [...this.lands.keys()]) if (this.manifest.land[i]?.frame >= frame) this.lands.delete(i);
     this.failed.clear();
     this.replan = true;
-    this.version++;
+    this.version++; this.epoch++;
   }
 
   // ---- a planet simulated in this browser ---------------------------------------------------------------------
