@@ -255,6 +255,8 @@ def _sameness(past, event):
     prove nothing."""
     b, k, cell, km = past.book, event["kind"], event["cell"], past.map.km
     kinds = {EV[k]}
+    if k in ("raid", "conquest"):                                    # they happen at the raided place, not where the leader lives
+        event = {**event, "site_uid": -1}
     place = b.site(event["site_uid"]) if event["site_uid"] >= 0 else past.place(event)[0]
     here = lambda r: lambda e: km(int(e["cell"]), cell) <= r
     if k in ("invention", "first_of_kind", "machine_built", "machine_burst", "machine_worn_out"):
@@ -292,7 +294,7 @@ def _sameness(past, event):
     if k == "site_founded":
         return lambda e: e["kind"] in kinds and here(15)(e), f"a settlement at {place} or within 15 km of it", "nobody settled there"
     if k in ("split", "merge", "raid", "conquest"):
-        noun = dict(split="split", merge="merger of peoples", raid="raid", conquest="conquest")[k]
+        noun = dict(split="split", merge="merger of peoples", raid="raid", conquest="takeover")[k]
         return lambda e: e["kind"] in kinds and here(15)(e), f"a {noun} at or near {place}", f"there was no {noun} at or near {place}"
     if k == "fire":
         return lambda e: e["kind"] in kinds and here(30)(e), "a wildfire within 30 km of the same place", "there was no such fire"

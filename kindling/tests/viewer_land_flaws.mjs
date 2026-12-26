@@ -19,7 +19,12 @@ const dry = d => d && !d.drowned && (d.dir[0] || d.dir[1] || d.dir[2]);
 
 /** Tears and cliffs in the ground, by walking out from towns' places and along rivers. */
 function ground(L) {
-  const o = { looked: 0, cuts: 0, cliffs: 0, rims: 0 }, C = L.grid.C;
+  const o = { looked: 0, cuts: 0, cliffs: 0, rims: 0, steps: 0 }, C = L.grid.C;
+  // steps in the ground: straight out from rivers, and wherever 7 m make much of a difference, is it one single step?
+  const R = L.rivers, at = new Float64Array(8); for (let t = 0; t < 1500; t++) {
+    const r = Math.floor(rnd() * R.n); L.along(r, rnd() * R.mouth[r], at); const p = [at[0], at[1], at[2]], d = cross(p, [at[3], at[4], at[5]]), side = rnd() < .5 ? 1 : -1, up = m => L.height(...step(p, d, m * side)); let before = null;
+    for (let m = 100; m < 1500; m += 7) { const h = up(m); if (before !== null && Math.abs(h - before) > 2.5) { let lo = m - 7, hi = m, a = before, b = h; for (let k = 0; k < 7; k++) { const mid = (lo + hi) / 2, g = up(mid); if (Math.abs(g - a) > Math.abs(b - g)) { hi = mid; b = g; } else { lo = mid; a = g; } } if (Math.abs(b - a) > .8) { L.water(...step(p, d, m * side), W); if (W.bank > 12) o.steps++; } } before = h; }
+  }
   for (let t = 0; t < 260; t++) {
     const s = L.seat(Math.floor(rnd() * C * 3)); if (!dry(s)) continue; o.looked++; const e = unit(cross(s.dir, [.3, .5, .81])), n = cross(s.dir, e); let cut = 0, cliff = 0;
     for (let a = 0; a < 6; a++) {
@@ -111,5 +116,8 @@ function woods(L) { let worst = 0, thin = 0, n = 0; for (let c = 100; c < L.grid
 
 const out = { lands: [] }, only = process.env.ONLY?.split(','), look = (name, G, rec, sites) => { seed = 7; const L = new Land(G, rec), o = { name }; for (const [k, f] of Object.entries({ ground, rivers, drawn, roads })) if (!only || only.includes(k)) o[k] = f(L, sites); if (!old && !only) o.woods = woods(L); out.lands.push(o); };
 for (const dir of process.argv.slice(2)) { const { G, lands, sites } = read(dir); look(dir.split('/').at(-1), G, lands.at(-1), sites); }
-look('random1', grid(48), random(grid(48), 1, 0), {}); if (!old && !only) { out.edit = edit(grid(48)); out.source = await source(grid(24)); }
+look('random1', grid(48), random(grid(48), 1, 0), {}); if (!only || only.includes('roads')) { // two places with a brook between them at the shore: a road once went through it
+  const G = grid(48), L = new Land(G, random(G, 2, 0)), w = new Roads(L).way(5814, 5817), at = { dir: new Float64Array(3), ahead: new Float64Array(3) }; out.brook = 0; for (let s = .75; s < w.length; s += 1.5) { wayAt(w, s, at); if (!at.kind && L.water(...at.dir, W).kind) out.brook++; }
+}
+if (!old && !only) { out.edit = edit(grid(48)); out.source = await source(grid(24)); }
 console.log(JSON.stringify(out));

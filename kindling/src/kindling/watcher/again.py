@@ -102,6 +102,7 @@ def _close(b, f, step, step0, x):
     for p, c in zip(x.person("uid"), x.person("site_uid")):
         if int(p) in b.cast:
             b.cast[int(p)]["site_uid"] = int(c)
+    b.track({int(p): int(c) for p, c in zip(x.person("uid"), x.person("site_uid"))})
     b._count(n)
     b.pop = {int(u): int(p) for u, p in n[:, [0, 2]].tolist()}
     last = {}

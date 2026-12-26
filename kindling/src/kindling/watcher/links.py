@@ -41,7 +41,7 @@ def _harm(c, e, weeks):
     """Disasters told of this very place."""
     out = [x for k in ("famine", "cold_deaths", "epidemic", "quake") for x in _back(c, k, e, weeks)
            if x["a"] == e["a"] >= 0 and (k != "quake" or x["mag"] > .2)]
-    out += [x for x in (_nearby(c, e, "eruption", weeks, 25), _nearby(c, e, "raid", 13, 1, lambda r: r["mag"] > .5)) if x]
+    out += [x for x in (_nearby(c, e, "eruption", weeks, 25), _nearby(c, e, "raid", 13, 1, lambda r: r["mag"] >= .3)) if x]
     return sorted(out, key=lambda x: -x["step"])
 
 
@@ -100,7 +100,7 @@ def causes(e, c, book):
     # --- hunger, cold, sickness
     elif k == "famine":
         lost = [_nearby(c, e, "drought", 52, 60), _nearby(c, e, "freeze", 40, 40), _nearby(c, e, "flood", 26, 12),
-                _nearby(c, e, "fire", 26, 12), _nearby(c, e, "raid", 26, 1, lambda x: x["mag"] > .5),
+                _nearby(c, e, "fire", 26, 12), _nearby(c, e, "raid", 26, 1, lambda x: x["mag"] >= .3),
                 _nearby(c, e, "eruption", 52, 40) or next((x for x in _back(c, "eruption", e, 78) if eruption_size(x) >= .4), None)]
         for x in sorted((x for x in lost if x), key=lambda x: -x["step"])[:2]:
             add(x)

@@ -86,6 +86,23 @@ def test_distance():
     assert d == dict(all=pytest.approx(2.5 / 3), goods=pytest.approx(.5), machines=1., jobs=1.) and sc.distance(b, a) == d
 
 
+def test_what_an_industry_is():
+    r = lambda seed, luck, task, power, stuff, hands=5.: dict(seed=seed, luck=luck, industry=dict(what=dict(hands=hands, task=task, power=power, stuff=stuff)))
+    river, wind = (dict(spin=1.), dict(river=1.), dict(wood=1.)), (dict(crush=1.), dict(wind=.5, river=.5), dict(wood=1.))
+    v = sc.industry([r(1, 0, *river), r(1, 1, *river), r(2, 0, *wind), r(2, 1, *wind), r(3, 0, *wind, hands=.1)])
+    assert v["within"]["all"] == 0 and v["between"] == dict(all=.5, task=1., power=.5, stuff=0.) == v["between_twins"]
+    assert (v["pairs"], v["twins"], v["without"]) == (1, 2, 1)
+    assert sc.industry([dict(seed=1, luck=0, industry={})])["between"] is None       # an old card
+
+
+def test_camps_and_towns_apart():
+    each = [dict(born=0, end=20), dict(born=0, end=52 * 4), dict(born=52, end=None), dict(born=52 * 10 - 5, end=None)]
+    r = dict(people=dict(headcount=[9] * 10), towns=dict(each=each))
+    assert [sc._split(r, k) for k in ("camps", "towns", "median", "5")] == [1., 2., 4., .5]
+    assert sc._split(r, "camps_share") == pytest.approx(1 / 3)                         # the one still in its first year is neither
+    assert sc._split(dict(towns={}), "camps") is None
+
+
 @functools.lru_cache
 def watched():
     w = own(world.create(CFG, 4))
@@ -144,6 +161,7 @@ def test_makes_a_card(capsys):
     r = json.loads(sc.store.dumps(dict(seed=4, luck=0, **sc.result(t, w, .5))))
     assert r["people"]["end"] == int(w.ppl.alive.sum()) and r["industry"]["tonnes"]["wood"] > 0
     assert sum(r["jobs"].values()) == pytest.approx(1, abs=1e-3)
+    assert t.task.sum() == pytest.approx(t.saved.sum(), rel=1e-4) == pytest.approx(t.stuff.sum(), rel=1e-4)
     sc.table(dict(tier="test", years=.5, complete=True, runs=[r, {**r, "seed": 5}], variety=sc.variety([r])))
     said = capsys.readouterr().out
     assert "people at the end" in said and "why towns end" in said

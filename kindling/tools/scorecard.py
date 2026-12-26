@@ -46,7 +46,7 @@ from kindling.history import store
 from kindling.lead import raid
 from kindling.people.bodies import CAUSES
 
-MEASURES = 1             # raise it when what is counted changes, so that saved work is not mixed
+MEASURES = 2             # raise it when what is counted changes, so that saved work is not mixed
 YEAR, SEASON = K.STEPS_PER_YEAR, K.STEPS_PER_SEASON
 GROWN = 15               # years
 PEOPLE_MIN = 12          # a leader and followers together, from which on a tree counts as a people
@@ -56,6 +56,7 @@ FATES = ["moved away to a new place", "joined another town", "taken or driven ou
          "violence", "other deaths"]
 _CAUSE_FATE = np.array([FATES.index(c) if c in FATES else FATES.index("other deaths") for c in CAUSES])
 STUFF = ["fibre", "cord", "clay", "salt", "ore", "metal", "glass", "coal", "ash", "meal", "timber", "composite", "powder", "stone", "rock"]
+LIVING = ["wood", "fibre", "grain", "meat"]
 
 
 # ------------------------------------------------------------------------------------------------ watching a week go by
@@ -132,10 +133,12 @@ def watch(w, cfg, luck):
         hotwork = jnp.isin(jnp.arange(K.N_EFFECTS), jnp.array([E["warm"], E["smelt"]]))
         burns = (lib.prof.fuel[d].max(-1) > 1)[..., None, None]
         by = jnp.where(hotwork[None, None, :, None] & burns, fire, src[:, :, None, :])                  # [S,6,E,source]
+        frame = jnp.argmax(lib.prof.mass[d], -1)                                                        # the stuff a machine is mostly made of
         seen.update(d_copies=_by_design(copies, d, on, D), d_kw=_by_design(watts * copies / 1000, d, on, D),
                     d_saved=_by_design((saved[..., None] * by).sum(3), d, on, D),
                     d_source=_by_design((saved[..., None] * by).sum(2), d, on, D),
                     kw=((watts * copies / 1000)[..., None] * src).sum((0, 1)), saved=(saved[..., None] * by).sum((0, 1, 2)),
+                    saved_task=saved.sum((0, 1)), saved_stuff=_by_design(saved.sum(-1), frame, on, K.N_MATS),
                     effect=got.sum(0), hot=hot.max(), charge=jnp.where(hot > needs.OPEN_FIRE, cap, 0.).sum(),
                     needs_furnace=(n.book.out[:, int((recipes.HEATS <= needs.OPEN_FIRE).sum()) - 1] <= 0) & (n.book.out.max(1) > 0))
         mid["before"] = jnp.where(si.alive[:, None], si.stock, 0.)
@@ -268,6 +271,7 @@ class Tally:
         self.raw, self.made = np.zeros(K.N_RAW), np.zeros(K.N_MATS - K.N_RAW)
         self.furnace = np.zeros(K.N_MATS - K.N_RAW, bool)
         self.kw, self.saved = np.zeros(len(SOURCES)), np.zeros(len(SOURCES))
+        self.task, self.stuff = np.zeros(K.N_EFFECTS), np.zeros(K.N_MATS)      # the same work by task and by main material
         self.effect, self.jobs = np.zeros(K.N_EFFECTS), np.zeros(K.N_JOBS)
         self.events = np.zeros(len(EVENTS), int)
         self.designs = {}                      # (slot, step, maker) -> dict
@@ -380,6 +384,8 @@ class Tally:
         self.furnace |= y["needs_furnace"]
         self.kw += y["kw"]
         self.saved += y["saved"]
+        self.task += y["saved_task"]
+        self.stuff += y["saved_stuff"]
         self.effect += y["effect"]
         self.jobs += y["jobs"]
         now.update(kw=y["kw"].sum(), saved=y["saved"].sum(), trade=y["trade"], routes=y["routes"], charge=y["charge"], raw=y["raw"].sum(),
@@ -469,6 +475,9 @@ def result(t, w, years):
                             metal="metal" in text[i].replace("hides metal", "")))
     used = []
     lib = w.lib
+    built_of = collections.Counter()
+    for i in np.flatnonzero(t.stuff > 0):
+        built_of[LIVING[i] if i < len(LIVING) else stuff(text.get(int(i), ""))] += float(t.stuff[i])
     stamp = np.stack([np.asarray(lib.step), np.asarray(lib.maker_uid)], 1)
     for k, v in t.designs.items():
         does, by = kind_of(v)
@@ -513,6 +522,9 @@ def result(t, w, years):
                       hottest=max(y["hot"]), charge=round(sum(y["charge"]), 3), kw=mean("kw", tail), watts=mean("watts", tail), saved=mean("saved", tail),
                       kw_by={s: round(float(x), 4) for s, x in zip(SOURCES, share(t.kw)) if x > 0},
                       saved_by={s: round(float(x), 4) for s, x in zip(SOURCES, share(t.saved)) if x > 0},
+                      what=dict(hands=round(float(t.task.sum() / max(t.weeks, 1)), 4), task={e: round(float(x), 4) for e, x in zip(EFFECTS, share(t.task)) if x > 0},
+                                power={s: round(float(x), 4) for s, x in zip(SOURCES, share(t.saved)) if x > 0},
+                                stuff={s: round(float(x) / sum(built_of.values()), 4) for s, x in built_of.most_common()}),
                       effect={e: round(float(x), 3) for e, x in zip(EFFECTS, t.effect) if x > 0}, designs_used=len(used), designs_now=len(now),
                       kinds=len({(u["does"], u["by"]) for u in used if u["saved"] > 0}), kinds_now=len({(u["does"], u["by"]) for u in now if u["saved"] > 0}),
                       work={k: round(v, 3) for k, v in work.most_common() if v > 0}, machines=used[:25], built=round(t.sum["built"]), built_t=round(t.sum["built_t"], 2),
@@ -538,6 +550,36 @@ def distance(a, b):
         sx, sy = sum(x.values()), sum(y.values())
         out.append(.5 * sum(abs(x.get(k, 0) / sx - y.get(k, 0) / sy) for k in sorted({*x, *y})))
     return dict(all=sum(out) / 3, goods=out[0], machines=out[1], jobs=out[2])
+
+
+def apart(x, y):
+    """Share of `x` that would have to be something else to make it `y`, both {name: amount}."""
+    sx, sy = sum(x.values()), sum(y.values())
+    return .5 * sum(abs(x.get(k, 0) / sx - y.get(k, 0) / sy) for k in {*x, *y})
+
+
+HANDS_MIN = 1.           # people whose work a planet's machines do, on average, from which on it has an industry to speak of
+
+
+def industry(runs):
+    """How far apart two planets' industries are in WHAT machines do, not how much: the share of machine work that would
+    have to be another task, come from another source of power, or be done by machines of another main material. `within`: the
+    same planets with other dice. Only planets whose machines do the work of HANDS_MIN people or more; the rest are `without`."""
+    what = lambda r: _dig(r, ("industry", "what")) or {}
+    has = [r for r in runs if what(r).get("hands", 0) >= HANDS_MIN]
+    first, twin = [r for r in has if r["luck"] == 0], {r["seed"]: r for r in has if r["luck"] == 1}
+
+    def far(a, b):
+        d = {k: apart(what(a)[k], what(b)[k]) for k in ("task", "power", "stuff")}
+        return dict(all=sum(d.values()) / 3, **d)
+    m = lambda xs: {k: round(float(np.mean([x[k] for x in xs])), 4) for k in xs[0]} if xs else None
+    both = [r for r in first if r["seed"] in twin]
+    each = {str(r["seed"]): {k: round(v, 4) for k, v in far(r, twin[r["seed"]]).items()} for r in both}
+    between = [far(a, b) for i, a in enumerate(first) for b in first[i + 1:]]
+    # like with like: planets that were run twice, each run against each run of another planet
+    fair = [far(a, b) for i, r in enumerate(both) for q in both[i + 1:] for a in (r, twin[r["seed"]]) for b in (q, twin[q["seed"]])]
+    return dict(between=m(between), pairs=len(between), within=m([far(r, twin[r["seed"]]) for r in both]), twins=len(both), between_twins=m(fair),
+                each=each, without=sum(1 for r in runs if what(r)) - len(has))
 
 
 def variety(runs):
@@ -646,7 +688,7 @@ def run(a):
             store.write_atomic(kept, store.dumps(r))
         runs.append(r)
     if runs:
-        card = dict(version=1, tier=a.tier, years=a.years, source=fp, complete=done, runs=runs, variety=variety(runs))
+        card = dict(version=1, tier=a.tier, years=a.years, source=fp, complete=done, runs=runs, variety=variety(runs), industry=industry(runs))
         out.parent.mkdir(parents=True, exist_ok=True)
         store.write_atomic(out, store.dumps(card))
         table(card)
@@ -720,7 +762,8 @@ def from_recording(path):
     run = dict(
         seed=m["seed"], luck=0,
         people=dict(headcount=years, end=rows["people"][-1], extinct=rows["people"][-1] == 0, person_years=round(py, 1), fed=float(np.mean(rows["fed"])), warm=float(np.mean(rows["warm"]))),
-        towns=dict(life=survival(towns), standing=sum(not e for _, e in towns), in_old_end=rows["in_old"][-1], in_old=float(np.mean(old)) if old else None,
+        towns=dict(life=survival(towns), apart={k: _split(dict(towns=dict(each=[dict(born=x["founded_step"], end=x["ended_step"]) for x in r.sites.values()]), people=dict(headcount=years)), k)
+                                                for k in ("camps", "camps_share", "towns", "median", "5", "20")}, standing=sum(not e for _, e in towns), in_old_end=rows["in_old"][-1], in_old=float(np.mean(old)) if old else None,
                    ended_under_3=float(np.mean([a < 3 for a, e in towns if e])) if any(e for _, e in towns) else None, why=dict(collections.Counter(why.values()).most_common())),
         hierarchy=dict(life=survival(life(r.peoples.values())), biggest=tail("biggest"), raids=ev["raid"], conquests=ev["conquest"], splits=ev["split"], merges=ev["merge"],
                        raids_per_1000=rate("raid"), conquests_per_1000=rate("conquest"), splits_per_1000=rate("split"), merges_per_1000=rate("merge")),
@@ -755,8 +798,8 @@ LINES = [
     ("fed in the worst year", _at("people", "fed_worst_year"), pct),
     ("deaths a year per 1000", _at("people", "deaths_per_1000"), num),
     ("  of hunger and cold", _at("people", "deaths_from_want"), num),
-    "TOWNS",
-    ("towns ever", _at("towns", "life", "count"), num),
+    "PLACES, camps and towns together",
+    ("places ever", _at("towns", "life", "count"), num),
     ("standing at the end", _at("towns", "standing"), num),
     ("half are gone after, years", _at("towns", "life", "median"), num),
     ("still there after 5 years", _at("towns", "life", "at", "5"), pct),
@@ -766,6 +809,13 @@ LINES = [
     ("ended ones short of food in last year", _at("towns", "hungry_before_end"), pct),
     ("people in towns over 20 years old, end", _at("towns", "in_old_end"), pct),
     ("  average after year 20", _at("towns", "in_old"), pct),
+    "CAMPS AND TOWNS APART: a camp is a place in its first year",
+    ("camps given up within the year", lambda r: _split(r, "camps"), num),
+    ("  share of all places made", lambda r: _split(r, "camps_share"), pct),
+    ("towns ever (stood a year)", lambda r: _split(r, "towns"), num),
+    ("towns: half are gone after, years", lambda r: _split(r, "median"), num),
+    ("towns: still there after 5 years", lambda r: _split(r, "5"), pct),
+    ("towns: still there after 20 years", lambda r: _split(r, "20"), pct),
     "WHO FOLLOWS WHOM",
     ("new leader, times a year per adult", _at("hierarchy", "change"), num),
     ("  because the old one died", _at("hierarchy", "change_by_death"), num),
@@ -793,12 +843,36 @@ LINES = [
     ("  in the last year", _at("industry", "designs_now"), num),
     ("kinds (task and power) ever", _at("industry", "kinds"), num),
     *[(f"  machine work by {s}", (lambda s: lambda r: None if _dig(r, ("industry", "saved_by")) is None else r["industry"]["saved_by"].get(s, 0.))(s), pct) for s in SOURCES],
+    *[(f"  machine work spent {n}", (lambda e: lambda r: None if not _dig(r, ("industry", "what")) else r["industry"]["what"]["task"].get(e, 0.))(e), pct)
+      for e, n in dict(crush="crushing", cut="cutting", lift="raising water", warm="warming", smelt="melting", haul="pulling", press="pressing", spin="spinning").items()],
     ("goods carried, t a year per person*", _at("industry", "trade_each"), num),
     "SPEED",
     ("ms a week", _at("speed", "ms"), num),
     ("ms a week of processor time", _at("speed", "cpu_ms"), num),
     ("peak memory, GB", _at("speed", "peak_gb"), num),
 ]
+
+
+def _lives(r, years=None):
+    """[(years a place has lasted, ended?)] of one planet; [] when the card does not list its places."""
+    end = (years or len(_dig(r, ("people", "headcount")) or [])) * YEAR
+    return [((min(x["end"] if x["end"] is not None else end, end) - x["born"]) / YEAR, x["end"] is not None) for x in _dig(r, ("towns", "each")) or []]
+
+
+def _split(r, what):
+    """Camps and towns apart, worked out from the list of places, so that old cards can be read the same way. A town's life
+    is counted from its founding, but only of places that stood a whole year: the curve starts there."""
+    if _dig(r, ("towns", "each")) is None:
+        return _dig(r, ("towns", "apart", what))
+    lives = _lives(r)
+    camps, towns = sum(e and a < 1 for a, e in lives), [(a, e) for a, e in lives if a >= 1]
+    if what in ("camps", "towns"):
+        return float(camps if what == "camps" else len(towns))
+    if what == "camps_share":
+        sure = camps + len(towns)                         # those in their first year at the end are neither yet
+        return camps / sure if sure else None
+    s = survival(towns)
+    return s["median"] if what == "median" else s["at"].get(what)
 
 
 def _cells(xs, how):
@@ -841,13 +915,21 @@ def table(card):
         pooled = lambda k: [((x["end"] if x["end"] is not None else card["years"] * YEAR) / YEAR - x["born"] / YEAR, x["end"] is not None) for r in runs for x in r["towns"].get("each", [])]
         s = survival(pooled("towns"))
         if s["count"]:
-            print(f"all towns together: {s['count']}, still there after " + ", ".join(f"{y} years {pct(v)}" for y, v in s["at"].items() if v is not None)
+            print(f"all places together: {s['count']}, still there after " + ", ".join(f"{y} years {pct(v)}" for y, v in s["at"].items() if v is not None)
+                  + (f"; half gone after {s['median']:.1f} years" if s["median"] is not None else ""))
+        s = survival([x for r in runs for x in _lives(r, card["years"]) if x[0] >= 1])
+        if s["count"]:
+            print(f"those that stood a year: {s['count']}, still there after " + ", ".join(f"{y} years {pct(v)}" for y, v in s["at"].items() if v is not None)
                   + (f"; half gone after {s['median']:.1f} years" if s["median"] is not None else ""))
     print("deaths:            ", _join(_sum(runs, "people", "deaths"), 8))
     print("why towns end:     ", _join(_sum(runs, "towns", "why"), 8))
     print("why peoples end:   ", _join(_sum(runs, "hierarchy", "why")))
     print("goods, by weight:  ", _join(_sum(runs, "industry", "tonnes"), 12))
     print("machine work:      ", _join(_sum(runs, "industry", "work"), 8))
+    for r in runs:
+        w = _dig(r, ("industry", "what"))
+        if w and w["hands"]:
+            print(f"industry of planet {r['seed']}: the work of {num(w['hands'])} people. By task: {_join(w['task'], 4)}. By power: {_join(w['power'], 3)}. Machines mostly of: {_join(w['stuff'], 3)}")
     print("what adults do:    ", _join(_sum(runs, "jobs"), 10))
     for r in runs:
         m = r["industry"].get("machines", [])
@@ -862,6 +944,15 @@ def table(card):
         print(f"variety, 0 to 1:    two planets differ by {v['between']['all']:.2f} (goods {v['between']['goods']:.2f}, machines {v['between']['machines']:.2f}, jobs {v['between']['jobs']:.2f}; {v['pairs']} pairs)")
     if v and v["within"]:
         print(f"                    one planet, other dice: {v['within']['all']:.2f} (goods {v['within']['goods']:.2f}, machines {v['within']['machines']:.2f}, jobs {v['within']['jobs']:.2f}; {v['twins']} planets)")
+    _apart(card.get("industry"))
+
+
+def _apart(v, name=""):
+    say = lambda d: f"{d['all']:.2f} (task {d['task']:.2f}, power {d['power']:.2f}, material {d['stuff']:.2f})"
+    if v and v["between"]:
+        print(f"what industry is{name}, 0 to 1: two planets differ by {say(v['between'])}, {v['pairs']} pairs" + (f"; {v['without']} runs with hardly any machine work left out" if v["without"] else ""))
+        if v["within"]:
+            print(f"    one planet, other dice: {say(v['within'])}, {v['twins']} planets" + (f"; those same planets against each other: {say(v['between_twins'])}" if v["between_twins"] else ""))
 
 
 _T = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086]
@@ -915,6 +1006,7 @@ def compare(a, b):
         v = c.get("variety")
         if v and v["between"]:
             print(f"variety {n}: two planets {v['between']['all']:.2f}, same planet with other dice {v['within']['all'] if v['within'] else float('nan'):.2f}")
+        _apart(c.get("industry"), f", {n}")
     return out
 
 

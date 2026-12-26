@@ -109,6 +109,8 @@ class Book:
         self.copies = {}                              # design id -> copies standing at the last frame
         self.pop = {}                                 # site uid -> people at the last frame, for the watcher's scores
         self.ranks, self._ranks = {}, {}              # person uid -> people below them, before this season's events where known
+        self.where = {}                               # person uid -> site uid at the last frame, of those it shows
+        self.went = {}                                # site uid -> where those it showed a season ago are now: site uid (-1: dead) -> count
         self.kids = collections.defaultdict(set)      # uid -> recorded children, whose text names them
 
     # --- lookups, also handed to watcher.describe_event as its context -------------------------------------------------
@@ -344,6 +346,7 @@ class Book:
                 self._touch("cast", u)
         for u, s in x["deaths"][x["deaths"][:, 0] >= 0]:
             self.died(u, s)
+        self.track({int(r[0]): int(r[2]) for r in cast})
         here = set()
         for r in range(len(rows)):
             u, folk = int(rows[r, 0]), rows[r, 3]
@@ -366,6 +369,27 @@ class Book:
         self._publish_events(f, step0)
         if self.teller:
             self._stories(f, step, rows, step0)
+
+    def track(self, now):
+        """Note who of the people shown a season ago is where today. Someone who has left the frame alive says nothing."""
+        self.went = {}
+        for u, s in self.where.items():
+            to = now.get(u, None if self.cast.get(u, {}).get("died_step") is None else -1)
+            if s >= 0 and to is not None:
+                self.went.setdefault(s, collections.Counter())[to] += 1
+        self.where = now
+
+    def bound_for(self, site):
+        """Where most of those who lived at a place a season ago are now: a site uid, -1 for dead, None if nobody can say."""
+        c = self.went.get(site, {})
+        n = sum(c.values())
+        return next((s for s, k in sorted(c.items()) if k > .5 * n and n >= 3), None)
+
+    def home_of(self, site):
+        """Where most of those now at a new place lived a season ago; None if nobody can say."""
+        c = {s: x[site] for s, x in self.went.items() if s != site and x[site] > 0}
+        n = sum(c.values())
+        return next((s for s, k in sorted(c.items()) if k > .5 * n and n >= 3), None)
 
     def _count(self, rows):
         self.copies = collections.defaultdict(float)
@@ -514,7 +538,7 @@ class Book:
         new = self.designs.get(d, {}).get("what") or "machine"
         new = f"a{'n' if new[0] in 'aeiou' else ''} {new}"
         what = {"invention": f"worked out {new}", "first_of_kind": f"worked out {new}, the first of its kind",
-                "leader_rises": f"rose to lead {self.site(e['site_uid'])}", "split": _MOVES[0], "merge": _MOVES[1], "raid": "led a raid", "conquest": "led a conquest",
+                "leader_rises": f"rose to lead {self.site(e['site_uid'])}", "split": _MOVES[0], "merge": _MOVES[1], "raid": "led a raid", "conquest": "brought another place under their people",
                 "knowhow_lost": f"was the last to understand {self._own(u, d)}"}.get(k)
         if u >= 0 and what:
             self.deeds[u].append((_WEIGHT[k], e["step"], what))
@@ -577,7 +601,7 @@ class Book:
              "split": (f"{who} breaks away", f"{who} and those who follow them leave {other}."),
              "merge": (f"{who} joins {other}", f"{who} brings their followers into {other}."),
              "raid": (f"{us} raid {other}", f"{who} sends fighters against {other}."),
-             "conquest": (f"{us} conquer {other}", f"{who} takes over {other}."),
+             "conquest": (f"{us} take over from {other}", f"A place that followed {other} now follows {who}."),
              "mine_dry": (f"{where} runs out of ore", f"The ore in reach of {where} is spent."),
              "trade_opened": (f"{where} trades with {self.site(e['b'])}", f"Goods start to move between {where} and {self.site(e['b'])}."),
              "new_material": (f"New material: {self.material(e['a'])}", f"{where} makes {self.material(e['a'])} for the first time."),
@@ -716,6 +740,7 @@ class Book:
         self.present = {int(r[0]) for r in last_rows}
         self.pop = {int(r[0]): int(r[2]) for r in last_rows}
         self._ranks = {int(r[0]): int(r[6]) for r in last_cast}
+        self.where = {int(r[0]): int(r[2]) for r in last_cast}
         self._count(np.asarray(last_rows))
         tops = {int(r[4]) for r in last_rows if r[4] >= 0}
         latest = {}

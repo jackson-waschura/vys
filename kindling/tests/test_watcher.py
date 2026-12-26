@@ -159,7 +159,7 @@ def test_a_long_reign_is_counted_from_its_start():
 def test_one_entry_for_the_first_people():
     b = full()
     e, = say(b, 0, *(("first_people", u, u, -1, .25) for u in range(4)))
-    assert "510 people begin at four places" in e["text"] and all(b.site(u) in e["text"] for u in range(4)) and len(b.notices) == 3
+    assert "510 people begin in four camps" in e["text"] and all(b.site(u) in e["text"] for u in range(4)) and len(b.notices) == 3
 
 
 def test_a_machine_still_standing_was_not_lost():
@@ -256,6 +256,52 @@ def test_a_raid_that_ends_in_conquest_is_one_story():
     say(b, 90, ("raid", 0, 12, 13, .9))
     e, = say(b, 100, ("raid", 0, 10, 11, .9), ("conquest", 0, 10, 11, .4))
     assert e["kind"] == "conquest"
+
+
+def test_a_leader_who_gives_in_was_not_beaten():
+    b = full()
+    b.cast[11]["site_uid"] = 1
+    e, = say(b, 100, ("conquest", 1, 10, 11, .4))
+    assert e["title"] == f"{b.person(11)} gave in to {b.person(10)} without a fight" and "beat" not in e["text"].lower()
+    b.cast[13]["site_uid"] = 3
+    e, = say(b, 110, ("conquest", 100, 10, 13, .4))                    # only a village of theirs: 13 lives elsewhere
+    assert e["title"] == f"{b.site(2)} gave in to {b.person(10)} without a fight"
+    e, = say(b, 120, ("raid", 200, 12, 13, .9), ("conquest", 200, 12, 13, .4))
+    assert e["title"] == f"{b.person(12)} conquers {b.person(13)}" and "beaten" in e["text"] and "without a fight" not in e["text"]
+
+
+def test_a_place_is_a_camp_until_it_has_stood_a_year():
+    b = full()
+    b.add_site(7, 40, 1000, .1)
+    b.present.add(7)
+    b.pop[7] = 40
+    b.cast[10]["site_uid"] = 7
+    say(b, 1000, ("site_founded", 40, 7, -1, .9))
+    x = b.site(7)
+    e, = say(b, 1020, ("famine", 40, 7, -1, .5))
+    assert e["title"] == f"Hunger at the {x} camp"
+    e, = say(b, 1060, ("famine", 40, 7, -1, .9))
+    assert e["title"] == f"Hunger at {x}"
+    b.add_site(8, 60, 1000, .1)
+    e, = say(b, 1020, ("site_abandoned", 60, 8, -1, .9))
+    assert e["title"] == f"The camp at {b.site(8)} is over"
+
+
+def test_many_raids_on_one_place_are_one_story():
+    b, told = full(), []
+    b.peoples = {5: {"name": "the Strong", "folk": 0., "founded_step": 0, "ended_step": None, "roots": [[0, 10], [390, 12]], "from": None}}
+    b.root2pid, b.cast[11]["site_uid"] = {10: 5, 12: 5}, 1
+    for f in range(1, 130):
+        n, raid = len(b.events), f % 3 == 0 and f < 60
+        b.pop = {0: 200, 1: 50}
+        if raid:                                                       # 19 raids; the raiders' leader dies halfway
+            lord = 10 if f <= 30 else 12
+            say(b, 13 * f - 5, ("raid", 1, lord, 11, .4), *[("conquest", 1, lord, 11, .2)] * (f % 9 == 0))
+        season(b, f, rows(dict(uid=0, pop=200), dict(uid=1, pop=50)))
+        told += [e for e in b.events[n:] if e["kind"] in ("raid", "conquest")]
+    assert [e.get("story") for e in told] == [None, None, "feud", "feud", "feud_over"]       # first raid, first conquest, and how it went on
+    assert "eight times" in told[3]["text"] and "19 times" in told[4]["text"] and "in peace" in told[4]["title"]
+    assert len(b.notices) >= 17 and set(told[2]["causes"]) <= {e["id"] for e in b.events}
 
 
 def test_stories_bear_old_recordings_without_the_new_columns():

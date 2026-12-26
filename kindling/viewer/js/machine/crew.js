@@ -30,7 +30,7 @@ export function hold(s, q, D, o, fast, dt, k, a, out, pours) {
     const hx = D[o] * gx + D[o + 1] * gy + D[o + 2] * gz + D[o + 3], hy = D[o + 4] * gx + D[o + 5] * gy + D[o + 6] * gz + D[o + 7], hz = D[o + 8] * gx + D[o + 9] * gy + D[o + 10] * gz + D[o + 11];
     if (act === 'capstan') {
       const v = s.body.v ?? 1, sg = v < 0 ? -1 : 1, rx = hx - s.centre[0], rz = hz - s.centre[2], l = Math.hypot(rx, rz) || 1, tx = rz / l * sg, tz = -rx / l * sg, w = Math.abs(v) * fast;
-      X = hx - tx * .40; Z = hz - tz * .40; yaw = Math.atan2(tx, tz); y = 0; a[0] += w * s.r * dt * .78; a[1] = w * s.r; a[2] = 0; a[4] = gy * k; a[5] = .40 * k;
+      X = hx - tx * .40; Z = hz - tz * .40; yaw = Math.atan2(tx, tz); y = s.y || 0; a[0] += w * s.r * dt * .78; a[1] = w * s.r; a[2] = 0; a[4] = (gy - y) * k; a[5] = .40 * k;
     } else {
       const c = Math.cos(yaw), n = Math.sin(yaw), ux = hx - X, uz = hz - Z, b = s.side; a[3] = (c * ux - n * uz) * k; a[4] = (hy - y) * k; a[5] = (n * ux + c * uz) * k;
       a[6] = c * b[0] - n * b[2]; a[7] = b[1]; a[8] = n * b[0] + c * b[2]; act = 'crank';

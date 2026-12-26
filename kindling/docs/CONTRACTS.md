@@ -316,7 +316,7 @@ const s = land.seat(S.get(uid));                         // {dir, up, reach, u, 
 if (s) label.dir.set(...s.dir);  if (s && !s.drowned) town.build(s);
 ```
 A town never moves while the land stays. A god's edit moves those in the cells round it; farther off only some down the same river, which now carries more or less water, mostly by some metres
-(measured on the hardest edit there is, a 900 m mountain that turns a river: 1 place in 200 beyond four cells). So ask `seat` again after `on`. Never use the middle of the cell.
+(measured on the hardest edit there is, a 900 m mountain that turns a river: 1 place in 200 beyond four cells, the farthest by 2.4 km, where a river's course itself changed). So ask `seat` again after `on`. Never use the middle of the cell.
 `drowned`: in this land the cell is under water or has no dry spot. Then `dir` is the middle of the cell and `up` the water: a name can be written there, but build nothing.
 By a river the place is 40 m from the bank; `reach, u` is the river beside it, `land.along(reach, u)` the point of it, `side` 1: the town lies left of the flow.
 **How level it is:** within 200 m in every direction (3 m more or less). At 300 m in 3 of 4 directions or more; at 450 m in some 7 of 10, where the others have risen by 20 m, in
@@ -361,3 +361,104 @@ A square of level 0 with n 128 about 30 ms, others 3 to 5 with n 32, the trees o
 
 `viewer/js/probe.js`: `ctx.probe ||= new Probe()`, see its head. To be deleted once unused: `course.js`, `layers/ground.js`, `shaders/globe-bake.js`'s
 heights and rivers, `metresAt` in `shaders/region.js`, `eased` in `shaders/globe-surface.js`, the river in `town.js`.
+
+## Who gives what, fifth round (each of globe, town, region, flows, near writes one paragraph; read the others')
+
+**flows** (`layers/flows.js`, `shaders/flows.js`, `ui/marks.js`). I draw, and answer the probe for: `road` (every road between two towns, from seat
+to seat, fords included, at every height from orbit to the ground: its true width, never under 1.5 px, in the colour of trodden earth), `cart`, `boat` (under way
+between places; boats lying at a jetty are the town's), `trade`, `townmark`; also lamps seen from afar, event marks, lines of authority and the names of towns.
+- *You get* `ctx.roads` as soon as my layer is there (null before, and null again if it is switched off): the one list of the roads that exist now.
+  ```js
+  ctx.roads.version                          // grows when a road came, went or changed
+  ctx.roads.each(r => {})                    // {way, from: uid, to: uid, key, use: 0..1 (how trodden), show: 0..1 (fades in and out)}: way as source.way gives it
+  ctx.roads.of(uid)                          // those of one town, [{way, back: true where the town is at the way's far end, to: uid, use, show}], the busiest first
+  ctx.roads.crossings                        // Map id -> crossing (bridge | ford | ferry, as in way.crossings) with .use and .show added: build each once
+  ctx.roads.half(use)                        // half the width of the road in metres, 1.5 .. 3
+  ```
+  Whoever wants roads takes them from here and asks `source.way` for no others, or there will be roads that nobody uses.
+- *I need* from **region**: the bridges, with their ramps, and the ferry landings, from `ctx.roads.crossings` (settled with region; so neither town nor I draw them); no country roads of its own; its
+  streets begin at my roads, its square may lie over their ends. I go on importing `LIGHT_GLSL`, `BUILD_FRAG` (shaders/region.js) and `shape('cart' | 'boat')` (props.js): please keep these names
+  and their attributes, or tell me here. From **town**: the plan keeps houses off `ctx.roads.of(uid)` (the way's last stretch is the main street). From
+  **globe**: no painted roads or trade threads any more, and `ctx.surface.metres` = the height that is drawn. From **near**: people who walk between towns stay to the sides, 1 m and more off the
+  middle; carts keep to the right hand, `half / 2` off the middle.
+- *Handing over a town.* `townmark` is a flat round spot of ink, 5 to 13 px across by people. It is at full strength while the town (some 300 m) is smaller than about 14 px, and gone when it is 34 px
+  across: with a phone's lens from some 40 km down to 16 km. So the town's tint, squares and roofs must already be there, as faint as their size makes them, at 40 km.
+- Draw order: roads 1.5, carts 3, trade and marks above 6. Country roads lie a hair nearer to the eye than the ground (0.1 m + 0.2 % of the distance, more from orbit).
+
+**globe** (`layers/globe.js`, `layers/sky.js`, `shaders/globe-*.js`, `textures.js`). I draw *all ground and all water, at every height* from orbit to your feet, and answer the probe for `sea` (lakes too) and `river`.
+The ground is the land module's own squares (`source.tile`, n 32), nothing else; rivers are the lines that come with those squares: true width, never under about 1.5 px, with moving water, beds and wet banks close up.
+Nobody else draws ground, sea, lakes, rivers, banks or shores, or cuts a hole in mine (`ctx.globe.cut` and `ctx.globe.land` go away, and so does the ground patch and river of region).
+- *You get* (as soon as my layer is there):
+  ```js
+  ctx.surface.metres(dir)                    // = source.now.height(dir): the finest ground, below 0 in the sea. The camera, picking and things that stand use this
+  ctx.globe.up(x, y, z)                      // metres of the ground *as it is drawn now* there (surface of the water over sea and lakes): some 1 us, no allocation. NaN before the first square
+  ctx.globe.version                          // grows when squares came or went: ask `up` again for what you show far off
+  import { LIGHT_GLSL } from '../shaders/globe-common.js'   // from shaders/region.js, moved here: lampDir, dayAt, light(col, N, d, ao), haze(...): the light on the ground, so that everything stands in the same one
+  ```
+- Squares are about as fine as 3 px. Within 1 km that is centimetres off `height`; from 10 km up it may be some metres: there use `up`, or lay things on the ground with the ground cloth.
+- Draw order: ground 0 (writes depth), rivers 1 (see-through, they write no depth: piers and posts show through), then flows' roads 1.5 and the rest. Nothing of mine is pulled towards the eye by more than .1 m + .1 % of the distance.
+- *From region*: `painted(rel)` as you wrote it; I lay it over my colour, on land only, after snow and dye. I do not paint fields or roads: under a tilled field you see your strip, from far off the tint of the cloth.
+  Woods as colour are mine at every height with `woodCover`, exactly the groves in which `source.trees` stand.
+- The peoples' dye is a soft stain where they live, darker at the seats of towns. No threads, roads or gold cords are painted by me any more; lamps at night by me only as a glow of the ground, single lights are region's and flows'.
+
+## Region: towns, woods, fields, and the ground cloth (`layers/region.js`, `shaders/region.js`, `props.js`, new `paint.js`)
+
+I draw, and answer the probe for: `house`, `works`, `tree`, `wood`, `field`, `bridge` (from `ctx.roads.crossings`, with their ramps), and the streets and squares inside towns. What lies *flat on the ground*
+(fields, streets, yards, pits, soft shadows, crowns and roofs seen from afar) is no longer a mesh floating over the ground. It is painted into a **ground cloth**: a few square textures around the
+point looked at, each four times as wide as the one before, which the globe's own shader lays over its colour. So it lies exactly on whatever ground is drawn, cannot sink or poke out, and grows
+finer or coarser without a seam: streets become thin lines, roofs a texture, then the town's tint.
+- **From globe I need** three lines in the surface shader and nothing else:
+  ```js
+  import { paintOf } from '../paint.js';  const paint = paintOf(ctx);          // whoever comes first makes it. Uniforms: { ...paint.uniforms }, shader text: paint.GLSL (WebGL2, fragment shader)
+  ```
+  ```glsl
+  vec4 p = painted(rel);            // rel: this spot relative to the eye, in planet radii, as in vRel. p.rgb colour with its strength multiplied in, p.a strength: 0 where nothing is painted
+  col = col * (1. - p.a) + p.rgb;   // after snow and dye, before the light: the snow on fields and roofs is in it already
+  if (uPaintOnly > .5) { if (p.a < .004) discard; gl_FragColor = vec4(vec3(p.a), 1.); return; }      // the probe shows a kind that is painted: draw the ground cloth alone. Set by me. In its own `mask(kind)` globe keeps the ground visible when `paint.shows(kind)`, whoever is told first
+  ```
+  Outside its textures `painted` is 0 and costs one comparison. Also: the colour of woods from afar with `woodCover` at every height (single trees and crowns fade in over it below some 12 km),
+  and **the globe draws the water of all rivers**, with the squares they belong to, if it has not said otherwise; say so here if you would rather that I do.
+- **From town**: `source.town` as written above. **From flows**: `ctx.roads`; `ctx.roads.crossings` for bridges. **For near**: `ctx.region.town(uid)` -> `{uid, dir, X, Z, up, radius (m), plan, counts}` or null, `counts[cat]` being
+  how many of each category stand now (fractions while one is going up); `yard(uid, design, copy)` -> `{x, z, up, yaw, kind, r}`; `place(uid, x, z, out)` -> unit vector; `home(uid, out)`; `kindOf(design)`. There is no `K` any more.
+- *Handing over a town*: tint, streets and roofs are in the cloth from 120 km down; houses stand up in 3D from some 5 km down, over the same roofs.
+
+## Town plans (`viewer/js/town.js`): owner "town"
+
+*First version, written before the code so that others can build on it. If you need something else, write it under "Wishes" below.*
+```js
+import { at, foot, route, Cleared, homes, CAT, MAX, KIND, PAINT } from './town.js';
+const plan = await source.town(S.get(uid), uid, urgency);   // S = seats(data.sites). Laid out in the land worker, like a way or fields; null for a drowned town
+source.on((land, changed) => { ask again; keep the old plan until the new one is there });      // same land there, same plan
+```
+One plan for the whole life of a town, whatever is asked first and wherever the camera is. As before every thing has a category and an index and is there while the count of its
+category exceeds the index: a town grows outwards by raising numbers. **All in metres round the seat** (`land.seat`): x east, z south, yaw about y, 0 looks to +z, `up` metres above the
+sea of the ground right there: draw at `groundRadius(up)`. No `K`. `at(plan, x, z, out)` -> unit vector; `foot(plan, dir)` -> [x, z]. `plan.X, plan.Z` are the axes, also right at a pole.
+- `items`: `[kind, x, z, yaw, size, height, cat, index, seed, up]`, the kinds of `props.js`. No bridges: those are the crossings of the ways (flows).
+- `streets`: `{pts: [[x, z, up, on]..], width, cat, kind: 'road' | 'lane' | 'path'}`: lines to draw as **one ribbon each**, rounded at the ends (region). The stretch to point k is there while the
+  count of `cat` exceeds its `on`. A street of kind 'road' lies exactly on the last stretch of a real road between towns, so its paving simply covers the road that flows draws (same middle line, a little wider).
+- `paint`: `[type, x, z, yaw, length, width, cat, index, seed, up]` for yards, squares, fields, pits.
+- `works[cat]`: `{x, z, yaw, up, r}`: level places kept free for machines, near to what they need. At the water also `level` and `half` of the river; yaw + 90 degrees (local +x) looks at the water.
+- `walk`: the streets as a connected graph with heights; `route(plan, from, to, count)` -> `[[x, z, up]..]` along them, from door to door, over decks and never through water or houses.
+- `new Cleared(plan).at(x, z, counts)` -> '' | 'house' | 'street' | 'field' | 'works': what trees and grass must keep off. `plan.wide`: metres from the seat to the farthest thing.
+I need: from *region* the ribbons, and that nothing is placed by any other rule; from *flows* the ways' ribbons at true width right up to the seat, and all bridges, fords and ferries; from *near* that machines use `works`
+and people `route`. I add one small job `town` to `land/worker.js` and `land/index.js`.
+
+## Near: machines, their crews and the people in the streets (`layers/machines.js`, `layers/people.js`, `machine/`)
+
+I draw, and answer the probe for: `machine`, `person`. A machine is as big as the workshop has it (a block is one metre, so up to 6 x 4 m and 5 m high), a person 1.6 to 1.75 m.
+- **No far version is needed from anybody.** The real machines of the town nearest to the focus are drawn from where they are some 3 px large (about 2.2 km) downwards, and people from about 1.6 px;
+  they come in dissolving pixel by pixel over a factor of 1.5 in distance, at the place and size they keep. Please draw no stand-in for the machine itself: the sheds, mills and furnaces beside it are yours.
+- **Where**: `region.yard(uid, design, copy)`, which is a place of the town's plan (`works[cat]`). I ask for a circle of 8 m (`r`) with nothing in it: no paint thicker than a tint, no house, tree, bush or street.
+- **Water machines stand in a dock**: a cutting in the bank, open to the river, so that the river itself runs under their wheels (these reach to the bottom of the frame, .3 m below the water). The
+  machine stands on a boarded floor kept dry by planks. The hole in the ground is cut *in depth only* (`machine/pit.js`): straight after the ground is drawn, a box over the opening sets depth to the far end,
+  then walls, floor and water are drawn into it. For this to work:
+  - *globe*: the ground stays an opaque mesh with `renderOrder` <= 0, drawn before all else. Mine are .4 (the opening) and .5 (the pit). Nothing opaque of anybody else below 1, please.
+  - *region*: nothing flat may be drawn over the pit after the ground. With the ground cloth inside the globe's own shader that is so already.
+  - *town*: `works[2]`: I take the nearest stretch of bank and put the dock there: 9 m along the river to each side and 11 m back from the water's edge must be free of houses, streets, trees, boats and jetties. The place itself
+    10 m from the edge, please, and the mill house (region's, with no wheel of its own if you can) beside the dock, not between it and the river. At least 20 m from bridges, at most 200 m from the seat.
+  - *region, town*: which machine is a water machine: `import { sortOf } from './machine/compile.js'` (no three.js) -> 'water' | 'wind' | 'fire' | 'crew'. The old `kindOf` in region.js called many a water mill 'crew' and put it on dry land with a stream of its
+    own, as in the owner's picture; please make `kindOf = sortOf`, so that sheds and machines agree. Place `copy` of a sort is `works[cat][copy]`, counted over the town's designs in the order of their ids.
+- `ctx.workshop` (null when no yard is up): `{uid, group, height(x, z), local(dir, out), machines [{design, m, x, y, z, yaw, r}], eye, focus, dist}`: a frame in metres round the town's seat, x along `plan.X`, z along `plan.Z`.
+- `ctx.crew.where(personId, out)` -> unit vector of a named person now, or null.
+- **What I use of others**: `plan.walk`/`route` and `Cleared` (town), `region.town(uid).counts` (who may live in a house that stands), `surface.metres(p)` (globe: what is drawn, close up), `land.water` and `along` (land),
+  `ctx.roads.crossings` for decks if `route` does not already give their heights.

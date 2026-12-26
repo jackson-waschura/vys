@@ -15,10 +15,22 @@ const FLUID = new Set(['vessel', 'pipe', 'valve', 'piston', 'screw']);
 const DENS = { beam: .3, plate: .8, wheel: .25, gear: .35, pinion: .15, stone: .7, drum: .45, vessel: .75, grate: .5, piston: .5, hammer: .35, weight: .6, screw: .4, pipe: .25, valve: .25 };
 export const MAX_BODIES = 72;
 
-/** looks: from looks.makeLooks. detail 0.5..1 trims segments. -> see the return at the end. */
+/** What moves a design most, from what the workshop measured in different water, wind and fuel: 'water' | 'wind' | 'fire' | 'crew'.
+ *  Only paddles in the lowest row reach the river (workshop/physics.py), so only a design that has one there belongs beside it. */
+export function sortOf(d) {
+  const P = d?.power || [], still = Math.max(P[0] || 0, 0), top = Math.max(1, ...P), wet = Math.max(P[1] || 0, P[2] || 0) - still, airy = Math.max(P[3] || 0, P[4] || 0) - still;
+  if (wet > .06 * top && lowPaddle(d)) return 'water';
+  if (airy > .06 * top) return 'wind';
+  return Math.max(0, ...(d?.fuel || [])) > 0 ? 'fire' : 'crew';
+}
+const PADDLE = 8, lowPaddle = d => { for (let i = 0; i < 120; i++) if (d.part[i] === PADDLE && ((i % 20) / 4 | 0) === 0) return true; return false; };
+
+/** looks: from looks.makeLooks. detail 0.5..1 trims segments. -> see the return at the end.
+ *  site: 'show' on a turntable, with a stream of its own; 'river' in a pit beside a real river (pit.js), whose water comes in at both
+ *  ends of the race; 'dry' where there is no river: its water wheels stand still in the air. */
 export function compile(...args) { const g = compiling(...args); for (;;) { const r = g.next(); if (r.done) return r.value; } }
 /** The same in small steps: a generator that returns it. */
-export function* compiling(design, looks, detail = 1, k = new Kit(), net = readTrain(design)) {
+export function* compiling(design, looks, detail = 1, k = new Kit(), net = readTrain(design), site = 'show') {
   const { cells, near, bodies, sliders, across, DIRS } = net;
   k.cap2 = { [X.log]: X.peg };
   const kind = m => looks.list[m]?.kind || 'wood', seg = n => Math.max(6, Math.round(n * detail));
@@ -162,14 +174,15 @@ export function* compiling(design, looks, detail = 1, k = new Kit(), net = readT
       k.at(C, a); spokedWheel(R, Math.min(.3, W), lead.mat, thick); k.pop(); return;
     }
     const pm = pads[0].mat, cloth = kind(pm) === 'cloth';
-    const type = isWater === null && isWind === null ? (cloth ? 'wind' : Math.min(...pads.map(c => c.y)) <= 1 ? 'water' : 'wind')
-      : isWater && isWind ? (cloth || y > 2.4 ? 'wind' : 'water') : isWater ? 'water' : isWind ? 'wind' : 'fan';
+    // the river reaches the lowest row, the wind the third and up; between them, and where neither gives anything, it is a fan
+    const lowest = Math.min(...pads.map(c => c.y)), highest = Math.max(...pads.map(c => c.y));
+    const type = isWater !== false && lowest === 0 ? 'water' : isWind !== false && highest >= (known ? 2 : 0) ? 'wind' : 'fan';
     let R = far > .2 ? far + .48 : open && type !== 'fan' ? .95 : .48;
     if (type === 'wind' && far > .2) R = Math.min(far + .7, b.ax === 1 ? 9 : y - .08);
     if (type === 'water' && b.ax !== 1) R = Math.min(R, y + .02 + (far ? 0 : .1));
     tint(pads[0]);
     if (type === 'wind') { drive.wind = true; b.ax === 1 ? vanes(C, a, R, W, pm, thick) : sails(b, C, a, R, pm, thick, lead); }
-    else if (type === 'water') { drive.water = true; paddleWheel(C, a, R, W, wheels.length ? lead.mat : pm, pm, thick); wet.push({ b, C, R, W, y, ax: b.ax }); }
+    else if (type === 'water') { if (site !== 'dry') drive.water = true; paddleWheel(C, a, R, W, wheels.length ? lead.mat : pm, pm, thick); if (site !== 'dry') wet.push({ b, C, R, W, y, ax: b.ax }); }
     else {
       k.at(C, a);
       for (let i = 0; i < 8; i++) { k.push().turnY(i * TAU / 8); k.sheet((p, q) => [(p - .5) * .16 * (1 - q * .2) , (p - .5) * W * .8, thick + q * (R - thick) - .1 * (p - .5) ** 2], 3, 4, { thick: .025, pu: W, pv: R }); k.pop(); }
@@ -991,36 +1004,33 @@ export function* compiling(design, looks, detail = 1, k = new Kit(), net = readT
   }
 
   // ================================================ the river =====================================================
+  // It runs along +x, as in the workshop, past every wheel in the lowest row, between two rows of boards that keep the rest dry.
   if (wet.length) {
-    // the stream runs along x past every water wheel that shares its height
-    const w0 = wet.sort((p, q) => q.R - p.R)[0], up = w0.ax === 1;
-    const bottom = up ? w0.y - .1 : w0.y - w0.R, level = Math.max(.16, bottom + (up ? .1 : Math.min(.34, w0.R * .3))), all = wet.filter(q => Math.abs((q.ax === 1 ? q.y - .1 : q.y - q.R) - bottom) < .5);
-    const z0 = Math.min(...all.map(q => q.C[2] - (q.ax === 2 ? q.W / 2 : up ? -.05 : q.R * .8))) - .14, z1 = Math.max(...all.map(q => q.C[2] + (q.ax === 2 ? q.W / 2 : up ? q.R * .95 : q.R * .8))) + .14;
-    const xa = Math.min(...all.map(q => q.C[0] - q.R)), xb = Math.max(...all.map(q => q.C[0] + q.R)), raised = level > .78, W = z1 - z0, zc = (z0 + z1) / 2;
-    const xs = xa - 3.4, xe = raised ? xb + .15 : xb + 3.4, deep = Math.min(.3, level - .06), bed = level - deep;
+    const own = site === 'river', side = q => q.ax === 2 ? q.W / 2 : q.R * (q.ax === 1 ? .95 : .8), dip = q => q.ax === 1 ? q.y - .02 : q.y - q.R + Math.min(.46, q.R * .5);
+    const bottom = Math.min(...wet.map(q => q.ax === 1 ? q.y - .1 : q.y - q.R)), level = Math.min(.62, Math.max(.24, ...wet.map(dip)));
+    const z0 = Math.min(...wet.map(q => q.C[2] - side(q))) - .14, z1 = Math.max(...wet.map(q => q.C[2] + side(q))) + .14, W = z1 - z0, zc = (z0 + z1) / 2;
+    const xa = Math.min(...wet.map(q => q.C[0] - q.R)), xb = Math.max(...wet.map(q => q.C[0] + q.R)), X0 = Math.min(...cells.map(c => c.at[0])) - .5, X1 = Math.max(...cells.map(c => c.at[0])) + .5;
+    const xs = own ? Math.min(xa - .5, X0 - 1.15) : xa - 3.4, xe = own ? Math.max(xb + .5, X1 + 1.15) : xb + 3.4, bed = own ? Math.min(level - .5, bottom - .06) : level - Math.min(.3, level - .06), top = level + (own ? .17 : .13);
     k.push(); k.body = 0; k.block = 0; k.seed = 1; k.at([0, 0, 0], UP, [1, 0, 0]);
     const boards = Math.ceil((xe - xs) / 1.6), bl = (xe - xs) / boards;
     for (let i = 0; i < boards; i++) {
       const x = xs + (i + .5) * bl; k.mat = X.plank; k.seed = i * .37;
-      for (const z of [z0 - .03, z1 + .03]) k.push().move(x, (level + .13 + bed) / 2, z).box(bl - .015, level + .13 - bed + .06, .055, .012, 0).pop();
+      for (const z of [z0 - .03, z1 + .03]) k.push().move(x, (top + bed) / 2, z).box(bl - .015, top - bed + .06, .055, .012, 0).pop();
       k.push().move(x, bed - .03, zc).box(bl - .015, .05, W, .01, 0).pop();
       const px = xs + i * bl + .12;
-      for (const z of [z0 - .1, z1 + .1]) { const o = net.cells.some(c => Math.abs(c.at[0] - px) < .6 && Math.abs(c.at[2] - z) < .6 && c.y <= level); if (o && raised) continue; k.push().move(px, (level + .22) / 2, z).box(.09, level + .22, .09, .015, 1).pop(); }
-      k.push().move(px, bed - .09, zc).box(.09, .08, W + .3, .015, 2).pop();
+      for (const z of [z0 - .1, z1 + .1]) k.push().move(px, (top + .09) / 2, z).box(.09, top + .09, .09, .015, 1).pop();
+      if (!own) k.push().move(px, bed - .09, zc).box(.09, .08, W + .3, .015, 2).pop();
     }
     k.mat = X.water;
-    flow([[xs - .1, level, zc], [xa, level, zc], [(xa + xb) / 2, level - .02, zc], [xb, level - .05, zc], [xe, level - .06, zc]], W, [0, 0, 1], 1.6);
-    // sluice gate at the head
-    k.mat = X.plank; for (const z of [z0 - .12, z1 + .12]) k.push().move(xs + .5, (level + 1) / 2, z).box(.12, level + 1, .12, .02, 1).pop(); k.push().move(xs + .5, level + .95, zc).box(.12, .12, W + .5, .02).pop(); k.push().move(xs + .5, level + .46, zc).box(.05, .7, W - .02, .012, 1).pop();
-    k.mat = X.iron; k.push().move(xs + .5, level + .95, zc).box(.03, .5, .05, .008).pop();
-    if (raised) {
-      const pts = []; for (let i = 0; i <= 8; i++) { const t = i / 8; pts.push([xe + .62 * t, level - .06 + (.1 - level) * t * t, zc]); } k.mat = X.water; flow(pts, W * .92, [0, 0, 1], 3.2);
-      pond(xe + 1.0, zc, 1.25); emitters.push({ kind: 'splash', at: [xe + .62, .14, zc], dir: UP, size: W * .45, water: true });
-      k.mat = X.plank; k.push().move(xs - .55, level / 2 + .1, zc).box(1.1, level + .2, W + .3, .03, 1).pop(); k.mat = X.water; k.push().move(xs - .55, level + .205, zc); k.sheet((p, q) => [(p - .5) * .95, 0, (q - .5) * (W + .12)], 3, 3, { thick: .001 }); k.pop();
-    } else { pond(xs - .9, zc, 1.3); pond(xe + .9, zc, 1.4); }
+    flow([[xs - (own ? 0 : .1), level, zc], [xa, level, zc], [(xa + xb) / 2, level - .015, zc], [xb, level - .02, zc], [xe, own ? level : level - .06, zc]], W, [0, 0, 1], 1.6);
+    if (!own) {                                                                // a gate at the head, and somewhere for the water to come from and go to
+      k.mat = X.plank; for (const z of [z0 - .12, z1 + .12]) k.push().move(xs + .5, (level + 1) / 2, z).box(.12, level + 1, .12, .02, 1).pop(); k.push().move(xs + .5, level + .95, zc).box(.12, .12, W + .5, .02).pop(); k.push().move(xs + .5, level + .46, zc).box(.05, .7, W - .02, .012, 1).pop();
+      k.mat = X.iron; k.push().move(xs + .5, level + .95, zc).box(.03, .5, .05, .008).pop();
+      pond(xs - .9, zc, 1.3); pond(xe + .9, zc, 1.4);
+    }
     k.pop();
-    for (const q of all) emitters.push({ kind: 'splash', at: [q.C[0] + (up ? 0 : q.R * .45), level, q.C[2] + (up ? .3 : 0)], dir: [.5, 1, 0], size: q.ax === 2 ? q.W * .5 : .3, body: q.b.k, v: q.b.v, water: true });
-    net.water = { z0, z1, level, raised, xs, xe };
+    for (const q of wet) { const up = q.ax === 1; emitters.push({ kind: 'splash', at: [q.C[0] + (up ? 0 : q.R * .45), level, q.C[2] + (up ? .3 : 0)], dir: [.5, 1, 0], size: q.ax === 2 ? q.W * .5 : .3, body: q.b.k, v: q.b.v, water: true }); }
+    net.water = { z0, z1, level, bed, xs, xe, top, own };
   }
   function pond(x, z, R) {
     k.push(); k.at([x, .07, z], UP); k.mat = X.water; k.heat = .03; k.lathe([[0, 0], [R * .6, 0], [R, -.02]], seg(20), { wob: .06 }); k.heat = 0;
@@ -1035,7 +1045,15 @@ export function* compiling(design, looks, detail = 1, k = new Kit(), net = readT
     emitters.push({ kind: 'fire', at: [X1, 1.92, q], dir: [0, 1, 0], size: .17, small: true, torch: true }); lights.push({ at: [X1, 2.15, q], power: .85, torch: true });
   }
 
-  // steps for a crew whose handles are out of reach
+  // steps for a crew whose handles are out of reach, and boards over the race for one that stands where it runs
+  const inRace = (x, z, r = .25) => net.water && z > net.water.z0 - r && z < net.water.z1 + r && x > net.water.xs - r && x < net.water.xe + r;
+  /** Boards across the race under (x, z), r metres to each side. Returns the height to stand at. */
+  function bridge(x, z, r) {
+    const { z0, z1, top } = net.water, y = top + .07, a = Math.max(z0 - .2, z - r), b = Math.min(z1 + .2, z + r), n = Math.max(2, Math.round(2 * r / .3)); k.push(); k.body = 0; k.block = 0; k.mat = X.plank;
+    for (let i = 0; i < n; i++) { const p = x - r + (i + .5) * 2 * r / n; if (wet.some(q => Math.abs(p - q.C[0]) < q.R + .1 && Math.abs((a + b) / 2 - q.C[2]) < (q.ax === 2 ? q.W / 2 : q.R) + (b - a) / 2)) continue; k.seed = i * .3; k.push().move(p, y - .03, (z0 + z1) / 2).box(2 * r / n - .02, .06, z1 - z0 + .3, .01, 2).pop(); }
+    k.pop(); return y;
+  }
+  { const ring = stations.filter(s => s.kind === 'capstan'); if (net.water && ring.length) { const c = ring[0].centre, r = ring[0].r + .45; if (c[2] + r > net.water.z0 && c[2] - r < net.water.z1 && c[0] + r > net.water.xs) { const y = bridge(c[0], c[2], r); for (const s of ring) s.y = y; } } }
   for (const s of stations) if (s.kind === 'crank' || s.kind === 'push') placeCrew(s);
   function placeCrew(s) {
     const c = s.cell, h = s.centre[1]; let foot, face;
@@ -1046,7 +1064,10 @@ export function* compiling(design, looks, detail = 1, k = new Kit(), net = readT
     } else {
       const d = s.d; if (Math.abs(d[1]) > .5) { const q = [[0, 0, 1], [0, 0, -1], [1, 0, 0], [-1, 0, 0]].find(d => !near(c, d) && !net.get(c.x + d[0], 0, c.z + d[2])) || [0, 0, 1]; foot = add([s.centre[0], 0, s.centre[2]], q, .52); face = mul(q, -1); } else { foot = add([s.centre[0], 0, s.centre[2]], d, -.5); face = d; }
     }
-    const need = Math.max(0, h - 1.18);
+    // not in the water, if the other side of the handle is dry
+    if (inRace(foot[0], foot[2])) { const n = [0, 0, 0].map((_, i) => 2 * [s.centre[0], 0, s.centre[2]][i] - foot[i]); if (!inRace(n[0], n[2]) && !net.get(Math.floor(n[0] + 3), 0, Math.floor(n[2] + 2))) { foot = n; face = mul(face, -1); } }
+    const need = Math.max(0, h - 1.18), wade = need <= .12 && inRace(foot[0], foot[2]); s.wade = wade && h < 1;
+    if (wade && h >= 1) { s.at = [foot[0], bridge(foot[0], foot[2], .4), foot[2]]; s.face = face; return; }
     s.at = [foot[0], need > .12 ? need : 0, foot[2]]; s.face = face;
     if (need > .12) {
       k.push(); k.body = 0; k.block = 0; k.mat = X.plank; const n = Math.ceil(need / .24), lat = cross(face, UP);

@@ -26,11 +26,11 @@ STAKE = dict(first_people=.7, site_founded=.6, site_abandoned=.75, invention=.85
              collapse=.8)
 # Stories found in the frames, by name: (stake, what the reader files it under)
 STORY = dict(spread=.9, overtaken=1, other_use=1, extinct=.8, inventor=.85, cradle=.95, obituary=.85, one_good=1, traders=.95, kept=1, ware=.9, hub=.9,
-             deep=.95, flat=.95, house=.95, comeback=.92, downfall=.92, people_rise=.95, people_fall=1, people_end=.9, eclipse=.85, restless=.85,
+             deep=.95, flat=.95, house=.95, comeback=.92, downfall=.92, people_rise=.95, people_fall=1, people_end=.9, eclipse=.85, restless=.85, feud=.95, feud_over=.85,
              machine_town=.95, craft_town=.85, hungry=.9, alone=.85, moving=.6, raiders=.95)
 _THEME = {k: t for t, ks in dict(
     machines="invention first_of_kind machine_built machine_burst machine_worn_out knowhow_lost new_material spread overtaken other_use extinct inventor cradle obituary machine_town",
-    rule="leader_rises leader_dies split merge raid conquest collapse deep flat house people_rise people_fall people_end restless raiders",
+    rule="leader_rises leader_dies split merge raid conquest collapse deep flat house people_rise people_fall people_end restless raiders feud feud_over",
     living="first_people site_founded site_abandoned trade_opened pop_record famine cold_deaths epidemic mine_dry one_good traders kept ware hub comeback downfall eclipse craft_town hungry alone moving",
     ground="quake eruption flood drought freeze fire meteor").items() for k in ks.split()}
 _DEADLY = {"famine", "cold_deaths", "epidemic", "raid", "machine_burst"}
@@ -139,6 +139,35 @@ class Chronicle:
         x = next((x for x in reversed(self.recent["split"]) if (x["a"], x["b"]) == (e["a"], e["b"])), None)
         return f"They had broken away {words._years(e['step'] - x['step'])} before." if x and e["step"] - x["step"] < 20 * YEAR else ""
 
+    def fought(self, e):
+        """Whether a conquest came with a raid. A leader who sees no hope gives in, and then `lead` tells of no raid."""
+        return any((x["step"], x["a"], x["b"], x["cell"]) == (e["step"], e["a"], e["b"], e["cell"]) for x in reversed(self.recent["raid"]))
+
+    @staticmethod
+    def place_at(book, cell, step):
+        """Uid of the place that stood on a cell in that week; -1 for none, or for two between which nothing tells."""
+        u = [u for u, s in book.sites.items() if s["cell"] == cell and s["founded_step"] <= step and (s["ended_step"] is None or s["ended_step"] >= step)]
+        return u[0] if len(u) == 1 else -1
+
+    @staticmethod
+    def whose(book, uid, step):
+        """Number of the people someone led in a given week, by the tables of its season; -1 if they led none."""
+        end = -(-step // K.STEPS_PER_SEASON) * K.STEPS_PER_SEASON
+        return max(((s, p) for p, v in book.peoples.items() for s, t in v["roots"] if t == uid and s <= end), default=(0, -1))[1]
+
+    def visits(self, book, e):
+        """Every time the people of e.a have come for the place of e, up to that week, as [step, fought, taken], oldest first.
+        Ten quiet years end the row. Counted by people and place, for leaders die and are replaced while it goes on."""
+        place, who, out = self.place_at(book, e["cell"], e["step"]), self.whose(book, e["a"], e["step"]), {}
+        for k, i in (("raid", 1), ("conquest", 2)):
+            for x in self.recent[k]:
+                if x["cell"] == e["cell"] and x["step"] <= e["step"] and (x["a"] == e["a"] or who >= 0 and self.whose(book, x["a"], x["step"]) == who) \
+                        and self.place_at(book, x["cell"], x["step"]) == place:
+                    out.setdefault(x["step"], [x["step"], False, False])[i] = True
+        rows = [out[s] for s in sorted(out)]
+        cut = max((i for i in range(1, len(rows)) if rows[i][0] - rows[i - 1][0] > 10 * YEAR), default=0)
+        return rows[cut:] if not rows or e["step"] - rows[-1][0] <= 10 * YEAR else []
+
     def foes(self, book, e):
         """The last raid between the peoples of two sites, if any."""
         p, q = book.site2pid.get(e["a"]), book.site2pid.get(e["b"])
@@ -157,15 +186,32 @@ class Chronicle:
         """True for the daily bread: it is counted, and shows up in entries about many of them, but gets none of its own."""
         k, m = e["kind"], e["mag"]
         total = sum(pop.values()) if pop else 0
-        if e.get("act") or not total or not self.mags[k] or k in ("god_act", "conquest", "meteor", "pop_record", "knowhow_lost"):
+        if k == "raid" and any(x["kind"] == "conquest" and (x["step"], x["a"], x["b"], x["cell"]) == (e["step"], e["a"], e["b"], e["cell"]) for x in book.waiting):
+            return True                            # its outcome is told instead
+        if k == "site_founded" and book.home_of(e["site_uid"]) is not None:
+            if any(x["kind"] == "site_abandoned" and x["a"] == book.home_of(e["site_uid"]) and not self.small(x, book, pop, far) for x in book.waiting):
+                return True                        # a whole place that moves is one story, told of the place they left
+        if k in ("raid", "conquest") and not e.get("act") and total:
+            here = pop.get(self.place_at(book, e["cell"], e["step"]))
+            if here is not None and here < max(10, .02 * total):
+                return True                        # a few huts change hands, even if it is the first time
+        if e.get("act") or not total or not self.mags[k] or k in ("god_act", "meteor", "pop_record"):
             return False
         if k == "first_people":
             return True                            # the first one told names them all
         if k in ("famine", "cold_deaths"):
             here = pop.get(e["a"], 0)              # a hamlet that loses a handful
             return here < 15 and m / max(1 - m, .02) * here < 6 and m <= self.mags[k][-1]
-        if k == "raid" and any(x["kind"] == "conquest" and (x["step"], x["a"], x["b"]) == (e["step"], e["a"], e["b"]) for x in book.waiting):
-            return True                            # its outcome is told instead
+        if k == "raid":
+            return any(x[0] < e["step"] for x in self.visits(book, e))     # the row it belongs to is told instead (stories.feud)
+        if k == "knowhow_lost":
+            # nothing anyone will miss: another machine that people understand does the same as well, and stands somewhere
+            d = book.designs.get(e["design"])
+            return bool(d) and "effect" in d and book.copies.get(d["id"], 0) <= 2 and any(
+                x["id"] != d["id"] and "effect" in x and words.best(x)[0] == words.best(d)[0] and words.best(x)[1] >= words.best(d)[1]
+                and x["id"] not in self.lost and book.copies.get(x["id"], 0) > 0 for x in book.designs.values())
+        if k == "conquest":
+            return any(x[2] and x[0] < e["step"] for x in self.visits(book, e))
         many = max(.15 * total, 20)
         sub = self.subject(e)
         lately = e["step"] - self.last_here.get((k, sub), -10 ** 9)
@@ -252,7 +298,8 @@ class Chronicle:
         site = pop.get(e["site_uid"]) if pop else None
         total = sum(pop.values()) if pop else 0
         if n is None and total and book is not None and not e.get("story"):
-            n = self.led(book, e) if e["kind"] == "leader_dies" else self.moved(book, e) if e["kind"] in ("split", "merge") else None
+            n = self.led(book, e) if e["kind"] == "leader_dies" else self.moved(book, e) if e["kind"] in ("split", "merge") else \
+                pop.get(self.place_at(book, e["cell"], e["step"])) if e["kind"] in ("raid", "conquest") else None
         if n is None:
             n = headcount(e)
         if n is None and site is not None:

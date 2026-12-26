@@ -120,30 +120,31 @@ def test_no_road_or_cart_in_a_river(flaws):
     for o in flaws["lands"]:
         r = o["roads"]
         assert r["ways"] > 20 and r["none"] == 0 and r["wet"] == r["cuts"] == 0, o["name"]              # also none across a brook without a ford
+    assert flaws["brook"] == 0
 
 
 def test_roads_lie_on_the_ground_and_climb_gently(flaws):
     for o in flaws["lands"]:
         r = o["roads"]
-        assert r["off"] < .05 and r["steep"] < 1.5 and r["steepest"] < 1.1, o["name"]                   # per cent of their length
+        assert r["off"] < .02 and r["steep"] < .8 and r["steepest"] < 1.1, o["name"]                   # per cent of their length
 
 
 def test_roads_do_not_turn_back(flaws):
     for o in flaws["lands"]:
         r = o["roads"]
-        assert r["corners"] == 0 and r["back"] <= 2 and r["twice"] <= 1 and r["beside"] < .15, o["name"]
+        assert r["corners"] == 0 and r["back"] == 0 and r["twice"] <= 1 and r["beside"] < .15, o["name"]
 
 
 def test_no_tears_craters_or_cliffs_round_towns(flaws):
     for o in flaws["lands"]:
         g = o["ground"]
-        assert g["looked"] > 40 and g["cuts"] <= 1 and g["cliffs"] <= 1 and g["rims"] <= 3, o["name"]
+        assert g["looked"] > 40 and g["cuts"] == g["steps"] == 0 and g["cliffs"] <= 1 and g["rims"] <= 1, o["name"]
 
 
 def test_rivers_lie_in_their_valleys(flaws):
     for o in flaws["lands"]:
         r = o["rivers"]
-        assert r["dams"] <= 2 and r["falls"] < .25 and r["kinks"] <= 2 and r["bends"] > .19, o["name"]
+        assert r["dams"] <= 2 and r["falls"] < .25 and r["kinks"] == 0 and r["bends"] > .19, o["name"]
 
 
 def test_rivers_are_drawn_on_the_ground_at_every_height(flaws):
@@ -168,4 +169,4 @@ def test_the_source_never_leaves_one_waiting(flaws):
     s = flaws["source"]
     assert s["early"] == 6 and s["earlyBefore"] and s["sameEarly"]                                      # the planet before the first land, and it does not jump
     assert s["last"] == "edit14" and 2 < s["shown"] <= 15 and s["nulls"] == 0                           # edits faster than it builds
-    assert s["forgot"] and s["raised"] < 12 and s["none"] and s["after"] and s["held"] <= 8.5
+    assert s["forgot"] and s["raised"] < 30 and s["none"] and s["after"] and s["held"] <= 8.5                 # raised: its place among 60, where it was the 55th

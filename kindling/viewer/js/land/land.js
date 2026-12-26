@@ -107,10 +107,13 @@ export class Land {
         let cx = x0 + bx * t - x, cy = y0 + by * t - y, cz = z0 + bz * t - z, dd = cx * cx + cy * cy + cz * cz; const most = (D[o + 3] > D[o + STRIDE + 3] ? D[o + 3] : D[o + STRIDE + 3]) * METRE * 1.1; if (dd > most * most) continue;
         { // on the smooth curve through the points, not on the straight line between them
           const p = (r * PER + k) * 3, xa = pts[p], ya = pts[p + 1], za = pts[p + 2], xb = pts[p + 9], yb = pts[p + 10], zb = pts[p + 11]; let t2 = t * t, t3 = t2 * t, a = -.5 * t3 + t2 - .5 * t, b = 1.5 * t3 - 2.5 * t2 + 1, c = -1.5 * t3 + 2 * t2 + .5 * t, d = .5 * t3 - .5 * t2; cx = xa * a + x0 * b + x1 * c + xb * d - x; cy = ya * a + y0 * b + y1 * c + yb * d - y; cz = za * a + z0 * b + z1 * c + zb * d - z;
-          for (let turn = 0; ; turn++) {
+          // The refining is for near the water. As far off as a bend is round it would jump from one end of the stretch to the other: there the straight line's own t is kept
+          const t0 = t, near = smooth(500, 200, Math.sqrt(dd) * R_M);
+          if (near > 0) for (let turn = 0; ; turn++) {
             a = -1.5 * t2 + 2 * t - .5; b = 4.5 * t2 - 5 * t; c = -4.5 * t2 + 4 * t + .5; d = 1.5 * t2 - t; const ux = xa * a + x0 * b + x1 * c + xb * d, uy = ya * a + y0 * b + y1 * c + yb * d, uz = za * a + z0 * b + z1 * c + zb * d; const go = (cx * ux + cy * uy + cz * uz) / (ux * ux + uy * uy + uz * uz); t -= go; t = t < 0 ? 0 : t > 1 ? 1 : t;
             t2 = t * t; t3 = t2 * t; a = -.5 * t3 + t2 - .5 * t; b = 1.5 * t3 - 2.5 * t2 + 1; c = -1.5 * t3 + 2 * t2 + .5 * t; d = .5 * t3 - .5 * t2; cx = xa * a + x0 * b + x1 * c + xb * d - x; cy = ya * a + y0 * b + y1 * c + yb * d - y; cz = za * a + z0 * b + z1 * c + zb * d - z; if (turn || t === 0 || t === 1 || go < .015 && go > -.015) break;
           }
+          if (near > 0 && near < 1 && t !== t0) { t = t0 + (t - t0) * near; t2 = t * t; t3 = t2 * t; a = -.5 * t3 + t2 - .5 * t; b = 1.5 * t3 - 2.5 * t2 + 1; c = -1.5 * t3 + 2 * t2 + .5 * t; d = .5 * t3 - .5 * t2; cx = xa * a + x0 * b + x1 * c + xb * d - x; cy = ya * a + y0 * b + y1 * c + yb * d - y; cz = za * a + z0 * b + z1 * c + zb * d - z; }
           dd = cx * cx + cy * cy + cz * cz;
         }
         const d = Math.sqrt(dd) * R_M, reach = D[o + 3] + (D[o + STRIDE + 3] - D[o + 3]) * t; if (d >= reach) continue;
