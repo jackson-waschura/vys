@@ -4,7 +4,7 @@ import jax.numpy as jnp
 
 from ..core import config as K
 from ..core.det import segcount, segsum
-from ..core.names import EV, J, T
+from ..core.names import EV, J, P, T
 from .graves import FED, WARM
 from .tools import hash01, seg_best, seg_mean
 
@@ -75,6 +75,13 @@ def rations(w):
     return jnp.clip(st.fed[s] * claim / jnp.maximum(mean[s], .2), 0, 1)
 
 
+def clothed(w):
+    """[S] 0..1 how well the people of each site can cover themselves: 6 kg of something woven each is plenty."""
+    pr = w.mats.props
+    woven = (pr[:, P["fibrous"]] > .5) & (pr[:, P["food"]] < .02) & w.mats.alive
+    return jnp.clip((w.sites.stock * woven).sum(1) / (.006 * jnp.maximum(w.sites.pop, 1)), 0, 1)
+
+
 def weather_wear(w):
     """Weekly health lost to each stress, [Q] arrays keyed by cause."""
     p, st, s = w.ppl, w.sites, jnp.clip(w.ppl.site, 0)
@@ -89,7 +96,7 @@ def weather_wear(w):
     cold = .16 * chill * (1 - st.warm[s]) * (1 - .4 * roof) + .012 * bitter * (1 + bitter) * out
     heat = .05 * jnp.clip((temp - 33) / 12, 0, 20) * (1 - .5 * roof)
     shade = 1 - .55 * w.life.forest[c]
-    sun = .042 * w.sky.uv[c] * shade * (out * .8 + .7 * (1 - roof))
+    sun = .042 * w.sky.uv[c] * shade * (out * .8 + .7 * (1 - roof)) * (1 - .65 * clothed(w)[s])
     foul = .02 * w.life.dirt[c] + .03 * w.sky.ash[c]
     hungry = 1 - rations(w)
     return {"hunger": .13 * hungry**1.6 * (1 + .25 * (frail - 1)) * (.55 + .9 * hash01(p.uid, 6)), "cold": cold * frail, "heat": heat * frail,

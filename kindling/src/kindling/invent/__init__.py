@@ -132,8 +132,8 @@ def _prototype(key, w, mem, s, who, lib_flat, lib_parts, fits, trust):
 
     def change(a, x):
         j, k = x
-        ks = jax.random.split(k, CANDIDATES + 1)
-        c = jax.vmap(lambda k: edits.idea(k, a, open_, stuff))(ks[1:])
+        ks = jax.random.split(k)
+        c = edits.ideas(ks[1], CANDIDATES, a, open_, stuff)
         look = jax.vmap(lambda c: edits.look(c, a, fits, aim))(c)
         liking = trust * guided * hunch.odds(mem["hunch"]["net"], look)
         pick = jnp.where(guided & (trust > 0), jax.random.categorical(ks[0], liking), 0)
@@ -277,7 +277,8 @@ def step(w, cfg, g, key):
 
     c = jnp.clip(s, 0)
     g_, heat, watts, run, make = jax.vmap(yard.at_place)(mine, mem["air"][c])
-    q = jax.vmap(yard.quality)(g_, heat, watts, run, make, si.pop[c].astype(jnp.float32))
+    q = jax.vmap(yard.quality)(g_, heat, watts, run, make, si.pop[c].astype(jnp.float32),
+                                (made["blocks"][:, 0] > 0).sum(-1))
     n = yard.niches(yard.source_of(mine, yard.has_handle(jax.vmap(unflat)(made["blocks"]))), heat)
     # a try that came to nothing counts against the thing it started from
     base = jnp.where((s >= 0) & (made["base"] >= 0), c * yard.N_NICHE + made["base"], -1)
@@ -318,8 +319,8 @@ def mutate(key, design: Design, open_parts, stuff, net=None, fits=None, aim=yard
 
     def one(a, x):
         j, k = x
-        k = jax.random.split(k, CANDIDATES + 1)
-        c = jax.vmap(lambda k: edits.idea(k, a, open_parts, stuff))(k[1:])
+        k = jax.random.split(k)
+        c = edits.ideas(k[1], CANDIDATES if net is not None else 1, a, open_parts, stuff)
         pick = 0
         if net is not None:
             look = jax.vmap(lambda c: edits.look(c, a, fits, jnp.int32(aim)))(c)

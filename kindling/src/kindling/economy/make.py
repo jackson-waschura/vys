@@ -21,7 +21,7 @@ def _cellsum(x, w, n, q):
 
 def fields(w, n, out, g):
     """Till, water, reap. Returns (world, grain and straw in t added to stock)."""
-    si, C = w.sites, w.road.shape[0]
+    si = w.sites
     farm = si.labour[:, J["farm"]] * si.alive
     area = g.area[n.cell]
     # nature waters fields from `output` lift; what is added here is only buckets and ditches dug by hand
@@ -52,8 +52,8 @@ def wild(w, n, cfg, g):
     around = jnp.concatenate([n.cell[:, None], g.nbr[n.cell]], 1)
     land = w.land.height[around] > 0
     game = w.life.game[around]
-    shore = (~land & (w.land.height[around] > -400)) * (1 - w.sky.ice[around]) * .5
-    river = (jnp.clip(jnp.log1p(w.water.flow[around]) / 6, 0, 1) * .3) * (1 - w.sky.ice[around]) * land
+    shore = (~land & (w.land.height[around] > -400)) * (1 - .5 * w.sky.ice[around]) * .5      # there are fish under the ice
+    river = (jnp.clip(jnp.log1p(w.water.flow[around]) / 6, 0, 1) * .3) * (1 - .6 * w.sky.ice[around]) * land
     bearing = game * land + shore + river                                # share of the best country's plenty
     limit = (bearing * g.area[around] * jnp.array([1., .5, .5, .5, .5])).sum(1) * .22 * n.share   # person-weeks/week: one mouth to 5 km2
     ask = hands * 4.5 * (.8 + .2 * n.mult) * jnp.clip(bearing.mean(1) * 2.5, .1, 1)
@@ -183,7 +183,7 @@ def workshops(w, n, out, hot, cap, stock, hands, key):
     Returns (world with new materials, stock, t of waste)."""
     si, S, M = w.sites, w.sites.pop.shape[0], K.N_MATS
     m, pr = w.mats, w.mats.props
-    kc, ke, kp = jax.random.split(key, 3)
+    _, ke, kp = jax.random.split(key, 3)
     fire = jnp.maximum(hot, OPEN_FIRE)
     cap_hot = jnp.where(hot > OPEN_FIRE, cap, 0) + .03 * hands
     # --- known recipes

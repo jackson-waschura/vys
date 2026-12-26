@@ -203,7 +203,7 @@ export function create(ctx) {
       }
       return best;
     },
-    ready() { return dist() > FAR || !view.a || (!busy && tick > 2); },
+    ready() { return dist() > FAR || !view.a || !data.designs.length || !data.mats.length || (!busy && tick > 2); },
     dispose() { offs.forEach(f => f()); scrap(); scene.remove(group); }
   };
   function dist() { return rig.dist / M / 1000; }

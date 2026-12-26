@@ -133,7 +133,9 @@ def _climate(w, cfg, t, pace=1.0):
     q = water.gather_rivers(local, land_.down, land, n)
     me = jnp.arange(cfg.n_cells, dtype=jnp.int32)
     pit = land & (land_.down == me)
-    flow = jnp.where(land, wat.flow + .55 * (q - wat.flow), 0.0)
+    # half of what runs is last week's water still in the channel, so machines can draw on a river that gets none this week
+    flow = jnp.where(land, jnp.maximum(wat.flow + .55 * (q - wat.flow), 0), 0.0)
+    q = jnp.maximum(q, 0)
     surge = q / (wat.flow + 6 * jnp.sqrt(jnp.maximum(wat.flow, 0)) + 25)
     over = jnp.where(land & ~pit, jnp.clip(surge - 1.05, 0, 4) * smooth01(q, 15, 120), 0)
     stage = wat.lake * .45 + 1.1 * over
@@ -217,21 +219,18 @@ def _hazards(w, w0, x, lost, cfg, key):
     # --- quakes and volcanoes. Rock is slow, so it is looked at every CRUST_EVERY weeks, or at once if a god has just
     # strained it to the limit. Vents are fixed places where plates are pushed together; a slipping fault can uncork one.
     def move(stress):
-        slip, squeeze = hazard.faults(w, cfg)
-        slip, squeeze = _once((slip, squeeze))
-        s, broke, lab = hazard.slip_all(jnp.clip(stress + CRUST_EVERY * hazard.load_rate(slip, w.causes.tectonics), 0, 1),
-                                        slip, hazard.strength_of(w.causes.seed, C), cfg)
+        s, broke, lab, slip, squeeze = _once(hazard.crust(w, stress, CRUST_EVERY, cfg))
         vent = (hazard.scramble(jnp.arange(C), w.causes.seed + 313) < g.area / 700) & (slip > .1) & (squeeze > -.2) & (height > -1500)
         shaken = broke | air.around(broke, n).any(1)
         odds = jnp.where(vent, w.causes.tectonics * (.4 + squeeze) * CRUST_EVERY / (500.0 * 52) * jnp.where(shaken, 60, 1), 0)
         odds = odds / jnp.maximum(jax.random.uniform(k_volc, (C,)), 1e-9)
         v = jnp.argmax(odds).astype(jnp.int32)
-        return s, broke, lab, v, odds[v] > 1
+        centre, km2 = hazard.biggest(lab, broke, g.area, C, care)
+        return s, broke.any(), centre, km2, v, odds[v] > 1
     due = (w.step % CRUST_EVERY == 0) | (stress.max() >= .999)
-    stress, broke, lab, v, blow = jax.lax.cond(due, move, lambda s: (s, jnp.zeros(C, bool), jnp.full(C, -1, jnp.int32), jnp.int32(0), jnp.bool_(False)), stress)
-    centre, km2 = hazard.biggest(lab, broke, g.area, C, care)
+    still = lambda s: (s, jnp.bool_(False), jnp.int32(0), jnp.float32(0), jnp.int32(0), jnp.bool_(False))
+    stress, big, centre, km2, v, blow = jax.lax.cond(due, move, still, stress)
     M = hazard.magnitude(km2)
-    big = broke.any()
     felt = jnp.where(big, care[centre], 0)
     q_mag = jnp.clip((M - 5) / 4, 0, 1)                             # M5 -> 0, M9 -> 1
     ev = events.emit(ev, EV["quake"], centre, -1, -1, q_mag, big & ((M >= 7.4) | ((M >= 5.6) & (felt > .25))))
@@ -440,8 +439,6 @@ def init(w, cfg, g):
 def _strain(w, cfg):
     """Fault strain after a few centuries of loading and slipping, so the first quakes are neither early nor late."""
     C = cfg.n_cells
-    slip, _ = hazard.faults(w, cfg)
-    s = jnp.where(w.land.stress.max() > 0, w.land.stress, hazard.scramble(jnp.arange(C), w.causes.seed + 5) * .7 * jnp.minimum(1, slip * 25))
-    hard = hazard.strength_of(w.causes.seed, C)
-    rate = hazard.load_rate(slip, w.causes.tectonics) * 52 * 2
-    return jax.lax.fori_loop(0, 120, lambda i, x: hazard.slip_all(jnp.clip(x + rate, 0, 1), slip, hard, cfg)[0], s)
+    slip = hazard.crust(w, jnp.zeros(C), 0, cfg)[3]
+    s = jnp.where(w.land.stress.max() > 0, w.land.stress, hazard.scramble(jnp.arange(C), w.causes.seed + 5) * .7 * (slip > 0))
+    return jax.lax.fori_loop(0, 120, lambda i, x: hazard.crust(w, x, 104, cfg)[0], s)

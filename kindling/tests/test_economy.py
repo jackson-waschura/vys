@@ -9,7 +9,7 @@ import pytest
 from kindling import economy as eco
 from kindling.core import config as K, know
 from kindling.core.grid import make_grid
-from kindling.core.names import E, EV, J, PL, P, PROBES
+from kindling.core.names import E, EV, J, P, PROBES
 from kindling.core.state import empty_world
 from kindling.economy import links, machines, make, market as tr, needs, recipes
 
@@ -464,10 +464,13 @@ def test_nobody_keeps_digging_what_nobody_wants():
 def test_hungry_and_cold_people_do_not_wait_for_orders():
     w = world()
     w = edit(w, fed=w.sites.fed * 1., warm=w.sites.warm * 1.)
+    w = w.replace(life=w.life.replace(crop=w.life.crop * 0))
     base = needs.sensible(w)
     hungry, cold = needs.sensible(edit(w, fed=w.sites.fed * .6)), needs.sensible(edit(w, warm=w.sites.warm * .4))
     assert float(hungry[0, J["forage"]]) > float(base[0, J["forage"]]) + 1 and float(hungry[0, J["build"]]) < .5 * float(base[0, J["build"]])
     assert float(cold[0, J["wood"]]) > float(base[0, J["wood"]]) + 1
+    field = edit(w, fed=w.sites.fed * .6).replace(life=w.life.replace(crop=w.life.crop + .5))         # half grown will do
+    assert bool(look(field).ripe[0]) and float(needs.sensible(field)[0, J["farm"]]) > float(hungry[0, J["farm"]]) + 1
     for x in (hungry, cold):
         assert np.allclose(x.sum(1), base.sum(1), rtol=1e-5) and (np.asarray(x) >= 0).all()
 

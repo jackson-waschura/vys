@@ -1,3 +1,4 @@
+import dataclasses
 import functools
 import jax
 import jax.numpy as jnp
@@ -5,8 +6,9 @@ import numpy as np
 import pytest
 from kindling import nature
 from kindling.core.config import TIERS
-from kindling.core.grid import make_grid
+from kindling.core.grid import locate, make_grid
 from kindling.core.names import E, EV, J
+from kindling.core.state import empty_world
 from kindling.nature import air, hazard, life, water
 from kindling.nature.testworld import rough_planet
 
@@ -28,14 +30,24 @@ def _run(w, weeks):
 
 
 @jax.jit
-def _year(w):
-    def f(w, _):
-        w = nature.step(w.replace(ev=nature.events.clear(w.ev)), CFG, G, jax.random.fold_in(w.key, w.step))
+def _year(w, weeks=52, keep_events=False):
+    """`weeks` can be less than 52: the world then stands still for the rest. One function, so the step is compiled once."""
+    def week(w):
+        ev = jax.tree.map(lambda a, b: jnp.where(keep_events, a, b), w.ev, nature.events.clear(w.ev))
+        w = nature.step(w.replace(ev=ev), CFG, G, jax.random.fold_in(w.key, w.step))
+        return w.replace(step=w.step + 1)
+
+    def f(w, i):
+        w = jax.lax.cond(i < weeks, week, lambda w: w, w)
         mean = lambda x: (x * G.area).sum() / G.area.sum()
         land = w.land.height > 0
         g = jnp.array([mean(w.sky.temp), mean(w.sky.rain), mean(w.life.forest), mean(w.sky.snow), mean(w.water.moist * land), mean(w.land.soil)])
-        return w.replace(step=w.step + 1), (g, w.sky.temp, w.sky.rain, w.ev)
-    return jax.lax.scan(f, w, None, length=52)
+        return w, (g, w.sky.temp, w.sky.rain, w.ev)
+    return jax.lax.scan(f, w, jnp.arange(52))
+
+
+def _week(w, **kw):
+    return _year(w, 1, **kw)[0]
 
 
 @functools.lru_cache(maxsize=None)
@@ -117,7 +129,7 @@ def test_long_years_swing_much_harder():
 
 
 def test_a_century_brings_no_drift_and_no_spam():
-    w = grown()
+    w = w0 = grown()
     decades, told = [], 0
     for _ in range(10):
         w, (g, _, _, ev) = _run(w, 520)
@@ -127,6 +139,9 @@ def test_a_century_brings_no_drift_and_no_spam():
     assert np.isfinite(decades).all()
     assert abs(first[0] - last[0]) < 3 and abs(first[1] / last[1] - 1) < .2 and abs(first[2] - last[2]) < .06
     assert 5 < told < 600                                           # under six a year on an empty world
+    land = np.asarray(w.land.height) > 0                            # the land began near its own balance
+    for part, f, most in (("life", "forest", .09), ("life", "game", .08), ("land", "soil", .05)):
+        assert abs(mean(getattr(getattr(w0, part), f), land) - mean(getattr(getattr(w, part), f), land)) < most, f
     for x in jax.tree.leaves((w.land, w.sky, w.water, w.life)):
         assert np.isfinite(np.asarray(x)).all()
 
@@ -170,15 +185,13 @@ def test_quake_sizes_have_a_heavy_tail_and_shake_the_ground():
     # built once by hand: no weather needed
     cfg = TIERS["small"]
     w = rough_planet(cfg, 1, **EARTH)
-    slip, _ = hazard.faults(w, cfg)
-    hard = hazard.strength_of(w.causes.seed, cfg.n_cells)
-    rate = hazard.load_rate(slip, .4)
+    C = cfg.n_cells
 
     @jax.jit
     def many(s):
         def f(s, _):
-            s, broke, lab = hazard.slip_all(jnp.clip(s + rate * 8, 0, 1), slip, hard, cfg)
-            return s, jnp.sort(hazard.segcount(lab, cfg.n_cells, broke))[-6:]
+            s, broke, lab, _, _ = hazard.crust(w, s, 8, cfg)
+            return s, jnp.sort(hazard.segcount(lab, C, broke))[-6:]
         return jax.lax.scan(f, s, None, length=3000)
     s = nature._strain(w, cfg)
     s, n = many(s)
@@ -187,7 +200,7 @@ def test_quake_sizes_have_a_heavy_tail_and_shake_the_ground():
     assert len(n) > 100 and n.max() >= 12 * np.median(n)             # most are small, a few run a long way
     counts = [(n >= k).sum() for k in (1, 8, 30)]
     assert counts[0] > counts[1] > counts[2] > 3
-    fault = int(np.argmax(np.asarray(slip)))
+    fault = int(np.argmax(np.asarray(hazard.crust(w, s, 0, cfg)[3])))
     a = w.replace(land=w.land.replace(stress=jnp.asarray(hazard.blob(fault, 40., cfg) * .9)))
     b = w.replace(land=w.land.replace(stress=jnp.zeros(cfg.n_cells)))
     i = np.asarray(nature.quake_intensity(a, b))
@@ -238,17 +251,25 @@ def test_crops_ripen_in_season_and_die_of_cold():
     assert dry[0] < .1
 
 
-def test_lifted_water_saves_a_dry_field():
+def test_lifted_water_saves_a_dry_field_and_leaves_less_downstream():
     w = grown()
-    cell = int(np.argmax(np.asarray((w.land.height > 5) * (w.water.flow > 20) * (w.sky.temp > 15))))
+    land, down = np.asarray(w.land.height) > 0, np.asarray(w.land.down)
+    inland = land[down] & land & (down != np.arange(CFG.n_cells))
+    cell = int(np.argmax(np.asarray((w.water.flow > 5) * (w.water.flow < 80) * (w.sky.temp > 12)) * inland * (2 - np.asarray(w.water.moist))))
     v = _village(w, cell, 200, farm=60.)
-    v = v.replace(life=v.life.replace(farm=v.life.farm.at[cell].set(.01)), water=v.water.replace(moist=v.water.moist * 0 + .03),
-                  sky=v.sky.replace(temp=v.sky.temp * 0 + 22))
-    x = dict(land=v.land.height > 0, tilt=jnp.zeros((CFG.n_cells, 3)), light=jnp.ones(CFG.n_cells), pit=jnp.zeros(CFG.n_cells, bool),
-             suit=v.life.forest, runoff=v.life.crop, over=v.life.crop)
-    field = lambda v: float(nature._living(v, x, CFG)[0].life.crop[cell])
-    pump = v.replace(sites=v.sites.replace(output=v.sites.output.at[0, E["lift"]].set(2000.)))
-    assert field(pump) > 5 * field(v) + .02
+    v = v.replace(life=v.life.replace(farm=v.life.farm.at[cell].set(.3), crop=v.life.crop * 0), water=v.water.replace(moist=jnp.where(land, .06, 1.)))
+    pump = v.replace(sites=v.sites.replace(output=v.sites.output.at[0, E["lift"]].set(8000.)))
+    a, b = _week(v), _week(pump)
+    river, lake = water.lifted(pump, G, CFG.n_cells)
+    m3 = float(river.sum() + lake.sum())
+    assert m3 > 1e5 and float(water.lifted(v, G, CFG.n_cells)[0].sum()) == 0
+    assert m3 < 1.001 * 8000 * 250 and float(river[cell]) <= .5 * float(v.water.flow[cell]) * water.WEEK_S
+    assert b.life.crop[cell] > 1.5 * a.life.crop[cell]
+    # the river below is poorer by exactly that much (its flow follows with a lag of .55), and the soil above richer
+    lost = float(a.water.flow[down[cell]] - b.water.flow[down[cell]]) * water.WEEK_S / .55
+    assert abs(lost / float(river.sum()) - 1) < .05
+    gained = float((b.water.moist - a.water.moist)[cell] * water.capacity(v.land.soil[cell])) * AREA[cell] * 1e3
+    assert abs(gained / m3 - 1) < .05
 
 
 def test_filthy_crowded_towns_fall_ill_more_often():
@@ -299,3 +320,84 @@ def test_shaking_from_events_fades_with_distance_and_size():
     big, small = q(.8), q(.3)
     assert big[0] > big[1] > big[2] and big[0] > .7 and big[2] < .05 and small[1] < big[1]
     assert np.asarray(nature.shaking(w.replace(ev=nature.events.clear(w.ev)), cells)).max() == 0
+
+
+def test_a_dry_spell_is_really_dry():
+    """The spell named in a drought event must be the thing that keeps the rain away."""
+    w = grown()
+    _, (_, _, R, _) = _run(w, 520)
+    al = air.aloft(CFG.n_face)
+    spell = np.asarray(jax.vmap(lambda t: air.fine(nature._odd_years(w.key, t, al)[1], al))(jnp.arange(520.)))
+    R, land = np.asarray(R), np.asarray(w.land.height) > 0
+    usual = np.stack([R[i::52].mean(0) for i in range(52)])[np.arange(520) % 52]
+    dry, wet = (R[m & land].sum() / usual[m & land].sum() for m in (spell < -1.2, spell > 1.2))
+    assert dry < .7 and wet > 1.3
+
+
+@pytest.mark.parametrize("kw", [dict(ecc=.5, year_scale=20, tilt=60), dict(sun=.7, day_hours=200), dict(sun=1.4, air=4., gravity=3),
+                                dict(water=0., air=.3, gravity=20), dict(water=1., tectonics=1), dict(year_scale=.2, day_hours=6, uv=1)])
+def test_harsh_causes_stay_in_range(kw):
+    w, _ = _run(grown(**kw), 104)
+    unit = [w.sky.ice, w.sky.uv, w.sky.ash, w.water.moist, w.land.stress, w.land.soil, *jax.tree.leaves(w.life)]
+    for x in map(np.asarray, unit):
+        assert np.isfinite(x).all() and x.min() >= 0 and x.max() <= 1
+    for x in map(np.asarray, (w.sky.rain, w.sky.snow, w.sky.wind, w.water.flow, w.water.speed, w.water.lake)):
+        assert np.isfinite(x).all() and x.min() >= 0
+    assert -170 < float(w.sky.temp.min()) and float(w.sky.temp.max()) < 96
+
+
+def _crowded(w):
+    """Every site row in use, on land, some sharing a cell, with absurd amounts of labour and machine work."""
+    n = CFG.max_sites
+    c = jnp.asarray(np.random.RandomState(3).choice(np.flatnonzero(np.asarray(w.land.height) > 0), n), jnp.int32).at[1].set(0).at[0].set(0)
+    s = w.sites
+    s = s.replace(alive=s.alive | True, cell=c, uid=jnp.arange(n), pop=s.pop * 0 + 20000, house=s.house + 1., labour=s.labour + 2e4, output=s.output + 1e7,
+                  link=s.link.at[:, 0].set(jnp.roll(jnp.arange(n), 1)), traded=s.traded + 50)
+    return w.replace(sites=s, life=w.life.replace(farm=w.life.farm.at[c].set(.5), plague=w.life.plague.at[0].set(1.)))
+
+
+def test_shapes_types_full_tables_and_owned_fields():
+    w = _crowded(grown())
+    full = w.replace(ev=w.ev.replace(n=jnp.int32(16), kind=w.ev.kind + 3))
+    out = _week(full, keep_events=True)
+    sig = lambda w: [(x.shape, x.dtype) for x in jax.tree.leaves(w)]
+    assert jax.tree.structure(out) == jax.tree.structure(w) and sig(out) == sig(w)
+    assert int(out.ev.n) == 16 and (np.asarray(out.ev.kind) == 3).all()     # a full table keeps what it had
+    same = lambda a, b: all((np.asarray(x) == np.asarray(y)).all() for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b), strict=True))
+    for part in ("causes", "road", "mats", "lib", "ppl", "sites", "learn", "next_uid"):
+        assert same(getattr(out, part), getattr(w, part)), part
+    for f in ("plate", "ore", "down"):
+        assert same(getattr(out.land, f), getattr(w.land, f)), f
+    v, _ = _run(w, 104)
+    for x in jax.tree.leaves((v.land, v.sky, v.water, v.life)):
+        x = np.asarray(x)
+        assert np.isfinite(x).all()
+    assert float(v.life.plague.max()) <= 1 and float(v.water.flow.min()) >= 0
+
+
+def test_a_strained_point_goes_off_at_once():
+    w = grown().replace(step=jnp.int32(5))                          # not a week the crust is looked at
+    slip = np.asarray(hazard.crust(w, w.land.stress, 0, CFG)[3])
+    c = int(np.argmax(slip * (np.asarray(w.land.height) > 0)))
+    near = np.asarray(hazard.blob(c, 90., CFG)) > 0
+    hard = np.asarray(hazard.strength_of(w.causes.seed, CFG.n_cells))
+    s = np.where(near, hard - .04, np.asarray(w.land.stress)); s[c] = 1
+    v = _week(_village(w, c, 500).replace(land=w.land.replace(stress=jnp.asarray(s, jnp.float32))))
+    k = np.asarray(v.ev.kind)
+    assert (k == EV["quake"]).any() and int(v.ev.cell[int(np.argmax(k == EV["quake"]))]) == c
+    assert float(v.land.stress[c]) < .7 and float(nature.quake_intensity(w.replace(land=w.land.replace(stress=jnp.asarray(s, jnp.float32))), v)[c]) > .5
+
+
+def test_reach_of_people_is_the_same_on_every_map():
+    seen = []
+    for n in (48, 96, 256):
+        cfg = dataclasses.replace(CFG, n_face=n)
+        g = make_grid(n)
+        w = empty_world(cfg, jax.random.key(0))
+        x0 = g.xyz[locate(np.array([.9, .3, .3]) / np.linalg.norm([.9, .3, .3]), n)]
+        w = w.replace(sites=w.sites.replace(alive=w.sites.alive.at[0].set(True), cell=w.sites.cell.at[0].set(int(locate(x0, n)))))
+        x = np.asarray(life.workers_near(w, cfg, jnp.zeros(CFG.max_sites).at[0].set(100.)), np.float64) * np.asarray(g.area)
+        km = 300 * np.linalg.norm(g.xyz - x0, axis=1)
+        assert abs(x.sum() - 100) < 3
+        seen.append(((x * km ** 2).sum() / x.sum()) ** .5)
+    assert max(seen) < 1.35 * min(seen) and 5 < min(seen) and max(seen) < 14, seen

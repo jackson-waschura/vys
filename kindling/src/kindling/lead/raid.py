@@ -96,7 +96,8 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     heap = s.stock[v] * like[:, None, :]                           # [S, 6, M]
     heavy = jnp.maximum(heap.sum(-1), 1e-6)
     meals = (heap * w.mats.props[:, P["food"]] * 1000).sum(-1) / heavy     # person-weeks in a tonne of loot
-    hunger = 1 - mem["fare"]
+    # Worth of a meal: more when life has been bad here, most when the stores will not see out the month.
+    need = .4 + jnp.maximum(4 * (1 - mem["fare"]), 1.8 * jnp.clip(1 - food_weeks(w) / 4, 0, 1))
     blood = .5 * pos(2 * kin(p.folk[h][:, None], p.folk[h[v]]) - 1)
     lure = .35 * (1 + t("greedy")) * pop[v] / (pop[v] + pop[:, None])
 
@@ -105,9 +106,9 @@ def raids(w, cfg, mem, leader, trust, head, seed):
         odds = att[:, None] ** 2 / (att[:, None] ** 2 + guess ** 2)
         carry = CARRY * nf[:, None]
         part = jnp.minimum(.7, carry / heavy)
-        gain = (meals * part * heavy / pop[:, None] / 6 * (.4 + 4 * hunger[:, None])
+        gain = (meals * part * heavy / pop[:, None] / 6 * need[:, None]
                 + .5 * jnp.minimum(heavy / carry.clip(.01), 1) * (.5 + .5 * t("greedy")) + lure)
-        pain = (1 - odds) * (.45 + 3 * nf[:, None] / pop[:, None] * (1 - .5 * t("harsh"))) + .06 * s.cost + .15
+        pain = (1 - odds) * (.45 + 3 * nf[:, None] / pop[:, None] * (1 - .5 * t("harsh"))) + .04 * s.cost + .15
         return odds * gain - pain - blood + .1 * t("bold") - .1 * t("patient"), part
 
     look, part = weigh(att, nf)

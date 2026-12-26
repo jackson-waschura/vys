@@ -14,8 +14,8 @@ import jax
 import jax.numpy as jnp
 
 from ..core import config as K
-from ..core.names import E, J, P, PL
-from . import links, machines, make, needs, roles
+from ..core.names import J, P, PL
+from . import links, machines, make, needs
 from .blend import blend, weights
 from .market import trade
 

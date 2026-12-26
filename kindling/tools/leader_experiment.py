@@ -7,7 +7,7 @@
 The main experiment: take a world at some year, copy it, strike down one person in each copy, and run all copies on
 with the same dice. The gap between a copy and the untouched run is what that one person was worth to the settlement.
 Leaders are compared with random grown people of the same settlement in the same world at the same moment. It runs in
-the toy economy by default; --world real uses kindling.world once that package exists.
+the toy economy by default; --world real uses the assembled kindling.world at tier "test".
 """
 import argparse
 import json
@@ -114,7 +114,9 @@ def engine(world):
     else:
         from kindling import world as real          # sibling package; imported only when asked for
         cfg = TIERS["test"]
-        begin = lambda seeds: jax.tree.map(lambda *a: jnp.stack(a), *[real.create(cfg, int(i)) for i in seeds])
+        # Plain arrays: a weakly typed leaf left by any package's init would make the year below compile twice.
+        plain = lambda x: x if jnp.issubdtype(x.dtype, jax.dtypes.prng_key) else jnp.asarray(np.asarray(x))
+        begin = lambda seeds: jax.tree.map(lambda *a: jnp.stack(a), *[jax.tree.map(plain, real.create(cfg, int(i))) for i in seeds])
         weeks = lambda w: (lambda r: r[0] if isinstance(r, tuple) else r)(real.run(w, cfg, 13))
 
     def run(w, seasons):
@@ -125,16 +127,48 @@ def engine(world):
     return begin, run
 
 
+def one_by_one(run, kill):
+    """(grow, futures) as below, but one world and one year at a time. Under vmap every `cond` runs both sides, so the
+    real world is far quicker this way, and only one small program has to be compiled."""
+    year = jax.jit(lambda w: run(w, 4))
+    strike = jax.jit(kill)
+    stack = lambda *a: jnp.stack(a)
+    pick = lambda w, i: jax.tree.map(lambda a: a[i], w)
+    n = lambda w: w.step.shape[0]
+
+    def grow(w, years):
+        def alone(w):
+            for _ in range(years):
+                w = year(w)[0]
+            return w
+        return jax.tree.map(stack, *[alone(pick(w, i)) for i in range(n(w))])
+
+    def futures(w, rows, years):
+        def alone(w, row):
+            w, seen = strike(w, row), []
+            for _ in range(years):
+                w, o = year(w)
+                seen.append(jax.tree.map(np.asarray, o))
+            return jax.tree.map(lambda *a: np.concatenate(a), *seen)
+        planets = [[alone(pick(w, i), r) for r in rows[i]] for i in range(n(w))]
+        return jax.tree.map(lambda *a: np.stack(a), *[jax.tree.map(lambda *a: np.stack(a), *p) for p in planets])
+    return grow, futures
+
+
 def experiment(world="toy", planets=24, batch=4, warm_years=10, after_years=6, places=3, controls=2, out=None):
     begin, run = engine(world)
-    grow = jax.jit(jax.vmap(lambda w: run(w, warm_years * 4)[0]))
     copies = places * (1 + controls) + 1
 
     def kill(w, row):
         hit = (jnp.arange(w.ppl.alive.shape[0]) == row)
         return w.replace(ppl=w.ppl.replace(alive=w.ppl.alive & ~hit, health=jnp.where(hit, 0., w.ppl.health)))
 
-    futures = jax.jit(jax.vmap(jax.vmap(lambda w, row: run(kill(w, row), after_years * 4)[1], (None, 0))))
+    if world == "real":
+        g_, f_ = one_by_one(run, kill)
+        grow, futures = lambda w: g_(w, warm_years), lambda w, rows: f_(w, rows, after_years)
+    else:
+        grow = jax.jit(jax.vmap(lambda w: run(w, warm_years * 4)[0]))
+        futures = jax.jit(jax.vmap(jax.vmap(lambda w, row: run(kill(w, row), after_years * 4)[1], (None, 0))))
     rows, t0 = [], time.time()
     for b in range(0, planets, batch):
         w = grow(begin(jnp.arange(b, b + batch) + 9000))

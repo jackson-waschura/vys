@@ -68,7 +68,10 @@ Town town(float slot) {
 }
 // a: peak share, ruin age 0..1, power 0..1, smoke   b: temp C, trend, snow, radius m   c: fed, moist, damage, burnt   d: wind x, z, ash, fade
 float countOf(Town t, float cat) { int c = int(cat + .1); return c < 4 ? t.n0[c] : t.n1[c - 4]; }
+/** The planet's own mesh is coarser than its land and can rise over a town on a crease. Drawing the whole town a touch nearer to the eye, along the line of sight, changes depth and nothing else. */
+float lift(vec3 rel) { return 1. - .0055 * smoothstep(70., 320., length(rel) / M); }
 /** Ground point at x, z metres (already times K) from the anchor, h metres above ground, relative to the eye. */
+float under(Town t, vec2 xz) { return max(metresAt(normalize(t.Y + (t.X * xz.x + t.Z * xz.y) * M)), 0.); }
 vec3 stand(Town t, vec2 xz, float h) {
   vec3 o = (t.X * xz.x + t.Z * xz.y) * M; float c = dot(o, o) * .5, m = max(metresAt(normalize(t.Y + o)), 0.);
   return t.at + o * (1. - c) + t.Y * (((m - t.ground) * RELIEF + h) * M - c);
@@ -118,7 +121,7 @@ void main() {
   vRel = rel; vN = t.X * n.x + t.Z * n.z + up * n.y; vD = up; vObj = position; vFolk = t.folk.rgb;
   vPart = part; vP = vec4(aPart.yz, position.y * aB.y, n.y);
   vS = vec4(aC.x, st.y, t.folk.w, t.b.z); vT = vec4(t.a.z, t.c.w, t.b.x, t.a.y);
-  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
+  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * (rel * lift(rel)), 1.);
 }`;
 
 export const BUILD_FRAG = `precision highp float;
@@ -190,7 +193,7 @@ void main() {
   vQ = q; vL = vec2(len, r); vA = (.10 + .30 * day) * smoothstep(0., .5, vis) * smoothstep(34., 9., uEyeH);
   vec2 xz = aA.xy + (e * q.x + vec2(-e.y, e.x) * q.y) * t.q;
   vec3 rel = stand(t, xz * t.K, .02) * .9985;
-  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
+  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * (rel * lift(rel)), 1.);
 }`;
 export const SHADE_FRAG = `precision highp float; in vec2 vQ; flat in vec2 vL; in float vA;
 void main() { float x = vQ.x - clamp(vQ.x, 0., vL.x), d = length(vec2(x, vQ.y)) / vL.y, a = smoothstep(1.25, .55, d) * (1. - .45 * smoothstep(0., vL.x + vL.y, vQ.x)); gl_FragColor = vec4(.10, .07, .11, a * vA); }`;
@@ -206,10 +209,13 @@ void main() {
   if (vis <= .003 || t.K <= 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float cy = cos(aA.z), sy = sin(aA.z); vec2 size = aB.xy * (type < .5 ? vec2(1., mix(.5, 1., vis) * sqrt(t.q)) : vec2(1.)), q = position.xy * size;
   vec2 xz = aA.xy + vec2(cy * q.x + sy * q.y, -sy * q.x + cy * q.y);
-  vec3 rel = stand(t, xz * t.K, .05) * (.9975 - aC.x * .0005);
+  // where the land folds upwards between two corners of this sheet, raise the corners by as much as the fold would poke through
+  vec2 u = vec2(cy, -sy) * size.x * t.K / 3., w = vec2(sy, cy) * size.y * t.K / 2., p0 = xz * t.K;
+  float two = 2. * under(t, p0), bulge = max(0., two - under(t, p0 + u) - under(t, p0 - u)) + max(0., two - under(t, p0 + w) - under(t, p0 - w));
+  vec3 rel = stand(t, p0, .05 + min(bulge * .55, 12. * t.K) * RELIEF) * (.9975 - aC.x * .0005);
   if (type > 1.5 && (type < 2.5 || t.K > 1.5)) vis *= smoothstep(2., 9., shoreAt(normalize(t.Y + (t.X * aA.x + t.Z * aA.y) * t.K * M)));                 // nobody ploughs the sea
   vRel = rel; vQ = q; vSize = size; vD = t.Y; vFolk = t.folk.rgb; vI = vec4(aC.x, type, vis * t.d.w, was * (1. - alive)); vB = t.b; vC = vec4(t.c.xy, t.d.z, t.c.w);
-  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
+  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * (rel * lift(rel)), 1.);
 }`;
 export const PAINT_FRAG = `precision highp float;
 ${NOISE_GLSL}${GROUND_GLSL.slice(GROUND_GLSL.indexOf('float sat'))}${LIGHT_GLSL}
@@ -289,7 +295,7 @@ void main() {
   float s = (8.5 + 9. * fire + aC.z) * (.92 + .08 * sin(uTime * (2. + aC.x * 3.) + aC.x * 40.));
   vec2 xz = aA.xy + position.xy * s * 2. * t.q + vec2(sin(aA.z), cos(aA.z)) * 3. * t.q;
   vec3 rel = stand(t, xz * t.K, .3) * .997; vQ = position.xy * 2.; vC = mix(vec3(1.,.50,.18), vec3(1.,.72,.38), t.a.z * (1. - fire)) * a * mix(.62, 1.5, smoothstep(1.5, 10., t.K));
-  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
+  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * (rel * lift(rel)), 1.);
 }`;
 export const GLOW_FRAG = `precision highp float; in vec2 vQ; in vec3 vC; void main() { float r = sat(1. - length(vQ)); gl_FragColor = vec4(vC * r * r, 1.); }`.replace('in vec2 vQ', 'float sat(float x) { return clamp(x, 0., 1.); } in vec2 vQ');
 

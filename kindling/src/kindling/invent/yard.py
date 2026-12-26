@@ -55,13 +55,13 @@ def saving(g, heat, run, make, gap, hot):
     return add.sum(-1) - used * run - make, add
 
 
-def quality(g, heat, watts, run, make, pop):
+def quality(g, heat, watts, run, make, pop, blocks):
     """[9] how good a contraption is at each output, wanted or not, for its cost. Only used to compare within a niche."""
     most = 2 + .25 * pop                                                                 # more than a place can use counts little
     v = jnp.concatenate([g, .01 * watts[None]])
     v = v * most / (v + most)
     v = v.at[SMELT].set(jnp.where(heat > OPEN_FIRE, v[SMELT] / (v[SMELT] + .3) * (heat - 600) / 200, 0.))
-    q = v / (run + make + .25)
+    q = v / (run + make + .25) * .98 ** blocks.astype(jnp.float32)                       # every block is one more thing to make and to break
     return jnp.where(v > .004, q, 0.)
 
 

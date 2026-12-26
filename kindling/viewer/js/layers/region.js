@@ -83,7 +83,7 @@ export function create(ctx) {
   const pools = {}, meshes = {};
   for (const k of KIND) { const g = shape(k); pools[k] = new Pool(g, STEP, 256, shape(k, true)); const m = meshes[k] = new THREE.Mesh(g, solid); m.frustumCulled = false; m.renderOrder = 3; m.visible = false; group.add(m); }
   const plane = (w, h) => { const p = new THREE.PlaneGeometry(1, 1, w, h), g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', p.attributes.position); g.setIndex(p.index); g.instanceCount = 0; return g; };
-  const paintPool = new Pool(plane(3, 2), STEP, 1024), paintMesh = make(paintPool.geo, G.PAINT_VERT, G.PAINT_FRAG, 1.2, { ...soft, side: THREE.DoubleSide });
+  const paintPool = new Pool(plane(3, 2), STEP, 1024, plane(1, 1)), paintMesh = make(paintPool.geo, G.PAINT_VERT, G.PAINT_FRAG, 1.2, { ...soft, side: THREE.DoubleSide });
   const shadePool = new Pool(plane(1, 1), STEP, 1024), shadeMesh = make(shadePool.geo, G.SHADE_VERT, G.SHADE_FRAG, 1.6, { ...soft, side: THREE.DoubleSide });
   const glowGeo = plane(1, 1), glowMesh = make(glowGeo, G.GLOW_VERT, G.GLOW_FRAG, 5, { ...soft, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
   const puff = new THREE.InstancedBufferGeometry(); { const p = [], ix = []; for (let i = 0; i < 12; i++) { p.push(-1, -1, i, 1, -1, i, 1, 1, i, -1, 1, i); ix.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4, i * 4 + 2, i * 4 + 3); } puff.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); puff.setIndex(ix); puff.instanceCount = 0; }
@@ -473,7 +473,7 @@ export function create(ctx) {
       api.K = U.uK.value = larger(dist);
       const hi = U.uEyeHi.value, lo = U.uEyeLo.value; hi.set(Math.fround(E.x), Math.fround(E.y), Math.fround(E.z)); lo.set(E.x - hi.x, E.y - hi.y, E.z - hi.z);
       // few-pixel things need few triangles; a little slack so the switch does not flutter
-      plainTrees = dist > (plainTrees ? 2.6 : 3); { const far = dist > (plainTowns ? 13 : 14.5); if (far !== plainTowns) { plainTowns = far; for (const k of KIND) meshes[k].geometry = far ? pools[k].far : pools[k].geo; } }
+      plainTrees = dist > (plainTrees ? 2.6 : 3); { const far = dist > (plainTowns ? 13 : 14.5); if (far !== plainTowns) { plainTowns = far; for (const k of KIND) meshes[k].geometry = far ? pools[k].far : pools[k].geo; paintMesh.geometry = far ? paintPool.far : paintPool.geo; } }
       choose(dist);
       for (const s of slots) if (s.uid >= 0) {
         state(s, dist, dt);
@@ -506,7 +506,7 @@ export function create(ctx) {
     },
     ready() { return !group.visible || !dirty && !waitingPlans && !woods.job && (tick > 2); },
     dispose() {
-      offs.forEach(f => f()); scene.remove(group); group.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); for (const k of KIND) { pools[k].geo.dispose(); pools[k].far.dispose(); } for (const k of woods.kinds) { k.g.dispose(); k.far.dispose(); } siteTex.dispose(); if (ctx.region === api) ctx.region = null;
+      offs.forEach(f => f()); scene.remove(group); group.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); paintPool.geo.dispose(); paintPool.far.dispose(); for (const k of KIND) { pools[k].geo.dispose(); pools[k].far.dispose(); } for (const k of woods.kinds) { k.g.dispose(); k.far.dispose(); } siteTex.dispose(); if (ctx.region === api) ctx.region = null;
     }
   };
 }

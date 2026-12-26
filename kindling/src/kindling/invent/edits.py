@@ -1,6 +1,6 @@
 """Blind changes to a machine, written so that several can be weighed against each other before one is made.
 
-A design here is flat: int32 [3, 120] = part, orient, material. `idea` draws one possible change, `carry_out` makes it,
+A design here is flat: int32 [3, 120] = part, orient, material. `ideas` draws possible changes, `carry_out` makes it,
 `look` says in a dozen small integers what the change is and what surrounds it, which is all the `hunch` network ever sees.
 Nothing here knows what a part is for.
 """
@@ -19,7 +19,7 @@ NB = K.N_BLOCKS
 SIZE = np.array(K.DESIGN_SHAPE)
 STEP = np.array([20, 4, 1])
 # what a change does, and how often it comes to mind when nothing has been learned
-OPS = dict(grow=.27, part=.12, orient=.11, stuff=.06, drop=.12, copy=.05, swap=.04, recast=.04, shift=.03, wedge=.06, mirror=.04, repeat=.06)
+OPS = dict(grow=.26, part=.12, orient=.11, stuff=.06, drop=.10, copy=.05, swap=.04, recast=.04, shift=.03, wedge=.05, mirror=.03, repeat=.04, strip=.07)
 OP = {n: i for i, n in enumerate(OPS)}
 MOST = 4                  # changes in one prototype, at most
 
@@ -52,32 +52,39 @@ def _any(key, mask):
     return jnp.argmax(mask * (jax.random.uniform(key, mask.shape) + 1e-3))
 
 
+def _draw(u, c):
+    """Index drawn in proportion to weights whose running sum is c, from one uniform number."""
+    return jnp.minimum((c <= u * c[-1] * .999999).sum(), c.shape[0] - 1)
+
+
 def _pick(u, weights):
-    """Index drawn in proportion to weights from one uniform number."""
-    c = jnp.cumsum(weights)
-    return jnp.minimum(jnp.searchsorted(c, u * c[-1] * .999999, side="right"), weights.shape[0] - 1)
+    return _draw(u, jnp.cumsum(weights.astype(jnp.float32)))
 
 
-def idea(key, a, open_parts, stuff):
-    """One possible change to `a`. open_parts [N_PARTS] bool; stuff [N_PARTS, M] weights for what to make each part of."""
-    k = jax.random.split(key, 6)
-    u = jax.random.uniform(k[0], (8,))
+N_U = 18                  # uniform numbers one idea is made from
+
+
+def ideas(key, n, a, open_parts, stuff) -> Idea:
+    """n possible changes to `a`. open_parts [N_PARTS] bool; stuff [N_PARTS, M] weights for what to make each part of."""
     full = a[0] > 0
-    op = _pick(u[0], jnp.array(list(OPS.values())))
-    here, there = _any(k[1], full), _any(k[2], full)
-    side, turn, ax = jax.random.randint(k[3], (3,), 0, jnp.array([6, 6, 3]))
-    part = _pick(u[1], open_parts.astype(jnp.float32))
-    beside = jnp.asarray(NBR)[here, side]
-    free = (beside < NB) & (_pad(a[0])[beside] == 0)
-    spot = jnp.where(free, beside, _any(k[4], ~full & _near(full).any(-1)))
-    # a new block is as often as not in line with the join, and often of its neighbour's stuff
-    along = jnp.where(u[2] < .4, side ^ (turn & 1), jnp.where(u[2] < .65, a[1, here], turn))
-    p_new = jnp.where(op == OP["grow"], part, jnp.where(op == OP["part"], part, a[0, here]))
-    w = stuff[p_new]
-    mat = _pick(u[3], w)
-    mat = jnp.where((u[4] < .45) & (w[a[2, here]] > 0) & (op != OP["stuff"]) & (op != OP["recast"]), a[2, here], mat)
-    r = jax.random.randint(k[5], (3,), 0, 3)
-    return Idea(op, here, there, side, spot, part, along, turn, mat, ax, r, u[4:])
+    pad = _pad(a[0])
+    blocks = jnp.cumsum(full.astype(jnp.float32))
+    edge = jnp.cumsum((~full & _near(full).any(-1)).astype(jnp.float32))
+    ops, parts, stuffs = jnp.cumsum(jnp.array(list(OPS.values()))), jnp.cumsum(open_parts.astype(jnp.float32)), jnp.cumsum(stuff, 1)
+
+    def one(u):
+        op, here, there, part = _draw(u[0], ops), _draw(u[1], blocks), _draw(u[2], blocks), _draw(u[3], parts)
+        side, turn, ax = (u[4] * 6).astype(jnp.int32), (u[5] * 6).astype(jnp.int32), (u[6] * 3).astype(jnp.int32)
+        beside = jnp.asarray(NBR)[here, side]
+        free = (beside < NB) & (pad[beside] == 0)
+        spot = jnp.where(free, beside, _draw(u[7], edge))
+        # a new block is as often as not in line with the join, and often of its neighbour's stuff
+        along = jnp.where(u[8] < .4, side ^ (turn & 1), jnp.where(u[8] < .65, a[1, here], turn))
+        p_new = jnp.where((op == OP["grow"]) | (op == OP["part"]), part, a[0, here])
+        same = (u[10] < .45) & (stuff[p_new, a[2, here]] > 0) & (op != OP["stuff"]) & (op != OP["recast"])
+        mat = jnp.where(same, a[2, here], _draw(u[9], stuffs[p_new]))
+        return Idea(op, here, there, side, spot, part, along, turn, mat, ax, (u[11:14] * 3).astype(jnp.int32), u[14:18])
+    return jax.vmap(one)(jax.random.uniform(key, (n, N_U)))
 
 
 def carry_out(i: Idea, a):
@@ -115,6 +122,8 @@ def carry_out(i: Idea, a):
     src_r = jnp.where(_pad(inside)[src_r], src_r, NB)
     more = jnp.where(is_["mirror"], m, _pad(a.T)[src_r].T)
     b = jnp.where((is_["mirror"] | is_["repeat"]) & ~full & (more[0] > 0), more, b)
+    # strip: a corner of the thing, or everything of one sort in it, is taken off at a stroke
+    b = jnp.where(is_["strip"] & jnp.where(i.coin[2] < .6, inside, full & (a[0] == a[0, here])), 0, b)
     # changes to one block
     at = jnp.where(is_["grow"] | is_["copy"], i.spot, here)
     now = b[:, at]
@@ -150,7 +159,7 @@ def look(i: Idea, a, fits, aim):
     host = jnp.where(grow, a[0, i.here], jnp.where(line > 0, line, beside))
     rel = jnp.where(line == host, 0, jnp.where(beside == host, 1, 2))
     other = jnp.where(line > 0, beside, 0)
-    joint = jnp.where(single | (i.op == OP["drop"]), (part * N_PARTS + host) * 3 + rel, 0)
+    joint = jnp.where(single | (i.op == OP["drop"]) | (i.op == OP["strip"]), (part * N_PARTS + host) * 3 + rel, 0)
     n = (a[0] > 0).sum()
     return jnp.stack([i.op, part, host, joint, other, P[nb[3]], lie // 2, jnp.asarray(XYZ)[at, 1] == 0, fits[part, mat],
                       jnp.searchsorted(jnp.array([3, 7, 13, 22]), n), aim, a[0, i.here]]).astype(jnp.int32)

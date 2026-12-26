@@ -1,6 +1,5 @@
 """What each site faces this week, what a unit of every machine effect would save it, and what a tonne of
 each material is worth there. Common currency: worker-weeks (ww), one person's work for a week."""
-import jax
 import jax.numpy as jnp
 
 from ..core import config as K
@@ -68,6 +67,12 @@ def tools(w):
     return jnp.clip(tool, 0, 1), hard
 
 
+def worth_reaping(w, cell):
+    """[S] bool. Ripe, or about to be lost to frost, or half grown beside people who go hungry."""
+    c = w.life.crop[cell]
+    return (w.life.farm[cell] > 0) & ((c > .75) | ((c > .25) & (w.sky.temp[cell] < 4)) | ((c > .4) & (w.sites.fed < .9)))
+
+
 def sensible(w):
     """[S, jobs] Labour as it is really spent, whatever was ordered. Fellers beside a mountain of logs and miners digging
     what nobody wants drift to the workshops: nearly all of them once a week's work is worth under a tenth of a week.
@@ -86,7 +91,7 @@ def sensible(w):
     go = jnp.where(si.alive, .75 * jnp.maximum(hungry, cold), 0.)
     gone = (lab[:, other] * go[:, None]).sum(1)
     food = gone * hungry / jnp.maximum(hungry + cold, 1e-6)
-    reap = ((w.life.farm[cell] > 0) & (w.life.crop[cell] > .75)).astype(jnp.float32) * .5
+    reap = .7 * worth_reaping(w, cell)
     lab = lab.at[:, other].multiply(1 - go[:, None])
     return lab.at[:, J["farm"]].add(food * reap).at[:, J["forage"]].add(food * (1 - reap)).at[:, J["wood"]].add(gone - food)
 
@@ -103,7 +108,7 @@ def look(w, cfg, g):
     source = jnp.minimum(604.8 * w.water.flow[cell] * .3 * (1 - w.sky.ice[cell]) + 200 * w.water.lake[cell]
                          + 30 * w.water.moist[cell], 1e5)
     crop = w.life.crop[cell]
-    ripe = (w.life.farm[cell] > 0) & ((crop > .75) | ((crop > .25) & (temp < 4)))
+    ripe = worth_reaping(w, cell)
     crop_t = YIELD_T * (.2 + .8 * w.land.soil[cell]) * (1 - .6 * w.life.dirt[cell]) * crop
     rho = w.land.ore[cell] / g.area[cell][:, None]
     # ore near the surface goes first, so a worked-out or thin deposit is a deep one

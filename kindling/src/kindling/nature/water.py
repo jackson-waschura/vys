@@ -61,7 +61,7 @@ def gather_rivers(local, down, land, n_face):
         return (acc + jax.ops.segment_sum(acc, to, num_segments=C + 1)[:C],
                 jnp.concatenate([to, jnp.array([C], jnp.int32)])[to])
     acc, _ = jax.lax.fori_loop(0, sweeps(n_face), double, (acc, to))
-    return jnp.maximum(acc, 0).astype(jnp.float32) * FLOW_Q
+    return acc.astype(jnp.float32) * FLOW_Q
 
 
 def river_speed(flow, height, down, dist_down, ice, gravity):

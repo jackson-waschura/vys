@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from kindling import lead
-from kindling.core import grid
+from kindling.core import events, grid
 from kindling.core.config import Cfg, STEPS_PER_YEAR as YEAR
 from kindling.core.names import EV, J, PL, T
 from kindling.core.state import empty_world
@@ -248,3 +248,146 @@ def test_tribute_and_relief_conserve_goods_but_for_the_carriers():
     assert float(v.sites.stock[1, 2]) > .05                     # the hungry vassal is fed
     assert 0 < float(v.sites.stock[0, 5]) < .1                  # and sends a little ore up
     assert abs(float(v.sites.stock[:, 5].sum()) - 3) < 1e-3 and 4.8 < float(v.sites.stock[:, 2].sum()) <= 5.0001
+
+
+# ---- adversarial: hostile worlds, wholesale turnover, ownership and types
+
+@functools.lru_cache
+def one_week():
+    return jax.jit(lambda w, k: lead.step(w.replace(ev=events.clear(w.ev)), CFG, G, k))
+
+
+def faults(w):
+    p, s, ev = w.ppl, w.sites, w.ev
+    bad = [f"{jax.tree_util.keystr(k)} not finite" for k, v in jax.tree_util.tree_leaves_with_path(w)
+           if jnp.issubdtype(v.dtype, jnp.floating) and not np.isfinite(np.asarray(v)).all()]
+    f = toy.forest_faults(p.leader, p.alive, follow.span(w.learn.lead["craft"], p.temper))
+    bad += [f"cycles, dead links, over-full: {f}"] if any(f) else []
+    bad += [n for n in ("trust", "health") if float(getattr(p, n).min()) < 0 or float(getattr(p, n).max()) > 1]
+    bad += ["plan"] if float(jnp.abs(p.plan.sum(1) - 1).max()) > 1e-3 or float(p.plan.min()) < 0 else []
+    bad += ["negative stock"] if float(s.stock.min()) < 0 else []
+    head, jobs_ = np.asarray(s.head), np.asarray(p.job)
+    bad += ["dead head"] if not np.asarray(p.alive)[head[head >= 0]].all() else []
+    bad += ["job"] if jobs_.min() < 0 or jobs_.max() > 9 or jobs_[~np.asarray(p.alive)].any() else []
+    n = int(ev.n)
+    k, a, b, m = (np.asarray(x[:n]) for x in (ev.kind, ev.a, ev.b, ev.mag))
+    bad += ["event"] if n and (a.min() < 0 or m.min() < 0 or m.max() > 1 or (b[k != EV["collapse"]] < 0).any()) else []
+    return bad
+
+
+def hostile(name):
+    w = toy.make(CFG, G, jax.random.key(1), 12, 36)
+    p, s, Q, S = w.ppl, w.sites, CFG.max_people, CFG.max_sites
+    at = lambda x: jnp.asarray(x, jnp.int32)
+    full = p.replace(alive=jnp.ones(Q, bool), uid=at(jnp.arange(Q)), site=at(jnp.arange(Q) % S))
+    return {
+        "nothing": lambda: empty_world(CFG, jax.random.key(0)),
+        "everyone dead": lambda: w.replace(ppl=p.replace(alive=p.alive & False)),
+        "every row taken": lambda: w.replace(ppl=full, sites=s.replace(pop=at(jnp.bincount(full.site, length=S)))),
+        "one city": lambda: w.replace(ppl=full.replace(site=full.site * 0), sites=s.replace(alive=jnp.arange(S) < 1, pop=at((jnp.arange(S) < 1) * Q))),
+        "all extreme": lambda: w.replace(ppl=p.replace(temper=jnp.sign(p.temper), job=p.job * 0 + J["fight"])),
+        "absurd riches": lambda: w.replace(sites=s.replace(stock=s.stock * 0 + 2e5, value=s.value + 2000., machine=s.machine * 0, count=s.count + 1e4)),
+        "endless winter": lambda: w.replace(causes=w.causes.replace(year_scale=jnp.float32(20)), sky=w.sky.replace(temp=w.sky.temp * 0 - 90)),
+        "notes in dead rows": lambda: w.replace(ppl=p.replace(skill=jnp.where(p.alive[:, None], p.skill, 1e6))),
+    }[name]()
+
+
+@pytest.mark.parametrize("name", ["nothing", "everyone dead", "every row taken", "one city", "all extreme", "absurd riches",
+                                  "endless winter", "notes in dead rows"])
+def test_hostile_worlds_stay_sane(name):
+    w = initial()(hostile(name))
+    for t in range(15):
+        w = one_week()(w, jax.random.key(t))
+        assert not faults(w), (t, faults(w))
+        w = w.replace(step=w.step + 1)
+
+
+def test_step_keeps_types_and_writes_only_what_it_may():
+    """A weakly typed output once made every scan over the real world compile twice (minutes)."""
+    w = initial()(toy.make(CFG, G, jax.random.key(2), 12, 36))
+    out = one_week()(w, jax.random.key(0))
+    leaves = lambda t: dict((jax.tree_util.keystr(k), v) for k, v in jax.tree_util.tree_leaves_with_path(t))
+    a, b = leaves(w), leaves(out)
+    assert a.keys() == b.keys()
+    assert not [k for k in a if (a[k].shape, a[k].dtype) != (b[k].shape, b[k].dtype)]
+    mine = (".learn.lead", ".ppl.leader", ".ppl.trust", ".ppl.plan", ".ppl.rank", ".ppl.root", ".ppl.job")
+    assert not [k for k in a if k.startswith(mine) and (getattr(a[k], "weak_type", False) or getattr(b[k], "weak_type", False))]
+    may = mine + (".ev", ".ppl.fame", ".sites.head", ".sites.stock", ".sites.pop", ".ppl.alive", ".ppl.health", ".ppl.site")
+    assert not [k for k in a if not k.startswith(may) and k != ".key" and not np.array_equal(np.asarray(a[k]), np.asarray(b[k]))]
+
+
+@functools.lru_cache
+def upheaval():
+    """People die, are born into dead people's rows and move at random: far worse than any real week."""
+    Q, S = CFG.max_people, CFG.max_sites
+
+    @jax.jit
+    def f(w, key, rate):
+        p, k = w.ppl, jax.random.split(key, 8)
+        u = lambda i: jax.random.uniform(k[i], (Q,))
+        alive = p.alive & (u(0) >= rate)
+        born = ~alive & (u(1) < 2 * rate)
+        new = lambda x, old: jnp.where(born, x, old).astype(jnp.int32)
+        site = jnp.where(born | (u(2) < .05), jax.random.randint(k[3], (Q,), 0, S), p.site).astype(jnp.int32)
+        alive = alive | born
+        p = p.replace(alive=alive, site=site, uid=new(w.next_uid + jnp.cumsum(born) - 1, p.uid), born=new(w.step - u(4) * 50 * YEAR, p.born),
+                      mum=new(p.uid[jax.random.randint(k[5], (Q,), 0, Q)], p.mum), health=jnp.where(alive, .8, 0.),
+                      temper=jnp.where(born[:, None], jax.random.uniform(k[6], (Q, 8), minval=-1., maxval=1.), p.temper))
+        pop = jax.ops.segment_sum(alive * 1, jnp.where(alive, site, S), S + 1)[:S].astype(jnp.int32)
+        s = w.sites.replace(pop=pop, alive=pop > 0, fed=jax.random.uniform(k[7], (S,)), stock=w.sites.stock + .05)
+        return w.replace(ppl=p, sites=s, next_uid=(w.next_uid + born.sum()).astype(jnp.int32))
+    return f
+
+
+@pytest.mark.parametrize("rate", [.02, .3])
+def test_wholesale_turnover_never_breaks_the_forest_or_makes_goods(rate):
+    w = initial()(toy.make(CFG, G, jax.random.key(3), 12, 36))
+    total = lambda w: np.asarray(w.sites.stock, np.float64).sum()
+    for t in range(80):
+        w = upheaval()(w, jax.random.key(t), rate)
+        before, dead = total(w), np.asarray(~w.ppl.alive)
+        w = one_week()(w, jax.random.key(t))
+        assert not faults(w), (t, faults(w))
+        assert total(w) <= before * (1 + 1e-7) + 1e-3
+        assert np.asarray(~w.ppl.alive)[dead].all()                 # raids kill; nobody is raised from the dead
+        w = w.replace(step=w.step + 1)
+
+
+def test_people_keep_their_craft():
+    """Same person, same crew, similar orders: most must hold the same job a year later (a reshuffle would leave ~25%)."""
+    f = jax.jit(lambda w: toy.run(w, CFG, G, 3 * YEAR, lambda w: (w.ppl.job, jnp.where(w.ppl.alive & (follow.age(w.ppl, w.step) > follow.GROWN), w.ppl.uid, -1))))
+    job, uid = map(np.asarray, f(begin()(jax.random.key(6)))[1])
+    same = (uid[YEAR:] == uid[:-YEAR]) & (uid[YEAR:] >= 0)
+    assert (job[YEAR:] == job[:-YEAR])[same].mean() > .55
+
+
+def test_busy_week_keeps_the_biggest_news():
+    ev = empty_world(CFG, jax.random.key(0)).ev
+    n = 40
+    ev = ev.replace(n=jnp.int32(12))
+    out = lead._tell(ev, (EV["leader_dies"], jnp.ones(n, bool), jnp.zeros(n, jnp.int32), jnp.arange(n), 0, jnp.linspace(0, 1, n), 0.),
+                     (EV["conquest"], jnp.arange(5) == 3, 0, jnp.arange(5), 1, .1, 2.))
+    assert int(out.n) == 16
+    assert sorted(np.asarray(out.kind[12:]).tolist()) == sorted([EV["conquest"]] + [EV["leader_dies"]] * 3)
+    assert set(np.asarray(out.a[12:]).tolist()) == {3, 37, 38, 39}
+
+
+def test_hungry_bold_leader_calls_people_to_arms():
+    Q = CFG.max_people
+    site = jnp.full(Q, -1, jnp.int32).at[:60].set(0).at[60:80].set(1)
+    w = small(80, site=site, folk=jnp.where(jnp.arange(Q) < 60, 0., .5),
+              temper=jnp.zeros((Q, 8)).at[0, T["bold"]].set(1.).at[0, T["greedy"]].set(1.))
+    w = linked(w, [-1] + [0] * 5 + [1 + i // 11 for i in range(54)] + [-1] + [60] * 5 + [61] * 5 + [62] * 5 + [63] * 4)
+    w = w.replace(ppl=w.ppl.replace(job=jnp.where(w.ppl.alive, J["farm"], 0)), sites=w.sites.replace(stock=w.sites.stock.at[1, 2].set(10.)))
+    m = {**w.learn.lead, "fare": w.learn.lead["fare"].at[0].set(.2)}
+    head = jnp.full(CFG.max_sites, -1, jnp.int32).at[0].set(0).at[1].set(60)
+    f = jax.jit(lambda m: raid.raids(w, CFG, m, w.ppl.leader, jnp.full(Q, .7), head, 5)[3])
+    for _ in range(6):                                          # nobody is a fighter yet, so no raid can start
+        m = f(m)
+    assert float(m["muster"][0]) >= 4 and float(m["muster"][1]) == 0
+    x = policy.features(w, CFG, m)
+    calm = policy.plans(w, {**m, "muster": m["muster"] * 0}, x, 0)[0][0, PL["raid"]]
+    assert float(policy.plans(w, m, x, 0)[0][0, PL["raid"]]) > 4 * float(calm)
+    for _ in range(20):                                         # a chance that never comes sends them home for half a year
+        m = f(m)
+    assert int(m["raid_after"][0]) > int(w.step)

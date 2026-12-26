@@ -35,11 +35,33 @@ def _four(a):
     return [a[..., k] for k in range(4)]
 
 
+# The crust is broken on blocks of about 9 km at every map size. How far a crack runs depends on how finely rock is cut up,
+# so this is what makes a big map have the same quakes as a small one.
+def crust_n(n):
+    """Largest divisor of n that is <= 64."""
+    return max(d for d in range(1, min(n, 64) + 1) if n % d == 0)
+
+
+def _middle(n):
+    """[6*m*m] the cell of the n-map in the middle of each crust block."""
+    m = crust_n(n)
+    k = n // m
+    f, j, i = np.meshgrid(np.arange(6), np.arange(m), np.arange(m), indexing="ij")
+    return (((f * n + j * k + k // 2) * n + i * k + k // 2).ravel()).astype(np.int32)
+
+
+def _onto(x, n):
+    """Crust blocks -> the cells of the n-map they cover."""
+    m = crust_n(n)
+    k = n // m
+    return x if k == 1 else jnp.repeat(jnp.repeat(x.reshape(6, m, m), k, 1), k, 2).reshape(-1)
+
+
 def faults(w, cfg):
-    """(slip 0..1 how fast plates grind past each other here, squeeze -1..1 push together > 0), 0 inside plates."""
-    g, km = _sizes(cfg.n_face)
-    n = cfg.n_face
-    p = w.land.plate
+    """Per crust block: (slip 0..1 how fast plates grind past each other here, squeeze -1..1 push together > 0), 0 inside plates."""
+    n = crust_n(cfg.n_face)
+    g, km = _sizes(n)
+    p = w.land.plate[_middle(cfg.n_face)]
     spin = [scramble(p, w.causes.seed * 3 + 11 + i) * 2 - 1 for i in range(3)]      # each plate turns about its own axis
     other = [q != p for q in _four(around(p, n))]
     near = [_four(around(s, n)) for s in spin]
@@ -53,26 +75,38 @@ def faults(w, cfg):
         squeeze = squeeze - jnp.where(other[k], vx * d[:, 0] + vy * d[:, 1] + vz * d[:, 2], 0)
         touching = touching + other[k]
     speed, squeeze = jnp.sqrt(speed), squeeze / jnp.maximum(touching, 1)
-    for _ in range(max(0, round(5 / km) - 1)):                      # keep the broken zone ~10 km wide on fine grids
-        speed = jnp.maximum(speed, .85 * around(speed, cfg.n_face).max(1))
     return jnp.clip(speed / 1.4, 0, 1), jnp.clip(squeeze / 1.2, -1, 1)
 
 
-def slip_all(stress, slip, strength, cfg, most=200):
+def crust(w, stress, weeks, cfg):
+    """Load the faults for some weeks and let go what is past its strength. Returns (stress [C], gave way [C] bool,
+    label [C] = a cell where that rupture began, slip [C], squeeze [C])."""
+    n, m = cfg.n_face, crust_n(cfg.n_face)
+    k = n // m
+    slip, squeeze = faults(w, cfg)
+    # one point strained to its limit is enough to start a rupture
+    was = stress.reshape(6, m, k, m, k).max((2, 4)).reshape(-1)
+    now, broke, lab = slip_all(jnp.clip(was + weeks * load_rate(slip, w.causes.tectonics), 0, 1), slip, _strength(w.causes.seed, m), m)
+    lab = jnp.where(broke, jnp.asarray(_middle(n))[jnp.clip(lab, 0)], -1)
+    up = lambda x: _onto(x, n)
+    return jnp.clip(jnp.where(up(broke), up(now), stress + up(now - was)), 0, 1), up(broke), up(lab), up(slip), up(squeeze)
+
+
+def slip_all(stress, slip, strength, n, most=200):
     """Cells past their strength give way. The tip of the crack pries at the next cells, which join if they were loaded
     enough, and ground that slipped not long ago is slack and stops it. Quake sizes are not drawn from any table: they
     are how far that happens to run. Part of the strain moves onto the neighbours, which is why quakes breed quakes.
     Returns (stress left, gave way bool, label of the cell each rupture began at)."""
-    _, km = _sizes(cfg.n_face)
+    _, km = _sizes(n)
     C = stress.shape[0]
     me = jnp.arange(C, dtype=jnp.int32)
     holds = jnp.where(slip > .04, 1.0, .06)                         # sound rock outside the broken zone takes little
-    pass_on = KEPT / around(holds, cfg.n_face).sum(1)
+    pass_on = KEPT / around(holds, n).sum(1)
 
     def body(s):
         st, go, done, lab, k = s
-        got = around(jnp.where(go, st * pass_on, 0.0), cfg.n_face).sum(1) * holds
-        from_ = around(jnp.where(go, lab, -1), cfg.n_face).max(1)
+        got = around(jnp.where(go, st * pass_on, 0.0), n).sum(1) * holds
+        from_ = around(jnp.where(go, lab, -1), n).max(1)
         pry = jnp.where(from_ >= 0, holds * jnp.minimum(PRY + CRACK * jnp.sqrt((k + 1) * km / 10), .5), 0)
         st = jnp.where(go, 0.0, st) + got
         done = done | go
@@ -87,6 +121,10 @@ def slip_all(stress, slip, strength, cfg, most=200):
 def strength_of(seed, C):
     """How much strain each stretch of ground bears: knots a few km to 40 km long that lock a fault and let it load up."""
     n = round((C / 6) ** .5)
+    return _onto(_strength(seed, crust_n(n)), n)
+
+
+def _strength(seed, n):
     _, km = _sizes(n)
     f, j, i = np.meshgrid(np.arange(6), np.arange(n), np.arange(n), indexing="ij")
     u = 0.0
@@ -147,7 +185,8 @@ def shaking(w, cells):
 def biggest(lab, done, area, C, care):
     """The rupture of the week most worth telling, by size and by how near people it began: (its label, km2)."""
     best = jnp.argmax(segcount(lab, C, done) * (.15 + care))
-    return best, jnp.where(lab == best, area, 0).sum()
+    _, km = _sizes(crust_n(round((C / 6) ** .5)))
+    return best, jnp.where(lab == best, area, 0).sum() * min(1.0, 11 / km)      # a fault zone is some 11 km wide, however big the cells
 
 
 def blob(cell, radius_km, cfg):
