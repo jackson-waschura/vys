@@ -88,7 +88,7 @@ export function create(ctx) {
     const after = (w.index().after.get(e.id) || []).slice().sort((a, b) => b.score - a.score).slice(0, 6).sort((a, b) => a.step - b.step);
     out.push(h('h3', 'Why it happened'));
     if (chain.length) out.push(h('ol.thread', chain.map(c => h('li', eventItem(c))), h('li.here', { style: 'padding-top:9px' }, h('b', 'And then this'))));
-    else out.push(h('p.dim', 'No earlier event is recorded as its cause.'));
+    else if (!data.why?.[id]?.headline) out.push(h('p.dim', 'No earlier event is recorded as its cause.'));
     out.push(verdict(e));
     if (after.length) out.push(h('h3', 'What came of it'), after.map(eventItem));
     return out;
