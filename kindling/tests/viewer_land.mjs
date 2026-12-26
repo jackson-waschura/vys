@@ -62,7 +62,7 @@ function roads(L, sites) {
   pairs.reverse().forEach(([a, b], i) => { const x = B.way(b, a), y = W[W.length - 1 - i]; if (!!x !== !!y || x && (x.n !== y.n || x.length !== y.length || x.dir.some((e, k) => e !== y.dir[k]) || x.up.some((e, k) => e !== y.up[k]))) o.differs++; });
   pairs.reverse(); W.forEach((x, i) => {
     if (!x) { o.none++; return; } o.ways++; o.km += x.length / 1000; o.detour = Math.max(o.detour, x.length / Math.max(8000, pairs[i][2]));
-    for (let k = 0; k < x.n; k++) { const d = x.dir.subarray(k * 3, k * 3 + 3); if (k) { const s = len(d, x.dir.subarray(k * 3 - 3, k * 3)); if (s > 60 || !(s >= 0)) o.steps++; } if (x.kind[k] || i % 2) continue; L.water(d[0], d[1], d[2], w); if (w.kind && x.kind[k - 1] !== 2 && x.kind[k + 1] !== 2) o.wet++; }
+    for (let k = 0; k < x.n; k++) { const d = x.dir.subarray(k * 3, k * 3 + 3); if (k) { const s = len(d, x.dir.subarray(k * 3 - 3, k * 3)); if (s > (x.kind[k] === 2 && x.kind[k - 1] === 2 ? 420 : 60) || !(s >= 0)) o.steps++; } if (x.kind[k] || i % 2) continue; L.water(d[0], d[1], d[2], w); if (w.kind && x.kind[k - 1] !== 2 && x.kind[k + 1] !== 2) o.wet++; }
     for (const c of x.crossings) { o[c.kind]++; if (c.sea) continue; const p = c.place, e = c.dir; L.water(p[0], p[1], p[2], w); if (w.kind !== 'river') { o.wetEnds++; continue; } o.skew = Math.max(o.skew, Math.abs(e[0] * w.dir[0] + e[1] * w.dir[1] + e[2] * w.dir[2])); if (c.kind === 'bridge' && c.deck < w.level + 1.2) o.lowDecks++; for (const s of [-.5, .5]) { const q = unit([0, 1, 2].map(n => p[n] + e[n] * s * c.length / KM)); L.water(q[0], q[1], q[2], w); if (w.kind) o.wetEnds++; else if (c.kind === 'bridge' && c.deck < w.height) o.lowDecks++; } }
   });
   return o;

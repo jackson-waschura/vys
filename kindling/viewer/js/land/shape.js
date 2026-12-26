@@ -17,8 +17,10 @@ function pushed(S, x, y, z, scale, out) {
   out[0] = x + w[0]; out[1] = y + w[1]; out[2] = z + w[2];
 }
 
-/** Everything about a land's shape that is worked out once. Plain typed arrays, so it can be sent from a worker. */
-export function buildShape(grid, height) {
+/** What depends on the net of cells alone: where each stamp lies, which touch a cell, their weights at its middle. Worked out once per net. */
+const nets = new WeakMap();
+function net(grid) {
+  let G = nets.get(grid); if (G) return G;
   const { C, xyz, nbr } = grid, cell = Math.PI / 2 / grid.n, S = { cell, cellM: grid.cell_km * 1000 }, at = S.at = new Float64Array(C * 3);
   for (let c = 0; c < C; c++) { const o = c * 3; pushed(S, xyz[o], xyz[o + 1], xyz[o + 2], 0, w3); at[o] = w3[0]; at[o + 1] = w3[1]; at[o + 2] = w3[2]; }
   // the cells whose stamps can touch any place inside a cell
@@ -30,7 +32,14 @@ export function buildShape(grid, height) {
     for (const m of ring) { let d2 = 1e9; for (let q = 0; q < 48; q += 3) { const dx = at[m * 3] - spots[q], dy = at[m * 3 + 1] - spots[q + 1], dz = at[m * 3 + 2] - spots[q + 2], d = dx * dx + dy * dy + dz * dz; if (d < d2) d2 = d; } if (d2 < (REACH + .55) ** 2) list.push(m); }
     start[c + 1] = list.length;
   }
-  S.list = Int32Array.from(list);
+  S.list = Int32Array.from(list); const wl = [], ws = S.wStart = new Int32Array(C + 1), ww = [];
+  for (let c = 0; c < C; c++) { const from = ww.length; let t = 0; for (let i = start[c]; i < start[c + 1]; i++) { const m = list[i] * 3, dx = at[m] - at[c * 3], dy = at[m + 1] - at[c * 3 + 1], dz = at[m + 2] - at[c * 3 + 2], q = 1 - (dx * dx + dy * dy + dz * dz) / (REACH * REACH); if (q > 0) { const e = q * q * q; t += e; wl.push(list[i]); ww.push(e); } } for (let i = from; i < ww.length; i++) ww[i] /= t; ws[c + 1] = ww.length; }
+  S.wList = Int32Array.from(wl); S.w = Float64Array.from(ww); nets.set(grid, S); return S;
+}
+
+/** Everything about a land's shape that is worked out once. Plain typed arrays, so it can be sent from a worker. */
+export function buildShape(grid, height) {
+  const { C, nbr } = grid, G = net(grid), S = { cell: G.cell, cellM: G.cellM, at: G.at, start: G.start, list: G.list }, { w: W, wList, wStart } = G;
   // coast: + on land, - at sea, never near 0 in a cell's middle; up, deep: metres; rough: how much the ground varies around
   const coast = new Float64Array(C), up = new Float64Array(C), deep = new Float64Array(C), rough = new Float64Array(C);
   for (let c = 0; c < C; c++) {
@@ -38,8 +47,7 @@ export function buildShape(grid, height) {
     let lo = up[c], hi = up[c]; for (let q = 0; q < 4; q++) { const v = Math.max(0, height[nbr[c * 4 + q]]); if (v < lo) lo = v; if (v > hi) hi = v; } rough[c] = Math.min(1600, hi - lo);
   }
   // Stamps blur. Correct what is stamped until the middles come out as recorded.
-  const W = new Float64Array(S.list.length), sum = (a, c) => { let s = 0; for (let i = start[c]; i < start[c + 1]; i++) if (W[i]) s += W[i] * a[S.list[i]]; return s; };
-  for (let c = 0; c < C; c++) { let t = 0; for (let i = start[c]; i < start[c + 1]; i++) { const m = S.list[i] * 3, dx = at[m] - at[c * 3], dy = at[m + 1] - at[c * 3 + 1], dz = at[m + 2] - at[c * 3 + 2], q = 1 - (dx * dx + dy * dy + dz * dz) / (REACH * REACH); if (q > 0) t += W[i] = q * q * q; } for (let i = start[c]; i < start[c + 1]; i++) W[i] /= t; }
+  const sum = (a, c) => { let s = 0; for (let i = wStart[c], e = wStart[c + 1]; i < e; i++) s += W[i] * a[wList[i]]; return s; };
   const settle = (want, rounds, k, lo) => { const a = Float64Array.from(want), b = new Float64Array(C); for (let r = 0; r < rounds; r++) { for (let c = 0; c < C; c++) b[c] = want[c] - sum(a, c); for (let c = 0; c < C; c++) a[c] = Math.max(lo, a[c] + b[c] * k); } return a; };
   S.coast = settle(coast, 40, 1, -80); S.up = settle(up, 4, 1, 0); S.deep = settle(deep, 1, 1, 0); S.rough = rough;
   return S;
