@@ -164,9 +164,11 @@ function riverEnds(shot) {
 }
 /** Roads lead somewhere: a full-width end must be at a door, a yard, a deck or the edge of the picture. */
 function ends(shot, wide = 2.4) {
-  const m = shot.masks.road; if (!m) return []; const { W, H } = m, mpp = shot.cam.mpp; if (wide / mpp < 5) return []; const s = skeleton(m, v => v >= 90), d = inside(m, v => v >= 90), stop = [], L = [];
+  const m = shot.masks.road; if (!m) return []; const { W, H } = m, mpp = shot.cam.mpp; if (wide / mpp < 5) return []; const s = skeleton(m, v => v >= 90), d = inside(m, v => v >= 90), stop = [], L = [], next = [-W - 1, -W, -W + 1, -1, 1, W - 1, W, W + 1];
+  // the middle line of a square runs into its corners too: there it widens at once on the way back, a road does not
+  const blob = (o, w) => { let q = o, from = -1; for (let i = 0; i < w * 3; i++) { const to = next.find(k => s.a[q + k] && q + k !== from && q + k !== o); if (to === undefined) return i < w; from = q; q += to; if (d.a[q] > w * 1.7) return true; } return false; };
   for (const t of shot.items || []) if (['house', 'works', 'machine', 'bridge', 'field'].includes(t.kind)) stop.push([t.px, t.py, t.kind === 'field' ? 6 / mpp : (Math.hypot(t.size[0], t.size[2]) / 2 + 8) / mpp]);
-  for (let y = 14; y < H - 14; y++) for (let x = 14; x < W - 14; x++) { const o = y * W + x; if (!s.a[o]) continue; let n = 0; for (const k of [-W - 1, -W, -W + 1, -1, 1, W - 1, W, W + 1]) n += s.a[o + k]; if (n !== 1 || d.a[o] * 2 * mpp < wide * .8) continue; const w = d.a[o]; if (x < w + 14 || y < w + 14 || x > W - w - 14 || y > H - w - 14 || stop.some(q => Math.hypot(q[0] - x, q[1] - y) < q[2])) continue; L.push([x, y, w]); }
+  for (let y = 14; y < H - 14; y++) for (let x = 14; x < W - 14; x++) { const o = y * W + x; if (!s.a[o]) continue; let n = 0; for (const k of [-W - 1, -W, -W + 1, -1, 1, W - 1, W, W + 1]) n += s.a[o + k]; if (n !== 1 || d.a[o] * 2 * mpp < wide * .8) continue; const w = d.a[o]; if (blob(o, w)) continue; if (x < w + 14 || y < w + 14 || x > W - w - 14 || y > H - w - 14 || stop.some(q => Math.hypot(q[0] - x, q[1] - y) < q[2])) continue; L.push([x, y, w]); }
   let gap = 0, g = null; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) { const q = Math.hypot(L[i][0] - L[j][0], L[i][1] - L[j][1]) * mpp; if (q > L[i][2] * 2 * mpp && q < 20) { gap++; g = L[i]; } }
   const b = p => p ? { box: { x: p[0] - 10, y: p[1] - 10, w: 20, h: 20 } } : {}; return [F('loose road ends', 5, L.length, 0, 'ends', `${L.length} full-width road ends lead nowhere`, b(L[0])), F('gaps in roads', 5, gap, 0, 'gaps', `${gap} pairs of ends face each other within 20 m`, b(g))];
 }

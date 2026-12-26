@@ -125,5 +125,7 @@
     const u = X.cam().mpp / 3e5, at = Math.atan2(d[k], Math.hypot(d[i], d[j])), line = off => { const l = []; for (let s = -260; s <= 260; s += 2) { const w = at + s * u, c = Math.cos(w), z = Math.sin(w), p = q => [0, 1, 2].map(m => e[m] * c + t[m] * z + n[m] * q * u), P = X.pixels([p(off - half), p(off + half)]); if (P[0] && P[1]) l.push(P); } return l; };
     return { on: line(0), beside: [-60, -40, -25, -14, 14, 25, 40, 60].map(line) };
   };
+  /** Rain, snowfall and clouds wander about, so pictures that are laid over each other are taken without them. */
+  X.weather = on => { ctx.opts.clouds = on; };
   X.send = a => ctx.data.send(a);
 })();

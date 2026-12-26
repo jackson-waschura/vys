@@ -82,7 +82,7 @@ async function jobs() {
     if (!fast) { job(`conditions/${tag(first)}`, 'conditions', rec, { p: first }); for (const [n, v] of [['desktop', { W: 1280, H: 800, dpr: 1 }], ['sharp phone', { W: 412, H: 915, dpr: 2 }]]) job(`close/${tag(first)}/${n}`, 'close', rec, { p: first }, v); }
   }
   if (!fast) job('grown/seed 7', 'grown', 'sim:', {}); if (fs.existsSync(path.join(root, 'tests/viewer_camera.mjs'))) job('camera', 'camera', '', {});
-  return L.filter(j => !args.only || j.id.includes(args.only));
+  return L.filter(j => !args.only || args.only.split(',').some(o => j.id.includes(o)));
 }
 const where = p => p.uid !== undefined ? { site: p.uid } : { lat: p.lat, lon: p.lon };
 /** Stand over the place once, so that a town is where the viewer says it is; from then on use that spot. */
@@ -150,7 +150,8 @@ const DO = {
   },
   /** One place reached by two ways, and at other qualities, must be the same place. */
   async route(B, j, R) {
-    const at = await find(B, j.p); for (const h of [.4, 4]) { const shot = () => B.take({ masks: ['sea', 'river', 'road', 'bridge', 'house', 'field', 'tree', ...MOVE], items: ['house', 'tree'] }); await B.go({ ...at, km: h, tilt: 0 }); const a = await shot(); await B.go({ lat: j.away.lat, lon: j.away.lon, km: 1, frame: at.frame }); await B.go({ ...at, km: 900 }); await B.go({ lat: at.lat + .3, lon: at.lon, km: h * 4, frame: at.frame }); await B.go({ ...at, km: h, tilt: 0 }); const b = await shot();
+    const at = await find(B, j.p); for (const df of [40, 16, 2]) await B.go({ ...at, frame: at.frame - df, km: .5 });          // first arrive through the years, later from elsewhere
+    for (const h of [.4, 4]) { const shot = () => B.take({ masks: ['sea', 'river', 'road', 'bridge', 'house', 'field', 'tree', ...MOVE], items: ['house', 'tree'] }); await B.go({ ...at, km: h, tilt: 0 }); const a = await shot(); await B.go({ lat: j.away.lat, lon: j.away.lon, km: 1, frame: at.frame }); await B.go({ ...at, km: 900 }); await B.go({ lat: at.lat + .3, lon: at.lon, km: h * 4, frame: at.frame }); await B.go({ ...at, km: h, tilt: 0 }); const b = await shot();
       for (const k of Object.keys(a.masks)) if (!MOVE.includes(k)) judge(R, C.same(k, a.masks[k], b.masks[k], 1, `same by another way: ${k}`), km(a), a, b); judge(R, colourSame('same colours by another way', a, b), km(a), a, b); }
     const tiers = []; for (const q of [0, 1, 2, 3]) { await B.go({ ...at, km: .4, tilt: 0, quality: q }); tiers.push(await B.take({ masks: ['sea', 'river', 'road', 'house', 'field'], items: ['house', 'tree'] })); if (q) for (const k of ['sea', 'river', 'road', 'house', 'field']) judge(R, C.same(k, tiers[0].masks[k], tiers[q].masks[k], 1, `same at every quality: ${k}`), `quality 0 against ${q}`, tiers[0], tiers[q]); }
   },
@@ -209,7 +210,7 @@ async function main() {
     if (Date.now() - t0 > limit) { say('time is up; run it again to go on'); break; }
     const t = Date.now(), R = new Report(j.id); if (j.kind === 'cross') { let ready = true; for (let i = 1; i <= j.parts; i++) if (!fs.existsSync(file('done', `ladder/${j.ladder}/${i}`, '.json'))) ready = false; if (!ready) continue; }
     else if (!BARE[j.kind] && (!B || on !== group(j))) { if (B) await B.close(); B = null; B = await browse(j.rec === 'sim:' ? 'sim:' : run(j.rec), j.view, j.rec === 'sim:' ? { seed: 7 } : {}); on = group(j); }
-    try { if (B) B.errors.length = 0; await DO[j.kind](B, j, R); } catch (e) { R.add(C.F('the job ran', 0, 1, 0, 'errors', String(e.stack || e).slice(0, 400)), j.id); if (B && !BARE[j.kind]) { await B.close().catch(() => {}); B = null; } }
+    try { if (B && !BARE[j.kind]) { B.errors.length = 0; await B.call('weather', !['ladder', 'route', 'time'].includes(j.kind)); } await DO[j.kind](B, j, R); } catch (e) { failed++; say(`FAIL  ${j.id} broke off and is still to be done: ${String(e.stack || e).slice(0, 400)}`); if (B && !BARE[j.kind]) { await B.close().catch(() => {}); B = null; } continue; }
     if (B && !BARE[j.kind]) R.add(C.F('every kind can be examined', 0, B.silent.length, 0, 'kinds', B.silent.length ? `no layer answers ctx.probe for ${B.silent.join(', ')}, so nothing is known about them` : 'all answer'), j.id);
     if (B && !BARE[j.kind]) R.add(C.F('no errors in the console', 0, B.errors.length, 0, 'errors', B.errors[0] || 'none'), j.id);
     const l = R.save({ seconds: Math.round((Date.now() - t) / 1000) }), bad = l.filter(f => f.fail); failed += bad.length; say(`${bad.length ? 'FAIL' : 'pass'}  ${j.id}  (${l.length - bad.length} of ${l.length} checks passed, ${Math.round((Date.now() - t) / 1000)} s)`); for (const f of bad) say(`        ${f.check}: ${f.note} [${f.value} ${f.unit}, limit ${f.limit}] at ${f.at}`);
