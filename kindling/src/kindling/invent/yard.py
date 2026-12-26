@@ -25,7 +25,7 @@ BANDS = np.array([800., 1000., 1200.])  # C
 def source_of(prof: Profile, handled):
     """[..., 9] which power each output comes from, read off the bench: what stops in still air was driven by the flow."""
     x = jnp.concatenate([jnp.swapaxes(prof.effect, -1, -2), prof.power[..., None, :]], -2)      # [..., 9, probe]
-    still, water, wind = x[..., 0], jnp.maximum(x[..., 1], x[..., 2]), jnp.maximum(x[..., 3], x[..., 4])
+    still, water, wind = x[..., 0], jnp.maximum(x[..., 1], x[..., 2]), jnp.maximum(jnp.maximum(x[..., 3], x[..., 4]), x[..., 7])       # 7: frost and wind
     flow = jnp.maximum(water, wind) > 1.5 * still + 1e-6
     own = jnp.where((prof.fuel[..., 0] > 1) & ~handled, FIRE, HANDS)[..., None]
     return jnp.where(flow, jnp.where(water >= wind, WATER, WIND), own)

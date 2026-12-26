@@ -1,5 +1,7 @@
 import functools
 
+import pathlib
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -12,6 +14,7 @@ from kindling.core.state import Design, empty_world
 from kindling.invent import library, means, yard
 from kindling.workshop import evaluate, testbed
 
+jax.config.update("jax_compilation_cache_dir", str(pathlib.Path(__file__).parents[1] / ".jax_cache"))      # compiling the step is most of the time here
 CFG = Cfg(16, 256, 6, 64, 32, 4)
 STOCK = jnp.array([0, 1, 4, 5, 6, 8])                # wood, fibre, granite, limestone, clay, coal in the raw testbed
 
@@ -184,6 +187,9 @@ def test_kinds_and_names_come_from_what_was_measured():
     kind = invent.kind_text(int(invent.kind_of(p, yard.has_handle(quern()))))
     assert kind.startswith("hand ")
     assert invent.name_design(quern(), p, "Oru", "Tamby").startswith("Oru's ") and invent.name_design(quern(), p, "Oru", "Tamby").endswith(" of Tamby")
+    # what turns only when a cold wind blows is a windmill, fire or no fire
+    frost = p.replace(effect=p.effect.at[:7].set(0.), fuel=p.fuel + 100)
+    assert int(yard.source_of(frost, jnp.bool_(False))[int(jnp.argmax(p.effect[7]))]) == yard.WIND
     # an unhandled thing that runs the same in still air on fuel is driven by fire
     assert int(yard.source_of(p.replace(fuel=p.fuel + 100), jnp.bool_(False))[0]) in (yard.FIRE,)
 

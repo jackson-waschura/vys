@@ -243,7 +243,8 @@ def report(out):
     for name, L in logs.items():
         ds = L["designs"]
         for r in ds:
-            r["essential"] = int(essential(r, L["mats"], L["causes"]).sum())
+            r["needed"] = essential(r, L["mats"], L["causes"])
+            r["essential"] = int(r["needed"].sum())
         useful = [r for r in ds if r["use"] >= 8]                                         # stood and was seen in at least eight seasons
         used[name] = {r["kind"].replace(" with a second job", "") for r in useful}
         kinds = {}
@@ -261,31 +262,39 @@ def report(out):
     pairs = [(a, b) for i, a in enumerate(names) for b in names[:i]]
     gap = {p: apart(used[p[0]], used[p[1]]) for p in pairs}
     lab = [runs[n]["stuff"] for n in names]
+    # the same question asked of what the machines are made of: tonnes of each stuff in the machines that stood, by seasons
+    made_of = {n: sum(r["use"] * r["prof"].mass / max(r["prof"].mass.sum(), 1e-9) for r in L["designs"]) for n, L in logs.items()}
+    made_of = {n: v / max(v.sum(), 1e-9) for n, v in made_of.items()}
+    # and of which parts are in them
+    parts = {n: {PARTS[p] for r in L["designs"] if r["use"] >= 8 for p in np.unique(r["design"][0].reshape(-1)[r["needed"]])} for n, L in logs.items()}
+    measures = dict(kinds=gap, parts={p: apart(parts[p[0]], parts[p[1]]) for p in pairs}, stuffs={p: float(np.abs(made_of[p[0]] - made_of[p[1]]).sum() / 2) for p in pairs})
 
-    def contrast(lab):
+    def contrast(lab, gap):
         of = dict(zip(names, lab))
         same, diff = [gap[p] for p in pairs if of[p[0]] == of[p[1]]], [gap[p] for p in pairs if of[p[0]] != of[p[1]]]
         return (np.mean(diff) - np.mean(same), np.mean(same), np.mean(diff)) if same and diff else (0., float("nan"), float("nan"))
-    d, same, diff = contrast(lab)
-    rng = np.random.default_rng(0)
-    shuffled = [contrast(list(rng.permutation(lab)))[0] for _ in range(4000)]
+    alike = {}
+    for what, gap in measures.items():
+        rng = np.random.default_rng(0)
+        d, same, diff = contrast(lab, gap)
+        chance = np.mean([contrast(list(rng.permutation(lab)), gap)[0] >= d - 1e-12 for _ in range(4000)])
+        alike[what] = dict(same_minerals=round(float(same), 3), different_minerals=round(float(diff), 3), chance_of_so_big_a_gap=round(float(chance), 4))
     share = {k: sum(k in used[n] for n in names) for k in sorted(set().union(*used.values()))}
     odd = sorted(({"run": n, "id": r["id"], "year": r["step"] // YEAR + 1, "kind": r["kind"], "runs_with_kind": share.get(r["kind"].replace(" with a second job", ""), 0),
                    "blocks_that_matter": r["essential"], "seasons_in_use": r["use"], "text": r["text"]}
                   for n, L in logs.items() for r in L["designs"] if r["use"] >= 8), key=lambda x: -x["blocks_that_matter"] / (1 + x["runs_with_kind"]))[:20]
-    res = dict(runs=runs, kinds_in_use=share, alike=dict(same_minerals=same, different_minerals=diff, chance_of_so_big_a_gap=float(np.mean([x >= d - 1e-12 for x in shuffled]))),
-               least_expected=odd)
+    res = dict(runs=runs, kinds_in_use=share, apart=alike, least_expected=odd)
     (out / "result.json").write_text(json.dumps(res, indent=1, default=float))
     for n, r in runs.items():
         t = r["tallies"]
         print(f"{n:10s} {r['years']} years: {t['inventions']} inventions, {len(r['kinds_in_use'])} kinds in use, hungriest {r['hungriest_season']:.2f} coldest {r['coldest_season']:.2f}, "
               f"lost {t['lost']}, learned by trade {t['by_trade']} by study {t['by_study']}\n           {', '.join(r['kinds_in_use'])}")
     print("runs in which each kind was in use:", share)
-    print(json.dumps(res["alike"]))
+    print(json.dumps(res["apart"]))
     for x in odd[:10]:
         print(x["run"], x["id"], "year", x["year"], x["kind"], f"{x['blocks_that_matter']} blocks matter, {x['seasons_in_use']} seasons,", x["text"][:300])
     # one line of descent a run: the one ending in the least expected machine that was really used
-    items, cols = [], 6
+    items, cols = [], 5
     for n, L in logs.items():
         ds = L["designs"]
         real = [r for r in ds if r["use"] >= 8]
@@ -373,14 +382,14 @@ def hunch_test(seeds, out, seconds):
 if __name__ == "__main__":
     a = argparse.ArgumentParser()
     a.add_argument("what", choices=["run", "report", "hunch"])
-    a.add_argument("--stuff", default="clay", choices=[*STUFF, "all"])
+    a.add_argument("--stuff", nargs="+", default=["clay"], choices=[*STUFF, "all"])
     a.add_argument("--seed", type=int, nargs="+", default=[1])
     a.add_argument("--years", type=int, default=300)
     a.add_argument("--seconds", type=float, default=1e9)
     a.add_argument("--out", default="runs/valley")
     n = a.parse_args()
     if n.what == "run":
-        t0, reached = time.time(), {(m, s): (Path(n.out) / f"{m}_{s}.txt") for s in n.seed for m in (STUFF if n.stuff == "all" else [n.stuff])}
+        t0, reached = time.time(), {(m, s): (Path(n.out) / f"{m}_{s}.txt") for s in n.seed for m in (STUFF if "all" in n.stuff else n.stuff)}
         while time.time() - t0 < n.seconds:
             behind = {k: int(p.read_text()) if p.exists() else 0 for k, p in reached.items()}
             k = min(behind, key=behind.get)
