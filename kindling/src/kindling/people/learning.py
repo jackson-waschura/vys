@@ -5,7 +5,7 @@ import jax.numpy as jnp
 from ..core import config as K, know as kn
 from ..core.names import T
 from .bodies import age_years, vigour
-from .tools import seg_best
+from .tools import four_draws, seg_best
 
 
 def practise(w):
@@ -68,7 +68,7 @@ def share_knowhow(w, cfg, key, pace=1.0):
     tt = p.temper[:, T["teach"]]
     can = p.alive & (carried > 0) & (a >= 12) & (p.health > .25)
     lure = 1.5 * tt + .5 * jnp.log1p(carried)
-    who = jax.vmap(lambda z: seg_best(lure + z, p.site, S, can))(jax.random.gumbel(kg, (4, Q)))
+    who = jax.vmap(lambda z: seg_best(lure + z, p.site, S, can))(four_draws(kg, Q))
     t = who[jax.random.randint(kp, (Q,), 0, 4), s]
     has = p.alive & (t >= 0) & (t != jnp.arange(Q)) & (a >= 6)
     t0 = jnp.clip(t, 0)

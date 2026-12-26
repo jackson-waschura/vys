@@ -222,12 +222,14 @@ def heat(T0, cap, absorbed, causes, al, n):
     rho = delta
     r = (b - (diag * x - (lap * around(x, m)).sum(1))) / diag
     d = r
-    for _ in range(20):
+
+    def polish(_, c):                                               # looped, not unrolled: far quicker to compile
+        x, r, d, rho = c
         x = x + d
         r = (b - (diag * x - (lap * around(x, m)).sum(1))) / diag
         rho1 = 1 / (2 / delta - rho)
-        d = rho1 * rho * d + 2 * rho1 / delta * r
-        rho = rho1
+        return x, r, rho1 * rho * d + 2 * rho1 / delta * r, rho1
+    x, _, d, _ = jax.lax.fori_loop(0, 20, polish, (x, r, d, rho))
     x = x + d
     return (rhs + K * fine(x, al)) / den, x
 
@@ -286,8 +288,7 @@ def vapour(evap, V, T_real, h, wet, Ta, al):
     def rate(q):
         rh = jnp.clip(q / qs, 0, 2)
         return (.05 + 1.9 * rh ** 3) * (1 + lift) * wet
-    for _ in range(26):
-        q = .35 * q + .65 * (evap + (keep * around(q, m)).sum(1)) / (out + rate(q))
+    q = jax.lax.fori_loop(0, 26, lambda _, q: .35 * q + .65 * (evap + (keep * around(q, m)).sum(1)) / (out + rate(q)), q)
     return rate(q) * q + (drop * around(q, m)).sum(1), jnp.clip(q / qs, 0, 1)
 
 

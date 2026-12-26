@@ -347,19 +347,21 @@ def init(w, cfg, g):
     lead_in = (jnp.ceil(780 / year) * year).astype(jnp.int32)
     settle = 8
     t0 = w.step.astype(jnp.int32) - settle - 13 * chunk
-    run = lambda x, a, k: jax.lax.fori_loop(0, k, lambda i, y: _climate(y, c2, (a + i).astype(jnp.float32), pace=25.0)[0], x)
-    small = run(small, t0 - lead_in, lead_in)
 
-    def sample(x, i):
+    def stretch(x, i):                                              # stretch 0 is the lead-in, 1..13 the sampled year
+        weeks = jnp.where(i == 0, lead_in, chunk)
+        begin = t0 + jnp.where(i == 0, -lead_in, (i - 1) * chunk)
+
         def one(j, q):
             y, acc = q
-            y, d = _climate(y, c2, (t0 + i * chunk + j).astype(jnp.float32), pace=4.0)
+            y, d = _climate(y, c2, (begin + j).astype(jnp.float32), pace=jnp.where(i == 0, 25.0, 4.0))
             return y, jax.tree.map(jnp.add, acc, dict(T=y.sky.temp + air.lapse(w.causes) * jnp.maximum(y.land.height, 0), moist=y.water.moist,
                                                       rain=y.sky.rain, light=d["light"], runoff=d["runoff"]))
         z = jnp.zeros(c2.n_cells)
-        y, acc = jax.lax.fori_loop(0, chunk, one, (x, dict(T=z, moist=z, rain=z, light=z, runoff=z)))
-        return y, jax.tree.map(lambda q: q / chunk, acc)
-    small, yr = jax.lax.scan(sample, small, jnp.arange(13))
+        y, acc = jax.lax.fori_loop(0, weeks, one, (x, dict(T=z, moist=z, rain=z, light=z, runoff=z)))
+        return y, jax.tree.map(lambda q: q / weeks, acc)
+    small, yr = jax.lax.scan(stretch, small, jnp.arange(14))
+    yr = jax.tree.map(lambda q: q[1:], yr)
 
     # Paint the coarse climate onto the fine map, land from land and sea from sea.
     al2 = air.stencil(n, c2.n_face)

@@ -258,10 +258,14 @@ def workshops(w, n, out, hot, cap, stock, hands, key):
         z = jax.random.categorical(kj[2], lb).astype(jnp.int32)
         z = jnp.where(z == M, -1, z)
         go = go & have[x]
-        w2_, slot = discover(w.replace(mats=m), x, z, p, temp)
+        nothing = lambda: (m, jnp.int32(-1))
+        def work_it():
+            w2_, slot = discover(w.replace(mats=m), x, z, p, temp)
+            return w2_.mats, slot.astype(jnp.int32)
+        found, slot = jax.lax.cond(go, work_it, nothing)          # most weeks nobody tries anything
         fine = go & (slot >= 0)
         was = m.alive
-        m = jax.tree.map(lambda new, old: jnp.where(fine, new, old), w2_.mats, m)
+        m = jax.tree.map(lambda new, old: jnp.where(fine, new, old), found, m)
         f = jnp.where(z >= 0, .5, 1.)
         q = jnp.where(fine, jnp.minimum(jnp.minimum(.3, .5 * stock[s, x] / f),
                                         jnp.where(z >= 0, .5 * stock[s, jnp.clip(z, 0)] / .5, 1e9)), 0.)

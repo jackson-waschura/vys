@@ -101,9 +101,15 @@ def engine(world):
         return {"pop": s.pop * s.alive, "fed": s.fed, "food": policy.food_weeks(w), "tree": jnp.where(s.head >= 0, p.rank[h], 0),
                 "root": jnp.where(s.head >= 0, p.uid[p.root[h]], -1), "uid": s.uid, "warm": s.warm}
 
-    if world == "toy":
+    if world in ("toy", "lean"):
         cfg, g = CFG, grid.make_grid(CFG.n_face)
-        begin = jax.vmap(lambda i: start(cfg, g, jax.random.key(i)))
+        poor = .72 if world == "lean" else 1.               # lean: the same places with thinner soil and less game
+
+        def begin_one(i):
+            w = toy.make(cfg, g, jax.random.key(i), SITES, POP)
+            w = w.replace(land=w.land.replace(soil=w.land.soil * poor), life=w.life.replace(game=w.life.game * poor))
+            return lead.init(w, cfg, g)
+        begin = jax.vmap(begin_one)
         weeks = lambda w: toy.run(w, cfg, g, 13)[0]
     else:
         from kindling import world as real          # sibling package; imported only when asked for
@@ -171,19 +177,27 @@ def experiment(world="toy", planets=24, batch=4, warm_years=10, after_years=6, p
 
 
 def report(rows):
+    """Settlements on one planet are not independent, so resampling and sign flips are done by whole planets."""
     rng = np.random.default_rng(0)
-    print(f"\n{len(rows)} settlements. Mean absolute gap from the untouched run over the following years:")
+    planet = np.array([r["planet"] for r in rows])
+    ids = np.unique(planet)
+    print(f"\n{len(rows)} settlements on {len(ids)} planets. Mean absolute gap from the untouched run over the following years:")
     for k in ("pop", "fed", "food", "warm", "tree"):
         a, b = np.array([r["leader"][k] for r in rows]), np.array([r["other"][k] for r in rows])
-        i = rng.integers(0, len(rows), (4000, len(rows)))
-        ratio = a[i].mean(1) / np.maximum(b[i].mean(1), 1e-9)
+        if a.max() < 1e-6 and b.max() < 1e-6:
+            print(f"  {k:5s} no gap in either")
+            continue
+        A, B = (np.array([x[planet == i].sum() for i in ids]) for x in (a, b))
+        i = rng.integers(0, len(ids), (4000, len(ids)))
+        ratio = A[i].sum(1) / np.maximum(B[i].sum(1), 1e-9)
         lo, hi = np.percentile(ratio, [2.5, 97.5])
-        flips = rng.choice([-1, 1], (4000, len(rows)))
-        pval = (1 + (np.abs((flips * (a - b)).mean(1)) >= abs((a - b).mean())).sum()) / 4001
+        flips = rng.choice([-1, 1], (4000, len(ids)))
+        pval = (1 + (np.abs((flips * (A - B)).sum(1)) >= abs((A - B).sum())).sum()) / 4001
         print(f"  {k:5s} leader {a.mean():8.3f}   random adult {b.mean():8.3f}   ratio {a.mean() / max(b.mean(), 1e-9):.2f}"
               f" (95% {lo:.2f}..{hi:.2f})   leader's gap larger in {100 * ((a > b) + .5 * (a == b)).mean():.0f}%   p={pval:.4f}")
     print(f"  people after the last year, against the untouched run: leader gone {np.mean([r['leader_pop_change'] for r in rows]):+.2f},"
           f" random adult gone {np.mean([r['other_pop_change'] for r in rows]):+.2f}")
+    print(f"  the settlement ends under a different top leader: {100 * np.mean([r['new_master'] for r in rows]):.0f}% of the time when its leader goes")
 
 
 if __name__ == "__main__":
@@ -192,7 +206,7 @@ if __name__ == "__main__":
     a.add_argument("--fresh", action="store_true")
     a.add_argument("--rate", type=float, default=.004)
     a.add_argument("--compare", action="store_true")
-    a.add_argument("--world", choices=["toy", "real"], default="toy")
+    a.add_argument("--world", choices=["toy", "lean", "real"], default="toy")
     a.add_argument("--planets", type=int, default=24)
     a.add_argument("--out", default=None, help="write per-settlement rows as JSON")
     a = a.parse_args()

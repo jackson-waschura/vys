@@ -99,7 +99,7 @@ def live_and_die(w, key, mum_row):
     """Health for one week, then who dies of what. Returns (health, died, cause)."""
     p = w.ppl
     Q = p.alive.shape[0]
-    u = jax.random.uniform(key, (4, Q))
+    u = jax.random.uniform(key, (3, Q))
     a = age_years(w)
     s = jnp.clip(p.site, 0)
     loss, frail = weather_wear(w)
@@ -143,7 +143,7 @@ def disaster(w, g):
                       jnp.clip((M - 5) / 2.6, .15, 1) * jnp.exp(-jnp.maximum(km - rim, 0) / 11), 0.).max(1)
     roof = jnp.clip(st.house / jnp.maximum(st.pop, 1), 0, 1)
     # It is not the shaking that kills but the roof: people in the open hardly suffer.
-    p = jnp.stack([.45 * jnp.clip(shook - .3, 0, 1)**2 * (.1 + .9 * roof), .10 * near("flood", 8.).max(1),
+    p = jnp.stack([.20 * jnp.clip(shook - .3, 0, 1)**2 * (.1 + .9 * roof), .10 * near("flood", 8.).max(1),
                    jnp.maximum(.5 * near("eruption", 22.).max(1), .015 * near("fire", 9.).max(1))])
     return p.max(0), jnp.array([CA["falling walls"], CA["flood"], CA["fire and ash"]])[jnp.argmax(p, 0)]
 
@@ -187,5 +187,5 @@ def kill(w, died, cause="violence"):
     note = jnp.zeros_like(p.skill).at[:, 0].set(w.step + 1).at[:, 1].set(cause)
     p = p.replace(alive=p.alive & ~died, health=jnp.where(died, 0., p.health),
                   skill=jnp.where(died[:, None], note, p.skill))
-    w = on_death(w.replace(ppl=p), died)
+    w = jax.lax.cond(died.any(), lambda w: on_death(w, died), lambda w: w, w.replace(ppl=p))
     return w.replace(sites=w.sites.replace(pop=segcount(w.ppl.site, S, w.ppl.alive)))

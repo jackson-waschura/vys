@@ -54,9 +54,12 @@ def gather_rivers(local, down, land, n_face):
     me = jnp.arange(C, dtype=jnp.int32)
     to = jnp.where(land & (down != me), down, C).astype(jnp.int32)
     acc = jnp.round(jnp.maximum(local, 0) / FLOW_Q).astype(jnp.int32)
-    for _ in range(sweeps(n_face)):
-        acc = acc + jax.ops.segment_sum(acc, to, num_segments=C + 1)[:C]
-        to = jnp.concatenate([to, jnp.array([C], jnp.int32)])[to]
+
+    def double(_, s):
+        acc, to = s
+        return (acc + jax.ops.segment_sum(acc, to, num_segments=C + 1)[:C],
+                jnp.concatenate([to, jnp.array([C], jnp.int32)])[to])
+    acc, _ = jax.lax.fori_loop(0, sweeps(n_face), double, (acc, to))
     return acc.astype(jnp.float32) * FLOW_Q
 
 

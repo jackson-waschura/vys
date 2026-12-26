@@ -6,11 +6,11 @@ import numpy as np
 from kindling.core import config as K
 from kindling.core.names import EFFECTS, N_PARTS, PARTS, PROBES, P as PR
 from kindling.core.state import Design
-from .physics import NBR, UNIT, _Y, _pad, _together
+from .physics import NBR, UNIT, _Y, _nb, _pad, _together
 
 
 def _standing(full):
-    lab, _, _ = _together(full[:, None] & _pad(full)[NBR])
+    lab, _, _ = _together(full[:, None] & _nb(full))
     return full & (lab[:, None] == jnp.where(full & (_Y == 0), lab, -1)[_Y == 0]).any(-1)
 
 
@@ -39,7 +39,7 @@ def random_design(key, avail_mats_mask, smallest=2, largest=10) -> Design:
     n = jax.random.randint(kn, (), smallest, largest + 1)
     full = jnp.zeros(K.N_BLOCKS, bool)
     for i, k in enumerate(jax.random.split(ks, largest)):
-        near = ~full & (_pad(full)[NBR].any(-1) if i else jnp.asarray(_Y == 0))
+        near = ~full & (_nb(full).any(-1) if i else jnp.asarray(_Y == 0))
         full = full.at[_pick(k, near)].set(True) if i == 0 else jnp.where(i < n, full.at[_pick(k, near)].set(True), full)
     shape = K.DESIGN_SHAPE
     full = full.reshape(shape)

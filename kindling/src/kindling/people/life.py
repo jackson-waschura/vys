@@ -8,9 +8,9 @@ from ..core.events import emit
 from ..core.names import EV, J, P, T
 from . import graves as G
 from .bodies import CA, YEAR, age_years, disaster, kill, labour, live_and_die, rations, women
-from .journeys import along_links, bands, comfort, fresh_rows, is_land, livability, ore_lure
+from .journeys import along_links, bands, comfort, fresh_rows, is_land, livability, ore_lure, restlessness
 from .learning import practise
-from .tools import hash01, hue_dist, seg_best
+from .tools import four_draws, hash01, hue_dist, seg_best
 
 MAX_BANDS = 6
 SPACING = 78          # weeks between a mother's chances to bear a child
@@ -116,10 +116,11 @@ def births(w, cfg, key, free, book):
     can_wed = p.alive & ~women(p.uid) & (a >= 17) & (a < 62) & (p.health > .3)
     # Standing and craft make a man more likely to be chosen; each woman picks among four, preferring her own people.
     suit = .15 * jnp.log1p(p.rank.clip(0).astype(jnp.float32)) + .6 * p.skill.max(1) + .1 * jnp.log1p(p.fame.clip(0))
-    men = jax.vmap(lambda z: seg_best(suit + z, p.site, S, can_wed))(jax.random.gumbel(k[0], (4, Q)))   # [4, S]
+    men = jax.vmap(lambda z: seg_best(suit + z, p.site, S, can_wed))(four_draws(k[0], Q))   # [4, S]
     bears = p.alive & women(p.uid) & turn & (jax.random.uniform(k[1], (Q,)) < pr) & (men[0][s] >= 0)
-    slot = jnp.nonzero(free, size=B, fill_value=Q)[0]
-    slot = jnp.where(slot < Q - S - 1, slot, Q)
+    # Take empty rows in rotation, so the dead stay on record as long as there is room.
+    here = (jnp.arange(Q) + w.next_uid) % Q
+    slot = jnp.append(here, Q)[jnp.nonzero(free[here] & (here < Q - S - 1), size=B, fill_value=Q)[0]]
     m = jnp.nonzero(bears, size=B, fill_value=Q)[0]
     ok = (m < Q) & (slot < Q)
     m = jnp.where(ok, m, 0)
@@ -174,12 +175,12 @@ def step(w, cfg, g, key):
     kd, kb, kq, kl, km = jax.random.split(jax.random.fold_in(key, 7002), 5)
     # Someone else ended a life without `kill`: record it as violence so nothing dangles.
     odd = ~w.ppl.alive & (w.ppl.uid >= 0) & (w.ppl.skill[:, 0] == 0)
+    free = ~w.ppl.alive & ~odd             # rows of people who die this week stay readable until next week
     w = w.replace(ppl=w.ppl.replace(alive=w.ppl.alive | odd))
     w = kill(w, odd, "violence")
     book, best = G.read(w.ppl, S), G.best_ever(w.ppl, S)
     st = w.sites
     book = book.at[:, G.FED].add((st.fed - book[:, G.FED]) / 26).at[:, G.WARM].add((st.warm - book[:, G.WARM]) / 26)
-    free = ~w.ppl.alive                    # rows of people who die this week stay readable until next week
     risk, how = disaster(w, g)
     was_at, pop0, was = w.ppl.site, st.pop, st.alive
 
@@ -195,9 +196,10 @@ def step(w, cfg, g, key):
     w = w.replace(ppl=w.ppl.replace(skill=practise(w)))
 
     mum_row = find_mothers(w.ppl)
-    w = along_links(w, kl, mum_row, book)
+    want, _ = restlessness(w, book)
+    w = along_links(w, kl, mum_row, book, want)
     w = w.replace(sites=w.sites.replace(pop=segcount(w.ppl.site, S, w.ppl.alive)))
-    w, book, (found, row, n) = bands(w, cfg, g, km, book, mum_row)
+    w, book, (found, row, n) = bands(w, cfg, g, km, book, mum_row, want)
 
     st = w.sites
     pop = segcount(w.ppl.site, S, w.ppl.alive)

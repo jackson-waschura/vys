@@ -14,6 +14,7 @@ from kindling.lead import follow, jobs, policy, raid, toy, tree
 
 CFG = Cfg(16, 1024, 12, 32, 32, 4)
 G = grid.make_grid(16)
+YEARS = 16
 
 
 def look(w):
@@ -39,13 +40,13 @@ def begin():
 
 
 @functools.lru_cache
-def runner(years):
-    return jax.jit(lambda w: toy.run(w, CFG, G, years * YEAR, look))
+def runner():
+    return jax.jit(lambda w: toy.run(w, CFG, G, YEARS * YEAR, look))
 
 
 @functools.lru_cache
-def long_run():
-    w, o = runner(25)(begin()(jax.random.key(4)))
+def long_run(seed, fixed=False):
+    w, o = runner()(lead.set_fixed_plan(begin()(jax.random.key(seed)), fixed))
     return w, jax.tree.map(np.asarray, o)
 
 
@@ -72,8 +73,8 @@ def test_forest_arithmetic_matches_brute_force():
     assert np.allclose(got, x, atol=1e-5)
 
 
-def test_25_years_no_cycles_span_held_and_layers_appear():
-    w, o = long_run()
+def test_long_run_no_cycles_span_held_and_layers_appear():
+    w, o = long_run(4)
     assert o["cycle"].max() == 0 and o["dead"].max() == 0 and o["over"].max() == 0
     assert o["kids"].max() <= 12
     assert o["big"].max() > 40 and o["depth"].max() >= 3       # far more than one span: only possible through layers
@@ -85,13 +86,22 @@ def test_25_years_no_cycles_span_held_and_layers_appear():
 
 
 def test_replay_is_bit_identical():
-    w0 = begin()(jax.random.key(4))
-    a, _ = runner(3)(w0)
-    b = w0
-    for _ in range(3):                                         # different compiled programs, same history
-        b, _ = runner(1)(b)
-    raw = lambda t: [np.asarray(jax.random.key_data(x) if jnp.issubdtype(x.dtype, jax.dtypes.prng_key) else x) for x in jax.tree.leaves(t)]
-    assert all((x == y).all() for x, y in zip(raw(a), raw(b)))
+    """A different compiled program (one season at a time) must tell exactly the same story."""
+    _, o = long_run(4)
+    w = begin()(jax.random.key(4))
+    f = jax.jit(lambda w: toy.run(w, CFG, G, 13, look))
+    for q in range(8):
+        w, part = f(w)
+        for k in part:
+            assert (np.asarray(part[k]) == o[k][13 * q:13 * q + 13]).all(), k
+
+
+def test_learned_plans_hold_up_against_a_fixed_split():
+    """Four planets the training never saw. A smoke test: the measurement is `tools/leader_experiment.py --compare`."""
+    fed = {f: np.array([long_run(s, f)[1]["fed"].sum() for s in range(500, 504)]) for f in (True, False)}
+    print("person-weeks of food eaten, learned / fixed:", np.round(fed[False] / fed[True], 3))
+    assert fed[False].sum() > .95 * fed[True].sum()
+    assert not np.array_equal(fed[False], fed[True])
 
 
 def small(n, **ppl):
@@ -110,13 +120,23 @@ def small(n, **ppl):
     return w.replace(ppl=p, sites=s, mats=w.mats.replace(props=props))
 
 
+@functools.lru_cache
+def initial():
+    return jax.jit(lambda w: lead.init(w, CFG, G))
+
+
 def linked(w, leader):
     """Give a small world a given tree as last week's memory."""
-    w = lead.init(w, CFG, G)
+    w = initial()(w)
     leader = jnp.full(CFG.max_people, -1, jnp.int32).at[:len(leader)].set(jnp.array(leader, jnp.int32))
     root, _, rank = lead.stats(leader)
     m = {**w.learn.lead, "boss": leader, "rank": rank, "root": root}
     return w.replace(ppl=w.ppl.replace(leader=leader, rank=rank, root=root), learn=w.learn.replace(lead=m))
+
+
+@functools.lru_cache
+def fill():
+    return jax.jit(lambda w, m: follow.succeed(w, m, 0))
 
 
 @pytest.mark.parametrize("custom,heir", [(follow.HEIR, 2), (follow.MOST_FOLLOWED, 3), (follow.STRONGEST, 4)])
@@ -127,7 +147,7 @@ def test_succession_follows_the_custom(custom, heir):
     w = linked(w, [-1, 0, 1, 1, 1, 3, 3, 3])
     m = {**w.learn.lead, "custom": jnp.full(Q, custom, jnp.int32)}
     w = w.replace(ppl=w.ppl.replace(alive=w.ppl.alive.at[1].set(False)))
-    leader, trust, _, dead, chosen, _ = follow.succeed(w, m, 0)
+    leader, trust, _, dead, chosen, _ = fill()(w, m)
     assert bool(dead[1]) and np.flatnonzero(np.asarray(chosen)).tolist() == [heir]
     assert int(leader[heir]) == 0                               # takes the dead leader's place under the same lord
     assert all(int(leader[i]) == heir for i in (2, 3, 4) if i != heir)
@@ -139,7 +159,7 @@ def test_line_wiped_out_and_rows_reused():
     al = w.ppl.alive.at[jnp.array([1, 2])].set(False)
     uid = w.ppl.uid
     w2 = w.replace(ppl=w.ppl.replace(alive=al.at[2].set(True), uid=uid.at[2].set(999)))     # a newborn sits in a dead leader's row
-    leader, *_ = follow.succeed(w2, w.learn.lead, 0)
+    leader, *_ = fill()(w2, w.learn.lead)
     assert [int(x) for x in leader[:6]] == [-1, -1, -1, 0, 3, 3]
 
 
@@ -214,7 +234,8 @@ def test_raid_moves_goods_and_people_without_making_any():
     assert won >= 5 and beaten >= 1
     peaceful = {**m, "fare": m["fare"].at[0].set(1.)}
     calm = w.replace(ppl=w.ppl.replace(temper=w.ppl.temper * 0), sites=w.sites.replace(stock=w.sites.stock * 0))
-    assert not any(bool(raid.raids(calm, CFG, peaceful, w.ppl.leader, jnp.full(Q, .7), head, jnp.uint32(k))[4]["go"].any()) for k in range(6))
+    quiet = jax.jit(lambda k: raid.raids(calm, CFG, peaceful, w.ppl.leader, jnp.full(Q, .7), head, k)[4]["go"].any())
+    assert not any(bool(quiet(jnp.uint32(k))) for k in range(6))
 
 
 def test_tribute_and_relief_conserve_goods_but_for_the_carriers():

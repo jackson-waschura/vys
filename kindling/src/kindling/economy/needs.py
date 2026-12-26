@@ -85,6 +85,18 @@ def recipes(w, stock):
     return known, y * si.value[:, r] - cost, m.src[r, 2]
 
 
+def sensible(w):
+    """[S, jobs] Labour as it is really spent. Fellers beside a mountain of logs and miners digging what nobody
+    wants drift to the workshops: up to four fifths of them when a week's work is worth under a quarter of a week."""
+    si, lab = w.sites, w.sites.labour
+    ore = w.land.ore[jnp.clip(si.cell, 0)] > 0
+    pay_wood = WOOD_T * si.value[:, K.WOOD]
+    pay_ore = .5 * MINE_T * (si.value[:, K.N_LIVING:K.N_RAW] * ore).max(1)
+    off = lambda pay: .8 * jnp.clip(1 - pay / .25, 0, 1)
+    a, b = lab[:, J["wood"]] * off(pay_wood), lab[:, J["mine"]] * off(pay_ore)
+    return lab.at[:, J["wood"]].add(-a).at[:, J["mine"]].add(-b).at[:, J["work"]].add(a + b)
+
+
 def look(w, cfg, g):
     si, S = w.sites, cfg.max_sites
     cell = jnp.where(si.alive, jnp.clip(si.cell, 0), 0)
@@ -191,7 +203,10 @@ def new_value(w, n, hot):
     can = recipes(w, st)[0] & (hot[:, None] >= roles.fire_needed(pr, m.src)[r])
     lift = jnp.where(can, .6 * y * si.value[:, r], 0.)
     lift_a = jnp.where(b >= 0, 1.0, .8) * lift
-    v = v.at[:, jnp.where(a >= 0, a, K.N_MATS)].max(lift_a, mode="drop")
-    v = v.at[:, jnp.where(b >= 0, b, K.N_MATS)].max(lift_a, mode="drop")
+    via = jnp.zeros_like(v)
+    via = via.at[:, jnp.where(a >= 0, a, K.N_MATS)].max(lift_a, mode="drop")
+    via = via.at[:, jnp.where(b >= 0, b, K.N_MATS)].max(lift_a, mode="drop")
+    half_year = 2 + .3 * pop                                  # t of charge a site could get through
+    v = jnp.maximum(v, via * half_year / (half_year + st))
     v = jnp.where(m.alive & si.alive[:, None], jnp.clip(v, 0, 2000), 0.)
     return si.value + (v - si.value) * .15

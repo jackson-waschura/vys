@@ -150,8 +150,13 @@ def score(w, n, G, d_eff, d_temp, d_fuel, hot):
     save = (jnp.minimum(d_eff * UNIT, G[:, None, :]) * boost).sum(-1)
     t = lib.prof.mass.sum(-1) / 1000
     make = (4 * t + .5) / jnp.clip(lib.prof.life, 10, 500)
+    # a machine nobody is free to mind is worth little more than its timber
+    si, crew = w.sites, lib.prof.crew
+    minding = (jnp.where(si.machine >= 0, si.count, 0.) * crew[jnp.clip(si.machine, 0)]).sum(1, keepdims=True)
+    free = jnp.clip(si.labour[:, J["work"], None] / (minding + crew + .01), 0, 1)
+    save = save * jnp.where(crew > 0, .1 + .9 * free, 1.)
     use = jnp.clip(save / jnp.maximum((d_eff * UNIT).sum(-1), 1e-6), 0, 1)       # idle machines need no crew
-    return save - use * (.6 * lib.prof.crew + d_fuel / 1000 * 1.6) - make - lib.prof.burst * 8, 4 * t + .5
+    return save - use * (.6 * crew + d_fuel / 1000 * 1.6) - make - lib.prof.burst * 8, 4 * t + .5
 
 
 def build(w, n, hot, hands, key):

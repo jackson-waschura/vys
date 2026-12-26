@@ -21,17 +21,21 @@ from . import designs, physics, vary
 
 ENVS = {0: "still", 1: "gentle river", 2: "fast river", 3: "fresh wind", 4: "gale", 6: "frost"}
 ELITES = 6
-N_NICHE = 8 * len(ENVS) * 2
+BANDS = [500, 700, 900, 1100, 1300, 1500]      # C, how hot a charge must get to count there; hotter also scores more
+N_EH = 8 * len(ENVS) + len(BANDS)
+N_NICHE = N_EH * 2
 
 
 def scores(design, prof):
     """[niches] worth of a design in every (effect, weather, needs hands or not) niche; 0 where it does not qualify."""
     good = prof.effect[jnp.array(list(ENVS))] / physics.UNIT                       # [weather, effect]
+    heat = prof.effect[0, 4] / physics.UNIT[4] * (prof.temp[0] >= jnp.array(BANDS)) * (prof.temp[0] / 1000) ** 3 * 4
+    good = jnp.concatenate([good.reshape(-1), heat])
     cost = 1 + .3 * prof.crew + prof.mass.sum() / 4000 + .01 * (design.part > 0).sum()
     s = jnp.log1p(good) * prof.ok * (1 - prof.burst) * prof.life / (prof.life + 40) / cost ** .5
     s = jnp.where(good > .3, s, 0.)
     hands = (design.part == PART["handle"]).any()
-    return jnp.concatenate([jnp.where(hands, 0., s.reshape(-1)), jnp.where(hands, s.reshape(-1), 0.)])
+    return jnp.concatenate([jnp.where(hands, 0., s), jnp.where(hands, s, 0.)])
 
 
 def make_round(mats, causes, avail, batch):
@@ -93,8 +97,9 @@ def search(mats, causes, avail, seconds=60, batch=256, seed=0, log=True, rounds=
 
 
 def niche_name(i):
-    e = list(ENVS.values())
-    return f"{EFFECTS[i % 8]} | {e[(i // 8) % len(e)]} | {'with' if i >= N_NICHE // 2 else 'no'} hands"
+    e, who, j = list(ENVS.values()), "with" if i >= N_EH else "no", i % N_EH
+    what = f"{EFFECTS[j % 8]} | {e[j // 8]}" if j < 8 * len(e) else f"smelt over {BANDS[j - 8 * len(e)]} C | still"
+    return f"{what} | {who} hands"
 
 
 def main():
@@ -116,8 +121,9 @@ def main():
     cell = lambda t, i: jax.tree.map(lambda x: x[i], t)
     for i in range(N_NICHE):
         if w[i] > 0:
-            p = list(ENVS)[(i // 8) % len(ENVS)]
-            print(f"{niche_name(i):38s} {prof.effect[i, p, i % 8]:9.3f}  blocks {int((best.part[i] > 0).sum()):2d}  "
+            j = i % N_EH
+            p, e = (list(ENVS)[j // 8], j % 8) if j < 8 * len(ENVS) else (0, 4)
+            print(f"{niche_name(i):38s} {prof.effect[i, p, e]:9.3f}  {prof.temp[i, p]:5.0f} C  blocks {int((best.part[i] > 0).sum()):2d}  "
                   f"steam {info['steam_w'][i, p]:5.0f} W  flow {info['flow_w'][i, p]:5.0f} W  crew {prof.crew[i]:.2f}")
     if a.out:
         os.makedirs(a.out, exist_ok=True)

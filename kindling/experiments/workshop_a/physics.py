@@ -37,6 +37,8 @@ def _neighbours():
 
 
 NBR = _neighbours()                     # [120, 6], 120 = outside
+INSIDE = NBR < NB_
+_STEP = [20, -20, 4, -4, 1, -1]            # flat index of the neighbour in each direction
 NBR1 = np.concatenate([NBR, np.full((1, 6), NB_, np.int32)])
 _Y = XYZ[:, 1]
 _GROUND = (NBR == NB_) & (_Y[:, None] == 0) & (np.arange(6) == 3)   # that side rests on the ground
@@ -46,26 +48,42 @@ _pad = lambda x, v=0: jnp.concatenate([x, jnp.full((1, *x.shape[1:]), v, x.dtype
 _i = PART
 
 
-def _together(link, ratio=None, rounds=8):
+def _shift(x, d):
+    """The value at each block's neighbour in direction d, by sliding the flat array. Rows wrap at the bench edge,
+    so the caller masks with INSIDE or with links, which never cross it."""
+    k = _STEP[d]
+    z = jnp.zeros_like(x[:abs(k)])
+    return jnp.concatenate([x[k:], z]) if k > 0 else jnp.concatenate([z, x[:k]])
+
+
+def _nb(x, fill=0):
+    """[120] -> [120, 6] value at each neighbour, `fill` outside the bench."""
+    return jnp.where(INSIDE, jnp.stack([_shift(x, d) for d in range(6)], 1), jnp.asarray(fill, x.dtype))
+
+
+def _together(link, ratio=None, rounds=6):
     """Label blocks that are linked. link[b, d]: b is joined to its neighbour in direction d.
-    -> label [120] (lowest block index in the group), g [120] with speed_b = g_b * speed_label, settled."""
-    n = np.arange(NB_)
-    lab, g = jnp.arange(NB_), jnp.ones(NB_)
-    for _ in range(rounds):
-        nl = jnp.where(link, _pad(lab, NB_)[NBR], NB_)
-        d = jnp.argmin(nl, -1)
-        best = nl[n, d]
-        up = best < lab
-        if ratio is not None:
-            g = jnp.where(up, ratio[n, d] * _pad(g)[jnp.asarray(NBR)[n, d]], g)
-        lab = jnp.where(up, best, lab)
-        if ratio is not None:
+    -> label [120] (lowest block index in the group), g [120] with speed_b = g_b * speed_label, unsettled [120]."""
+    on = (link & INSIDE).T                                            # [6, 120], long rows run fast
+    rt = None if ratio is None else ratio.T
+
+    def spread(_, now):
+        lab, g = now
+        for d in range(6):
+            nl = jnp.where(on[d], _shift(lab, d), NB_)
+            if rt is not None:
+                g = jnp.where(nl < lab, rt[d] * _shift(g, d), g)
+            lab = jnp.minimum(lab, nl)
+        if rt is not None:                                            # leap to where the label itself points
             g = g * g[lab]
-        lab = lab[lab]
-    off = link & (_pad(lab, NB_)[NBR] != lab[:, None])
-    if ratio is not None:
-        off = off | (link & (jnp.abs(ratio * _pad(g)[NBR] - g[:, None]) > 1e-3 * jnp.abs(g[:, None])))
-    return lab, g, off.any(-1)
+        return lab[lab], g
+    lab, g = jax.lax.fori_loop(0, rounds, spread, (jnp.arange(NB_, dtype=jnp.int32), jnp.ones(NB_)))
+    off = jnp.zeros(NB_, bool)
+    for d in range(6):
+        off = off | (on[d] & (_shift(lab, d) != lab))
+        if rt is not None:
+            off = off | (on[d] & (jnp.abs(rt[d] * _shift(g, d) - g) > 1e-3 * jnp.abs(g)))
+    return lab, g, off
 
 
 def _axes(part, orient):
@@ -75,21 +93,21 @@ def _axes(part, orient):
     rot, sli = jnp.asarray(Q.ROTOR)[part], jnp.asarray(Q.SLIDER)[part]
     handle, crank, blade, weight = isp("handle"), isp("crank"), isp("blade"), isp("weight")
     sax = jnp.where(weight, 1, ax)                                   # a weight only rises and falls
-    npart = _pad(part)[NBR]
-    nrot, nsli, nax, nsax = _pad(rot)[NBR], _pad(sli)[NBR], _pad(ax)[NBR], _pad(sax)[NBR]
+    npart = _nb(part)
+    nrot, nsli, nax, nsax = _nb(rot), _nb(sli), _nb(ax), _nb(sax)
     nhand, ncrank, nblade = npart == _i["handle"], npart == _i["crank"], npart == _i["blade"]
     inrot = nrot & (nax == DAX)                                      # neighbour turns about the line joining us
     # crank: slides along orient, turns about whichever cross axis has a turning part (or a hand) on it
     cs = (inrot * 4 + (nblade & (nax == DAX)) * 3 + nhand * 2 + (DAX == 2) * 1.) * (DAX != ax[:, None])
     cax = jnp.asarray(DAX)[jnp.argmax(cs, -1)]
     insli = (nsli | ncrank) & (nsax == DAX)                          # neighbour slides along the line joining us
-    incrank = ncrank & (_pad(cax)[NBR] == DAX)
+    incrank = ncrank & (_nb(cax) == DAX)
     own = DAX == ax[:, None]
     # blade: turns with a turning neighbour on its axis, else is pushed by a sliding one
     bturn = ((inrot | incrank) & own).any(-1)
     bslide = blade & ~bturn & (insli & own).any(-1)
-    nbs = _pad(bslide)[NBR] & nblade & (nax == DAX)
-    nbt = _pad(blade & ~bslide)[NBR] & (nax == DAX)
+    nbs = _nb(bslide) & nblade & (nax == DAX)
+    nbt = _nb(blade & ~bslide) & (nax == DAX)
     r_mate, s_mate = inrot | incrank | nbt, insli | nbs
     hs = jnp.maximum(r_mate * 6., s_mate * (4. - 3. * (npart == _i["beam"]))) * (1 + .5 * own)
     hd = jnp.argmax(hs, -1)
@@ -104,7 +122,7 @@ def _axes(part, orient):
 
 def _trains(part, turns, tax, slides, sax):
     """Join blocks into trains. Ratio r[b, d]: speed_b = r * speed_neighbour."""
-    np_, nt, nta, ns, nsa = (_pad(a)[NBR] for a in (part, turns, tax, slides, sax))
+    np_, nt, nta, ns, nsa = (_nb(a) for a in (part, turns, tax, slides, sax))
     t, ta, s, sa, pb = turns[:, None], tax[:, None], slides[:, None], sax[:, None], part[:, None]
     coax = t & nt & (ta == DAX) & (nta == DAX)
     push = s & ns & (sa == DAX) & (nsa == DAX)
@@ -142,7 +160,7 @@ _TIP = np.array([[2., 1., 1.], [3., 1., 1.]], np.float32)
 _FILL = .3            # loads bite fully only once they move at about this share of their proper speed
 
 _BED = .0008          # m3/s of air through a fire bed per sqrt(Pa)
-_FAN = .0016          # m3/s of air into a fire per m/s of wind on it
+_FAN = .0022          # m3/s of air into a fire per m/s of wind on it
 _AIR0 = .0075         # m3/s a fire draws by itself
 _AIRMAX = .08         # m3/s where the bed starts to choke
 _STEAM = 6e-6         # kg/m3 of steam per Pa
@@ -160,7 +178,7 @@ def measure(design: Design, mats: Mats, causes: Causes):
     mat = jnp.clip(design.mat.reshape(-1), 0, K.N_MATS - 1)
     full = part > 0
     unmade = (full & ~mats.alive[mat]).any()
-    nfull = _pad(full)[NBR]
+    nfull = _nb(full)
 
     # --- what stands and what falls off
     lab, _, _ = _together(full[:, None] & nfull)
@@ -183,7 +201,7 @@ def measure(design: Design, mats: Mats, causes: Causes):
     turns, tax, slides, sax = _axes(part, orient)
     mlab, gear, jam_b, mesh_b, on_rim = _trains(part, turns, tax, slides, sax)
     moves = turns | slides
-    npart = _pad(part)[NBR]
+    npart = _nb(part)
 
     # --- acting parts
     rolls = (part == _i["wheel"]) & (_Y == 0) & (tax != 1)
@@ -211,8 +229,8 @@ def measure(design: Design, mats: Mats, causes: Causes):
     # --- rooms of fluid
     dax = DAX[None]
     openb = jnp.asarray(Q.FLUID)[part][:, None] & ((part[:, None] != _i["pipe"]) | (orient[:, None] // 2 == dax))
-    nopen = _pad(openb)[NBR, np.arange(6) ^ 1]
-    flab, _, _ = _together(openb & nopen, rounds=6)
+    nopen = jnp.stack([_shift(openb[:, d ^ 1], d) for d in range(6)], 1) & INSIDE
+    flab, _, _ = _together(openb & nopen)
     fluid = jnp.asarray(Q.FLUID)[part]
     flab = jnp.where(fluid, flab, -1)
     heated_face = (part[:, None] == _i["vessel"]) & (npart == _i["grate"])                    # [b, d]
@@ -260,6 +278,18 @@ def measure(design: Design, mats: Mats, causes: Causes):
     gves, gpla = gp == _i["vessel"], gp == _i["plate"]
     groom = fl1[gn]
     boiler = gves & (groom[..., None] == jnp.where(steam, supply, -9)).any(-1)               # [g, 6]
+    # a heated room that also reaches water drives it out as steam and draws it in as it cools: a pump with no moving part
+    wet_b = ((part == _i["pipe"]) | (part == _i["piston"])) & (_Y == 0)
+    vwet = von & (vy == 0) & (vin < 0) | ((vin[:, None] == flab) & wet_b).any(-1)
+    top_v = jnp.maximum(vy, jnp.where(vout[:, None] == flab, _Y, 0).max(-1))                 # how high a valve delivers
+    hold_w = jnp.array([.08, .55, .9])                                                       # water kept, by one-way ends
+    rm = jnp.where(gves & ~boiler, groom, -7)[..., None]                                     # [g, 6, 1]
+    r_in, r_out = (rm == vout), (rm == vin)
+    r_wet = ((rm == flab) & wet_b).any(-1) | (r_in & vwet).any(-1)
+    pulse = gves & ~boiler & r_wet
+    r_keep = hold_w[jnp.minimum(r_in.any(-1).astype(jnp.int32) + r_out.any(-1), 2)]
+    r_top = jnp.maximum(jnp.where(rm == flab, _Y, 0).max(-1), jnp.where(r_out, top_v, 0).max(-1)) + 1.
+    boiler = boiler | pulse
     ground = jnp.asarray(_GROUND)[gb]
     bare = (gp == 0) & ~ground
     area = (bare * .06 + ((gp > 0) & ~gves & ~gpla) * .03).sum(-1)                           # glowing face seen, m2
@@ -269,7 +299,7 @@ def measure(design: Design, mats: Mats, causes: Causes):
     u_charge = jnp.where(gves & ~boiler, 3 + 7 * gcon, 0.).sum(-1)
     u_boil = jnp.where(boiler, 14 + 22 * gcon, 0.)
     H = ((groom[None] == supply[:, None, None]) * steam[:, None, None] * u_boil * burns[:, None]).sum(-1)   # [e, g] W/K
-    excess = 1.3 + .12 * area / .06                                                          # an open fire wastes air
+    excess = 1.25 + .12 * area / .06                                                          # an open fire wastes air
 
     # blown air: what a piston or a turning paddle beside a grate gives it
     touch = (gn[None] == el[:, None, None]).any(-1) & gon                                    # [e, g] e is beside g
@@ -284,13 +314,10 @@ def measure(design: Design, mats: Mats, causes: Causes):
     fan = touch & is_("paddle")[:, None]
 
     # water a piston can reach and how high it takes it
-    wet_b = ((part == _i["pipe"]) | (part == _i["piston"])) & (_Y == 0)
-    vwet = von & (vy == 0) & (vin < 0) | ((vin[:, None] == flab) & wet_b).any(-1)
     wet = piston & ~steam & ~bellows & ((in_room & wet_b).any(-1) | (feeds & vwet).any(-1))
-    top_v = jnp.maximum(vy, jnp.where(vout[:, None] == flab, _Y, 0).max(-1))
     top = jnp.maximum(jnp.where(in_room, _Y, 0).max(-1), jnp.where(drains, top_v, 0).max(-1)) + 1.
     ways = jnp.minimum(feeds.any(-1).astype(jnp.int32) + drains.any(-1), 2)
-    hold_w = jnp.array([.08, .55, .9])[ways]
+    hold_w = hold_w[ways]
 
     # --- the river and the wind at each acting part, per probe
     lane = _lanes(part)[el]
@@ -316,6 +343,8 @@ def measure(design: Design, mats: Mats, causes: Causes):
 
     # --- loads: torque = tc * bite(x) + c0 + q w^2, x = speed / proper speed
     m_e, h_e = mass_b[el], hard[el]
+    ahead = pt1[jnp.asarray(NBR)[el]] == _i["plate"]
+    ram = piston & ~bellows & ~wet & (ahead & (DAX == esax[:, None])).any(-1)                 # its rod bears on a plate
     below = pt1[jnp.asarray(NBR)[el, 3]]
     target = pt1[jnp.where(esax == 1, jnp.asarray(NBR)[el, 3], jnp.asarray(NBR)[el, orient[el]])]
     hammer = is_("hammer")
@@ -346,10 +375,10 @@ def measure(design: Design, mats: Mats, causes: Causes):
     sel = lambda d: sum(jnp.where(c, v, 0.) for c, v in d)
     tc = sel([(blade & slide_e, 12.), (blade & ~slide_e, jnp.where(rim_e, 30., 15.)), (stone, grind),
               (raises, .015 * 1000 * grav / (2 * np.pi)), (squeezes, 50.), (conveys, 15.), (drum, 25.),
-              (ground_wheel, rolling), (wet, head)])
+              (ground_wheel, rolling), (wet, head), (ram, 15.)])
     tc = tc * jnp.where((raises | wet)[None], liquid[:, None], 1.)    # [p, e]
     w0 = sel([(blade & slide_e, 8.), (blade & ~slide_e, jnp.where(rim_e, 10., 20.)), (stone, 8.), (raises, 6.),
-              (squeezes, 1.5), (conveys, 6.), (drum, 2.5), (ground_wheel, 3.), (wet, 5.)]) + 1e-3 + (~on)
+              (squeezes, 1.5), (conveys, 6.), (drum, 2.5), (ground_wheel, 3.), (wet, 5.), (ram, 4.)]) + 1e-3 + (~on)
     puff_q = Q.CYLINDER * puff / (2 * np.pi)
     q = swing + jnp.where(bellows, Q.CYLINDER / (2 * np.pi) * (puff_q / _BED) ** 2, 0.)
     c0 = lift_h + jnp.where(piston, 1.0, 0.)                          # packing rubs
@@ -380,12 +409,13 @@ def measure(design: Design, mats: Mats, causes: Causes):
 
     def settle(w_lo, w_hi, m_steam, hold_on, n):
         """Bisect on log speed: pushes fall and loads rise with speed, so there is one balance."""
-        lo, hi = w_lo, w_hi
-        for _ in range(n):
+        def halve(_, bounds):
+            lo, hi = bounds
             mid = .5 * (lo + hi)
             th, tp, ts, tl, _ = torques(jnp.exp2(mid), m_steam, hold_on)
             go = mass_sum((th + tp + ts) * mesh - tl) > drag_all
-            lo, hi = jnp.where(go, mid, lo), jnp.where(go, hi, mid)
+            return jnp.where(go, mid, lo), jnp.where(go, hi, mid)
+        lo, hi = jax.lax.fori_loop(0, n, halve, (w_lo, w_hi))
         return .5 * (lo + hi)
 
     # --- fire: heat made = heat in the smoke + through walls + glowing faces + into boilers and pots
@@ -402,9 +432,9 @@ def measure(design: Design, mats: Mats, causes: Causes):
         kg = (_AIR0 + blown) * air * burns                            # kg/s of air
         heat = 3.0e6 * kg
         tsat = 100 * jnp.maximum((p + press0) / 1e5, .1) ** .25       # C, boiling point
-        smoke = 1200 * (kg * (excess - .25 * blown / (blown + .02)) + 1.5 * heat / (energy * 1e6 + 1e5)) + 1e-3
+        smoke = 1120 * (kg * (excess - .25 * blown / (blown + .02)) + 1.5 * heat / (energy * 1e6 + 1e5)) + 1e-3
         hb = u_boil.sum(-1) * burns
-        tb = jnp.where(H > 0, tsat[:, :, None], 0.).max(1)
+        tb = jnp.maximum(jnp.where(H > 0, tsat[:, :, None], 0.).max(1), 100 * (press0 / 1e5) ** .25)
         lin = smoke + u_wall + u_lost + u_pot + .35 * u_charge + .6
         const = heat + lin * ta + hb * tb
         k4 = 5.1e-8 * area
@@ -475,10 +505,13 @@ def measure(design: Design, mats: Mats, causes: Causes):
         (got * raises * .8 + got * wet * hold_w * tc / jnp.maximum(tc + c0, 1e-6) * .9) * quality * liquid[:, None],                     # lift
         0 * got, 0 * got,
         got * (drum + ground_wheel) * quality * .85 + got * conveys * quality * .6,          # haul
-        got * (hammer & plated) * knock * .85 + got * squeezes * quality * .8,               # press
+        got * (hammer & plated) * knock * .85 + got * squeezes * quality * .8 + got * ram * quality * tc / jnp.maximum(tc + c0, 1e-6) * .8,               # press
         got * stone * best(we / 25.) * jnp.where(flat, .15, .45)], -1)                       # spin
     useful = useful.at[..., FX["spin"]].min(got * .95 - useful[..., FX["crush"]])
     work = useful.sum(1)                                              # [p, effect] W
+    seep = .5 * u_boil * pulse * jnp.maximum(t_fire[..., None] - 100, 0.) * burns[:, None]    # W into rooms that pump
+    lifted = (.006 * seep * r_keep * r_top / (r_top + 1)).sum((1, 2)) * liquid                # W of water raised
+    work = work.at[:, FX["lift"]].add(lifted)
     warm = (.5 * glow + .85 * (u_wall + u_pot) * rise + .5 * u_boil.sum(-1) * jnp.maximum(t_fire - 100, 0) * .6
             ).clip(0) * burns
     charge_dt = .92 * rise
@@ -515,9 +548,13 @@ def measure(design: Design, mats: Mats, causes: Causes):
                    omega=jnp.nan_to_num(shown).reshape(K.DESIGN_SHAPE), ok=ok)
     info = dict(work=work * live[:, None], hands_w=(th * we * alive).sum(-1), flow_w=(jnp.maximum(tp, 0) * we * alive).sum(-1),
                 steam_w=(ts * we * alive).sum(-1), heat_w=heat.sum(-1), pressure=p, t_fire=t_fire, blown=blown, strain=strain,
-                bulge=bulge, scorch=scorch, squash=squash, speed=we, block=el, on=on, stands=stands, loose=loose,
-                steam=steam, bellows=bellows, wet=wet, train=mlab, gear=gear, got=got, jam=jam, fed=fed, drag=drag,
+                bulge=bulge, pulse_w=seep.sum((1, 2)), scorch=scorch, squash=squash, speed=we, block=el, on=on, stands=stands, loose=loose,
+                steam=steam, bellows=bellows, wet=wet, train=mlab, gear=gear, got=got, jam=jam, fed=fed, useful=useful, p_in=p_in * alive, p_load=p_load * alive,
+                p_drag=drag_all * speed, charge_w=(q_pot + q_bed).sum(-1), warm_w=warm.sum(-1), boil_w=boil * _LATENT, share_st=share_st,
                 turns=turns, tax=tax, slides=slides, sax=sax)
+    # a machine that breaks in some weather gives nothing and is given nothing there
+    for k in ("hands_w", "flow_w", "steam_w", "heat_w", "pulse_w", "charge_w", "warm_w"):
+        info[k] = info[k] * live
     return prof, info
 
 

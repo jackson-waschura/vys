@@ -7,7 +7,7 @@ from kindling.core import config as K
 from kindling.core.names import N_PARTS
 from kindling.core.state import Design
 from .designs import _pick, settle_design
-from .physics import NBR, _pad
+from .physics import NBR, _nb, _pad
 
 _flat = lambda d: jnp.stack([d.part.reshape(-1), d.orient.reshape(-1), d.mat.reshape(-1)])          # [3, 120]
 _make = lambda a: Design(*(v.reshape(K.DESIGN_SHAPE) for v in a))
@@ -29,7 +29,7 @@ def _shift(a, off):
 def _change(key, a, avail):
     k = jax.random.split(key, 9)
     full = a[0] > 0
-    near = ~full & _pad(full)[NBR].any(-1)
+    near = ~full & _nb(full).any(-1)
     here, there, spot = _pick(k[0], full), _pick(k[1], full), _pick(k[2], near)
     part, orient = jax.random.randint(k[3], (), 1, N_PARTS), jax.random.randint(k[4], (), 0, 6)
     mat = _pick(k[5], avail)

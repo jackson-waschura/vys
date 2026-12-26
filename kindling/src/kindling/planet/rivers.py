@@ -6,9 +6,23 @@ from ..core.det import segsum
 HIGH = 1e9
 
 
-def fill(h, base, g, tilt):
+def _bound(h, base, down, tilt):
+    """A surface nowhere below the answer: the level water needs to leave by the old rivers."""
+    if down is None:
+        return jnp.where(base, h, HIGH)
+    n = h.shape[0]
+    me = jnp.arange(n, dtype=jnp.int32)
+    ptr = jnp.where(base, me, down)
+    need, rise = h, jnp.where(base, 0.0, tilt)
+    for _ in range(int(n - 1).bit_length()):
+        need, rise, ptr = jnp.maximum(need, rise + need[ptr]), rise + rise[ptr], ptr[ptr]
+    return jnp.where(base, h, jnp.where(base[ptr], need, HIGH))
+
+
+def fill(h, base, g, tilt, down=None):
     """Lowest surface >= h that falls by at least `tilt` metres on every step toward a `base` cell.
-    Because the fall is strict, following it can never loop."""
+    Because the fall is strict, following it can never loop. `down` from an earlier, similar ground is only a head
+    start (it changes the time taken, not the answer)."""
     cap = 8 * int(h.shape[-1] ** 0.5) + 64
 
     def cond(s):
@@ -21,7 +35,7 @@ def fill(h, base, g, tilt):
             w = jnp.where(base, h, jnp.minimum(w, jnp.maximum(h, w[g.nbr].min(-1) + tilt)))
         return w, jnp.any(w != old), s[2] + 1
 
-    return jax.lax.while_loop(cond, body, (jnp.where(base, h, HIGH), jnp.bool_(True), jnp.int32(0)))[0]
+    return jax.lax.while_loop(cond, body, (_bound(h, base, down, tilt), jnp.bool_(True), jnp.int32(0)))[0]
 
 
 def steepest(w, base, g):
@@ -90,7 +104,7 @@ def reroute(land, g):
     basin = (land.down == self) & fed & (h >= 0) & (h <= h[g.nbr].min(-1))
     # A world with no sea at all still needs somewhere for water to end up.
     base = (h < 0) | basin | (self == jnp.argmin(h))
-    return land.replace(down=steepest(fill(h, base, g, _tilt(n)), base, g))
+    return land.replace(down=steepest(fill(h, base, g, _tilt(n), land.down), base, g))
 
 
 def _tilt(n):

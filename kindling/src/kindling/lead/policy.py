@@ -41,7 +41,7 @@ def _nature():
     return m
 
 
-NATURE = _nature()
+NATURE = 1.5 * _nature()
 
 
 def fresh_net(key):

@@ -8,8 +8,10 @@ import functools
 import numpy as np
 import jax
 import jax.numpy as jnp
+from jax._src import core as jcore
 from jax._src.random import prng
 
+MAX_TABLE = 1 << 17
 MAX_FOLD = 1 << 14          # elements; larger constant expressions are computed at run time
 
 
@@ -145,6 +147,60 @@ def _open(j):
     return j.jaxpr, list(j.consts)
 
 
+def _joined(v, depth=0):
+    """Is v a rearrangement of something concatenated?"""
+    n = v.node
+    if n is None or depth > 6 or n.op not in ("concat", "reshape", "slice", "transpose", "rev"):
+        return False
+    return n.op == "concat" or _joined(n.ins[0], depth + 1)
+
+
+def origin(v, depth=0):
+    """If v only rearranges elements of one other value: (that value, flat index into it for each element of v)."""
+    n = v.node
+    if v.const is not None or depth > 12:
+        return None
+    me = v, np.arange(v.size).reshape(v.shape)
+    if n is None:
+        return me
+    if n.op == "concat":
+        a = [origin(i, depth + 1) for i in n.ins]
+        if any(x is None or x[0] is not a[0][0] for x in a):
+            return me
+        return a[0][0], np.concatenate([x[1] for x in a], n.p["dim"])
+    if n.op not in ("reshape", "slice", "transpose", "rev", "broadcast", "gather") or n.op == "gather" and (n.ins[1].const is None or n.p["fill"]):
+        return me
+    o = origin(n.ins[0], depth + 1)
+    if o is None or max(o[1].size, v.size) > MAX_TABLE:
+        return me
+    s, a = o
+    if n.op == "reshape":
+        return s, a.reshape(v.shape)
+    if n.op == "slice":
+        return s, a[tuple(slice(b, b + (m - 1) * t + 1, t) for b, m, t in zip(n.p["start"], v.shape, n.p["step"]))]
+    if n.op == "transpose":
+        return s, a.transpose(n.p["perm"])
+    if n.op == "rev":
+        return s, np.flip(a, n.p["dims"])
+    if n.op == "broadcast":
+        sh = [1] * len(v.shape)
+        for k, d in enumerate(n.p["dims"]):
+            sh[d] = a.shape[k]
+        return s, np.broadcast_to(a.reshape(sh), v.shape)
+    p, idx = n.p, n.ins[1].array()
+    grid = np.meshgrid(*[np.arange(k) for k in v.shape], indexing="ij") if v.shape else []
+    batch = [grid[d] for d in range(len(v.shape)) if d not in p["offset"]]
+    window = [d for d in range(len(a.shape)) if d not in p["collapsed"] and d not in p["obatch"]]
+    at = [np.zeros(v.shape, np.int64) for _ in a.shape]
+    for k, m in enumerate(p["map"]):
+        at[m] = at[m] + np.clip(idx[(*batch, k)], 0, a.shape[m] - p["sizes"][m])
+    for d, q in zip(window, p["offset"]):
+        at[d] = at[d] + grid[q]
+    for d, k in zip(p["obatch"], p["ibatch"]):
+        at[d] = batch[k]
+    return s, a[tuple(at)]
+
+
 class Reader:
     """Turns one closed jaxpr into a Body. `missing` collects unsupported primitives over the whole build."""
 
@@ -213,7 +269,7 @@ class _Scope:
         if op == "bitcast" and ins[0].const is not None:
             return constant(np.frombuffer(ins[0].const.tobytes(), dtype).reshape(ins[0].const.shape), shape)
         if op == "select" and ins[0].splat is not None:
-            v = ins[1 + int(ins[0].splat)]
+            v = ins[1 if ins[0].splat else 2]
             return self.broadcast_to(v, shape)
         if op in ("mul", "div") and ins[1].splat is not None and ins[1].splat == 1 and ins[0].shape == tuple(shape):
             return ins[0]
@@ -236,6 +292,15 @@ class _Scope:
             return constant(v.const, shape)
         if v.shape == tuple(shape) and tuple(dims) == tuple(range(len(shape))):
             return v
+        if v.const is not None and list(dims) == sorted(dims):
+            sh = [1] * len(shape)
+            for k, d in enumerate(dims):
+                sh[d] = v.shape[k]
+            n = int(np.prod(shape))
+            if n == v.size:
+                return constant(v.const.reshape(shape), shape)
+            if n <= 1024:
+                return constant(np.broadcast_to(v.const.reshape(sh), shape).copy(), shape)
         return self.one("broadcast", [v], shape, v.dtype, dict(dims=tuple(int(d) for d in dims)))
 
     def reshape(self, v, shape):
@@ -246,6 +311,9 @@ class _Scope:
             return constant(v.const.reshape(shape) if v.const.ndim else v.const, shape)
         if v.node is not None and v.node.op == "reshape":
             return self.reshape(v.node.ins[0], shape)
+        if v.node is not None and v.node.op == "gather" and not v.node.p["offset"] and v.node.ins[1].const is not None and not v.node.p["obatch"]:
+            n = v.node
+            return self.one("gather", [n.ins[0], self.reshape(n.ins[1], (*shape, n.ins[1].shape[-1]))], shape, v.dtype, n.p)
         return self.one("reshape", [v], shape, v.dtype)
 
     def slice(self, v, start, stop, step):
@@ -256,7 +324,8 @@ class _Scope:
         if v.const is not None:
             if v.const.ndim == 0:
                 return constant(v.const, shape)
-            return constant(v.const[tuple(slice(a, b, c) for a, b, c in zip(start, stop, step))].copy(), shape)
+            if int(np.prod(shape)) <= MAX_FOLD:
+                return constant(v.const[tuple(slice(a, b, c) for a, b, c in zip(start, stop, step))].copy(), shape)
         n = v.node
         if n is not None and n.op == "concat":                     # a slice that stays inside one part
             d, at = n.p["dim"], 0
@@ -280,7 +349,7 @@ class _Scope:
         shape = tuple(v.shape[p] for p in perm)
         if perm == tuple(range(len(perm))):
             return v
-        if v.const is not None:
+        if v.const is not None and (v.const.ndim == 0 or v.size <= MAX_FOLD):
             return constant(v.const.transpose(perm).copy() if v.const.ndim else v.const, shape)
         return self.one("transpose", [v], shape, v.dtype, dict(perm=perm))
 
@@ -292,6 +361,14 @@ class _Scope:
         shape[dim] = sum(v.shape[dim] for v in vs)
         if all(v.const is not None for v in vs):
             return constant(np.concatenate([v.array() for v in vs], dim))
+        size = int(np.prod(shape))
+        if size <= MAX_TABLE and any(_joined(v) for v in vs):       # copies of copies of one array: look it up in one go
+            src = [origin(v) for v in vs]
+            if all(s is not None and s[0] is src[0][0] for s in src):
+                table = np.concatenate([s[1] for s in src], dim).astype(np.int32)
+                flat = self.reshape(src[0][0], (src[0][0].size,))
+                return self.one("gather", [flat, constant(table[..., None])], shape, vs[0].dtype, dict(
+                    offset=(), collapsed=(0,), map=(0,), obatch=(), ibatch=(), sizes=(1,), fill=None))
         return self.one("concat", vs, shape, vs[0].dtype, dict(dim=int(dim)))
 
     def squeeze(self, v, dims):
@@ -421,9 +498,9 @@ class _Scope:
             c = x[1]
             for k in range(2, len(x)):
                 w = self.one("eq", [x[0], constant(np.asarray(k - 1, x[0].dtype))], x[0].shape, np.bool_)
-                c = self.one("select", [w, c, x[k]], *out[0])
+                c = self.one("select", [w, x[k], c], *out[0])
             return c
-        return self.one("select", x, *out[0])
+        return self.one("select", [x[0], x[2], x[1]], *out[0])       # lax lists the False case first
 
     def op_erf_inv(self, x, p, out, e):
         from jax._src.lax import special
@@ -432,6 +509,14 @@ class _Scope:
     def op_erfc(self, x, p, out, e):
         from jax._src.lax import erf
         return self.trace(erf.erfc_impl, x, "erfc")
+
+    def op_add_any(self, x, p, out, e):
+        return self.one("add", x, *out[0])
+    op_add_jaxvals = op_add_any
+
+    def op_platform_index(self, x, p, out, e):
+        i = next((i for i, ps in enumerate(p["platforms"]) if ps and "cpu" in ps), None)
+        return constant(np.int32(i if i is not None else list(p["platforms"]).index(None)))
 
     def op_empty(self, x, p, out, e):
         return constant(np.zeros((), out[0][1]), out[0][0])
@@ -462,7 +547,7 @@ class _Scope:
         return self.transpose(x[0], p["permutation"])
 
     def op_rev(self, x, p, out, e):
-        if x[0].const is not None:
+        if x[0].const is not None and (x[0].const.ndim == 0 or x[0].size <= MAX_FOLD):
             return constant(np.flip(x[0].const, p["dimensions"]).copy() if x[0].const.ndim else x[0].const, x[0].shape)
         return self.one("rev", x, *out[0], dict(dims=tuple(p["dimensions"])))
 
@@ -544,6 +629,10 @@ class _Scope:
         q = dict(offset=tuple(d.offset_dims), collapsed=tuple(d.collapsed_slice_dims), map=tuple(d.start_index_map),
                  obatch=tuple(d.operand_batching_dims), ibatch=tuple(d.start_indices_batching_dims),
                  sizes=tuple(int(s) for s in p["slice_sizes"]), fill=repr(np.asarray(fill, v.dtype).item()) if "FILL" in mode else None)
+        i = x[1].const
+        if q["fill"] is not None and i is not None and i.size and all(
+                (k >= 0).all() and (k <= v.shape[m] - q["sizes"][m]).all() for m, k in zip(q["map"], np.moveaxis(x[1].array(), -1, 0))):
+            q["fill"] = None                                       # every look-up is known to be inside
         return self.one("gather", [v, x[1]], *out[0], q)
 
     def op_dynamic_slice(self, x, p, out, e):
@@ -645,6 +734,9 @@ class _Scope:
         nc, nb = p["cond_nconsts"], p["body_nconsts"]
         cc, bc, init = x[:nc], x[nc:nc + nb], x[nc + nb:]
         cj, bj = _open(p["cond_jaxpr"]), _open(p["body_jaxpr"])
+        if cj[0].outvars[0].aval.shape:              # vmap leaves one flag per row: go on while any is set, hold the others
+            cj, bj, cc, bc, nc, nb = self._batched_while(cj, bj, cc, bc)
+            x = [*cc, *bc, *init]
         fixed = {}
         while True:
             body = self.rd.body(*bj, {**{k: v for k, v in enumerate(bc) if v.const is not None}, **{nb + k: v for k, v in fixed.items()}})
@@ -654,6 +746,23 @@ class _Scope:
             fixed.update(more)
         cond = self.rd.body(*cj, {**{k: v for k, v in enumerate(cc) if v.const is not None}, **{nc + k: v for k, v in fixed.items()}})
         return self.emit("while", x, out, dict(nc=nc, nb=nb), [cond, body])
+
+    def _batched_while(self, cj, bj, cc, bc):
+        nc, nb = len(cc), len(bc)
+        st = lambda vs: [jax.ShapeDtypeStruct(v.aval.shape, v.aval.dtype) for v in vs]
+        ev = lambda j, a: jcore.eval_jaxpr(j[0], j[1], *a)
+
+        def go(*a):
+            return jnp.any(ev(cj, a)[0])
+
+        def body(*a):
+            c, b, carry = a[:nc], a[nc:nc + nb], a[nc + nb:]
+            on = ev(cj, (*c, *carry))[0]
+            pick = lambda new, old: jnp.where(on.reshape(on.shape + (1,) * (new.ndim - on.ndim)), new, old)
+            return [pick(n, o) for n, o in zip(ev(bj, (*b, *carry)), carry)]
+        ci, bi = cj[0].invars, bj[0].invars
+        g, h = jax.make_jaxpr(go)(*st(ci)), jax.make_jaxpr(body)(*st(ci[:nc]), *st(bi))
+        return _open(g), _open(h), cc, [*cc, *bc], nc, nc + nb
 
     def op_scan(self, x, p, out, e):
         j = _open(p["jaxpr"])

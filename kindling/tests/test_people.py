@@ -194,6 +194,7 @@ def test_death_of_a_leader_hands_on():
     raw = w.replace(ppl=w.ppl.replace(alive=w.ppl.alive.at[rows[0]].set(False), health=w.ppl.health.at[rows[0]].set(0.)))
     raw = weeks(raw, 1)
     check(raw)
+    assert not raw.ppl.alive[rows[0]]
     assert people.CAUSES[int(people.death_of(raw.ppl)[1][rows[0]])] == "violence"
 
 

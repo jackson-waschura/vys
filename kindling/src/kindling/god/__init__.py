@@ -7,6 +7,7 @@
     prepare(cfg)                          compile what actions share, so that the first one does not make anyone wait
     BadAction                             the action makes no sense, or not on this world (dead person, no room, ...)
 
+The events of the last week must have been cleared (history does so), or there may be no room for new ones.
 Every action emits `god_act` with a = index of its type in KINDS and b = its subject (person uid for strike, inspire and
 move; library slot for gift; material slot for ore; plate for fault) or -1. Meteors, eruptions, floods, droughts, fires,
 epidemics and founded or lost settlements emit their own events beside it. A quake only strains the crust; `nature`

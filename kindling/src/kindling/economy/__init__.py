@@ -1,6 +1,7 @@
 """Physical goods and machines at sites: made, used, broken, carried and fouled, one week at a time.
 
     init(w, cfg, g), step(w, cfg, g, key)
+    activity(w, cfg, g) -> (running share [S,6], kW [S,6])
     blend(profile, speed, wind, temp) -> (effect[..., E], temp, fuel)     re-exported by `workshop`
 
 Events added beyond the contract's table: a `quake` with a = site uid means that quake damaged that site
@@ -15,7 +16,17 @@ from . import links, machines, make, needs, roles
 from .blend import blend, weights
 from .market import trade
 
-__all__ = ["init", "step", "blend", "weights"]
+__all__ = ["init", "step", "blend", "weights", "activity"]
+
+
+def activity(w, cfg, g):
+    """For viewers and recorders: (share of the week each machine slot is running [S,6], power it turns in kW [S,6])."""
+    w = w.replace(sites=w.sites.replace(labour=needs.sensible(w)))
+    n = needs.look(w, cfg, jax.tree.map(jnp.asarray, g))
+    share = machines.run(w, n)[4]
+    d = jnp.clip(w.sites.machine, 0)
+    p = jnp.einsum("sp,skp->sk", weights(w.water.speed[n.cell], w.sky.wind[n.cell], n.temp), w.lib.prof.power[d])
+    return share, share * p * w.sites.count * (w.sites.machine >= 0) / 1000
 
 
 def init(w, cfg, g):
@@ -44,6 +55,8 @@ def step(w, cfg, g, key):
     ev0 = w.ev
     w = links.refresh(w, cfg, g)
     w = machines.disasters(w, g, ev0, k[0])
+    ordered = w.sites.labour
+    w = w.replace(sites=w.sites.replace(labour=needs.sensible(w)))
     si = w.sites
     n = needs.look(w, cfg, g)
     out, hot, cap, machine_gj, share, crew = machines.run(w, n)
@@ -85,7 +98,8 @@ def step(w, cfg, g, key):
     w = w.replace(sites=w.sites.replace(want=needs.new_want(w, n, out), value=needs.new_value(w, n, hot_or_open(hot))))
     w = jax.lax.cond(w.step % machines.BUILD_EVERY == 1, lambda w: machines.build(w, n, hot, fitters, k[3]), lambda w: w, w)
     w = trade(w, cfg, g)
-    return links.roads(w, cfg, g)
+    w = links.roads(w, cfg, g)
+    return w.replace(sites=w.sites.replace(labour=ordered))
 
 
 def hot_or_open(hot):

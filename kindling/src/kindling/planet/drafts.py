@@ -156,7 +156,7 @@ def describe(causes, summary=None, habit=None):
     else:
         place = f"{_num(max(2, lands))} separate lands"
     size = "heavy " if c["gravity"] > 13 else "light " if c["gravity"] < 7 else ""
-    place = place if not size else f"a {size.strip()} world with " + place.replace("a sea world of", "only")
+    place = place if not size else f"a {size.strip()} world of " + place.replace("a sea world of ", "")
 
     # --- what makes it hard, worst first ---
     half = c["year_scale"] / 4                            # calendar years one season lasts

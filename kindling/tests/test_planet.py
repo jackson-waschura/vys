@@ -137,6 +137,15 @@ def test_ores_have_homes_and_metal_scales_them(worlds):
     assert rich.land.ore[:, 1:].sum() > 1.3 * poor.land.ore[:, 1:].sum()
 
 
+def test_head_start_does_not_change_the_answer(worlds):
+    w = worlds[1]
+    h = jnp.asarray(w.land.height) + 40 * jnp.asarray(np.random.default_rng(0).normal(size=CFG.n_cells), jnp.float32) * (w.land.height > 0)
+    tilt = rivers._tilt(CFG.n_cells)
+    cold = rivers.fill(h, h < 0, G, tilt)
+    warm = rivers.fill(h, h < 0, G, tilt, jnp.asarray(w.land.down))
+    assert np.abs(np.asarray(cold - warm)).max() < .01
+
+
 def test_reroute_after_digging_and_raising(worlds):
     w = worlds[2]
     same = planet.reroute(jax.tree.map(jnp.asarray, w.land), G)

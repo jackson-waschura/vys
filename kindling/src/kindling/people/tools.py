@@ -17,6 +17,12 @@ def seg_best(score, seg, n, where):
     return jnp.where(row < Q, row, -1).astype(jnp.int32)
 
 
+def four_draws(key, Q):
+    """[4, Q] Gumbel noise from one draw, reused at shifted rows: four quick, nearly independent opinions."""
+    z = jax.random.gumbel(key, (Q,))
+    return jnp.stack([jnp.roll(z, k * (Q // 4)) for k in range(4)])
+
+
 def seg_mean(x, seg, n, count):
     return segsum(x, seg, n) / jnp.maximum(count, 1)
 

@@ -1,8 +1,15 @@
 // Run-time support for compiled simulations: elementwise mathematics written without branches so that clang can turn
 // loops over it into SIMD, random bits, sorting. Results are a few units in the last place from the libm ones.
 #include <stdint.h>
+#ifdef __wasm__
+#define NAN __builtin_nanf("")
+#define INFINITY __builtin_inff()
+#define memcpy __builtin_memcpy
+#define memset __builtin_memset
+#else
 #include <math.h>
 #include <string.h>
+#endif
 #define FN static inline __attribute__((always_inline))
 #define SLOW __attribute__((noinline))
 #ifdef __wasm__
@@ -31,6 +38,11 @@ FN int32_t sar_(int32_t a, uint32_t b) { return a >> (b > 31 ? 31 : b); }
 FN float signf_(float x) { return x > 0 ? 1.f : x < 0 ? -1.f : x; }
 FN float round_even(float x) { return __builtin_nearbyintf(x); }
 FN float round_away(float x) { float t = __builtin_truncf(x), d = __builtin_fabsf(x - t); return d >= .5f ? t + __builtin_copysignf(1.f, x) : t; }
+FN float nextafter_(float x, float y) {
+  uint32_t b = f2b(x), up = (y > x) == (x > 0);
+  float r = x == 0 ? __builtin_copysignf(1e-45f, y) : b2f(up ? b + 1 : b - 1);
+  return x != x || y != y ? NAN : x == y ? y : r;
+}
 FN int32_t total_(float x) { int32_t b = (int32_t)f2b(x); return b ^ (int32_t)((uint32_t)(b >> 31) >> 1); }
 
 // x = m * 2^e with m in [sqrt(1/2), sqrt(2)); the usual Cephes polynomials
@@ -181,10 +193,9 @@ FN double dlog2_pos(float a) {                        // a > 0 finite; about 1e-
   uint32_t b = f2b(y) - 0x3f3504f3u;
   double e = (double)((float)((int32_t)b >> 23) - 23.f * tiny);
   double m = b2f((b & 0x007fffffu) + 0x3f3504f3u), s = (m - 1.) / (m + 1.), z = s * s;
-  double p = 0.22222198432149784;                    // 2/9, 2/7 ... atanh series, last terms folded together
-  p = p * z + 0.2857142874366239; p = p * z + 0.3999999999940941; p = p * z + 0.6666666666666735; p = p * z + 2.;
-  double t9 = z * z * z * z * z * (0.18183571 + z * 0.1531383769920937);
-  return e + (s * (p + t9)) * 1.4426950408889634;
+  double p = 1. / 15.;
+  p = p * z + 1. / 13.; p = p * z + 1. / 11.; p = p * z + 1. / 9.; p = p * z + 1. / 7.; p = p * z + 1. / 5.; p = p * z + 1. / 3.; p = p * z + 1.;
+  return e + s * p * 2.8853900817779268;
 }
 FN float pow_(float x, float y) {
   float a = __builtin_fabsf(x);
@@ -232,12 +243,11 @@ FN float erf_(float x) {
   float a = __builtin_fabsf(x), z = x * x;
   float s = ((((((7.853861353153693e-5f * z - 8.010193625184903e-4f) * z + 5.188327685732524e-3f) * z - 2.685381193529856e-2f) * z
             + 1.128358514861418e-1f) * z - 3.761262582423300e-1f) * z + 1.128379165726710f) * x;
-  float t = 1.f / (1.f + .3275911f * a);              // only reached above 1, where 1 - erfc hides its error
+  // the second form is only reached above 1, where 1 - erfc hides its error
   double k = (double)a, d = 1. / (1. + .5 * k);
   double p = -1.26551223 + d * (1.00002368 + d * (.37409196 + d * (.09678418 + d * (-.18628806 + d * (.27886807 + d * (-1.13520398
            + d * (1.48851587 + d * (-.82215223 + d * .17087277))))))));
   float c = (float)d * exp_((float)(-k * k + p));
-  (void)t;
   return x != x ? x : a < 1.f ? s : __builtin_copysignf(a > 4.f ? 1.f : 1.f - c, x);
 }
 

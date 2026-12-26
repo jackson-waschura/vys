@@ -75,48 +75,57 @@ def restlessness(w, book):
     yoke = jnp.where(bossed, (1 - p.trust) * (.7 + .5 * p.temper[ld, T["harsh"]] + .3 * p.temper[ld, T["greedy"]]), 0.)
     sick = w.life.plague
     roof = jnp.clip(st.house / jnp.maximum(st.pop, 1), 0, 1)
-    pull = .35 * jnp.where(bossed, p.trust, .5) * (1 + p.temper[:, T["loyal"]]) + .15 * roof[s] \
+    # Graves, fields, walls and machines hold people to a place more the longer it has stood.
+    built = jnp.where(st.machine >= 0, st.count, 0.).sum(1)
+    rooted = .35 * (1 - jnp.exp(-(w.step - st.founded) / (20. * K.STEPS_PER_YEAR))) + .15 * (1 - jnp.exp(-built / 3))
+    pull = rooted[s] + .35 * jnp.where(bossed, p.trust, .5) * (1 + p.temper[:, T["loyal"]]) + .15 * roof[s] \
         + .12 * jnp.log1p(p.rank.clip(0).astype(jnp.float32)) + .3 * jnp.clip((age_years(w) - 45) / 25, 0, 1)
     push = (1.7 * hunger + .7 * cold + .45 * crowd.clip(0) + .5 * sick)[s] + .6 * yoke \
         + .3 * p.temper[:, T["wander"]] + .15 * p.temper[:, T["curious"]]
     return push - pull, crowd
 
 
+THINK = .045          # chance per week that somebody seriously weighs up moving to a neighbouring site
+
+
 # ---------------------------------------------------------------- households along links
 
-def along_links(w, key, mum_row, book):
-    """Grown people weigh each linked site against home; children go where their mother goes. Returns w."""
+def along_links(w, key, mum_row, book, want):
+    """A few grown people a week weigh each linked site against home; children go where their mother goes."""
     p, st, S = w.ppl, w.sites, w.sites.alive.shape[0]
     Q = p.alive.shape[0]
-    k1, k2 = jax.random.split(key)
-    a, s = age_years(w), jnp.clip(p.site, 0)
-    want, crowd = restlessness(w, book)
+    k1, k2, k3 = jax.random.split(key, 3)
+    grown = p.alive & (age_years(w) >= 15)
+    n = jnp.maximum(st.pop, 1)
     seg = jnp.where(p.alive, p.site, -1)
     hue = hue_mean(p.folk, seg, S, p.alive)
-    n = jnp.maximum(st.pop, 1)
+    crowd = jnp.clip(jnp.log2(n / comfort(w)), 0, 2)
     wealth = jnp.log1p((st.stock * jnp.clip(st.value, 0, 100)).sum(1) / n)
     lonely = jnp.clip(1 - st.pop / 16, 0, 1)
     know = jnp.log1p(seg_mean(jax.lax.population_count(p.know).sum(1).astype(jnp.float32), seg, S, st.pop))
-    good = 2.0 * book[:, G.FED] + .6 * book[:, G.WARM] - .5 * crowd.clip(0) - w.life.plague - lonely
-    t = st.link[s]                                               # [Q, LINKS]
-    ok = (t >= 0) & st.alive[jnp.clip(t, 0)]
+    good = 2.0 * book[:, G.FED] + .6 * book[:, G.WARM] - .5 * crowd - w.life.plague - lonely
+
+    r = jnp.nonzero(grown & (jax.random.uniform(k1, (Q,)) < THINK), size=max(64, Q // 12), fill_value=Q)[0]
+    some, r = r < Q, jnp.minimum(r, Q - 1)
+    s = jnp.clip(p.site[r], 0)
+    t = st.link[s]                                               # [R, LINKS]
+    ok = some[:, None] & (t >= 0) & st.alive[jnp.clip(t, 0)]
     t0 = jnp.clip(t, 0)
-    greed, cur = p.temper[:, T["greedy"], None], p.temper[:, T["curious"], None]
-    strange = .8 * (1 + p.temper[:, T["loyal"], None] * .5)
-    kin = hue_dist(p.folk[:, None], hue[t0]) - hue_dist(p.folk, hue[s])[:, None]
-    gain = good[t0] - good[s][:, None] + .25 * (1 + greed) * (wealth[t0] - wealth[s][:, None]) \
-        + .25 * (1 + cur) * (know[t0] - know[s][:, None]) - strange * kin \
-        - .22 * jnp.clip(st.cost[s], 0, 20) * (1 - .4 * p.temper[:, T["wander"], None])
-    gain = jnp.where(ok, gain + .3 * jax.random.gumbel(k1, t.shape), -jnp.inf)
-    pick = jnp.argmax(gain, 1)
-    take = lambda x: jnp.take_along_axis(x, pick[:, None], 1)[:, 0]
-    drive = take(gain) + .6 * want + .6 * lonely[s]
-    grown = p.alive & (a >= 15)
-    go = grown & (jax.random.uniform(k2, (Q,)) < .03 * jnp.clip(drive - .55, 0, 1.5)) & jnp.isfinite(drive)
+    trait = lambda name: p.temper[r, T[name], None]
+    kin = hue_dist(p.folk[r][:, None], hue[t0]) - hue_dist(p.folk[r], hue[s])[:, None]
+    gain = good[t0] - good[s][:, None] + .25 * (1 + trait("greedy")) * (wealth[t0] - wealth[s][:, None]) \
+        + .25 * (1 + trait("curious")) * (know[t0] - know[s][:, None]) - (.8 + .4 * trait("loyal")) * kin \
+        - .22 * jnp.clip(st.cost[s], 0, 20) * (1 - .4 * trait("wander"))
+    gain = jnp.where(ok, gain + .3 * jax.random.gumbel(k2, t.shape), -jnp.inf)
+    pick = jnp.argmax(gain, 1)[:, None]
+    drive = jnp.take_along_axis(gain, pick, 1)[:, 0] + .6 * want[r] + .6 * lonely[s]
+    go = jax.random.uniform(k3, r.shape) < jnp.clip(drive - .55, 0, 1.5) / 1.5
+    to = jnp.full(Q + 1, -1, jnp.int32).at[jnp.where(some & go, r, Q)].set(
+        jnp.take_along_axis(t, pick, 1)[:, 0], mode="drop")[:Q]
     m = jnp.clip(mum_row, 0)
-    child = p.alive & ~grown & (mum_row >= 0) & (p.site[m] == p.site) & go[m]
-    dest = jnp.where(go, take(t), jnp.where(child, take(t)[m], p.site))
-    return w.replace(ppl=p.replace(site=dest.astype(jnp.int32)))
+    child = p.alive & ~grown & (mum_row >= 0) & (p.site[m] == p.site)
+    to = jnp.where(child, to[m], to)
+    return w.replace(ppl=p.replace(site=jnp.where(to >= 0, to, p.site).astype(jnp.int32)))
 
 
 # ---------------------------------------------------------------- bands
@@ -181,7 +190,7 @@ def _depart(w, cfg, g, key, book, lead_row, mum_row, want):
     pop = st.pop[h0]
     n = segcount(b, B, join)
     # A camp that would be gutted, or that is starving together, goes as one.
-    whole = on & ((n > .6 * pop) | (pop < 14) | (book[h0, G.FED] < .5) & (n > .35 * pop))
+    whole = on & ((n > .7 * pop) | (pop < 14) | (book[h0, G.FED] < .5) & (n > .35 * pop))
     join = join | ((b >= 0) & whole[b0])
     n = segcount(b, B, join)
     grown = segcount(b, B, join & (a >= 14))
@@ -222,7 +231,7 @@ def _depart(w, cfg, g, key, book, lead_row, mum_row, want):
 
     # As rows run out, only bigger bands strike out on their own (the only effect of the size limit).
     used = st.alive.mean()
-    least = 8 + 40 * jnp.clip((used - .6) / .4, 0, 1)**2
+    least = 12 + 36 * jnp.clip((used - .6) / .4, 0, 1)**2
     here = 3.2 * live[jnp.clip(st.cell[h0], 0)] - .45 * dens[jnp.clip(st.cell[h0], 0)]
     first = jnp.argmax((target[:, None] == target[None]) & jnp.isfinite(v_new)[None] & on[None], 1) == jnp.arange(B)
     found = on & first & jnp.isfinite(v_new) & (grown >= 4) & ((n >= least) | whole) & (v_new >= v_old) \
@@ -296,12 +305,11 @@ def segsum_rows(x, seg, n):
     return jax.vmap(lambda c: segsum(c, seg, n, 1e-4), 1, 1)(x)
 
 
-def bands(w, cfg, g, key, book, mum_row):
+def bands(w, cfg, g, key, book, mum_row, want):
     """At each site the most restless capable adult may call people to leave. Returns (w, book, founded info)."""
     p, st, S = w.ppl, w.sites, cfg.max_sites
     B = max(4, S // 32)
     k1, k2, k3 = jax.random.split(key, 3)
-    want, _ = restlessness(w, book)
     a = age_years(w)
     able = p.alive & (a >= 17) & (a < 60) & (p.health > .45)
     call = want + .45 * p.temper[:, T["bold"]] + .3 * p.temper[:, T["wander"]] + .15 * p.temper[:, T["curious"]] \

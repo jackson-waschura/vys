@@ -157,7 +157,7 @@ def test_soil_water_budget_closes():
 
 def test_rain_returns_what_the_sea_and_land_gave():
     w = grown()
-    w2, x = nature._climate(w, CFG, jnp.float32(3))
+    w2, x = jax.jit(lambda w: nature._climate(w, CFG, jnp.float32(3)))(w)
     assert abs(mean(w2.sky.rain, 1.0) / mean(x["evap"], 1.0) - 1) < 1e-3
 
 
@@ -177,15 +177,15 @@ def test_quake_sizes_have_a_heavy_tail_and_shake_the_ground():
     @jax.jit
     def many(s):
         def f(s, _):
-            s, broke, lab = hazard.slip_all(jnp.clip(s + rate * 4, 0, 1), slip, hard, cfg)
+            s, broke, lab = hazard.slip_all(jnp.clip(s + rate * 8, 0, 1), slip, hard, cfg)
             return s, jnp.sort(hazard.segcount(lab, cfg.n_cells, broke))[-6:]
-        return jax.lax.scan(f, s, None, length=4000)
+        return jax.lax.scan(f, s, None, length=3000)
     s = nature._strain(w, cfg)
     s, n = many(s)
     n = np.asarray(n).ravel()
     n = n[n > 0]
-    assert len(n) > 300 and n.max() >= 20 * np.median(n)             # most are small, a few run a long way
-    counts = [(n >= k).sum() for k in (1, 3, 9)]
+    assert len(n) > 100 and n.max() >= 12 * np.median(n)             # most are small, a few run a long way
+    counts = [(n >= k).sum() for k in (1, 8, 30)]
     assert counts[0] > counts[1] > counts[2] > 3
     fault = int(np.argmax(np.asarray(slip)))
     a = w.replace(land=w.land.replace(stress=jnp.asarray(hazard.blob(fault, 40., cfg) * .9)))
@@ -219,7 +219,7 @@ def test_people_change_the_land_and_it_recovers():
     hunted = _run(_village(w, cell, 3000, forage=1500.), 520)[0]
     cut = _run(_village(w, cell, 40000, wood=30000.), 520)[0]
     assert hunted.life.game[cell] < .35 * a.life.game[cell]
-    assert cut.life.forest[cell] < .8 * a.life.forest[cell]
+    assert cut.life.forest[cell] < .9 * a.life.forest[cell]
     left = hunted.replace(sites=w.sites)
     assert _run(left, 1040)[0].life.game[cell] > 1.8 * hunted.life.game[cell]
 

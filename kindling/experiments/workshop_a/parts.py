@@ -4,7 +4,7 @@ from kindling.core.names import PART, N_PARTS
 
 R_WHEEL = .5          # m, half a block
 STROKE = .30          # m, travel of anything that moves back and forth
-CYLINDER = .012       # m3 swept by one piston stroke
+CYLINDER = .016       # m3 swept by one piston stroke
 
 # part: (solid volume m3, inertia radius m, section that carries weight m2, section that carries torque m3)
 _T = dict(

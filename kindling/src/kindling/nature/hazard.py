@@ -8,10 +8,12 @@ from ..core.det import segcount
 from ..core.grid import make_grid
 from ..core.names import EV
 from .air import around
+from .water import smooth01
 
 
-KEPT = .80               # share of a slipping cell's strain that its neighbours take over; the rest is lost as shaking
-CRACK = .15              # a long crack pries harder at its tip than a short one (stress there grows as root length)
+KEPT = .40               # share of a slipping cell's strain that its neighbours take over; the rest is lost as shaking
+PRY = .22                # extra pull at the tip of a running crack ...
+CRACK = .065             # ... which grows with the root of its length (per sqrt of 10 km): long cracks are hard to stop
 
 
 def scramble(x, salt):
@@ -57,33 +59,42 @@ def faults(w, cfg):
     return jnp.clip(speed / 1.4, 0, 1), jnp.clip(squeeze / 1.2, -1, 1)
 
 
-def slip_all(stress, slip, strength, cfg, most=60):
-    """Cells past their strength give way and shove most of the strain onto their neighbours, which may give way too.
-    Quake sizes are not drawn from any table: they are how far that cascade happens to run.
+def slip_all(stress, slip, strength, cfg, most=200):
+    """Cells past their strength give way. The tip of the crack pries at the next cells, which join if they were loaded
+    enough, and ground that slipped not long ago is slack and stops it. Quake sizes are not drawn from any table: they
+    are how far that happens to run. Part of the strain moves onto the neighbours, which is why quakes breed quakes.
     Returns (stress left, gave way bool, label of the cell each rupture began at)."""
-    g, _ = _sizes(cfg.n_face)
+    _, km = _sizes(cfg.n_face)
     C = stress.shape[0]
     me = jnp.arange(C, dtype=jnp.int32)
     holds = jnp.where(slip > .04, 1.0, .06)                         # sound rock outside the broken zone takes little
     pass_on = KEPT / around(holds, cfg.n_face).sum(1)
-    go = stress >= strength
 
     def body(s):
         st, go, done, lab, k = s
-        got = around(jnp.where(go, st * pass_on, 0.0), cfg.n_face).sum(1) * holds * (1 + CRACK * jnp.sqrt(k))
-        from_ = jnp.where(around(go, cfg.n_face), around(lab, cfg.n_face), -1).max(1)
+        got = around(jnp.where(go, st * pass_on, 0.0), cfg.n_face).sum(1) * holds
+        from_ = around(jnp.where(go, lab, -1), cfg.n_face).max(1)
+        pry = jnp.where(from_ >= 0, holds * jnp.minimum(PRY + CRACK * jnp.sqrt((k + 1) * km / 10), .5), 0)
         st = jnp.where(go, 0.0, st) + got
-        lab = jnp.where((lab < 0) & (from_ >= 0), from_, lab)
         done = done | go
-        return st, (st >= strength) & ~done, done, lab, k + 1
-    st, go, done, lab, _ = jax.lax.while_loop(lambda s: s[1].any() & (s[4] < most), body,
-                                              (stress, go, jnp.zeros(C, bool), jnp.where(go, me, -1), 0))
-    # ruptures that met carry different labels only where they touch; one more pass is not worth its cost
+        go = (st + pry >= strength) & (from_ >= 0) & ~done
+        return st, go, done, jnp.where(go, from_, lab), k + 1
+    go = stress >= strength
+    st, _, done, lab, _ = jax.lax.while_loop(lambda s: s[1].any() & (s[4] < most), body,
+                                             (stress, go, jnp.zeros(C, bool), jnp.where(go, me, -1), 0))
     return jnp.clip(st, 0, 1), done, jnp.where(done, lab, -1)
 
 
 def strength_of(seed, C):
-    return .72 + .27 * scramble(jnp.arange(C), seed + 991)          # strong knots along a fault make big quakes possible
+    """How much strain each stretch of ground bears: knots a few km to 40 km long that lock a fault and let it load up."""
+    n = round((C / 6) ** .5)
+    _, km = _sizes(n)
+    f, j, i = np.meshgrid(np.arange(6), np.arange(n), np.arange(n), indexing="ij")
+    u = 0.0
+    for size, salt in ((8, 991), (18, 992), (40, 993)):
+        k = max(1, round(size / km))
+        u = u + scramble(jnp.asarray((f * 4096 + j // k) * 4096 + i // k).ravel(), seed + salt) / 3
+    return .45 + .54 * smooth01(u, .2, .8)
 
 
 def load_rate(slip, tectonics):
@@ -119,9 +130,7 @@ def _shake(fell, wet, cfg):
         size = .2 * size + .2 * around(size, cfg.n_face).sum(1)
     peak = jnp.sqrt(jnp.clip(size * 1.6, 0, 1))
     peak = jnp.where(src > 0, jnp.maximum(peak, .12), 0)
-    out = peak
-    for _ in range(reps):
-        out = jnp.maximum(out, fade * around(out, cfg.n_face).max(1))
+    out = jax.lax.fori_loop(0, reps, lambda _, q: jnp.maximum(q, fade * around(q, cfg.n_face).max(1)), peak)
     return jnp.clip(out * (.85 + .3 * wet), 0, 1)                   # soft wet ground shakes harder
 
 
@@ -169,12 +178,13 @@ def fires(key, dry, wind3, cfg, rate):
         d = g.xyz[g.nbr] - g.xyz[:, None]
         d = d / jnp.linalg.norm(d, axis=-1, keepdims=True)
         help_ = jnp.clip(1 - .12 * (d * wind3[:, None]).sum(-1), .3, 2.2)      # neighbour upwind of us carries fire here
-        for i in range(max(3, min(14, round(26 / km)))):
-            luck = scramble(jnp.arange(C) + i * C, jax.random.key_data(k2).ravel()[-1])
-            carry = (around(lab, cfg.n_face) >= 0) * help_
-            near = jnp.where(around(lab, cfg.n_face) >= 0, around(lab, cfg.n_face), -1).max(1)
-            catch = (lab < 0) & (luck < 1.15 * dry * jnp.minimum(carry.sum(1), 1.6))
-            lab = jnp.where(catch, near, lab)
-        return lab
+        salt = jax.random.key_data(k2).ravel()[-1]
+
+        def spread(i, lab):
+            from_ = around(lab, cfg.n_face)
+            carry = ((from_ >= 0) * help_).sum(1)
+            catch = (lab < 0) & (scramble(jnp.arange(C) + i * C, salt) < 1.15 * dry * jnp.minimum(carry, 1.6))
+            return jnp.where(catch, from_.max(1), lab)
+        return jax.lax.fori_loop(0, max(3, min(14, round(26 / km))), spread, lab)
     lab = jax.lax.cond(ok.any(), run, lambda _: jnp.full(C, -1, jnp.int32), 0)
     return lab >= 0, lab, cell, ok

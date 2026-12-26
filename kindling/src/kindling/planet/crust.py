@@ -110,19 +110,22 @@ def sea_level(h, area, water):
     return 0.5 * (hs[k - 1] + hs[k])
 
 
-def settle_sea(h, g, water, tilt, keep, rounds=3):
+def settle_sea(h, g, water, tilt, keep, down, rounds=3):
     """Move heights so the wanted share lies under one real sea. Puddles below sea level are filled to their rim
     and become lowland, so the sea can end a hair short of the target. `keep` cells stay the floor of a basin
-    with no outlet. On return every land cell stands above the cell it drains to."""
+    with no outlet. Every land cell ends above the cell it drains to. -> (height, down)"""
     area = jnp.asarray(g.area)
 
-    def once(_, h):
+    def once(_, s):
+        h, down = s
         h = h - sea_level(h, area, water)
         size = rivers.patch_area(h < 0, g)
         sea = (h < 0) & (size > jnp.minimum(SEA_KM2, 0.999 * size.max()))
+        base = sea | keep
         low = jnp.where(sea, h, jnp.maximum(h, 0.5))
-        return jnp.where(sea, h, rivers.fill(low, sea | keep, g, tilt))
-    return jax.lax.fori_loop(0, rounds, once, h)
+        h = jnp.where(sea, h, rivers.fill(low, base, g, tilt, down))
+        return h, rivers.steepest(h, base, g)
+    return jax.lax.fori_loop(0, rounds, once, (h, down))
 
 
 def _hypsometry(u):
@@ -279,7 +282,7 @@ def _erode(h, causes, g, R, n_soft):
     self = jnp.arange(n, dtype=jnp.int32)
     tilt = rivers._tilt(n) * R
     raw = h - sea_level(h, area, causes.water)
-    rim = settle_sea(raw, g, causes.water, tilt, jnp.zeros(n, bool))
+    rim, down = settle_sea(raw, g, causes.water, tilt, jnp.zeros(n, bool), self)
     # Inland ground below the sea keeps its hollows but is squeezed to just above zero.
     h = jnp.where(rim < 0, rim, jnp.where(raw > 20, raw, 20 * jnp.exp((raw - 20) / (300 * R))))
     wet = rough_rain(h, g, R, sweeps)
@@ -296,9 +299,9 @@ def _erode(h, causes, g, R, n_soft):
     age = 0.018 * jnp.clip(causes.air / 1.2, .25, 1.8) ** 0.6     # thin air means little rain ever fell
 
     def once(i, s):
-        h, basin, gravel = s
+        h, basin, gravel, down = s
         base = (h < 0) | pit | (self == jnp.argmin(h))
-        w = rivers.fill(h, base, g, tilt)
+        w = rivers.fill(h, base, g, tilt, down)
         down = rivers.steepest(w, base, g)
         d = jnp.maximum(rivers.down_dist(down, g), 1.0)
         runoff = rivers.accumulate(down, area * (0.12 + wet))
@@ -318,11 +321,10 @@ def _erode(h, causes, g, R, n_soft):
         into = rivers.segsum(jnp.where((h >= 0) & (down != self), runoff, 0.0), down, n)
         delta = (h < 0) & (h > -160 * R) & (into > 9000 * (0.5 + soft))
         low = jnp.where(delta, 3.0, low)
-        return low, jnp.maximum(basin, smooth(w - h, 20 * R, 160 * R)), jnp.maximum(gravel * .9, jnp.maximum(flat, delta))
+        return low, jnp.maximum(basin, smooth(w - h, 20 * R, 160 * R)), jnp.maximum(gravel * .9, jnp.maximum(flat, delta)), down
 
-    h, basin, gravel = jax.lax.fori_loop(0, ROUNDS, once, (h, basin, jnp.zeros(n)))
-    dry = settle_sea(h, g, causes.water, tilt, pit)
+    h, basin, gravel, down = jax.lax.fori_loop(0, ROUNDS, once, (h, basin, jnp.zeros(n), down))
+    dry, down = settle_sea(h, g, causes.water, tilt, pit, down)
     basin = jnp.maximum(basin, smooth(dry - h, 5 * R, 60 * R)) * (dry >= 0)
     h = dry
-    down = rivers.steepest(h, (h < 0) | pit, g)
     return h, down, rivers.accumulate(down, area), basin, gravel * (h >= 0), rough_rain(h, g, R, sweeps)
