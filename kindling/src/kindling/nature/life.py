@@ -1,0 +1,100 @@
+"""Living land: forest, wild game, crops, soil, pollution and sickness."""
+import jax.numpy as jnp
+from ..core.det import segsum
+from ..core.names import E, J
+from .air import around
+from .hazard import _sizes, scramble
+from .water import smooth01
+
+WOOD_PER_KM2 = 15000.0           # t standing in a closed forest
+YEAR = 52.0
+FOREST_GROW = 1 / (9 * YEAR)     # so a clearing closes again in a few decades
+FOREST_FADE = .13 * FOREST_GROW
+
+
+def growing(T, moist, light=1.0):
+    """0..1 how well plants grow this week."""
+    return smooth01(T, 2, 17) * (1 - smooth01(T, 34, 48)) * smooth01(moist, .06, .45) * light
+
+
+def workers_near(w, cfg, per_site):
+    """Spread a per-site amount over the ground its people can walk to (~10 km); result is per km2."""
+    n = cfg.n_face
+    g, km = _sizes(n)
+    C = g.area.shape[0]
+    s = w.sites
+    x = segsum(jnp.where(s.alive, per_site, 0.0), jnp.where(s.alive, s.cell, -1), C)
+    for _ in range(max(2, min(16, round((9 / km) ** 2)))):
+        x = .2 * x + .2 * around(x, n).sum(1)
+    return x / g.area
+
+
+def forest(f, suit, T, moist, farm, wood_t_km2, n, pace=1.0):
+    seeds = around(f, n).max(1) * .02
+    grow = FOREST_GROW * suit * (f + seeds) * (1 - f)
+    # drought and killing cold thin a forest faster than age does
+    fade = FOREST_FADE * (.25 + .75 * smooth01(T, -8, 8)) + FOREST_GROW * (.35 * smooth01(-moist, -.10, -.02) + 1.2 * smooth01(-T, 45, 65) + .8 * smooth01(T, 38, 50))
+    f = f + pace * (grow - fade * f)
+    return jnp.clip(jnp.minimum(f - wood_t_km2 / WOOD_PER_KM2, 1 - farm), 0, 1)
+
+
+def game(x, f, suit, T, snow, moist, farm, dirt, hunters, height, ice, n):
+    """Wild food. It breeds back from what is left, so taking a little is free and taking too much ends it."""
+    land = height > 0
+    open_ = 4 * f * (1 - f)                                        # forest edge feeds more animals than deep forest
+    room = jnp.where(land, .08 + .92 * smooth01(moist, .03, .4) * (.35 + .3 * f + .35 * open_),
+                     .75 * smooth01(height, -900, -20) * (1 - .7 * ice))
+    room = room * jnp.where(land, .3 + .7 * smooth01(T, -30, 5), 1.0) * (1 - .8 * farm) * (1 - .6 * dirt) + .02
+    breed = .030 * (.2 + .8 * jnp.where(land, suit, .6)) * x * (1 - x / room)
+    wander = .02 * (jnp.where(around(land, n) == land[:, None], around(x, n) - x[:, None], 0)).sum(1) / 4
+    take = x * (1 - jnp.exp(-.055 * hunters))
+    return jnp.clip(x + jnp.maximum(breed, -.06 * x) + wander - take, 0, 1)
+
+
+def crop(c, farm, soil, suit_t, moist, uv, dark, lake, T, dirt):
+    """Standing crop, 0..1. It is exactly 1 for the single week it is ripe and starts from bare ground the week after."""
+    c = jnp.where(c >= 1, 0.0, c)
+    rate = suit_t * smooth01(moist, .08, .38) * (.35 + .65 * soil) * (1 - .55 * uv) * (1 - .6 * dark) * (1 - .5 * dirt)
+    c = c + rate / 13.0 * (farm > 0)
+    c = c * (1 - .75 * smooth01(-T, .5, 5)) * (1 - .6 * smooth01(lake, .2, 1.0)) * (1 - .25 * smooth01(-moist, -.07, -.02))
+    return jnp.where(farm > 0, jnp.clip(c, 0, 1), 0.0)
+
+
+def soil(s, f, suit, farm, dirt, runoff, slope, ash, silt, land):
+    """Leaf litter builds soil over generations; ploughing, bare wet slopes and poison spend it."""
+    cover = jnp.clip(f + .6 * suit * (1 - farm), 0, 1)
+    best = .25 + .65 * jnp.clip(cover, 0, 1)
+    gain = jnp.maximum(best - s, 0) * cover / (90 * YEAR)
+    # settling back is slow: rich old soils under thin plants fade over many centuries
+    fade = jnp.maximum(s - best, 0) * .06 / (90 * YEAR)
+    tilled = farm * suit * s / (70 * YEAR)
+    wash = s * (1 - cover) * jnp.clip(slope / .05, 0, 1.5) * jnp.clip(runoff / 25, 0, 2) / (60 * YEAR)
+    s = s + gain - fade - tilled - wash - s * dirt / (40 * YEAR) + .0012 * ash * (1 - s) + silt * (1 - s)
+    return jnp.where(land, jnp.clip(s, 0, 1), 0.0)
+
+
+def sickness(w, cfg, T, moist, dirt, lake, key_salt, t):
+    """A town falls ill when people live packed together, in warm wet dirty ground, or trade with a town that is ill.
+    Germs change with the months: each site's current strain is mild or fierce, so outbreaks end as well as begin."""
+    s = w.sites
+    c = jnp.clip(s.cell, 0)
+    p = w.life.plague
+    pop = s.pop.astype(jnp.float32)
+    crowd = pop / (pop + 120) * (.6 + .5 * jnp.clip(pop / (s.house + 5), 0, 3))
+    wet = smooth01(moist[c], .25, .8) * .6 + .4 * smooth01(lake[c], .05, 1)
+    warm = .35 + .65 * smooth01(T[c], 5, 27)
+    weak = 1.3 - .6 * jnp.clip(s.fed, 0, 1)
+    epoch = jnp.floor((t + (jnp.maximum(s.uid, 0) * 7) % 26) / 26).astype(jnp.int32)
+    strain = scramble(epoch * 4099 + jnp.maximum(s.uid, 0), key_salt)
+    fierce = .35 + 1.9 * strain ** 5
+    spread = .62 * crowd * (.35 + .8 * wet * warm + 1.1 * dirt[c]) * weak * fierce
+    ln = s.link
+    near = jnp.where((ln >= 0) & s.alive[jnp.clip(ln, 0)], p[jnp.clip(ln, 0)] * s.traded / (s.traded + 2), 0).max(1)
+    new = p + spread * (p + .02 * near + .0006) * (1 - p) - .19 * p
+    return jnp.where(s.alive, jnp.clip(new, 0, 1), 0.0)
+
+
+def wood_taken(w):
+    """t/week felled at each site: axes swung by hand plus what cutting machines deliver when people go for wood."""
+    lab = w.sites.labour[:, J["wood"]]
+    return .6 * lab + jnp.minimum(w.sites.output[:, E["cut"]], 25 * lab)

@@ -1,0 +1,164 @@
+"""Force and tribute between settlements. These move goods, people and lives, so this file is the only part of `lead`
+that writes health, alive, site, stock and pop. Goods are conserved except what carriers eat or fire spoils."""
+import jax
+import jax.numpy as jnp
+from ..core import config as K
+from ..core.det import segcount, segsum
+from ..core.names import J, P, T
+from . import tree
+from .follow import GROWN, age, kin, pos
+from .policy import food_weeks
+from .tree import unit
+
+CARRY = .06              # tonnes one raider can bring home
+Q_T = 1e-4               # goods move in steps of 0.1 kg so that nothing is created
+
+
+def arms(w, adults):
+    """1..2: hard, strong stuff in store, enough to go round, makes better weapons."""
+    pr = w.mats.props
+    grade = pr[:, P["hardness"]] / 10 * pr[:, P["strength"]] / (pr[:, P["strength"]] + 150) * (.4 + .6 * pr[:, P["toughness"]])
+    have = jnp.clip(w.sites.stock / (.004 * jnp.maximum(adults, 1.)[:, None]), 0, 1)
+    return 1 + (have * grade * w.mats.alive).max(1)
+
+
+def tribute(w, cfg, leader, head):
+    """Along a link between two settlement heads: the lord skims, and sends food when his people starve."""
+    s, p = w.sites, w.ppl
+    S = cfg.max_sites
+    h = jnp.clip(head, 0)
+    b = jnp.clip(leader[h], 0)
+    lord = p.site[b]
+    near = (s.link == lord[:, None])
+    k = jnp.argmax(near, 1)
+    ok = s.alive & (head >= 0) & (leader[h] >= 0) & (lord >= 0) & (lord != jnp.arange(S)) & near.any(1) & s.alive[jnp.clip(lord, 0)]
+    lord = jnp.where(ok, lord, -1)
+    L = jnp.clip(lord, 0)
+    cost = jnp.take_along_axis(s.cost, k[:, None], 1)[:, 0]
+    fw, edible = food_weeks(w), w.mats.props[:, P["food"]] > 0
+    greed = p.temper[b, T["greedy"]]
+    # up: a small share of plenty; down: relief when the vassal is short and the lord is not
+    rate = jnp.where(edible[None], (fw > 6)[:, None], True) * (.004 * (1 + greed))[:, None]
+    give = jnp.round(jnp.where(ok[:, None], s.stock * rate, 0.) / Q_T) * Q_T
+    short = jnp.clip((4 - fw) / 4, 0, 1) * (fw[L] > 5) * jnp.clip(.7 - .5 * greed, .1, 1.)
+    vassals = jnp.maximum(segcount(lord, S), 1)[L]
+    aid = jnp.where(ok[:, None], s.stock[L] * edible * (.12 * short / vassals)[:, None], 0.)
+    aid = jnp.round(aid / Q_T) * Q_T
+    kept = jnp.where(edible, jnp.exp(-.05 * jnp.clip(cost, 0, 20))[:, None], 1.)      # carriers eat on the way
+    stock = s.stock - give - segsum(aid, lord, S, Q_T) + segsum(give * kept, lord, S, Q_T) + aid * kept
+    return w.replace(sites=s.replace(stock=jnp.maximum(stock, 0)))
+
+
+def raids(w, cfg, mem, leader, trust, head, seed):
+    """At most one raid per attacker and per victim each week. Returns world, leader, trust, mem and an outcome dict [S]."""
+    p, s, step = w.ppl, w.sites, w.step
+    Q, S = cfg.max_people, cfg.max_sites
+    me = jnp.arange(S, dtype=jnp.int32)
+    root, depth, _ = tree.stats(leader)
+    site = jnp.clip(p.site, 0)
+    grown = p.alive & (age(p, step) >= GROWN)
+    h = jnp.clip(head, 0)
+    top = root[h]                                                 # whose word counts here
+    mine = grown & (root == top[site]) & (head[site] >= 0)
+    fighter = mine & (p.job == J["fight"])
+    punch = (.5 + p.skill[:, J["fight"]]) * p.health
+    nf = segcount(p.site, S, fighter)
+    adults = segcount(p.site, S, grown)
+    kit = arms(w, adults)
+    att = segsum(jnp.where(fighter, punch * (.4 + .6 * trust), 0.), p.site, S) * kit
+    dfn = segsum(jnp.where(grown, punch * jnp.where(p.job == J["fight"], 1.3, .35), 0.), p.site, S) * kit + 1.
+
+    t = lambda n: p.temper[h, T[n]][:, None]
+    v = jnp.clip(s.link, 0)
+    key = tree.mix(p.uid[top], step, seed + 71)
+    could = (s.alive[:, None] & (s.link >= 0) & (v != me[:, None]) & s.alive[v] & (head[v] >= 0) & (head[:, None] >= 0)
+             & (top[v] != top[:, None]) & (key[v] < key[:, None])
+             & (nf >= 3)[:, None] & (step >= mem["raid_after"])[:, None] & (s.pop[v] > 0))
+    # What the leader thinks: boldness flatters the odds, and nobody knows the other side's strength exactly.
+    guess = dfn[v] * jnp.exp(.5 * (unit(me[:, None] * K.LINKS + jnp.arange(K.LINKS), step // 4, seed + 72) - .5) - .3 * t("bold"))
+    odds = att[:, None] ** 2 / (att[:, None] ** 2 + guess ** 2)
+    pop = jnp.maximum(s.pop, 1).astype(jnp.float32)
+    # Take what is worth most at home; fall back on food if no prices exist yet.
+    price = jnp.where(s.value.max(1, keepdims=True) > 0, s.value, (w.mats.props[:, P["food"]] > 0) * 1.)
+    like = price / jnp.maximum(price.max(1, keepdims=True), 1e-6)
+    heap = s.stock[v] * like[:, None, :]                           # [S, 6, M]
+    carry = CARRY * nf[:, None]
+    part = jnp.minimum(.7, carry / jnp.maximum(heap.sum(-1), 1e-6))
+    meals = (heap * part[..., None] * w.mats.props[:, P["food"]] * 1000).sum(-1)
+    hunger = 1 - mem["fare"]
+    gain = (meals / pop[:, None] / 6 * (.4 + 4 * hunger[:, None]) + .5 * jnp.minimum(heap.sum(-1) / carry.clip(.01), 1) * (.5 + .5 * t("greedy"))
+            + .35 * (1 + t("greedy")) * pop[v] / (pop[v] + pop[:, None]))
+    pain = (1 - odds) * (.45 + 3 * nf[:, None] / pop[:, None] * (1 - .5 * t("harsh"))) + .06 * s.cost + .15
+    blood = .5 * pos(2 * kin(p.folk[h][:, None], p.folk[h[v]]) - 1)
+    judge = jnp.where(could, odds * gain - pain - blood + .1 * t("bold") - .1 * t("patient"), -jnp.inf)
+    k = jnp.argmax(judge, 1)
+    go = jnp.take_along_axis(judge, k[:, None], 1)[:, 0] > 0
+    at = lambda x: jnp.take_along_axis(x, k[:, None], 1)[:, 0]
+    foe = jnp.where(go, at(v), -1)
+    first = tree.seg_argmax(att, foe, S, go)                       # the strongest band gets there
+    go = go & (first[jnp.clip(foe, 0)] == me)
+    foe = jnp.where(go, foe, -1)
+    f = jnp.clip(foe, 0)
+    by = tree.seg_argmax(jnp.ones(S), foe, S, go)                  # victim -> attacker
+    hit, a = by >= 0, jnp.clip(by, 0)
+
+    chance = att ** 2 / (att ** 2 + dfn[f] ** 2)
+    won = go & (unit(p.uid[h], step, seed + 73) < chance)
+    lost_to = hit & won[a]
+    share = att / (att + dfn[f])
+    greedy, harsh = p.temper[h, T["greedy"]], p.temper[h, T["harsh"]]
+    takes = won & (att > 1.2 * dfn[f]) & (unit(p.uid[h], step, seed + 74) < .5 + .3 * greedy)
+
+    # deaths
+    risk_a = jnp.where(go, (.03 + .25 * (1 - share)) * jnp.where(won, .6, 1.2), 0.)
+    risk_d = jnp.where(hit, (.04 + .25 * share[a]) * jnp.where(lost_to, 1.2, .6), 0.)
+    civil = jnp.where(hit, risk_d * .15 + jnp.where(lost_to, .06 * pos(harsh[a]), 0.), 0.)
+    risk = jnp.where(p.alive & (p.site >= 0), jnp.where(fighter, risk_a[site], 0.)
+                     + jnp.where(p.job == J["fight"], risk_d[site], civil[site]), 0.)
+    dies = p.alive & (unit(p.uid, step, seed + 75) < risk)
+    alive = p.alive & ~dies
+    hurt = jnp.where(alive & (risk > .02), .15 * unit(p.uid, step, seed + 76), 0.)
+
+    # goods
+    loot = jnp.where(won[:, None], jnp.take_along_axis(heap * part[..., None], k[:, None, None], 1)[:, 0], 0.)
+    loot = jnp.round(loot / Q_T) * Q_T
+    stock = jnp.maximum(s.stock + loot - jnp.where(hit[:, None], loot[a], 0.), 0.)
+
+    # captives go home with the raiders; a harsh victor drives others out to the nearest other neighbour
+    u = unit(p.uid, step, seed + 77)
+    cap = alive & lost_to[site] & (u < .06 * (1 + greedy[a][site])) & (head[site] != jnp.arange(Q))
+    open_ = (s.link >= 0) & s.alive[v] & (v != a[:, None]) & (v != me[:, None])
+    away = jnp.argmin(jnp.where(open_, s.cost, jnp.inf), 1)
+    refuge = jnp.where(open_.any(1), v[me, away], -1)
+    flee = (alive & ~cap & lost_to[site] & ~takes[a][site] & (refuge[site] >= 0)
+            & (unit(p.uid, step, seed + 78) < .05 + .35 * pos(harsh[a][site])))
+    new_site = jnp.where(cap, a[site], jnp.where(flee, refuge[site], p.site))
+    leader = jnp.where(cap, -1, leader)
+
+    # conquest: the beaten head must follow the victor, or someone under the victor with room (weekly tree keys keep
+    # this free of cycles: the victor's tree always has the higher key)
+    from .follow import span
+    room = span(mem["craft"], p.temper) - segcount(leader, Q)
+    host = tree.seg_argmax(-depth.astype(jnp.float32) + .1 * mem["craft"], p.site, S, mine & alive & (room > 0) & ~cap)
+    host = jnp.where(alive[top] & (room[top] > 0), top, host)
+    taken = lost_to & takes[a] & alive[h] & (host[a] >= 0)
+    row = jnp.where(taken, h, Q)
+    lord = jnp.full(Q + 1, -1, jnp.int32).at[row].set(jnp.where(taken, host[a], -1))[:Q]
+    leader = jnp.where(lord >= 0, lord, leader)
+    trust = jnp.where(lord >= 0, .3, trust)
+    trust = jnp.clip(trust + jnp.where(p.alive & (leader >= 0), .06 * won[site] - .1 * (go & ~won)[site] - .12 * lost_to[site], 0.), 0, 1)
+    hope = jnp.where(lord >= 0, .45, mem["hope"])
+
+    pop = segcount(jnp.where(alive, new_site, -1), S)
+    threat = jnp.where(hit, 1., jnp.where(go, jnp.maximum(mem["threat"], .4), mem["threat"]))
+    after = jnp.where(go, step + 26, mem["raid_after"]).astype(jnp.int32)
+    fallen = segcount(p.site, S, dies)
+    out = {"go": go, "won": won, "foe": foe, "taken_by_me": won & taken[f], "root": top, "foe_root": top[f],
+           "deaths": fallen + fallen[f], "loot": loot.sum(1),
+           "conquered": lord >= 0, "mag": jnp.clip((fallen + fallen[f]) / (.1 * (s.pop + s.pop[f]) + 1) * .5 + .3 * won, 0, 1),
+           "size": s.pop[f] / jnp.maximum(s.pop + s.pop[f], 1)}
+    fame = p.fame.at[jnp.where(go, h, Q)].add(jnp.where(won, 1.5, .5), mode="drop")   # one head per site: no repeats
+    w = w.replace(ppl=p.replace(alive=alive, health=jnp.clip(jnp.where(dies, 0., p.health - hurt), 0, 1),
+                                site=new_site.astype(jnp.int32), fame=fame),
+                  sites=s.replace(stock=stock, pop=pop.astype(jnp.int32)))
+    return w, leader, trust, {**mem, "threat": threat, "raid_after": after, "hope": hope}, out

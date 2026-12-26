@@ -1,0 +1,421 @@
+// The viewer's shell: renderer, camera, clock, data, and the list of layers and panels.
+//
+// ==== Writing a layer (js/layers/*.js) or a panel (js/ui/*.js) ================================================
+//
+//   import * as THREE from 'three';                         // mapped to vendor/three.module.js in index.html
+//   import { FIELD_GLSL } from '../textures.js';            // the recording's fields on the GPU, see that file
+//   import { M, groundRadius } from '../grid.js';           // one metre in world units; where the ground is
+//
+//   export function create(ctx) {                           // may be async; called once, after the recording opened
+//     const mesh = new THREE.InstancedMesh(geo, mat, 512);
+//     ctx.scene.add(mesh);
+//     return {
+//       update(view, dt) {                                  // every rendered frame: allocate nothing here
+//         if (!view.a) return;                              // only null before the very first frame has loaded
+//         const t = view.a.sites, S = ctx.data.S;           // t.rows[r * t.stride + S.pop]
+//         mesh.visible = view.height_km < 200;
+//       },
+//       pick(ray) { return null; },                         // or {kind:'site', id: uid, distance: pixels away}
+//       resize(w, h) {}, ready() { return true; },          // optional; ready() holds back screenshots
+//       dispose() { ctx.scene.remove(mesh); }
+//     };
+//   }
+//
+// Missing modules are skipped with a console note. A layer whose update throws three times is switched off and
+// the rest carry on. Layers are updated in the order of LAYERS below, panels after them.
+//
+// ctx   renderer scene camera data clock bus ui opts grid        as in docs/CONTRACTS.md, and
+//       tex       shared field textures: put ctx.tex.uniforms in a ShaderMaterial and paste FIELD_GLSL
+//       surface   surface.radius(vec3) world radius of the ground; surface.metres(vec3); region.js may set
+//                 surface.detail = (vec3, metres) => metres to add relief the camera and people then follow
+//       rig       camera control: flyTo({dir, height_km, heading, tilt}), jump(...), inset, tool (below), height_km
+//       upload    upload.take(bytes) -> true if this rendered frame may still send that much to the GPU
+//       view      the object passed to update
+// view  t a b mix height_km focus zoom sun px       as in the contract. `a` and `b` are never null once anything
+//       loaded: while scrubbing they are the nearest frame in memory and `exact` is false.
+//       exact       a and b really are the frames around t
+//       land        terrain in force {height, plate, river, key}
+//       px          world units per CSS pixel at the focus distance (multiply to size things in pixels)
+//       w h dpr     CSS size and the current render scale
+//       time        seconds of real time, for turning gears, water and flicker. It keeps going while paused.
+//       hour        local solar hour 0..24 at the focus;  day  0 night .. 1 day at the focus
+//       eye         camera position (doubles);  moved  the camera moved this frame
+// opts  quality 0..3 (low, medium, high, ultra), tier (numbers per quality), sun 'auto'|'fixed', hour
+//
+// ==== Precision ================================================================================================
+// The planet has radius 1, so 5 m is 1.7e-5 and 32-bit positions near the surface step by about 2 cm. three.js
+// multiplies camera and object matrices in doubles before sending them to the GPU, which gives camera-relative
+// precision for free IF vertices are small numbers. So for anything seen closer than a few km: put the object at an
+// anchor on the ground (object.position = anchor, `anchorAt` below) and keep vertices and instance offsets local.
+// In shaders use modelViewMatrix, never `modelMatrix * position - cameraPosition`.
+//
+// ==== Bus =====================================================================================================
+// select {kind, id, dir?}   goto {frame?|step?, cell?|site?|dir?, height_km?}   play   pause   speed x   god action
+// also: seek t | clock | data {name} | loaded | land | grow {n} | live {connected} | server msg | hover hit|null |
+//       tap {x,y} | menu {x,y} | quality n | resize {w,h} | hud bool | toast text
+//
+// ==== Tools that take over the pointer (ui/god.js) =============================================================
+// ctx.rig.tool = {down(x, y, e) -> true to take the drag, move, up, cancel, hover}; set null to give it back.
+// ctx.groundAt(x, y) -> {dir: Vector3, cell} | null for the ground under a pixel.
+//
+// ==== Panels ==================================================================================================
+// ctx.ui.slot('top'|'left'|'right'|'bottom'|'modal') -> element to append to. ctx.ui.inset(side, px) tells the
+// camera how much a panel covers, so the planet centres in what is left. Colours, type and spacing: css variables
+// at the top of style.css.
+import * as THREE from 'three';
+import { Bus } from './bus.js';
+import { Clock } from './clock.js';
+import { Data } from './data.js';
+import { CameraRig } from './camera.js';
+import { Grid, groundRadius } from './grid.js';
+import { FieldTextures } from './textures.js';
+
+export const LAYERS = ['globe', 'sky', 'flows', 'region', 'machines', 'people'];
+export const PANELS = ['timeline', 'stream', 'inspector', 'god', 'setup'];
+
+/** Numbers layers may read as ctx.opts.tier.<name>. */
+export const TIERS = [
+  { name: 'low', maxDpr: 1, detail: .35, shadows: false, instances: .25 },
+  { name: 'medium', maxDpr: 1.25, detail: .6, shadows: false, instances: .5 },
+  { name: 'high', maxDpr: 1.75, detail: 1, shadows: true, instances: 1 },
+  { name: 'ultra', maxDpr: 2, detail: 1.5, shadows: true, instances: 1.5 }];
+const SCALES = [.5, .6, .72, .85, 1];
+const UPLOAD = 2 * (1 << 20);
+
+/** Object3D matrix with +y up and -z towards north at a ground point; children are in world units around it. */
+export function anchorAt(object, dir, radius) {
+  const y = dir.clone().normalize(), x = new THREE.Vector3(-y.y, y.x, 0);
+  if (x.lengthSq() < 1e-12) x.set(0, 1, 0);
+  x.normalize();
+  object.matrixAutoUpdate = false;
+  object.matrix.makeBasis(x, y, new THREE.Vector3().crossVectors(x, y)).setPosition(y.multiplyScalar(radius));
+  object.matrixWorldNeedsUpdate = true;
+  return object;
+}
+
+export class App {
+  constructor(canvas, uiRoot, opts = {}) {
+    this.canvas = canvas;
+    this.bus = new Bus();
+    this.opts = { quality: null, sun: 'auto', hour: 13.5, adaptive: true, ...opts };
+    const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: !!opts.shot });
+    r.outputColorSpace = THREE.SRGBColorSpace;
+    r.toneMapping = THREE.NoToneMapping;          // the palette is chosen by eye; do not bend it
+    r.info.autoReset = false;
+    if (this.opts.quality === null) this.opts.quality = guessQuality(r);
+    this.opts.tier = TIERS[this.opts.quality];
+    this.scaleStep = SCALES.length - 1;
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#14171c');
+    this.camera = new THREE.PerspectiveCamera(30, 1, .1, 10);
+    this.scene.add(this.camera);
+    this.layers = [];
+    this.ui = makeUI(uiRoot, this);
+    this.frames = 0; this.slow = 0; this.errors = [];
+  }
+
+  async open(url, opts) {
+    const { bus } = this, data = this.data = new Data(bus, this.opts);
+    await data.open(url, opts);
+    const grid = this.grid = new Grid(data.n);
+    const clock = this.clock = new Clock(bus);
+    clock.live = data.live; clock.step0 = data.step0; clock.stepsPerFrame = data.stepsPerFrame;
+    clock.setLength(data.frames);
+    const tmp = new Float64Array(3);
+    const surface = this.surface = {
+      detail: null,
+      metres: v => {
+        const L = this.view?.land;
+        if (!L) return 0;
+        const m = grid.sample(L.height, v.x, v.y, v.z);
+        return surface.detail ? surface.detail(v, m) : m;
+      },
+      radius: v => groundRadius(surface.metres(v))
+    };
+    const rig = this.rig = new CameraRig(this.camera, surface, this.canvas, bus);
+    this.tex = new FieldTextures(this.renderer, grid, data);
+    this.view = {
+      t: 0, a: null, b: null, mix: 0, exact: false, land: data.land(0), height_km: 900, focus: rig.focus, eye: rig.eye, zoom: 0,
+      sun: new THREE.Vector3(1, 0, 0), hour: 12, day: 1, px: 1, w: 1, h: 1, dpr: 1, time: 0, moved: true
+    };
+    this.sunLon = 0;
+    const app = this;
+    this.ctx = {
+      THREE, app, renderer: this.renderer, scene: this.scene, camera: this.camera, rig, data, clock, bus, ui: this.ui, opts: this.opts,
+      grid, tex: this.tex, surface, view: this.view, groundAt: (x, y) => this.groundAt(x, y),
+      // one item larger than the budget is let through when nothing else was sent this frame, so it cannot starve
+      upload: { left: 0, fresh: true, take(bytes) { if (bytes > this.left && !this.fresh) return false; this.left -= bytes; this.fresh = false; return true; } }
+    };
+    this.wire();
+    this.resize();
+    new ResizeObserver(() => this.resize()).observe(this.canvas);
+    this.pose0();
+    const { create } = await import('./fallback.js');
+    this.fallback = { name: 'fallback', ...create(this.ctx) };
+    this.layers.push(this.fallback);
+    this.loadLayers();
+    return this.ctx;
+  }
+
+  /** Open on the side where people are, by day. */
+  pose0() {
+    const { data, grid, rig, view } = this, dir = new THREE.Vector3(), v = new THREE.Vector3();
+    const look = f => {
+      dir.set(0, 0, 0);
+      for (let r = 0; r < f.sites.n; r++) dir.addScaledVector(grid.dir(f.sites.at(r, data.S.cell), v), f.sites.at(r, data.S.pop));
+      return dir.lengthSq() > 1e-6;
+    };
+    const f = data.nearest(this.opts.frame || 0);
+    if (f && look(f)) { dir.normalize(); dir.z *= .8; rig.jump({ dir }); }
+    else if (!f) {
+      const off = this.bus.on('loaded', () => { off(); if (!this.touched && !this.placed) this.pose0(); });
+      dir.set(1, 0, .3); rig.jump({ dir });
+    }
+    this.sunLon = Math.atan2(rig.focus.y, rig.focus.x) - (this.opts.hour - 12) * Math.PI / 12;
+  }
+
+  async loadLayers() {
+    const load = async (kind, name) => {
+      const url = new URL(`./${kind}/${name}.js`, import.meta.url).href;
+      let mod;
+      try { mod = await import(url); } catch (e) {
+        const there = await fetch(url).then(r => r.ok, () => false);
+        if (there) { console.error(`${kind}/${name}.js did not load`, e); this.errors.push(`${name}: ${e.message}`); }
+        else console.info(`${kind}/${name}.js is not here yet`);
+        return null;
+      }
+      try {
+        const layer = await mod.create(this.ctx);
+        return layer && { name, kind, fails: 0, ...bindLayer(layer) };
+      } catch (e) { console.error(`${name}: create failed`, e); this.errors.push(`${name}: ${e.message}`); return null; }
+    };
+    const order = [...LAYERS, ...PANELS], skip = this.opts.without || [];
+    const add = (name, layer) => {
+      if (!layer) return;
+      layer.order = order.indexOf(name);
+      this.layers.push(layer);
+      this.layers.sort((a, b) => (a.order ?? -1) - (b.order ?? -1));
+      layer.resize?.(this.view.w, this.view.h);
+    };
+    await Promise.all([...LAYERS.map(n => ['layers', n]), ...PANELS.map(n => ['ui', n])].filter(([, n]) => !skip.includes(n)).map(async ([kind, name]) => {
+      const layer = await load(kind, name);
+      add(name, layer);
+      if (name === 'globe' && layer) this.fallback.show(false);
+      if (name === 'timeline' && !layer) add('timeline', { name: 'transport', ...(await import('./fallback.js')).transport(this.ctx) });
+    }));
+    this.loaded = true;
+    this.bus.emit('layers', this.layers.map(l => l.name));
+  }
+
+  wire() {
+    const { bus, clock, data, grid, rig } = this, dir = new THREE.Vector3();
+    bus.on('play', () => clock.play());
+    bus.on('pause', () => clock.pause());
+    bus.on('speed', x => clock.setSpeed(x));
+    bus.on('grow', ({ n }) => { clock.setLength(n); });
+    bus.on('goto', g => {
+      if (g.frame !== undefined || g.step !== undefined) clock.seek(g.frame ?? clock.frameOfStep(g.step));
+      let cell = g.cell;
+      if (g.site !== undefined && data.sites[g.site]) cell = data.sites[g.site].cell;
+      const to = g.dir || (cell >= 0 ? grid.dir(cell, dir) : null);
+      if (to || g.height_km) { this.touched = true; rig.flyTo({ dir: to || undefined, height_km: g.height_km, heading: g.heading, tilt: g.tilt }); }
+    });
+    bus.on('god', a => { if (!data.send({ god: a, at_step: clock.follow ? null : Math.round(clock.step) })) this.ui.toast('This is a recording. Start a live planet to change it.'); });
+    bus.on('toast', m => this.ui.toast(m));
+    bus.on('live', ({ connected }) => this.ui.toast(connected ? 'Connected to the live planet.' : 'Lost the live planet. Trying again.'));
+    const ray = this.pickRay = { x: 0, y: 0, radius: 8, origin: new THREE.Vector3(), dir: new THREE.Vector3(), ground: new THREE.Vector3(), cell: -1, view: this.view };
+    const pick = (x, y, radius) => {
+      ray.x = x; ray.y = y; ray.radius = radius;
+      ray.origin.copy(rig.eye); rig.ray(x, y, ray.dir);
+      ray.cell = rig.hit(x, y, ray.ground) ? grid.locate(ray.ground.x, ray.ground.y, ray.ground.z) : -1;
+      let best = null;
+      for (let i = this.layers.length - 1; i >= 0; i--) {
+        const l = this.layers[i];
+        if (!l.pick) continue;
+        try { const h = l.pick(ray); if (h && (!best || (h.distance ?? 0) < (best.distance ?? 0))) best = h; }
+        catch (e) { if (!l.pickFailed) { l.pickFailed = true; console.error(`${l.name}: pick failed`, e); } }
+      }
+      return best || (ray.cell >= 0 ? { kind: 'cell', id: ray.cell } : null);
+    };
+    this.pick = pick;
+    bus.on('tap', ({ x, y, touch }) => {
+      const hit = pick(x, y, touch ? 22 : 9);
+      if (hit) { hit.dir ??= ray.cell >= 0 ? ray.ground.clone() : undefined; bus.emit('select', hit); }
+    });
+    addEventListener('keydown', e => {
+      if (e.target?.closest?.('input, textarea, select, [contenteditable]') || e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = e.code;
+      if (k === 'Space' && !e.target?.closest?.('button, [role="slider"]')) { clock.toggle(); e.preventDefault(); }
+      else if (k === 'Comma') { clock.pause(); clock.seek(Math.ceil(clock.t) - 1); }
+      else if (k === 'Period') { clock.pause(); clock.seek(Math.floor(clock.t) + 1); }
+      else if (k === 'BracketLeft') clock.faster(-1);
+      else if (k === 'BracketRight') clock.faster(1);
+      else if (k === 'Home' || k === 'Digit0') rig.flyTo({ height_km: 1e4, heading: 0, tilt: 0 });
+      else if (k === 'KeyN') this.setHour(Math.abs(this.view.hour - 12) < 6 ? 0 : 13.5);
+      else if (k === 'KeyH') { const on = document.body.classList.toggle('bare'); bus.emit('hud', !on); }
+    });
+    this.canvas.addEventListener('pointerdown', () => { this.touched = true; });
+    this.canvas.addEventListener('wheel', () => { this.touched = true; }, { passive: true });
+    this.canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.ui.toast('The graphics driver restarted. Reloading.'); setTimeout(() => location.reload(), 1200); });
+  }
+
+  groundAt(x, y) {
+    const v = new THREE.Vector3();
+    return this.rig.hit(x, y, v) ? { dir: v, cell: this.grid.locate(v.x, v.y, v.z) } : null;
+  }
+  /** Turn the sun until it is `hour` o'clock at the focus. */
+  setHour(hour) { this.sunTo = hour; }
+
+  setQuality(q, byHand = true) {
+    q = Math.min(3, Math.max(0, q));
+    if (byHand) this.opts.adaptive = false;
+    if (q === this.opts.quality) return;
+    this.opts.quality = q; this.opts.tier = TIERS[q];
+    this.scaleStep = SCALES.length - 1;
+    this.resize();
+    this.bus.emit('quality', q);
+  }
+
+  resize() {
+    const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight, v = this.view;
+    const dpr = this.opts.dpr || Math.min(devicePixelRatio || 1, this.opts.tier.maxDpr) * SCALES[this.scaleStep];
+    if (v.w === w && v.h === h && v.dpr === dpr) return;
+    const size = v.w !== w || v.h !== h;
+    v.w = w; v.h = h; v.dpr = dpr;
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(w, h, false);
+    if (size) this.rig.resize(w, h);
+    for (const l of this.layers) l.resize?.(w, h);
+    this.bus.emit('resize', { w, h, dpr });
+  }
+
+  /** Drop render resolution when frames come late, raise it again when there is room. */
+  adapt(ms) {
+    if (!this.opts.adaptive || ms > 250) return;                  // a hidden tab, not a slow one
+    this.avg = this.avg === undefined ? ms : this.avg + (ms - this.avg) * .05;
+    if (++this.since < 60) return;
+    if (this.avg > 21) {
+      this.since = 0; this.ceiling = this.scaleStep; this.ceilingAt = performance.now();
+      if (this.scaleStep > 0) this.scaleStep--;
+      else if (this.opts.quality > 0) { this.setQuality(this.opts.quality - 1, false); return; }
+      this.resize();
+    } else if (this.avg < 17.5 && this.since > 240 && this.scaleStep < SCALES.length - 1) {
+      // do not climb back to a level that failed within the last minute
+      if (this.scaleStep + 1 >= (this.ceiling ?? 99) && performance.now() - this.ceilingAt < 60000) return;
+      this.since = 0; this.scaleStep++; this.resize();
+    }
+  }
+  since = 0;
+
+  /** The sun stands still while you turn the globe, drifts slowly, and close to the ground keeps to a day of its
+   *  own: about four minutes long, most of it light. Seasons tilt it. */
+  moveSun(dt) {
+    const { view, clock, data, opts } = this, f = view.focus, c = data.manifest.causes || {};
+    const lon = Math.atan2(f.y, f.x), wrap = x => Math.atan2(Math.sin(x), Math.cos(x));
+    let local = wrap(lon - this.sunLon) * 12 / Math.PI + 12;                      // solar hour at the focus
+    if (opts.sun === 'fixed') this.sunLon = lon - (opts.hour - 12) * Math.PI / 12;
+    else if (this.sunTo !== undefined) {
+      const d = wrap((this.sunTo - local) * Math.PI / 12);
+      this.sunLon -= d * Math.min(1, dt * 3);
+      if (Math.abs(d) < .01) this.sunTo = undefined;
+    } else if (clock.playing) {
+      const near = Math.min(1, Math.max(0, (view.zoom - .3) / .3)), night = local < 6 || local > 18;
+      this.sunLon -= dt * 2 * Math.PI / (300 - 60 * near) * (1 + near * (night ? 1.6 : -.2));
+    }
+    local = (wrap(lon - this.sunLon) * 12 / Math.PI + 36) % 24;
+    const tilt = (c.tilt || 0) * Math.PI / 180, dec = tilt * Math.sin(2 * Math.PI * clock.step / (52 * (c.year_scale || 1)));
+    view.sun.set(Math.cos(dec) * Math.cos(this.sunLon), Math.cos(dec) * Math.sin(this.sunLon), Math.sin(dec));
+    view.hour = local;
+    view.day = Math.min(1, Math.max(0, view.sun.dot(f) * 5 + .5));
+  }
+
+  frame(now) {
+    const ms = this.lastNow === undefined ? 16.7 : now - this.lastNow;
+    this.lastNow = now;
+    const dt = Math.min(.1, Math.max(0, ms / 1000));
+    this.adapt(ms);
+    const { view, clock, data, rig } = this;
+    clock.update(dt, view.zoom, view.exact);
+    const i = Math.min(data.frames - 1, Math.floor(clock.t)), mix = clock.t - i;
+    let a = data.frame(i), b = mix > 0 && i + 1 < data.frames ? data.frame(i + 1) : a;
+    view.exact = !!a && !!b;
+    if (!a) a = b = data.nearest(clock.t);
+    if (!b) b = a;
+    view.t = clock.t; view.a = a; view.b = b; view.mix = view.exact ? mix : 0;
+    data.focus(clock.t, clock.dir, clock.playing ? clock.rate : 0);
+    view.land = data.land(i) || view.land;
+    rig.update(dt);
+    view.height_km = rig.height_km; view.zoom = rig.zoom; view.moved = rig.moved;
+    view.px = 2 * Math.tan(rig.fov * Math.PI / 360) * rig.dist / view.h;
+    view.time += dt;
+    this.moveSun(dt);
+    const up = this.ctx.upload;
+    const sent = this.tex.update(view, UPLOAD * .6);
+    up.left = UPLOAD - sent; up.fresh = sent === 0;
+    for (const l of this.layers) {
+      if (l.off || !l.update) continue;
+      try { l.update(view, dt); l.fails = 0; } catch (e) {
+        l.fails = (l.fails || 0) + 1;
+        if (l.fails === 1) { console.error(`${l.name}: update failed`, e); this.errors.push(`${l.name}: ${e.message}`); }
+        if (l.fails >= 3) {
+          l.off = true;
+          console.warn(`${l.name} is switched off after three failures in a row`);
+          if (l.name === 'globe') { try { l.dispose?.(); } catch { /* already broken */ } this.fallback.show(true); }
+        }
+      }
+    }
+    this.hover(now);
+    this.renderer.info.reset();
+    this.renderer.render(this.scene, this.camera);
+    this.frames++;
+    this.settled = view.exact && this.tex.settled && this.loaded && !rig.flight
+      && this.layers.every(l => l.off || !l.ready || l.ready()) ? (this.settled || 0) + 1 : 0;
+  }
+
+  hover(now) {
+    const m = this.rig.mouse;
+    if (!m || m.touch || this.rig.dragging) { if (this.hovered) { this.hovered = null; this.canvas.style.cursor = ''; this.bus.emit('hover', null); } return; }
+    if (now - (this.hoverAt || 0) < 70 || (m.x === this.hx && m.y === this.hy && !this.clock.playing)) return;
+    this.hoverAt = now; this.hx = m.x; this.hy = m.y;
+    const h = this.pick(m.x, m.y, 9), key = h ? h.kind + h.id : null;
+    if (h) { h.x = m.x; h.y = m.y; }
+    this.canvas.style.cursor = h && h.kind !== 'cell' ? 'pointer' : '';
+    if (key !== (this.hovered || null)) { this.hovered = key; this.bus.emit('hover', h); }
+  }
+
+  run() {
+    const loop = now => { this.raf = requestAnimationFrame(loop); this.frame(now); };
+    this.raf = requestAnimationFrame(loop);
+  }
+}
+
+function bindLayer(l) {
+  const out = { raw: l };
+  for (const k of ['update', 'pick', 'resize', 'dispose', 'ready']) if (typeof l[k] === 'function') out[k] = l[k].bind(l);
+  return out;
+}
+
+function guessQuality(renderer) {
+  const gl = renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
+  const name = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER)).toLowerCase();
+  if (/swiftshader|llvmpipe|software|basic render/.test(name)) return 0;
+  if (matchMedia('(pointer: coarse)').matches) return 1;
+  if (/nvidia|geforce|rtx|radeon rx|apple m\d|apple gpu/.test(name)) return 3;
+  return 2;
+}
+
+function makeUI(root, app) {
+  const slots = {}, inset = { left: 0, right: 0, top: 0, bottom: 0 };
+  let tray;
+  return {
+    root,
+    slot(name) { return slots[name] ||= root.querySelector(`[data-slot="${name}"]`) || root.appendChild(Object.assign(document.createElement('div'), { className: `slot slot-${name}` })); },
+    inset(side, px) { inset[side] = px; if (app.rig) app.rig.inset[side] = px; },
+    toast(text, ms = 4200) {
+      tray ||= root.appendChild(Object.assign(document.createElement('div'), { className: 'toasts', role: 'status' }));
+      const el = tray.appendChild(Object.assign(document.createElement('div'), { className: 'toast', textContent: text }));
+      setTimeout(() => { el.classList.add('gone'); setTimeout(() => el.remove(), 300); }, ms);
+      while (tray.children.length > 3) tray.firstChild.remove();
+    }
+  };
+}

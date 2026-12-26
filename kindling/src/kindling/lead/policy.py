@@ -1,0 +1,177 @@
+"""How a leader decides what the hands should do.
+
+plan = softmax(net(state of the settlement, temper) + the leader's own nature + creed + this season's hunch)
+
+- `net` is one small network shared by everyone: common sense, learned.
+- nature is a fixed push from temperament that learning cannot remove, so quirks always have consequences.
+- creed is a personal habit; it moves toward hunches that paid off and toward the creed of better-off neighbours.
+- the hunch is a fresh random lean each season. How the settlement then fares, compared with what a critic expected
+  from its circumstances, is the learning signal for net and creed (policy gradient over seasons).
+"""
+import pathlib
+import jax
+import jax.numpy as jnp
+import numpy as np
+from ..core import config as K
+from ..core.det import segsum
+from ..core.names import P, PL, T
+from .tree import unit
+
+FEATURES = ["bias", "fed", "warm", "food_weeks", "fuel", "goods", "housed", "temp", "outlook", "worst", "game", "land",
+            "crop", "forest", "ore", "wet_power", "threat", "sick", "uv", "crowd", "machines",
+            *[f"want_{i}" for i in range(K.N_EFFECTS)]]
+F = len(FEATURES)
+FI = {n: i for i, n in enumerate(FEATURES)}
+HID = 16
+BINS = 16                 # a settlement remembers how warm each sixteenth of the climate year was
+FORESIGHT = 0.85          # weight of next season's worth against this one's
+HUNCH = 0.35              # size of the seasonal lean, in logits
+
+FIXED = jnp.array([.50, .15, .08, .07, .06, .05, .05, .04], jnp.float32)   # the baseline split, in PLAN order
+
+
+def _nature():
+    m = np.zeros((K.N_TEMPER, K.N_PLAN), np.float32)
+    for t, p, v in [("curious", "invent", .9), ("curious", "food", -.1), ("bold", "raid", .7), ("bold", "trade", .25),
+                    ("bold", "food", -.15), ("greedy", "mine", .4), ("greedy", "trade", .5), ("greedy", "raid", .4),
+                    ("greedy", "food", -.2), ("patient", "build", .5), ("patient", "fuel", .25), ("patient", "raid", -.3),
+                    ("harsh", "raid", .5), ("harsh", "make", .3), ("harsh", "invent", -.3), ("wander", "trade", .5),
+                    ("wander", "build", -.35), ("teach", "invent", .4), ("teach", "make", .2), ("loyal", "raid", .15)]:
+        m[T[t], PL[p]] = v
+    return m
+
+
+NATURE = _nature()
+
+
+def fresh_net(key):
+    k = jax.random.split(key, 2)
+    return {"wx": .3 * jax.random.normal(k[0], (F, HID)) / F ** .5, "wt": .3 * jax.random.normal(k[1], (K.N_TEMPER, HID)) / 8 ** .5,
+            "out": jnp.zeros((HID, K.N_PLAN)), "skip": jnp.zeros((F, K.N_PLAN)).at[0].set(jnp.log(FIXED)),
+            "val": jnp.zeros(F)}
+
+
+def load_net(key):
+    """Founders start with instincts trained in the toy economy (tools/leader_experiment.py --train)."""
+    f = pathlib.Path(__file__).with_name("instincts.npz")
+    net = fresh_net(key)
+    if f.exists():
+        z = np.load(f)
+        if all(k in z and z[k].shape == v.shape for k, v in net.items()):
+            return {k: jnp.asarray(z[k], jnp.float32) for k in net}
+    return net
+
+
+def logits(net, x, temper, at=None):
+    """x: [n, F] settlement features. With `at` ([Q] site row) temper is per person and x is gathered cheaply."""
+    h, s = x @ net["wx"], x @ net["skip"]
+    if at is not None:
+        h, s = h[at], s[at]
+    return s + jnp.tanh(h + temper @ net["wt"]) @ net["out"]
+
+
+def food_weeks(w):
+    pw = (w.sites.stock * w.mats.props[:, P["food"]] * 1000).sum(1)
+    return pw / jnp.maximum(w.sites.pop, 1)
+
+
+def features(w, cfg, mem):
+    """What a settlement knows about itself, all roughly in -1..1."""
+    s, c = w.sites, jnp.clip(w.sites.cell, 0)
+    heads = jnp.maximum(s.pop, 1).astype(jnp.float32)
+    props = w.mats.props
+    sat = lambda v, half: v / (jnp.abs(v) + half)
+    per = lambda v, half: sat(jnp.maximum(v, 0) / heads, half)
+    temp = w.sky.temp[c]
+    phase = _phase(w)
+    cal = mem["calendar"]
+    ahead = cal[:, (phase + jnp.arange(1, 5)) % BINS].mean(1)        # the coming quarter of the climate year
+    x = [jnp.ones(cfg.max_sites), s.fed, s.warm, sat(food_weeks(w), 8.),
+         per((s.stock * props[:, P["energy"]]).sum(1) * 1000, 3000.),
+         per((s.stock * (props[:, P["hardness"]] > 3) * (props[:, P["food"]] <= 0)).sum(1), .1),
+         jnp.clip(s.house / heads, 0, 1.5), temp / 30, (ahead - temp) / 20, (cal.min(1) - temp) / 30,
+         w.life.game[c], w.land.soil[c] * w.water.moist[c] * jnp.clip((temp + 5) / 20, 0, 1), w.life.crop[c],
+         w.life.forest[c], sat(w.land.ore[c].sum(1), 10.), sat(w.water.speed[c], 1.), mem["threat"], w.life.plague,
+         w.sky.uv[c], jnp.log2(heads) / 10, sat((s.count * (s.machine >= 0)).sum(1) / heads, .1)]
+    x = jnp.concatenate([jnp.stack(x, 1), s.want], 1)
+    return jnp.where(s.alive[:, None], jnp.clip(jnp.nan_to_num(x), -3, 3), 0.)
+
+
+def _phase(w):
+    year = jnp.maximum(K.STEPS_PER_YEAR * w.causes.year_scale, 1.)
+    return jnp.floor(jnp.mod(w.step / year, 1.) * BINS).astype(jnp.int32) % BINS
+
+
+def remember_weather(w, mem):
+    t = jnp.nan_to_num(w.sky.temp[jnp.clip(w.sites.cell, 0)])
+    ph = _phase(w)
+    cal = mem["calendar"]
+    return cal.at[:, ph].set(cal[:, ph] + .3 * (t - cal[:, ph]))
+
+
+def hunch(uid, step, seed):
+    """A person's private lean this season; needs no storage."""
+    season = step // K.STEPS_PER_SEASON
+    u = jnp.stack([unit(uid, season, seed + 101 + k) for k in range(2 * K.N_PLAN)], 1)
+    a, b = u[:, :K.N_PLAN], u[:, K.N_PLAN:]
+    return jnp.sqrt(-2 * jnp.log(1 - a)) * jnp.cos(2 * jnp.pi * b)
+
+
+def plans(w, mem, x, seed):
+    """[Q, N_PLAN] what each person would order, and their hunch."""
+    p = w.ppl
+    z = hunch(p.uid, w.step, seed)
+    m = logits(mem["net"], x, p.temper, jnp.clip(p.site, 0)) + p.temper @ NATURE + mem["creed"] + HUNCH * z * mem["learning"]
+    plan = jax.nn.softmax(jnp.clip(m, -8, 8), -1)
+    return jnp.where(mem["fixed"] > 0, FIXED, plan), z
+
+
+def wealth(w):
+    """How well set up a settlement is for the future, 0..~3."""
+    s = w.sites
+    heads = jnp.maximum(s.pop, 1)
+    fw = food_weeks(w)
+    n = (s.count * (s.machine >= 0)).sum(1) / heads
+    return fw / (fw + 10) + .5 * jnp.clip(s.house / heads, 0, 1) + n / (n + .1)
+
+
+def learn(w, mem, x1, xbar, zbar, temper):
+    """End of a season: score every settlement against the critic, move critic and shared net, return the advantage.
+
+    Sowing pays two seasons later, so the score is this season's life plus what the critic thinks the present state
+    is worth from here on, minus what it thought a season ago (one-step actor-critic with seasons as steps).
+    """
+    s = w.sites
+    n = jnp.maximum(mem["weeks"], 1.)
+    grow = jnp.log(jnp.maximum(s.pop, 1) / jnp.maximum(mem["pop0"], 1.))
+    reward = mem["sum_r"] / n - .8 + 3 * jnp.clip(grow, -.5, .5) + .3 * jnp.clip(wealth(w) - mem["wealth0"], -1, 1)
+    ok = (s.alive & (s.pop > 0) & (mem["pop0"] > 0) & (mem["weeks"] >= K.STEPS_PER_SEASON - 1)).astype(jnp.float32)
+    size = ok * jnp.sqrt(jnp.minimum(s.pop, 400) / 20.)
+    tot = jnp.maximum(size.sum(), 1.)
+    net = mem["net"]
+    target = jnp.clip(reward + FORESIGHT * (x1 @ net["val"]), -6, 6)
+    adv = target - mem["x0"] @ net["val"]
+    mean = (size * adv).sum() / tot
+    var = mem["var"] + jnp.where(ok.sum() > 0, .1, 0.) * ((size * (adv - mean) ** 2).sum() / tot - mem["var"])
+    a = jnp.clip((adv - mean) / jnp.sqrt(var + 1e-4), -2.5, 2.5) * ok
+
+    def loss(net):
+        mu = logits(net, xbar, temper)
+        pg = -(size * a * (mu * zbar).sum(1)).sum() / tot / HUNCH
+        # Weak pull toward an even split: a job nobody does can never be found useful again.
+        even = (size[:, None] * jax.nn.log_softmax(mu)).sum() / tot
+        return pg - .003 * even + .5 * (size * (target - mem["x0"] @ net["val"]) ** 2).sum() / tot
+
+    g = jax.grad(loss)(net)
+    k = mem["gen"] + 1
+    m = jax.tree.map(lambda m, g: .9 * m + .1 * g, mem["m"], g)
+    v = jax.tree.map(lambda v, g: .99 * v + .01 * g * g, mem["v"], g)
+    lr = mem["rate"] * mem["learning"] * (ok.sum() > 0)
+    net = jax.tree.map(lambda t, m, v: t - lr * (m / (1 - .9 ** k)) / (jnp.sqrt(v / (1 - .99 ** k)) + 1e-3), net, m, v)
+    return {**mem, "net": net, "m": m, "v": v, "var": var, "gen": k}, a
+
+
+def site_mean(x, site, where, n):
+    """Mean of [Q, k] by site."""
+    c = segsum(where.astype(jnp.float32), site, n)
+    return segsum(jnp.where(where[:, None], x, 0.), jnp.where(where, site, -1), n) / jnp.maximum(c, 1.)[:, None]

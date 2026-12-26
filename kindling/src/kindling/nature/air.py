@@ -1,0 +1,311 @@
+"""The atmosphere: heat, wind and vapour, solved on a coarse cube-sphere no finer than 32 cells per face edge.
+
+Weekly-mean weather varies over hundreds of cells of the land grid, so solving it coarsely costs little accuracy and
+keeps the step cheap at every tier. All horizontal distances here are ANGLES (radians): the planet is only 300 km
+across, but its air is meant to behave like that of a world-sized planet, so winds are converted with Earth's radius.
+"""
+import functools
+import jax
+import jax.numpy as jnp
+import numpy as np
+from ..core.grid import make_grid
+from ..core.config import RADIUS_KM
+from ..core.struct import struct
+
+WEEK_S = 604800.0
+MS_TO_RAD_WEEK = WEEK_S / 6.371e6
+N_WAVES = 28
+N_BANDS = 24
+N_STORMS = 6
+
+
+def air_n(n):
+    """Largest divisor of n that is <= 32."""
+    return max(d for d in range(1, min(n, 32) + 1) if n % d == 0)
+
+
+@struct
+class Aloft:                    # static geometry, numpy
+    xyz: np.ndarray             # [A,3]
+    lat: np.ndarray             # [A]
+    east: np.ndarray            # [A,3]
+    north: np.ndarray           # [A,3]
+    nbr: np.ndarray             # [A,4]
+    chord: np.ndarray           # [A,4,3] unit direction to each neighbour
+    out: np.ndarray             # [A,4] edge / area, 1/rad: flux leaving c over side k per unit speed
+    lap: np.ndarray             # [A,4] diffusion weights, 1/rad2
+    grad: np.ndarray            # [A,3,4] gradient (per rad) from the 4 neighbour differences
+    area: np.ndarray            # [A] share of the sphere
+    slow: np.ndarray            # [A,K] broad wave patterns (interannual)
+    fast: np.ndarray            # [A,K] weather-sized wave patterns
+    band: np.ndarray            # [A,B] linear latitude-band weights
+    band_mean: np.ndarray       # [B,A] zonal averaging
+    halo: np.ndarray            # [6,m+2,m+2] coarse cells of each face with a rim borrowed from its neighbours
+    share: np.ndarray           # [C] fine cell area / its coarse cell area
+
+
+@functools.lru_cache(maxsize=8)
+def stencil(n, m):
+    """Bilinear weights from an m-grid to a finer n-grid (n % m == 0), continued over face edges through the neighbour
+    table. Returns (cells [C,4], weights [C,4])."""
+    g, k = make_grid(m), n // m
+    f, j, i = np.meshgrid(np.arange(6), np.arange(n), np.arange(n), indexing="ij")
+    ci, cj = (i // k).ravel(), (j // k).ravel()
+    c = f.ravel() * m * m + cj * m + ci
+    fu, fv = ((i % k + .5) / k - .5).ravel(), ((j % k + .5) / k - .5).ravel()
+    su, sv = np.where(fu >= 0, 0, 1), np.where(fv >= 0, 2, 3)
+    cu, cv = g.nbr[c, su], g.nbr[c, sv]
+    # the diagonal cell: step sideways while still on the home face so the axes keep their meaning
+    inside_u = (cu // (m * m)) == f.ravel()
+    diag = np.where(inside_u, g.nbr[cu, sv], g.nbr[cv, su])
+    au, av = np.abs(fu), np.abs(fv)
+    up_i = np.stack([c, cu, cv, diag], 1)
+    up_w = np.stack([(1 - au) * (1 - av), au * (1 - av), (1 - au) * av, au * av], 1)
+    return up_i.astype(np.int32), up_w.astype(np.float32)
+
+
+@functools.lru_cache(maxsize=8)
+def aloft(n) -> Aloft:
+    m = air_n(n)
+    k = n // m
+    g, gf = make_grid(m), make_grid(n)
+    x = g.xyz.astype(np.float64)
+    z = np.array([0, 0, 1.0])
+    e = np.cross(z, x)
+    e /= np.maximum(np.linalg.norm(e, axis=1, keepdims=True), 1e-9)
+    no = np.cross(x, e)
+    a = g.area / RADIUS_KM ** 2
+    ang = g.dist / RADIUS_KM
+    d = x[g.nbr] - x[:, None]
+    chord = d / np.linalg.norm(d, axis=-1, keepdims=True)
+    edge = np.sqrt(a[:, None] * a[g.nbr]) / ang
+    # least-squares gradient in the tangent plane, back in 3-D
+    en = np.stack([np.einsum("akx,ax->ak", chord, e), np.einsum("akx,ax->ak", chord, no)], -1) * ang[..., None]
+    pin = np.linalg.pinv(en)                                         # [A,2,4]
+    grad = np.einsum("ax,ak->axk", e, pin[:, 0]) + np.einsum("ax,ak->axk", no, pin[:, 1])
+    r = np.random.RandomState(7)
+
+    def waves(lo, hi):
+        v = r.normal(size=(N_WAVES, 3))
+        v /= np.linalg.norm(v, axis=1, keepdims=True)
+        return np.cos(x @ (v * r.uniform(lo, hi, (N_WAVES, 1))).T + r.uniform(0, 2 * np.pi, N_WAVES)) * np.sqrt(2 / N_WAVES)
+    p = (np.sin(g.lat) + 1) / 2 * N_BANDS - .5
+    b = np.maximum(0, 1 - np.abs(np.clip(p, 0, N_BANDS - 1)[:, None] - np.arange(N_BANDS)))
+    bm = (b * a[:, None]).T
+    bm /= np.maximum(bm.sum(1, keepdims=True), 1e-9)
+    nb = g.nbr.reshape(6, m, m, 4)
+    halo = np.zeros((6, m + 2, m + 2), np.int32)
+    halo[:, 1:-1, 1:-1] = np.arange(6 * m * m).reshape(6, m, m)
+    halo[:, 1:-1, -1], halo[:, 1:-1, 0] = nb[:, :, -1, 0], nb[:, :, 0, 1]
+    halo[:, -1, 1:-1], halo[:, 0, 1:-1] = nb[:, -1, :, 2], nb[:, 0, :, 3]
+    for y, yi in ((0, 1), (-1, -2)):                                # three cells meet at a cube corner: borrow one of them
+        for z, zi in ((0, 1), (-1, -2)):
+            halo[:, y, z] = halo[:, yi, z]
+    c = np.arange(6 * n * n)
+    c = (c // (n * n)) * m * m + (c // n % n) // k * m + (c % n) // k
+    af = gf.area.astype(np.float64)
+    ac = np.bincount(c, af, minlength=6 * m * m)
+    f32 = lambda q: np.asarray(q, np.float32)
+    return Aloft(f32(x), f32(g.lat), f32(e), f32(no), g.nbr, f32(chord), f32(edge / a[:, None]),
+                 f32(edge / ang / a[:, None]), f32(grad), f32(a / a.sum()), f32(waves(1.5, 4.5)), f32(waves(5, 11)),
+                 f32(b), f32(bm), halo, f32(af / ac[c]))
+
+
+def around(x, n):
+    """x at the +i, -i, +j, -j neighbours of every cell: [..., C] -> [..., C, 4]. Same as x[..., g.nbr] but only the face edges
+    are looked up; the rest is a shifted copy, which is several times faster."""
+    lead = x.shape[:-1]
+    nb = make_grid(n).nbr.reshape(6, n, n, 4)
+    f = x.reshape(*lead, 6, n, n)
+    e = lambda c: x[..., c]
+    return jnp.stack([
+        jnp.concatenate([f[..., :, 1:], e(nb[:, :, -1:, 0])], -1), jnp.concatenate([e(nb[:, :, :1, 1]), f[..., :, :-1]], -1),
+        jnp.concatenate([f[..., 1:, :], e(nb[:, -1:, :, 2])], -2), jnp.concatenate([e(nb[:, :1, :, 3]), f[..., :-1, :]], -2)],
+        -1).reshape(*lead, 6 * n * n, 4)
+
+
+def coarse(x, al, n):
+    """Area-weighted mean of a fine field over each coarse cell."""
+    m = air_n(n)
+    k = n // m
+    return (x * al.share).reshape(6, m, k, m, k).sum((2, 4)).reshape(-1)
+
+
+def fine(x, al):
+    """Smooth interpolation of coarse fields [..., A] to fine cells [..., C]."""
+    A, C = al.xyz.shape[0], al.share.shape[0]
+    if A == C:
+        return x
+    m = round((A / 6) ** .5)
+    k = round((C / A) ** .5)
+    lead = x.shape[:-1]
+    h = x[..., al.halo]                                             # [..., 6, m+2, m+2]
+
+    def along(h):                                                   # interpolate the last axis, m+2 -> m*k
+        cols = []
+        for s in range(k):
+            u = (s + .5) / k - .5
+            o, r = (0, 1 + u) if u < 0 else (1, u)
+            cols.append(h[..., o:o + m] * (1 - r) + h[..., o + 1:o + 1 + m] * r)
+        return jnp.stack(cols, -1).reshape(*h.shape[:-1], m * k)
+    y = along(jnp.swapaxes(along(h), -1, -2))
+    return jnp.swapaxes(y, -1, -2).reshape(*lead, C)
+
+
+def noise(key, t, period, basis, fields):
+    """Smooth random fields [fields, A], about unit variance, that change over `period` weeks. A pure function of time,
+    so weather keeps its memory without any extra state and any week can be replayed on its own."""
+    i = jnp.floor(t / period).astype(jnp.int32)
+    f = t / period - i
+    s = f * f * (3 - 2 * f)
+    co = [jax.random.normal(jax.random.fold_in(key, i + d), (fields, N_WAVES)) for d in (0, 1)]
+    c = (co[0] * (1 - s) + co[1] * s) / jnp.sqrt((1 - s) ** 2 + s * s)
+    return c @ basis.T
+
+
+def orbit(causes, t):
+    """(sun's declination rad, brightness factor from distance). Week 0 is the northern spring equinox."""
+    e = jnp.clip(causes.ecc, 0, .6)
+    peri = 2 * jnp.pi * jnp.mod((causes.seed % 100003).astype(jnp.float32) * .6180339 + .79, 1.0)   # season of closest approach
+    kep = lambda nu: 2 * jnp.arctan2(jnp.sqrt(1 - e) * jnp.sin(nu / 2), jnp.sqrt(1 + e) * jnp.cos(nu / 2))
+    E0 = kep(-peri)
+    year = 52.0 * jnp.maximum(causes.year_scale, .05)
+    M = E0 - e * jnp.sin(E0) + 2 * jnp.pi * jnp.mod(t / year, 1.0)
+    E = M + e * jnp.sin(M)
+    for _ in range(6):
+        E = E - (E - e * jnp.sin(E) - M) / (1 - e * jnp.cos(E))
+    nu = 2 * jnp.arctan2(jnp.sqrt(1 + e) * jnp.sin(E / 2), jnp.sqrt(1 - e) * jnp.cos(E / 2))
+    decl = jnp.arcsin(jnp.sin(jnp.deg2rad(causes.tilt)) * jnp.sin(nu + peri))
+    return decl, 1 / (1 - e * jnp.cos(E)) ** 2
+
+
+def sunlight(lat, decl):
+    """(day-mean share of the full beam, sine of the sun's noon height)."""
+    a, b = jnp.sin(lat) * jnp.sin(decl), jnp.cos(lat) * jnp.cos(decl)
+    H = jnp.arccos(jnp.clip(-a / jnp.maximum(b, 1e-6), -1, 1))
+    return jnp.maximum((H * a + b * jnp.sin(H)) / jnp.pi, 0), jnp.maximum(a + b, 0)
+
+
+def q_sat(T):
+    """mm of water a column of air can hold at temperature T."""
+    return 9.0 * jnp.exp(.07 * jnp.clip(T, -70, 55))
+
+
+def lapse(causes):
+    return .0065 * jnp.clip(causes.gravity / 9.8, .3, 2.2)          # C per m
+
+
+# --- heat -------------------------------------------------------------------------------------------------------------
+def heat(T0, cap, absorbed, causes, al, n):
+    """One implicit week of the energy balance. T0: sea-level temperature of each fine cell, cap: heat capacity in
+    W week/m2/K, absorbed: W/m2. Ground trades heat with the air above it; the air spreads it over the globe.
+    Returns (new T, air temperature on the coarse grid)."""
+    m = air_n(n)
+    air = causes.air / 1.2
+    hot = jnp.maximum(T0 - 32, 0)
+    B = 2.0 + .10 * hot                                             # hotter ground radiates faster than linearly
+    olr = 203 - 14 * jnp.log(air) + 2.0 * T0 + .05 * hot ** 2       # thicker air is a thicker blanket
+    A = olr - B * T0
+    K = 15 * jnp.sqrt(air)
+    den = cap + B + K
+    rhs = cap * T0 + absorbed - A
+    a = coarse(K * (cap + B) / den, al, n)
+    b = coarse(K * rhs / den, al, n)
+    # Spin stops heat reaching the poles: fast spinners have sharp climate zones, slow ones are even.
+    D = jnp.clip(.74 * air * (causes.day_hours / 24) ** .8, .15, 3.0)
+    lap = D * al.lap
+    diag = a + lap.sum(1)
+    lo = jnp.min(a / diag)
+    x = coarse(T0, al, n)
+    # Chebyshev iteration on the diagonally scaled system; eigenvalues lie in [lo, 2 - lo].
+    delta = 1 - lo
+    rho = delta
+    r = (b - (diag * x - (lap * around(x, m)).sum(1))) / diag
+    d = r
+    for _ in range(20):
+        x = x + d
+        r = (b - (diag * x - (lap * around(x, m)).sum(1))) / diag
+        rho1 = 1 / (2 / delta - rho)
+        d = rho1 * rho * d + 2 * rho1 / delta * r
+        rho = rho1
+    x = x + d
+    return (rhs + K * fine(x, al)) / den, x
+
+
+# --- wind -------------------------------------------------------------------------------------------------------------
+def winds(Ta, decl, causes, al, press):
+    """Surface wind [A,3] in m/s as a tangent vector. Bands from the planet's spin, plus flow from cold to warm places
+    (sea breezes and monsoons on a continental scale) and drifting highs and lows, all turned by the spin."""
+    m = round((Ta.shape[0] / 6) ** .5)
+    spin = 24 / jnp.clip(causes.day_hours, 4, 400)
+    width = jnp.deg2rad(jnp.clip(31 * spin ** -.35, 14, 82))        # width of one overturning cell
+    zone = al.band_mean @ Ta
+    zl = jnp.arcsin((jnp.arange(N_BANDS) + .5) / N_BANDS * 2 - 1)
+    p = jax.nn.softmax(zone / 3.0)
+    warm_belt = jnp.clip((p * zl).sum(), -.8, .8)                   # latitude of the warmest belt, lags the sun
+    s = al.lat - warm_belt * (1 - jnp.abs(al.lat) / (jnp.pi / 2)) * .75
+    x = jnp.pi * jnp.abs(s) / width
+    # poleward contrast of each hemisphere drives the strength of its winds
+    con = lambda pole: jnp.clip((zone.max() - pole) / 45, .25, 1.6)
+    drive = jnp.where(al.lat > 0, con(zone[-1]), con(zone[0]))
+    taper = jnp.minimum(1, jnp.cos(al.lat) * 2.2)
+    turn = spin / (spin + .25)
+    u = -9.0 * jnp.sin(x) * drive * taper * turn
+    v = -jnp.sign(s) * jnp.sin(x) * drive * taper * (3.2 + 3 * (1 - turn))
+    eddy = Ta - al.band @ zone
+    push = .9 * jnp.clip(eddy, -18, 18) - 4.2 * press
+    f = (al.grad * (around(push, m) - push[:, None])[:, None, :]).sum(-1)
+    # f points up the warmth gradient (down the pressure gradient). Spin turns the flow to the right in the north.
+    cor = jnp.sin(al.lat) * spin * 2.2
+    ca, sa = 1 / jnp.sqrt(1 + cor ** 2), cor / jnp.sqrt(1 + cor ** 2)
+    f = .42 * (f * ca[:, None] - jnp.cross(al.xyz, f) * sa[:, None])
+    mag = jnp.sqrt((f ** 2).sum(-1, keepdims=True) + 1e-6)
+    f = f * 12 / (12 + mag)
+    return u[:, None] * al.east + v[:, None] * al.north + f, warm_belt, width
+
+
+# --- vapour and rain --------------------------------------------------------------------------------------------------
+def vapour(evap, V, T_real, h, wet, Ta, al):
+    """Carry vapour (mm) down the wind until it rains out. evap: mm/week entering each column. h: ground height the air
+    must climb. Returns (rain mm/week, humidity 0..1). A few sweeps of the steady balance: entering = leaving."""
+    m = round((h.shape[0] / 6) ** .5)
+    s = (V[:, None] + jnp.swapaxes(around(V.T, m), 0, 1).transpose(0, 2, 1)) * .5
+    speed = (s * al.chord).sum(-1) * MS_TO_RAD_WEEK                 # rad/week towards neighbour k
+    mix = .05 * al.lap
+    leave = jnp.maximum(speed, 0) * al.out + mix
+    enter = jnp.maximum(-speed, 0) * al.out + mix
+    wring = .85 * (1 - jnp.exp(-jnp.maximum(h[:, None] - around(h, m), 0) / 2200))   # climbing air drops its water
+    lift = jnp.clip(-(speed * al.out).sum(1) * .30, -.75, 1.5)      # air converging must rise, spreading air sinks
+    slope = (al.grad * (around(Ta, m) - Ta[:, None])[:, None, :]).sum(-1)
+    lift = lift + .9 * jnp.clip(jnp.sqrt((slope ** 2).sum(-1)) / 45, 0, 1.3)     # warm air rides up over cold at fronts
+    qs = q_sat(T_real)
+    out = leave.sum(1)
+    q = .55 * qs
+    keep, drop = enter * (1 - wring), enter * wring
+
+    def rate(q):
+        rh = jnp.clip(q / qs, 0, 2)
+        return (.05 + 1.9 * rh ** 3) * (1 + lift) * wet
+    for _ in range(26):
+        q = .35 * q + .65 * (evap + (keep * around(q, m)).sum(1)) / (out + rate(q))
+    return rate(q) * q + (drop * around(q, m)).sum(1), jnp.clip(q / qs, 0, 1)
+
+
+def storms(key, t, V, Ta, sea, al):
+    """Storms live three weeks and drift with the wind they were born in. Tropical ones feed on warm sea; the others on
+    the clash of warm and cold air. Returns (extra rain factor, extra wind m/s) on the coarse grid."""
+    i = jnp.floor(t / 3).astype(jnp.int32)
+    age = t - 3.0 * i
+    k = jax.random.split(jax.random.fold_in(key, i), 3)
+    xyz, lat, grad, nbr = (jnp.asarray(q) for q in (al.xyz, al.lat, al.grad, al.nbr))   # indexed by traced cells
+    c = jax.random.randint(k[0], (N_STORMS,), 0, al.xyz.shape[0])
+    size = jax.random.uniform(k[1], (N_STORMS,), minval=.09, maxval=.2)
+    luck = jax.random.uniform(k[2], (N_STORMS,))
+    clash = jnp.linalg.norm((grad[c] * (Ta[nbr[c]] - Ta[c][:, None])[:, None, :]).sum(-1), axis=-1)
+    tropical = jnp.clip((Ta[c] - 25) / 4, 0, 1) * sea[c] * jnp.clip(jnp.abs(lat[c]) * 8, 0, 1)
+    power = luck ** 2 * jnp.maximum(1.3 * tropical, jnp.clip(clash / 45 - .25, 0, 1))
+    x = xyz[c] + V[c] * MS_TO_RAD_WEEK * .5 * (age - 1)
+    x = x / jnp.linalg.norm(x, axis=-1, keepdims=True)
+    d2 = 2 * (1 - xyz @ x.T)
+    shape = power / (1 + d2 / size ** 2) ** 3
+    return 4.0 * shape.sum(1), 16.0 * shape.max(1)

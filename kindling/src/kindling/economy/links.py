@@ -1,0 +1,166 @@
+"""Who is near whom, really: every site floods outward over a cost-of-carrying field at once. Where two
+floods meet, a link exists, and following the flood back gives the path a trader would walk."""
+import jax
+import jax.numpy as jnp
+
+from ..core import config as K
+from ..core.det import segsum
+from ..core.grid import FACES
+from ..core.names import J
+
+KM_PER_WEEK = 120.       # a loaded walker on easy ground
+BIG = 1e9
+REFRESH = 13             # weeks between full rebuilds; newcomers are looked for every 4
+
+
+def edge_cost(w, g):
+    """[C,4] weeks to carry a load from each cell to each neighbour."""
+    h = w.land.height
+    sea = h < 0
+    ice = jnp.clip(w.sky.ice, 0, 1)
+    river = jnp.clip(jnp.log1p(jnp.maximum(w.water.flow, 0)) / 5, 0, 1) * ~sea
+    walk = 1 + 1.5 * w.life.forest + 2 * jnp.clip(w.sky.snow / 200, 0, 1.5) + 1.0 * jnp.clip(w.water.lake, 0, 1)
+    walk = walk * (1 - .55 * river) / (1 + 2.5 * w.road)     # boats in summer, sledges on ice
+    boat = 3.0 + 2.5 * jnp.clip(jnp.abs(h) / 2000, 0, 1)     # open water: possible, slow, worse far out
+    f = jnp.where(sea, boat * (1 - ice) + 1.3 * ice, walk)
+    climb = jnp.abs(jnp.maximum(h, 0)[g.nbr] - jnp.maximum(h, 0)[:, None]) / 90   # 90 m up costs a km
+    return (g.dist * .5 * (f[:, None] + f[g.nbr]) + climb / (1 + 1.5 * w.road[:, None])) / KM_PER_WEEK
+
+
+def flood(w, cfg, g, n_iter):
+    """dist [C] weeks, label [C] nearest site (-1), parent [C] next cell towards it."""
+    C, S = cfg.n_cells, cfg.max_sites
+    si = w.sites
+    cost = edge_cost(w, g)
+    here = jnp.where(si.alive, si.cell, C)
+    label = jnp.full(C + 1, S, jnp.int32).at[here].min(jnp.arange(S, dtype=jnp.int32))[:C]
+    label = jnp.where(label < S, label, -1)
+    dist = jnp.where(label >= 0, 0., BIG)
+    parent = jnp.arange(C, dtype=jnp.int32)
+
+    def it(c, _):
+        dist, label, parent = c
+        d = dist[g.nbr] + cost
+        k = jnp.argmin(d, 1)
+        best = jnp.take_along_axis(d, k[:, None], 1)[:, 0]
+        n = jnp.take_along_axis(g.nbr, k[:, None], 1)[:, 0]
+        up = best < dist * (1 - 1e-6)
+        return (jnp.where(up, best, dist), jnp.where(up, label[n], label), jnp.where(up, n, parent)), None
+
+    (dist, label, parent), _ = jax.lax.scan(it, (dist, label, parent), None, length=n_iter)
+    return dist, label, parent, cost
+
+
+def _trace(start, parent, n):
+    """[n+1, ...] cells from start back to its site, repeating the last cell once there."""
+    def it(c, _):
+        return parent[c], c
+    _, cells = jax.lax.scan(it, start, None, length=n + 1)
+    return cells
+
+
+def rebuild(w, cfg, g):
+    """New link, cost, path; `traded` is carried over for links that survive."""
+    C, S, L = cfg.n_cells, cfg.max_sites, K.LINKS
+    si = w.sites
+    n_iter = cfg.n_face
+    dist, label, parent, cost = flood(w, cfg, g, n_iter)
+
+    # every cell edge where two floods touch is a candidate link; plus sites sharing one cell
+    c = jnp.repeat(jnp.arange(C, dtype=jnp.int32), 4)
+    n = jnp.asarray(g.nbr).reshape(-1)
+    s = jnp.arange(S, dtype=jnp.int32)
+    cell = jnp.clip(si.cell, 0)
+    host = jnp.where(si.alive, label[cell], -1)
+    a = jnp.concatenate([label[c], s, host])
+    b = jnp.concatenate([label[n], host, s])
+    ca, cb = jnp.concatenate([c, cell, cell]), jnp.concatenate([n, cell, cell])
+    cst = jnp.concatenate([dist[c] + dist[n] + cost.reshape(-1), jnp.full(2 * S, .02)])
+    ok = (a >= 0) & (b >= 0) & (a != b) & (cst < BIG / 2)
+    a, b = jnp.where(ok, a, S), jnp.where(ok, b, S)
+    o = jnp.lexsort((cst, b, a))
+    a, b, ca, cb, cst = a[o], b[o], ca[o], cb[o], cst[o]
+    first = (a < S) & ((a != jnp.roll(a, 1)) | (b != jnp.roll(b, 1)) | (jnp.arange(a.shape[0]) == 0))
+    a = jnp.where(first, a, S)
+    o = jnp.lexsort((cst, a))[:min(a.shape[0], S * 64)]
+    a, b, ca, cb, cst = a[o], b[o], ca[o], cb[o], cst[o]
+    start = jnp.searchsorted(a, jnp.arange(S), side="left")
+    at = jnp.minimum(start[:, None] + jnp.arange(L), a.shape[0] - 1)
+    good = (a[at] == jnp.arange(S)[:, None])
+    link = jnp.where(good, b[at], -1)
+    ca, cb, cst = ca[at], cb[at], cst[at]
+
+    # walk both halves home, join them, and keep LINK_PATH evenly spaced cells
+    ta, tb = _trace(ca, parent, n_iter), _trace(cb, parent, n_iter)       # [T,S,L]
+    ends = (ta[-1] == cell[:, None]) & (tb[-1] == cell[jnp.clip(link, 0)])
+    link = jnp.where(ends, link, -1)
+    good = link >= 0
+    la = (ta != ta[-1:]).sum(0) + 1
+    lb = (tb != tb[-1:]).sum(0) + 1
+    lb = jnp.where(ca == cb, 0, lb)
+    tot = la + lb
+    k = jnp.arange(K.LINK_PATH)
+    idx = jnp.where(tot[..., None] <= K.LINK_PATH, k,
+                    jnp.round(k * (tot[..., None] - 1) / (K.LINK_PATH - 1)).astype(jnp.int32))
+    T = ta.shape[0]
+    fa = jnp.take_along_axis(jnp.moveaxis(ta, 0, -1), jnp.clip(la[..., None] - 1 - idx, 0, T - 1), -1)
+    fb = jnp.take_along_axis(jnp.moveaxis(tb, 0, -1), jnp.clip(idx - la[..., None], 0, T - 1), -1)
+    path = jnp.where(idx < la[..., None], fa, fb)
+    path = jnp.where(good[..., None] & (idx < tot[..., None]), path, -1)
+
+    same = (link[:, :, None] == si.link[:, None, :]) & good[:, :, None]   # [S, new, old]
+    traded = (same * si.traded[:, None, :]).max(-1)
+    return si.replace(link=link, cost=jnp.where(good, cst, 0.), path=path.astype(jnp.int32), traded=traded)
+
+
+def refresh(w, cfg, g):
+    """Drop links to the dead every week; rebuild all on a slow beat, sooner if someone new has settled."""
+    si = w.sites
+    t = jnp.clip(si.link, 0)
+    gone = (si.link < 0) | ~si.alive[:, None] | ~si.alive[t] | (si.founded[t] >= w.step) | (si.founded[:, None] >= w.step)
+    si = si.replace(link=jnp.where(gone, -1, si.link), cost=jnp.where(gone, 0., si.cost),
+                    path=jnp.where(gone[..., None], -1, si.path), traded=jnp.where(gone, 0., si.traded))
+    w = w.replace(sites=si)
+    new = jnp.any(si.alive & (si.founded > w.step - 4) & (w.step > 0))
+    due = (w.step % REFRESH == 0) | ((w.step % 4 == 0) & new)
+    return w.replace(sites=jax.lax.cond(due, lambda x: rebuild(x, cfg, g), lambda x: x.sites, w))
+
+
+def locate(xyz, n):
+    """JAX twin of core.grid.locate."""
+    F = jnp.asarray(FACES, jnp.float32)
+    f = jnp.argmax(xyz @ F[:, 0].T, -1)
+    c = (xyz * F[f, 0]).sum(-1)
+    q = lambda v: jnp.clip(((jnp.arctan((xyz * v).sum(-1) / c) * 4 / jnp.pi + 1) * n / 2).astype(jnp.int32), 0, n - 1)
+    return f.astype(jnp.int32) * n * n + q(F[f, 2]) * n + q(F[f, 1])
+
+
+ROAD_EVERY = 4
+
+
+def roads(w, cfg, g):
+    """Feet make tracks; heavy traffic with carriers to spare makes roads. Rain, snow and neglect unmake them."""
+    def go(w):
+        si, C = w.sites, cfg.n_cells
+        r = max(1, -(-cfg.n_face // K.LINK_PATH))       # fill gaps where long paths were thinned
+        p = si.path[..., :-1].reshape(-1)
+        q = si.path[..., 1:].reshape(-1)
+        t = jnp.broadcast_to(si.traded[..., None], si.path[..., 1:].shape).reshape(-1)
+        ok = (p >= 0) & (q >= 0) & (t > 0)
+        load = jnp.zeros(C)
+        for i in range(r):
+            m = i / r
+            v = g.xyz[jnp.clip(p, 0)] * (1 - m) + g.xyz[jnp.clip(q, 0)] * m
+            at = p if i == 0 else locate(v, cfg.n_face)
+            load = load + segsum(jnp.where(ok, t, 0.), jnp.where(ok, at, -1), C, 1e-3)
+        # carriers at a site look after the ground round it
+        keep = segsum(si.labour[:, J["haul"]], jnp.where(si.alive, si.cell, -1), C, 1e-3)
+        sea = w.land.height < 0
+        track = .35 * load / (load + 1.)
+        paved = .65 * jnp.maximum(load - 1, 0) / (load + 20.)
+        goal = jnp.where(sea, 0., track + paved + .1 * keep / (keep + 5))
+        up = jnp.maximum(goal - w.road, 0) * .06
+        rot = .010 * (1 + jnp.clip(w.sky.rain / 40, 0, 2) + 2 * jnp.clip(w.water.lake, 0, 1)) * jnp.maximum(w.road - goal, 0)
+        road = jnp.clip(w.road + up - rot, 0, 1)
+        return jnp.where(road < 1e-3, jnp.where(goal > 0, road, 0.), road)
+    return w.replace(road=jax.lax.cond(w.step % ROAD_EVERY == 0, go, lambda w: w.road, w))

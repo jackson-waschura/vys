@@ -1,0 +1,96 @@
+/* Kindling. The planet is dyed cloth by day and lamplight by night; the panels are the paper it is catalogued on.
+   Tokens first. Panels in js/ui/ use these and do not invent colours. */
+:root {
+  /* paper and ink */
+  --paper: #ece3d2;
+  --paper-2: #e1d6c1;          /* wells, tracks, pressed */
+  --paper-3: #f5eee1;          /* raised: hover, inputs */
+  --line: #c6b89e;
+  --ink: #2b2620;
+  --ink-2: #5c5244;            /* secondary text, 5.6:1 or better on paper */
+  --madder: #9a3f28;           /* the one accent: selection, playhead, primary action */
+  --madder-2: #7f3220;
+  --gold: #b07d25;             /* machine power, only ever that */
+  --indigo: #3a5470;           /* water and cold */
+  --moss: #586b3e;             /* food and living things */
+  --night: #14171c;            /* space behind the planet */
+  --on-night: #e6dcc9;         /* text straight on the scene */
+
+  /* type */
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "URW Palladio L", "Book Antiqua", Georgia, serif;
+  --sans: "Avenir Next", Avenir, "Gill Sans Nova", "Segoe UI", Seravek, Ubuntu, "Noto Sans", system-ui, sans-serif;
+  --t-1: 13px; --t0: 15px; --t1: 18px; --t2: 23px; --t3: 32px;
+
+  /* rhythm */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 18px; --s5: 28px;
+  --r: 5px;
+  --hit: 34px;                 /* smallest control; 44 px on touch */
+  --shadow: 0 1px 0 #fff6 inset, 0 1px 2px #0005, 0 10px 28px #0006;
+  --ease: cubic-bezier(.2, .7, .2, 1);
+}
+@media (pointer: coarse) { :root { --hit: 44px; } }
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; overflow: hidden; background: var(--night); overscroll-behavior: none; }
+body { font: 400 var(--t0)/1.45 var(--sans); color: var(--ink); -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; }
+h1, h2, h3 { font-family: var(--serif); font-weight: 500; line-height: 1.15; margin: 0; text-wrap: balance; }
+p { margin: 0; }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--madder); outline-offset: 2px; }
+
+#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; outline: none; }
+#view:active { cursor: grabbing; }
+
+/* Slots cover the scene but let the pointer through; their children take it back. */
+#ui { position: fixed; inset: 0; pointer-events: none; display: grid; gap: var(--s3);
+  padding: max(var(--s3), env(safe-area-inset-top)) max(var(--s3), env(safe-area-inset-right)) max(var(--s3), env(safe-area-inset-bottom)) max(var(--s3), env(safe-area-inset-left));
+  grid-template: "top top top" auto "left . right" minmax(0, 1fr) "bottom bottom bottom" auto / auto minmax(0, 1fr) auto; }
+.slot { display: flex; gap: var(--s3); min-width: 0; min-height: 0; }
+.slot > * { pointer-events: auto; }
+.slot-top { grid-area: top; align-items: flex-start; }
+.slot-left { grid-area: left; flex-direction: column; align-items: flex-start; }
+.slot-right { grid-area: right; flex-direction: column; align-items: flex-end; }
+.slot-bottom { grid-area: bottom; flex-direction: column; align-items: stretch; }
+.slot-modal { position: fixed; inset: 0; align-items: center; justify-content: center; z-index: 10; }
+.slot-modal:empty { display: none; }
+body.bare #ui { visibility: hidden; }
+
+.panel { background: var(--paper); border-radius: var(--r); box-shadow: var(--shadow); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--s2); min-width: var(--hit); min-height: var(--hit); padding: 0 var(--s3);
+  border: 0; border-radius: var(--r); background: var(--madder); color: var(--paper-3); cursor: pointer; transition: background .15s; }
+.btn:hover { background: var(--madder-2); }
+.btn svg { width: 20px; height: 20px; fill: currentColor; display: block; }
+.btn.quiet { background: transparent; color: var(--ink); }
+.btn.quiet:hover { background: var(--paper-2); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+input[type="range"] { -webkit-appearance: none; appearance: none; width: 100%; height: var(--hit); margin: 0; background: transparent; cursor: pointer; display: block; }
+input[type="range"]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: var(--line); }
+input[type="range"]::-moz-range-track { height: 6px; border-radius: 3px; background: var(--line); }
+input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 24px; margin-top: -9px; border-radius: 3px; background: var(--madder); }
+input[type="range"]::-moz-range-thumb { width: 12px; height: 24px; border: 0; border-radius: 3px; background: var(--madder); }
+
+.transport { display: flex; align-items: center; gap: var(--s2) var(--s3); padding: var(--s2); }
+.transport .grow { flex: 1; min-width: 120px; }
+.transport .play { padding: 0; }
+.transport output { font-variant-numeric: tabular-nums; min-width: 15.5em; text-align: right; }
+.transport .speed { min-width: 3.4em; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .transport { flex-wrap: wrap; }
+  .transport output { order: -1; width: 100%; text-align: left; padding-left: var(--s1); min-width: 0; }
+}
+
+.toasts { position: fixed; left: 50%; top: max(var(--s4), env(safe-area-inset-top)); transform: translateX(-50%); display: grid; gap: var(--s2); justify-items: center; width: min(92vw, 460px); z-index: 20; }
+.toast { background: var(--paper); border-radius: var(--r); box-shadow: var(--shadow); padding: var(--s2) var(--s4); animation: drop .25s var(--ease); transition: opacity .3s; }
+.toast.gone { opacity: 0; }
+@keyframes drop { from { opacity: 0; transform: translateY(-8px); } }
+
+#cover { position: fixed; inset: 0; z-index: 30; display: grid; place-content: center; justify-items: center; gap: var(--s2); padding: var(--s5); background: var(--night); color: var(--on-night); text-align: center; transition: opacity .8s; }
+#cover.gone { opacity: 0; pointer-events: none; }
+#cover h1 { font-size: var(--t3); }
+#cover p { max-width: 42ch; color: #b9ae9a; }
+#cover svg { width: 84px; fill: none; stroke: #b9a27a; stroke-width: 1.5; }
+#cover svg path { fill: #b9a27a; stroke: none; animation: turn 2.6s ease-in-out infinite alternate; transform-origin: 60px 60px; }
+#cover.failed svg path { animation: none; }
+@keyframes turn { from { transform: scaleX(1); } to { transform: scaleX(-1); } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
