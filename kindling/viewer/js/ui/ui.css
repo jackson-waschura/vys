@@ -20,13 +20,13 @@
 .slot-left, .slot-right { min-height: 0; }
 
 /* ---- the date, straight on the sky ---- */
-.when { pointer-events: none !important; color: var(--on-night); text-shadow: 0 1px 2px #000a, 0 0 14px #000a; max-width: min(74vw, 460px); }
-.when { position: relative; } .when::before { content: ''; position: fixed; z-index: -1; inset: 0 0 auto 0; height: 170px; background: linear-gradient(#0d1624a0, #0d162452 45%, #0d162400); }   /* legible over snow */
+.when { pointer-events: none !important; color: var(--on-night); text-shadow: 0 0 1px #0d1624, 0 1px 3px #0d1624e0, 0 0 12px #0d1624; max-width: min(74vw, 460px); }
+.when { position: relative; } .when::before { content: ''; position: fixed; z-index: -1; inset: 0 0 auto 0; height: 190px; background: radial-gradient(118% 100% at 0 0, #0d1624d9, #0d1624a6 42%, #0d162448 72%, #0d162400 100%); }   /* legible over snow */
 .when .y { font: 500 var(--t3)/1 var(--serif); font-variant-numeric: lining-nums; }
-.when .s { font-size: var(--t0); margin-top: 5px; }
-.when .s + .s { margin-top: 0; color: #d5d2c8; }
+.when .s { font-size: var(--t0); font-weight: 500; margin-top: 5px; }
+.when .s + .s { margin-top: 0; }
 .when .s { transition: opacity .2s; } body.low-sky .when .s { opacity: 0; }
-@media (max-width: 640px) { .when .y { font-size: 31px; } .when .s { font-size: 16px; } }
+@media (max-width: 640px) { .when .y { font-size: 31px; } .when .s { font-size: 17px; } }
 .topright { display: flex; flex-direction: column; align-items: flex-end; gap: var(--s2); pointer-events: none !important; }
 .topright > * { pointer-events: auto; }
 .livechip { gap: 9px; background: var(--paper); box-shadow: var(--shadow); padding: 0 var(--s3); }
@@ -172,3 +172,12 @@ h3 { font-size: var(--t1); margin: var(--s4) 0 var(--s2); }
 /* inner workings */
 .graph { display: block; width: 100%; height: 80px; background: var(--paper-2); } .kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; font-size: var(--t-1); } .kv dt { color: var(--ink-2); } .kv dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; } .errs { font: 13px/1.35 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--paper-2); padding: 10px; max-height: 260px; overflow: auto; }
 .switch { display: flex; align-items: center; justify-content: space-between; min-height: 44px; gap: 12px; width: 100%; border: 0; background: none; color: inherit; padding: 0; text-align: left; cursor: pointer; } .switch i { flex: none; width: 42px; height: 24px; border-radius: 12px; background: var(--paper-2); box-shadow: inset 0 0 0 1.5px var(--line); position: relative; transition: background .15s; } .switch i::after { content: ""; position: absolute; left: 4px; top: 4px; width: 16px; height: 16px; border-radius: 50%; background: var(--line); transition: transform .15s; } .switch[aria-checked="true"] i { background: var(--linen); } .switch[aria-checked="true"] i::after { transform: translateX(18px); background: var(--vat); }
+
+/* ---- going along with someone ---- */
+.btn.follow { width: 100%; margin: var(--s3) 0 0; min-height: 48px; } .btn.follow[aria-pressed="true"] { background: var(--paper-3); color: var(--ink); }
+.followchip { max-width: min(246px, 60vw); background: var(--paper); border-radius: var(--r); box-shadow: var(--shadow); padding: 2px; }
+.followchip .row1 { display: flex; align-items: center; } .followchip .who { display: flex; align-items: center; flex: 1; min-width: 0; min-height: 48px; padding: 4px 4px 4px 10px; border: 0; background: none; text-align: left; cursor: pointer; line-height: 1.2; }
+.followchip b { display: block; font: 500 18px/1.2 var(--serif); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .followchip .grow { flex: 1; min-width: 0; } .followchip .grow > span { display: block; font-size: var(--t-1); color: var(--ink-2); }
+.followchip .heir { width: calc(100% - 8px); margin: 2px 4px 4px; font-size: var(--t-1); }
+.chain li.here b { display: block; padding-top: 9px; } .chain li.here small { color: var(--ink-2); font-size: var(--t-1); } .chain li.here { min-height: 44px; }
+.pin.ring.small::before { width: 34px; height: 34px; left: -17px; top: -26px; }

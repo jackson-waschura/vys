@@ -8,9 +8,9 @@ import { drawTree } from './tree.js';
 export function create(ctx) {
   const { data, clock, bus, rig, grid } = ctx, w = world(ctx), D = desk(ctx);
   const inner = h('div.pad'), scroll = h('div.scroll', { tabIndex: -1 }, inner);
-  let here = null, past = [], parts = [], frameId = -1, drawing = null, stay = null;
+  let here = null, past = [], parts = [], frameId = -1, drawing = null;
   const pane = D.add({ id: 'look', title: 'Look', icon: 'look', side: 'right', body: scroll, key: 'KeyI', size: 'half',
-    onopen: () => show(here), onclose: () => { parts = []; drawing = null; stay = null; bus.emit('marked', null); }, onback: () => { const p = past.pop(); if (p) { here = p; show(p); tell(); } } });
+    onopen: () => show(here), onclose: () => { parts = []; drawing = null; bus.emit('marked', null); }, onback: () => { const p = past.pop(); if (p) { here = p; show(p); tell(); } } });
 
   const tell = () => bus.emit('marked', here);
   const pick = (kind, id, more) => bus.emit('select', { kind, id, ...more, inside: true });
@@ -36,7 +36,7 @@ export function create(ctx) {
 
   const VIEWS = { event: eventView, site: siteView, person: personView, design: designView, cell: cellView, people: peopleView };
   function show(s) {
-    parts = []; drawing = null; stay = null; frameId = -1;
+    parts = []; drawing = null; frameId = -1;
     pane.back.hidden = !past.length;
     scroll.scrollTop = 0;
     inner.replaceChildren();
@@ -79,7 +79,7 @@ export function create(ctx) {
     const d = data.designById.get(e.design), out = [];
     out.push(h('p.dim', when(e.step), e.site_uid >= 0 ? [', at ', site(e.site_uid)] : null));
     if (e.text) out.push(h('p.lead', { style: 'margin-top:8px' }, e.text.replace(/^Year \d+\. /, '')));
-    out.push(h('div.row', { style: 'margin-top:12px' }, button('Watch it happen', 'play', () => w.goEvent(e, { open: false }), 'primary'), w.cell(e) >= 0 ? button('Go there', 'go', () => { clock.pause(); clock.seek(clock.frameOfStep(e.step)); w.goCell(w.cell(e), w.height(e)); }) : null));
+    out.push(h('div.row', { style: 'margin-top:12px' }, button('Watch it happen', 'play', () => w.goEvent(e, { open: false }), 'primary'), w.cell(e) >= 0 ? button('Go there', 'go', () => { clock.pause(); clock.seek(clock.frameOfStep(e.step)); w.goPlace(e); }) : null));
     out.push(d ? h('div', { style: 'margin-top:12px' }, machineItem(d)) : null, e.uid >= 0 ? item('leaders', w.person(e.uid), personLine(e.uid, e.step), () => pick('person', e.uid)) : null);
     // what led to it: back along the recorded causes, the weightiest first
     const seen = new Set([e.id]), chain = [], queue = [...(data.why?.[id]?.chain || []), ...(e.causes || [])];
@@ -127,7 +127,7 @@ export function create(ctx) {
         meter('Warmth', warm, share(warm, ['freezing', 'cold', 'chilly', 'mostly warm', 'warm']), 'warm' + (warm < .55 ? '.low' : '')),
         head >= 0 ? item('leaders', w.person(head), head === root ? 'Leads this place and answers to nobody' : ['Leads this place, under ', w.person(root)].join(''), () => pick('person', head)) : h('p.dim', 'Nobody leads here.')];
     }),
-    h('div.row.acts', button('Go there', 'go', () => w.goCell(s.cell ?? w.siteRow(uid)?.get('cell') ?? -1, 1.2)), button('Who follows whom', 'tree', () => { const r = w.siteRow(uid); if (r) pick('people', r.get('root_uid')); })),
+    h('div.row.acts', button('Go there', 'go', () => w.goSite(uid, .3)), button('Who follows whom', 'tree', () => { const r = w.siteRow(uid); if (r) pick('people', r.get('root_uid')); })),
     keep(spark(ctx, series('pop'), { label: 'People over time', format: v => count(v) })),
     live(() => {
       const r = w.siteRow(uid), out = [];
@@ -157,6 +157,21 @@ export function create(ctx) {
     return box;
   }
 
+  /** The main thing to do with a person or a people: go along with them. */
+  function followButton(kind, id, label) {
+    const b = h('button.btn.primary.follow', { onclick: () => { const F = ctx.follow; if (!F) return; F.is(kind, id) ? F.stop() : F.start({ kind, id }); if (F.now && D.mode === 'sheet') D.open('look', { size: 'peek' }); tick(); } }, icon('look'), h('span'));
+    const tick = () => { const on = !!ctx.follow?.is(kind, id); if (b.on === on) return; b.on = on; b.lastChild.textContent = on ? 'Stop following' : label; b.setAttribute('aria-pressed', on); };
+    tick(); parts.push(tick);
+    return b;
+  }
+  /** From the one who answers to nobody down to this person: a thread with a knot for each. */
+  function chainOf(uid, f) {
+    const P = data.P, up = [uid]; let q = f.people.find(uid);
+    while (q >= 0 && up.length < 12) { const l = f.people.at(q, P.leader_uid); if (l < 0 || up.includes(l)) break; up.push(l); q = f.people.find(l); }
+    if (up.length < 2) return null;
+    return [h('h3', 'Who they answer to'), h('ol.thread.chain', up.reverse().map(u => { const r = f.people.find(u), n = r >= 0 ? f.people.at(r, P.rank) : 0, S = r >= 0 ? w.site(f.people.at(r, P.site_uid)) : null;
+      return u === uid ? h('li.here', h('b', w.person(u)), n ? h('small', plural(n, 'follower')) : null) : h('li', item('leaders', w.person(u), [n ? plural(n, 'follower') : null, S && 'at ' + S].filter(Boolean).join(', '), () => pick('person', u))); }))];
+  }
   // ---- a person ----
   function personLine(uid, step) {
     const c = data.cast[uid];
@@ -173,18 +188,21 @@ export function create(ctx) {
       const r = w.personRow(uid), dead = c.died_step != null && clock.step >= c.died_step, a = [];
       a.push(h('p', personLine(uid, clock.step), r ? [', ', JOB_WORDS[data.manifest.names.jobs[r.get('job')]] || '', ' at ', site(r.get('site_uid'))] : c.site_uid >= 0 ? [', ', dead ? 'of ' : 'lives at ', site(c.site_uid)] : null, '.'));
       if (!r) { a.push(dead || clock.step < (c.born_step ?? 0) ? null : h('p.dim', 'Not among the people followed closely at this moment.')); return a; }
-      const f = r.f, up = [], hp = r.get('health'); let l = r.get('leader_uid'), n = 0;
-      while (l >= 0 && n++ < 8) { up.push(l); const q = f.people.find(l); l = q < 0 ? -1 : f.people.at(q, P.leader_uid); }
+      const f = r.f, hp = r.get('health');
       a.push(h('div.facts', h('div', h('b', count(r.get('rank'))), h('span', 'followers')), h('div', h('b', share(hp, ['failing', 'weak', 'fair', 'good', 'strong'])), h('span', 'health'))));
-      if (up.length) a.push(h('p', 'Follows ', person(up[0]), up.slice(1).map(u => [', who follows ', person(u)]), '.')); else if (r.get('rank') > 0) a.push(h('p', 'Follows nobody.'));
+return a;
+    }), followButton('person', uid, 'Follow this person'), live(() => {
+      const r = w.personRow(uid), a = [];
+      if (!r) return null;
+      const f = r.f;
+      a.push(chainOf(uid, f) || (r.get('rank') > 0 ? h('p', 'Answers to nobody.') : null));
       const mine = [];
       for (let q = 0; q < f.people.n; q++) if (f.people.at(q, P.leader_uid) === uid) mine.push([f.people.at(q, P.rank), f.people.at(q, P.uid)]);
       mine.sort((x, y) => y[0] - x[0]);
       if (mine.length) a.push(h('h3', 'Followed by'), mine.slice(0, 5).map(([k, u]) => item('leaders', w.person(u), k ? plural(k, 'follower') : null, () => pick('person', u))), mine.length > 5 ? h('p.dim.small', `and ${mine.length - 5} others who are known`) : null);
       return a;
     }));
-    const btn = h('button.btn.line', { onclick: () => { stay = stay === null ? uid : null; btn.lastChild.textContent = stay === null ? 'Stay with them' : 'Staying with them'; btn.setAttribute('aria-pressed', stay !== null); lastCell = -1; } }, icon('look'), h('span', 'Stay with them'));
-    out.push(h('div.row.acts', button('Go there', 'go', () => w.goCell(w.personRow(uid)?.get('cell') ?? data.sites[c.site_uid]?.cell ?? -1, .5)), btn, button('Who follows whom', 'tree', () => { const r = w.personRow(uid), s = r && w.siteRow(r.get('site_uid'), r.f); pick('people', s ? s.get('root_uid') : uid); })));
+    out.push(h('div.row.acts', button('Go there', 'go', () => w.goSite(w.personRow(uid)?.get('site_uid') ?? c.site_uid ?? -1, .16)), button('Who follows whom', 'tree', () => { const r = w.personRow(uid), s = r && w.siteRow(r.get('site_uid'), r.f); pick('people', s ? s.get('root_uid') : uid); })));
     if (c.text) out.push(h('p.lead', { style: 'margin-top:14px' }, c.text));
     out.push(h('h3', 'Temper'), data.manifest.names.temper.map((k, i) => { const v = clamp(c.temper?.[i] || 0, -1, 1), [a, b] = TEMPER_WORDS[k] || ['less ' + k, k]; return h('div.lean', { role: 'img', 'aria-label': `${v < 0 ? a : b}: ${Math.abs(v) < .2 ? 'hardly' : Math.abs(v) < .55 ? 'somewhat' : 'very'}` }, h('span' + (v < -.2 ? '.on' : ''), a), h('i', { style: `--x:${v}` }), h('span' + (v > .2 ? '.on' : ''), b)); }));
     if (made.length) out.push(h('h3', 'Made'), made.map(machineItem));
@@ -192,7 +210,6 @@ export function create(ctx) {
     if (c.mum >= 0 || kids.length) out.push(h('h3', 'Family'), c.mum >= 0 ? h('p', 'Child of ', person(c.mum), '.') : null, kids.length ? h('p', 'Parent of ', kids.map((k, i) => [i ? ', ' : '', person(k)]), '.') : null);
     return out;
   }
-  let lastCell = -1;
 
   // ---- a machine ----
   function designView(id) {
@@ -226,7 +243,7 @@ export function create(ctx) {
       h('h3', 'Where it comes from'), h('div.lineage', kin.length ? kin.map(p => item(thumb(ctx, p), upper(p.name), `${w.short(p.step)}. ${changed(p, d)}`, () => pick('design', p.id))) : h('p.dim', 'Nothing came before it. Someone put the parts together for the first time.')),
       kids.length ? [h('h3', 'What it led to'), kids.slice(0, 12).map(machineItem), kids.length > 12 ? h('p.dim', `and ${kids.length - 12} more`) : null] : null,
       keep(spark(ctx, w.samples(90).map(f => [f.i, uses(f).n]), { label: 'In use over time', format: v => count(v) })),
-      live(() => { const u = uses(w.frame()), a = u.a.sort((x, y) => y[0] - x[0]); return [h('h3', 'Where it stands'), a.length ? [a.slice(0, 5).map(([c, s]) => item('people', w.site(s), null, () => { pick('site', s); }, `${count(c)}\u00d7`)), a.length > 5 ? h('p.dim', `and ${plural(a.length - 5, 'other place')}`) : null, h('div.row.acts', button('See one turning', 'go', () => w.goCell(data.sites[a[0][1]]?.cell ?? -1, .09)))] : h('p.dim', clock.step < d.step ? 'Not yet invented.' : 'Nowhere, at this moment.')]; }),
+      live(() => { const u = uses(w.frame()), a = u.a.sort((x, y) => y[0] - x[0]); return [h('h3', 'Where it stands'), a.length ? [a.slice(0, 5).map(([c, s]) => item('people', w.site(s), null, () => { pick('site', s); }, `${count(c)}\u00d7`)), a.length > 5 ? h('p.dim', `and ${plural(a.length - 5, 'other place')}`) : null, h('div.row.acts', button('See one turning', 'go', () => w.goSite(a[0][1], .09)))] : h('p.dim', clock.step < d.step ? 'Not yet invented.' : 'Nowhere, at this moment.')]; }),
       history(w.index().design.get(id), 'Its story')];
   }
   const changed = (a, b) => { let n = 0; for (let i = 0; i < a.part.length; i++) if (a.part[i] !== b.part[i] || (a.part[i] && a.mat[i] !== b.mat[i])) n++; return n ? `${plural(n, 'block')} changed since` : 'The same blocks'; };
@@ -254,10 +271,32 @@ export function create(ctx) {
   }
 
   // ---- a people ----
+  const entryOf = root => { let best = null, on = -Infinity; for (const k in w.peoples) for (const [s, u] of w.peoples[k].roots || []) if (u === root && s <= clock.step && s > on) { best = w.peoples[k]; on = s; } return best; };
+  /** The story of a people as recorded: whom they came from, who led them and for how long. */
+  function storyOf(root) {
+    const p = entryOf(root);
+    if (!p) return null;
+    const now = clock.step, mum = p.from != null ? w.peoples[p.from] : null, over = p.ended_step != null && now >= p.ended_step, years = Math.round(((over ? p.ended_step : now) - p.founded_step) / 52), span = years < 1 ? 'less than a year' : plural(years, 'year');
+    return h('p.lead', p.founded_step <= 0 ? 'One of the first peoples' : mum ? ['Broke away from ', link(mum.name, 'people', p.from), ` in ${w.short(p.founded_step).toLowerCase()}`] : `A people since ${w.short(p.founded_step).toLowerCase()}`, over ? `, and gone by ${w.short(p.ended_step).toLowerCase()}. They lasted ${span}.` : `. They have lasted ${span} so far.`);
+  }
+  /** Who led them, one after another, up to now. */
+  function reigns(root) {
+    const p = entryOf(root), R = (p?.roots || []).filter(([s]) => s <= clock.step);
+    if (R.length < 2) return null;
+    const stop = Math.min(clock.step, p.ended_step ?? Infinity), long = R.map(([s, u], i) => [(R[i + 1]?.[0] ?? stop) - s, u]).sort((a, b) => b[0] - a[0])[0];
+    return [h('h3', 'Led by, in turn'), h('p.dim', person(long[1]), ` led them longest at one stretch, for ${plural(Math.max(1, Math.round(long[0] / 52)), 'year')}.`), R.length > 6 ? h('p.dim', `The last six of ${R.length}:`) : null,
+      h('ol.thread.chain', R.slice(-6).map(([s, u], i, a) => h('li' + (i === a.length - 1 ? '.here' : ''), item('leaders', w.person(u), `from ${w.short(s).toLowerCase()}`, () => pick('person', u)))))];
+  }
+  /** Events of everyone who led them, while they led. */
+  function deeds(root) {
+    const p = entryOf(root), I = w.index().person, seen = new Set(), out = [];
+    for (const [i, [s, u]] of (p?.roots || [[-Infinity, root]]).entries()) { const to = p?.roots[i + 1]?.[0] ?? p?.ended_step ?? Infinity; for (const e of I.get(u) || []) if (e.step >= s - 13 && e.step <= to + 13 && !seen.has(e.id)) { seen.add(e.id); out.push(e); } }
+    return out;
+  }
   function peopleView(root) {
     title(w.people(root, clock.step));
     const S = data.S, own = f => { let n = 0, p = 0, hue = 0; for (let r = 0; r < f.sites.n; r++) if (f.sites.at(r, S.root_uid) === root) { n++; p += f.sites.at(r, S.pop); hue = f.sites.at(r, S.folk); } return { n, p, hue }; };
-    return [live(() => {
+    return [live(() => storyOf(root)), followButton('people', root, 'Follow this people'), live(() => {
       const f = w.frame(), o = f ? own(f) : { n: 0 };
       if (!o.n) return h('p.lead', `${w.person(root)} leads nobody at this moment.`);
       const t = drawTree(ctx, root, f, { width: Math.max(280, inner.clientWidth || 340), onpick: u => pick('person', u) }), box = h('div.treebox');
@@ -266,7 +305,7 @@ export function create(ctx) {
       return [h('p', h('i.swatch', { style: `background:${folkCss(ctx, o.hue)}` }), 'Led by ', person(root), '.'), h('div.facts', h('div', h('b', count(o.p)), h('span', 'people')), h('div', h('b', count(o.n)), h('span', o.n === 1 ? 'settlement' : 'settlements')), t ? h('div', h('b', t.depth), h('span', t.depth === 1 ? 'layer of leaders below' : 'layers of leaders below')) : null),
         t && t.n > 1 ? [box, h('p.dim', { style: 'margin-top:8px' }, `${t.depth >= 4 && wide < 12 ? 'A tall order: word passes through many hands.' : t.depth <= 2 ? 'A flat order: most answer to the top directly.' : 'Leaders of leaders, a few layers deep.'} Only well-known people are drawn; thicker threads carry more followers.`)] : h('p.dim', 'None of the followers are known by name.')];
     }), keep(spark(ctx, w.samples(120).map(f => [f.i, own(f).p]), { label: `People led by ${w.person(root)}`, format: v => count(v) })),
-    history([...(w.index().person.get(root) || [])], 'Their leader')];
+    live(() => reigns(root)), history(deeds(root), 'What they lived through')];
   }
 
   let at = 0, drawnT = -9;
@@ -283,7 +322,6 @@ export function create(ctx) {
       if (now - at < (clock.playing ? 700 : 350)) return;
       at = now;
       const f = w.frame(), key = f ? f.i : -1;
-      if (stay !== null && f) { const c = w.personRow(stay, f)?.get('cell') ?? -1; if (c >= 0 && c !== lastCell && !rig.flight && !rig.dragging) { lastCell = c; w.goCell(c, Math.min(rig.height_km, 2)); } }
       if (key !== frameId || Math.abs(clock.t - drawnT) > .4) { frameId = key; drawnT = clock.t; for (const p of parts) p(); }
     },
     dispose() {}

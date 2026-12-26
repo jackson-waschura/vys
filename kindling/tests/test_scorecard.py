@@ -101,12 +101,25 @@ def watched():
     return w, t, out, f
 
 
+def _needed(jaxpr):
+    """The operations that the results depend on, in order, with what they work on. Leaves out what only feeds notes."""
+    live, out = {v for v in jaxpr.outvars if not hasattr(v, "val")}, []
+    for q in reversed(jaxpr.eqns):
+        if live & {*q.outvars}:
+            live |= {v for v in q.invars if not hasattr(v, "val")}
+            out.append((q.primitive.name, *[str(v.aval) for v in (*q.invars, *q.outvars)], len(str(q.params.get("jaxpr", "")))))
+    return out[::-1]
+
+
 def test_watching_does_not_touch_the_world():
-    a, b = watched()[0], world.run(world.create(CFG, 4), CFG, WEEKS)[0]
-    for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b), strict=True):
-        assert np.array_equal(np.asarray(x), np.asarray(y))
-    from kindling import economy, people
-    assert economy.step.__module__ == "kindling.economy" and people.step.__name__ == "step"      # and everything was put back
+    """With the notes thrown away, exactly the operations of `world.step` are left. (Bits may differ once compiled: the
+    compiler rounds differently in different company.)"""
+    w = jax.eval_shape(lambda: own(world.create(CFG, 4)))
+    before = [m.step for m in world.STEPS]
+    a = _needed(jax.make_jaxpr(lambda w: jax.tree.leaves(world.step(w, CFG)))(w).jaxpr)
+    b = _needed(jax.make_jaxpr(lambda w: jax.tree.leaves(sc.watch(w, CFG, None)[0]))(w).jaxpr)
+    assert len(a) > 500 and a == b
+    assert before == [m.step for m in world.STEPS]                      # and everything was put back
 
 
 def test_saves_and_takes_up_again(tmp_path):

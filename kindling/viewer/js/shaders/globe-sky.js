@@ -87,3 +87,27 @@ void main() {
   alpha *= mix(.45, 1., day) * (1. - .55 * smoothstep(.15, .6, tuned2(fieldUV(2, fuv)).g));           // thinner over the peoples: the story is down there
   gl_FragColor = vec4(c, alpha);
 }`;
+
+/** Rain and snow near the ground: one quad for each drop or flake, in a box that travels with the eye. Metres round the eye. */
+export const FALL_VERT = /* glsl */`
+in vec4 aSeed;
+uniform vec3 uEast, uUpward, uSouth, uShift, uSunDir, uAhead; uniform vec4 uBox;      // box size, metres; kind 0 rain .. 1 snow; how much; metres a pixel covers one metre away
+uniform float uTime, uMetre;
+out vec2 vQ; out float vA; flat out vec3 vC;
+void main() {
+  float L = uBox.x, snow = uBox.y, slow = mix(1., .12, snow), big = max(1., L / 34.);
+  vec3 p = aSeed.xyz * L; p.y -= uTime * mix(10. + 3. * aSeed.w, 1.1 + .7 * aSeed.w, snow) * big * mix(.6, 1., snow);
+  p.x += uTime * 1.6 * big + snow * sin(uTime * (.6 + aSeed.w) + aSeed.x * 40.) * .7; p.z += snow * cos(uTime * (.5 + aSeed.w) + aSeed.y * 40.) * .7;
+  p = (fract((p - uShift - uAhead) / L) - .5) * L; float far = length(p) / (L * .5); p += uAhead;             // the box lies ahead of the eye, where it is looked through
+  vec3 rel = uEast * p.x + uUpward * p.y + uSouth * p.z; vec4 v = viewMatrix * vec4(rel * uMetre, 0.); float z = max(-v.z / uMetre, .01);
+  vec3 fall = normalize(mix(uEast * -.16 + uUpward, uUpward, snow)); vec2 along = (viewMatrix * vec4(fall, 0.)).xy; along = length(along) > .05 ? normalize(along) : vec2(0., 1.);
+  float px = z * uBox.w, wide = mix(max(.012, px * .9), max(.030, px * 1.5) * (.7 + .7 * aSeed.w), snow), tall = mix(max(.60 * big, px * 7.), wide, snow);
+  v.xy += (vec2(along.y, -along.x) * position.x * wide + along * position.y * tall) * uMetre;
+  vQ = position.xy;
+  vA = step(aSeed.w * .97 + .015, uBox.z) * smoothstep(1., .75, far) * smoothstep(1.2, 3., z) * mix(.55, .95, snow);
+  float day = smoothstep(-.10, .20, dot(uUpward, uSunDir)); vC = mix(vec3(.26,.32,.44), mix(vec3(.80,.86,.90), vec3(.97), snow), day);
+  gl_Position = vA < .004 || z <= .02 ? vec4(2., 2., 2., 1.) : projectionMatrix * vec4(v.xyz, 1.);
+}`;
+export const FALL_FRAG = /* glsl */`
+in vec2 vQ; in float vA; flat in vec3 vC; uniform vec4 uBox;
+void main() { float a = mix((1. - vQ.x * vQ.x) * (1. - vQ.y * vQ.y), clamp(1.6 - 1.6 * length(vQ), 0., 1.), uBox.y); gl_FragColor = vec4(vC, a * vA); }`;

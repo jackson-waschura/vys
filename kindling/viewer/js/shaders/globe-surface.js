@@ -292,7 +292,7 @@ void main() {
   // ---- night: the same cloth by starlight, and whatever people keep burning ----
   float dark = 1. - day;
   vec3 grey = vec3(dot(col, vec3(.3, .55, .15)));
-  vec3 night = mix(grey, col, .45) * mix(vec3(.180,.220,.325), vec3(.105,.135,.215), smoothstep(2., 60., uEyeH)) *             // the eye gets used to the dark on the way down
+  vec3 night = mix(grey, col, .45) * mix(vec3(.250,.310,.450), vec3(.165,.205,.310), smoothstep(2., 60., uEyeH)) *             // the eye gets used to the dark on the way down
      (.45 + .75 * clamp(lit, 0., 1.6)) * (1. + snow * .5) + vec3(.004,.006,.013);
   c = mix(night, c, day);
   float ppl = F2.g * uHaveDye, pw = F2.b;

@@ -389,9 +389,13 @@ void main() {
     who += tuned2(field(2, z)).g; hue += field(3, z);
   }
   who /= 14.; hue /= 14.;
+  // pigment runs down into valleys and along the shore and is slow to climb
+  float here = landUV(faceUV(d)).r, round0 = 0.; for (int i = 0; i < 4; i++) { float a = float(i) * 1.5708 + .4; round0 += max(landUV(faceUV(normalize(d + (o * cos(a) + v * sin(a)) * cell * .9))).r, 0.); }
+  who *= clamp(1. - (here - round0 * .25) * .0011, .55, 1.4) * mix(1., .72, smoothstep(500., 2200., here));
   vec4 net = textureLod(uNet, vUV, 0.);
   float grain = noise(d * f * 7. + w * 2.).w * .5 + noise(d * f * 17.).w * .4;
   float stain = smoothstep(.04 + grain * .06, .80, who);                           // log density, so a hamlet still tints
+  stain += .20 * smoothstep(.07, .15, stain) * (1. - smoothstep(.15, .34, stain));                    // it dries to a darker rim
   float line = net.r * (.55 + .45 * smoothstep(0., .5, who));
   float dens = stain * stain * 1.5 + stain * .55 + line * 1.7 + net.b * 2.8;
   vec2 hv = hue.xy - .50196; float strength = smoothstep(.0, .025, length(hv));

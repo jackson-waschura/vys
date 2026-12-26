@@ -26,11 +26,11 @@ const cl = (x, a, b) => Math.min(b, Math.max(a, x)), wrap = a => a - Math.PI * 2
 
 export function create(ctx) {
   const { data, bus, rig, view } = ctx, P = data.P, S = data.S;
-  let crowd = null, yard = null, folk = [], epoch = -1, uid = -1, plan = null, homes = [], seats = [], fields = [], tick = 0, near = null, chosen = -1, frameRef = null, head = -1;
+  let crowd = null, yard = null, folk = [], epoch = -1, uid = -1, plan = null, homes = [], seats = [], fields = [], tick = 0, near = null, chosen = -1, frameRef = null, head = -1, leader = null;
   const v = new THREE.Vector3();
   const names = document.createElement('div'); names.className = 'yard-names'; names.setAttribute('aria-hidden', 'true');
   names.style.cssText = 'position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:0;contain:strict'; (document.querySelector('#view')?.parentNode || document.body).insertBefore(names, document.querySelector('#view')?.nextSibling || null);
-  const tags = Array.from({ length: 9 }, () => { const e = document.createElement('div'); e.style.cssText = 'position:absolute;left:0;top:0;display:none;white-space:nowrap;font:500 15px/1.2 var(--serif,serif);color:var(--on-night,#efe7d6);text-shadow:0 1px 2px #000c,0 0 6px #0009;will-change:transform'; names.append(e); return { e, who: -1, w: 0 }; });
+  const tags = Array.from({ length: 9 }, () => { const e = document.createElement('div'); e.style.cssText = 'position:absolute;left:0;top:0;display:none;white-space:nowrap;font:500 15px/1.2 var(--serif,serif);color:var(--on-night,#efe7d6);text-shadow:0 0 1px #14202c,0 1px 2px #14202c,0 0 5px #14202ce0,0 0 10px #14202cb0;will-change:transform'; names.append(e); return { e, who: -1, w: 0 }; });
 
   // ---- where things are in the yard frame ---------------------------------------------------------------------------
   function survey(W) {
@@ -55,7 +55,7 @@ export function create(ctx) {
   // ---- who ------------------------------------------------------------------------------------------------------------
   function person(id, i) {
     const s = id >= 0 ? id : i * 131 + uid * 17 + 5, h = hash(s, 1);
-    return { id, i, seed: h, job: 'rest', health: 1, age: 18 + hash(s, 2) * 48, folk: 0, fame: 0, rank: 0, chief: false, x: 0, z: 0, y: 0, yaw: hash(s, 3) * 6.3, v: 0, phase: h * 7, act: 'stand', was: 'stand', since: 9, goal: { x: 0, z: 0, yaw: null, act: 'stand' }, until: 0, turn: 0, home: null, seat: null, place: 0, bits: 0, size: 1, old: new Float32Array(POSE), hidden: false, stuck: 0, fresh: true, pop: 1, a: new Float32Array(9), sx: 0, sy: 0, vis: false };
+    return { id, i, seed: h, job: 'rest', health: 1, age: 18 + hash(s, 2) * 48, folk: 0, fame: 0, rank: 0, chief: false, x: 0, z: 0, y: 0, yaw: hash(s, 3) * 6.3, v: 0, phase: h * 7, act: 'stand', was: 'stand', since: 9, goal: { x: 0, z: 0, yaw: null, act: 'stand' }, until: 0, turn: 0, home: null, seat: null, place: 0, bits: 0, size: 1, old: new Float32Array(POSE), hidden: false, boss: -1, stuck: 0, fresh: true, pop: 1, a: new Float32Array(9), sx: 0, sy: 0, vis: false };
   }
   /** Match the cast to the recording's frame; keep walkers who are still here. */
   function roll(W, now0 = false) {
@@ -63,9 +63,9 @@ export function create(ctx) {
     const pop = f.sites.at(r, S.pop), hue = f.sites.at(r, S.folk), warm = f.sites.at(r, S.warm), fed = f.sites.at(r, S.fed), most = Math.min(MOST[ctx.opts.quality], Math.ceil(pop)); head = f.sites.at(r, S.head_uid);
     const have = new Map(folk.filter(p => p.id >= 0).map(p => [p.id, p])), next = [];
     for (let k = 0; k < t.n && next.length < most * .7; k++) if (t.at(k, P.site_uid) === uid) next.push(k);
-    const cast = next.map(k => { const id = t.at(k, P.uid), p = have.get(id) || person(id, 0); p.job = JOB[t.at(k, P.job)] || 'rest'; p.health = cl(t.at(k, P.health), 0, 1); p.age = t.at(k, P.age_years); p.folk = t.at(k, P.folk); p.rank = t.at(k, P.rank); p.fame = t.at(k, P.fame); return p; });
+    const cast = next.map(k => { const id = t.at(k, P.uid), p = have.get(id) || person(id, 0); p.job = JOB[t.at(k, P.job)] || 'rest'; p.health = cl(t.at(k, P.health), 0, 1); p.age = t.at(k, P.age_years); p.folk = t.at(k, P.folk); p.rank = t.at(k, P.rank); p.boss = t.at(k, P.leader_uid); p.fame = t.at(k, P.fame); return p; });
     let chief = cast.find(p => p.id === head); if (!chief) chief = cast.reduce((a, b) => b.rank > (a?.rank ?? 2) ? b : a, null);
-    for (const p of cast) p.chief = p === chief;
+    for (const p of cast) p.chief = p === chief; leader = chief || null;
     const anon = folk.filter(p => p.id < 0);
     for (let i = 0; cast.length < most; i++) { const p = anon[i] || person(-1, i); p.job = SPREAD[i % SPREAD.length]; p.folk = hue; p.health = cl(.35 + .35 * fed + .3 * warm, .2, 1); cast.push(p); }
     for (const s of seats) if (s.who && !cast.includes(s.who)) s.who = null;
@@ -95,6 +95,11 @@ export function create(ctx) {
       if (m) { const a = k * 1.9 + p.seed * 6; g.x = m.cx + Math.sin(a) * (m.r + 1.9); g.z = m.cz + Math.cos(a) * (m.r + 1.9); g.yaw = a + Math.PI; } else { const a = k * 2.1; g.x = hx + Math.sin(a) * 6; g.z = hz + Math.cos(a) * 6; }
       g.act = 'lead'; p.until = now + 16 + p.seed * 14; return;
     }
+    // whoever follows the leader of this place spends part of the day with them: listening at the hearth, or walking the works behind them
+    if (leader && h <= down && !(p.seat && !p.seat.s) && (p.boss === leader.id && !p.seat && hash(k, Math.floor(p.seed * 9999), 3) < .4 || p.id < 0 && !p.seat && hash(k, Math.floor(p.seed * 9999), 3) < .07)) {
+      const c = leader.goal, ring = attend(p), a = (c.yaw ?? leader.yaw) + (ring.a - .5) * 3.6, r = 1.9 + ring.r;
+      g.x = c.x + Math.sin(a) * r; g.z = c.z + Math.cos(a) * r; g.yaw = Math.atan2(c.x - g.x, c.z - g.z); g.act = 'stand'; p.hold = []; p.until = Math.max(now + 6, leader.until + p.seed * 3); settle(g, null); return;
+    }
     if (h > down || p.job === 'rest' && k % 4) {                                                // sits by the hearth
       const a = p.seed * 6.283 + k * .3, r = 4.6 + (p.seed * 11 % 1) * 5; g.x = hx + Math.sin(a) * r; g.z = hz + Math.cos(a) * r; g.yaw = a + Math.PI; g.act = p.seed > .35 ? 'rest' : 'stand'; p.hold = g.act === 'rest' ? ['stool'] : []; p.until = now + 20 + p.seed * 20; return;
     }
@@ -103,13 +108,30 @@ export function create(ctx) {
     const j = hash(k, Math.floor(p.seed * 9999)), j2 = hash(k + 7, Math.floor(p.seed * 9999));
     const f0 = p.job === 'farm' && fields.length ? plot(fields, p, 0) : null, close = f0 && (p.id >= 0 || span3(f0.x - p.x, f0.z - p.z) < 70);
     if (close) { const f = f0, c = Math.cos(f.yaw), s = Math.sin(f.yaw), u = (j - .5) * f.l * .8, w = (j2 - .5) * f.w * .6; g.x = f.x + c * u + s * w; g.z = f.z - s * u + c * w; p.until = now + 14 + j * 20; }
-    else if (p.job === 'haul' || p.job === 'farm') { const m = W.machines.reduce((a, b) => !a || span3(b.cx - p.x, b.cz - p.z) + 30 * hash(k >> 1, b.row, p.i) < span3(a.cx - p.x, a.cz - p.z) + 30 * hash(k >> 1, a.row, p.i) ? b : a, null); g.act = 'stand'; if (k % 2 && m) { const a = j * 6.3; g.x = m.cx + Math.sin(a) * (m.r + 1.2); g.z = m.cz + Math.cos(a) * (m.r + 1.2); p.hold = ['sack']; } else { const q = plot(homes, p, k); g.x = q.x; g.z = q.z; p.hold = []; } p.until = now + 2 + j * 2; }
+    else if (p.job === 'haul' || p.job === 'farm') { const m = W.machines.reduce((a, b) => !a || span3(b.cx - p.x, b.cz - p.z) + 30 * hash(k >> 1, b.row, p.i) < span3(a.cx - p.x, a.cz - p.z) + 30 * hash(k >> 1, a.row, p.i) ? b : a, null); g.act = 'stand'; if (k % 2 && m) { const a = j * 6.3; g.x = m.cx + Math.sin(a) * (m.r + 1.2); g.z = m.cz + Math.cos(a) * (m.r + 1.2); p.hold = ['sack']; } else { const q = plot(homes, p, k), a = j2 * 6.3; g.x = q.x + Math.sin(a) * 1.6 * (1 + p.seed); g.z = q.z + Math.cos(a) * 1.6 * (1 + p.seed); p.hold = p.seed > .55 ? ['basket'] : []; } p.until = now + 2 + j * 2; }
     else if (p.job === 'invent' && W.machines.length) { const m = W.machines[(k + Math.floor(p.seed * 9)) % W.machines.length], a = j * 6.3; g.x = m.cx + Math.sin(a) * (m.r + 1.8); g.z = m.cz + Math.cos(a) * (m.r + 1.8); g.yaw = a + Math.PI; p.hold = ['board', 'stool']; p.until = now + 26; }
     else if (p.job === 'mine' && plan?.pit) { const a = j * 6.3, r = 10 + 26 * j2; g.x = plan.pit.x + Math.sin(a) * r; g.z = plan.pit.z + Math.cos(a) * r; p.until = now + 22; }
     else if (p.job === 'fight') { const a = j * 6.3, r = 14 + 14 * j2; g.x = hx + Math.sin(a) * r; g.z = hz + Math.cos(a) * r; g.yaw = a; p.until = now + 14 + 12 * j; }
     else { const q = plot(homes, p, k), a = j * 6.3; g.x = q.x + Math.sin(a) * (2 + 5 * j2); g.z = q.z + Math.cos(a) * (2 + 5 * j2); p.until = now + 12 + 16 * j; if (p.job === 'rest') { g.act = 'stand'; p.hold = []; } }
     settle(g, null);
   }
+  /** Sort the rows so that whoever can be in the picture comes first; returns how many that is. Everyone keeps their own clothes. */
+  function sight(F, E, few) {
+    const dx = F[0] - E[0], dy = (F[1] || 0) - E[1], dz = F[2] - E[2], L = span3(dx, dy, dz) || 1, wide = Math.tan(rig.fov * Math.PI / 360) * 1.7;
+    byRow.length = folk.length; for (const p of folk) byRow[p.row] = p;
+    let n = 0;
+    for (let r = 0; r < folk.length; r++) {
+      const p = byRow[r], x = p.x - E[0], y = p.top - 1 - E[1], z = p.z - E[2], along = (x * dx + y * dy + z * dz) / L, side = Math.sqrt(Math.max(0, x * x + y * y + z * z - along * along));
+      if (!(p.fresh || p.id === chosen || p.chief || p.id >= 0 || p.i < few) || !p.fresh && (along < -4 || side > Math.max(0, along) * wide + 14)) continue;
+      if (r !== n) { const q = byRow[n]; byRow[n] = p; byRow[r] = q; p.row = n; q.row = r; p.dress = q.dress = true; p.since = q.since = 9; }
+      n++;
+    }
+    rowsOf = folk; return seen = n;
+  }
+  const byRow = []; let rowsOf = null, seen = 0;
+  /** A place in the half circle in front of the leader, everyone their own. */
+  function attend(p) { const n = p.i >= 0 && p.id < 0 ? p.i : p.id; at2.a = (n * .618034 + .1) % 1; at2.r = 1.9 * ((n * .381966) % 1); return at2; }
+  const at2 = { a: 0, r: 0 };
   /** Nudge a goal out of buildings. */
   function settle(g, own) { for (let n = 0; n < 3; n++) for (const c of near.get(Math.floor(g.x / 8) * 4096 + Math.floor(g.z / 8)) || []) { if (c.own && c.own === own) continue; const dx = g.x - c.x, dz = g.z - c.z, d = span3(dx, dz) || .01; if (d < c.r + .5) { g.x = c.x + dx / d * (c.r + .6); g.z = c.z + dz / d * (c.r + .6); } } }
 
@@ -166,7 +188,8 @@ export function create(ctx) {
       if (epoch !== W.epoch || !plan && tick % 60 === 0 && ctx.region?.town(uid)) { const had = !!plan; epoch = W.epoch; for (const p of folk) p.seat = null; survey(W); if (plan && !had) for (const p of folk) p.home = null; roll(W, true); }
       else if (view.a !== frameRef && tick % 20 === 0) roll(W);
       tick++;
-      const out = cl(W.dist * 1.7, 38, OUT), F = W.focus, E = W.eye, rate = Math.min(dt, .05); let shown = 0; order.length = 0;
+      const out = cl(W.dist * 1.7, 38, OUT), few = W.dist < 260 ? folk.length : Math.ceil(folk.length * cl(1.35 - W.dist / 750, .4, 1)), F = W.focus, E = W.eye, rate = Math.min(dt, .05); order.length = 0;
+      const shown = tick % 6 === 1 || rowsOf !== folk ? sight(F, E, few) : seen;
       for (let i = 0; i < folk.length; i++) {
         const p = folk[i], off = span3(p.x - F[0], p.z - F[2]);
         // a neighbour who has wandered out of sight comes back as another, near where you are looking
@@ -176,19 +199,19 @@ export function create(ctx) {
           decide(p, W, now); if (p.fresh) { const t = hash(i, 5); if (p.seat || p.chief || t < .7 || p.goal.act === 'home') { p.x = p.goal.x; p.z = p.goal.z; } else { p.x += (p.goal.x - p.x) * t; p.z += (p.goal.z - p.z) * t; } p.until = now + t * 14; }
           p.fresh = false; p.since = 9;
         }
-        if (p.dress) { p.dress = false; crowd.dress(i, p.folk, p.id >= 0 ? p.id * .013 + 1 : i * .77 + .3, p.age, p.base, p.size, p.chief ? 1 : 0); }
-        const y = step(p, W, rate, now), pose = crowd.pose[i], tired = 1 - .5 * (1 - p.health);
+        if (p.row >= shown) { step(p, W, rate, now); continue; }           // out of the picture: goes about its day, but is not drawn
+        if (p.dress) { p.dress = false; crowd.dress(p.row, p.folk, p.id >= 0 ? p.id * .013 + 1 : i * .77 + .3, p.age, p.base, p.size, p.chief ? 1 : 0); }
+        const y = step(p, W, rate, now), row = p.row, pose = crowd.pose[row], tired = 1 - .5 * (1 - p.health);
         p.since += dt; p.top = y + 1.85 * p.size;
         let bits = p.base; for (let q = 0; q < p.hold.length; q++) bits |= wear1(p.hold[q]); if (p.act === 'walk') { bits &= ~wear1('stool'); if (p.a[2] === 4 && !p.hold.length) bits |= wear1('cane'); } if (p.act === 'walk') bits &= ~wear1('board'); if (p.hidden) bits = 0;
-        crowd.bits(i, bits);
-        crowd.place(i, p.x, p.hidden ? -900 : y, p.z, p.yaw);
+        crowd.bits(row, bits);
+        crowd.place(row, p.x, p.hidden ? -900 : y, p.z, p.yaw);
         (MOVES[p.act] || MOVES.stand)(pose, now * tired, p.seed * 5, p.a);
         if (p.health < .55 && p.act !== 'rest') { const q = (.55 - p.health) * .8; pose[3] += q * .5; pose[6] += q * .6; pose[1] -= q * .06; }           // the ill and hungry stoop
         if (p.age > 60) pose[3] += .10;
         if (p.since < .35) { let q = p.since / .35; q = q * q * (3 - 2 * q); for (let j = 0; j < POSE; j++) pose[j] = p.old[j] + (pose[j] - p.old[j]) * q; }
-        crowd.bend(i);
+        crowd.bend(row);
         if (p.id >= 0 && !p.hidden) { p.far = span3(p.x - E[0], y - E[1], p.z - E[2]) * (p.id === chosen ? .001 : p.chief ? .4 : 1); order.push(p); }
-        shown++;
       }
       crowd.send(shown);
       // names

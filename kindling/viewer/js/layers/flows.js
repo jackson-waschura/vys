@@ -234,14 +234,15 @@ void main() {
   // ---- events ---------------------------------------------------------------------------------------------------------------------
   let ev = [];                                    // {e, t, mark, folk, dir}
   function ledger() {
-    ev = []; for (const e of data.events) { const m = MARKS[e.kind]; if (!m || !(e.cell >= 0)) continue; ev.push({ e, t: Math.floor((e.step - data.step0) / data.stepsPerFrame + 1e-6), m, hue: null, seed: hash(e.id, 11), march: null, px: 0, py: 0, seen: 0 }); }
+    ev = []; for (const e of data.events) { const k = typeof e.kind === 'number' ? e.kind : data.manifest.names.events.indexOf(e.kind), m = MARKS[k];       // a recording gives the name of the kind
+      if (!m || !(e.cell >= 0)) continue; ev.push({ e, k, t: Math.floor((e.step - data.step0) / data.stepsPerFrame + 1e-6), m, hue: null, seed: hash(e.id, 11), march: null, px: 0, py: 0, seen: 0 }); }
     ev.sort((a, b) => a.t - b.t);
   }
   const LONGEST = 12, live = [], marchRows = [];
   function origin(x) {                          // where the people of a march set out: the head town of the attackers, or for settlers the nearest older town of their dye
     const e = x.e, f = data.nearest(x.t) || view.a, t = f.sites, X = grid.xyz; let best = -1, bd = 1e9, bh = 0;
     const d2 = c => (X[c * 3] - X[e.cell * 3]) ** 2 + (X[c * 3 + 1] - X[e.cell * 3 + 1]) ** 2 + (X[c * 3 + 2] - X[e.cell * 3 + 2]) ** 2;
-    if (MARCH[e.kind]) for (let r = 0; r < t.n; r++) { const c = t.at(r, S.cell); if (c === e.cell) continue; const k = t.at(r, S.root_uid) === e.a ? 1 : t.at(r, S.head_uid) === e.a ? .2 : 0; if (!k) continue; const d = d2(c) * k; if (d < bd) { bd = d; best = c; bh = t.at(r, S.folk); } }
+    if (MARCH[x.k]) for (let r = 0; r < t.n; r++) { const c = t.at(r, S.cell); if (c === e.cell) continue; const k = t.at(r, S.root_uid) === e.a ? 1 : t.at(r, S.head_uid) === e.a ? .2 : 0; if (!k) continue; const d = d2(c) * k; if (d < bd) { bd = d; best = c; bh = t.at(r, S.folk); } }
     else { const me = t.find(e.site_uid), hue = me >= 0 ? t.at(me, S.folk) : null; for (let r = 0; r < t.n; r++) { const c = t.at(r, S.cell); if (c === e.cell || t.at(r, 0) === e.site_uid) continue; const h = t.at(r, S.folk), dh = hue === null ? 0 : Math.abs(((h - hue + 1.5) % 1) - .5); const d = d2(c) * (1 + dh * 60); if (d < bd) { bd = d; best = c; bh = h; } } }
     return best < 0 ? null : { cell: best, hue: bh };
   }
@@ -271,7 +272,7 @@ void main() {
           else if (m.up === 2) { const fall = dtE < 0 ? clamp(1 + dtE / lead, 0, 1) : 1, h = Math.max(120 / RADIUS_KM, 260 * P1); if (dtE < .01) post(2, h, h * .16, dtE < 0 ? fall : 1, clamp(e.score + .4, 0, 1) * smooth(0, .2, fall)); }
           else post(3, Math.max(26 / RADIUS_KM, 150 * P1), Math.max(3 / RADIUS_KM, 26 * P1), age, s * .85);
         }
-        const mk = MARCH[e.kind];
+        const mk = MARCH[x.k];
         if (mk !== undefined && nr < MAXR && e.score + (mk ? .4 : 0) + smooth(200, 60, km) * .3 > .25) {
           if (!x.march) { const from = view.land && (data.frame(x.t) || !ctx.clock.playing) ? origin(x) : null; if (from) { const row = free.length ? free.pop() : -1; if (row >= 0) { const way = findWay(from.cell, e.cell); store(row, way.points); x.march = { row, km: way.km, hue: from.hue }; marchRows.push(x); } } }
           const q = x.march; if (q) {

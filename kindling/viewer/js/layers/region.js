@@ -12,6 +12,7 @@
 //   K                                how much larger than life things are now (1 below about 700 m)
 //   town(uid)                        {slot, uid, dir, K, radius (m), hearth {x, z}, plan (town.js layout)} or null if not on screen
 //   place(uid, x, z, out)            unit vector of a spot x (east), z (south) metres from the site's middle, true size
+//   home(uid, out)                   unit vector of the hearth, on screen or not
 //   yard(uid, design, copy)          {x, z, yaw, kind: 'water'|'wind'|'fire'|'crew'} the paved yard kept for a machine
 //   kindOf(design)                   the same classification
 //   stats
@@ -58,7 +59,7 @@ export function create(ctx) {
   siteTex.minFilter = siteTex.magFilter = THREE.NearestFilter; siteTex.needsUpdate = true;
   const U = {
     ...tex.uniforms, ...sh.uniforms, uRight: { value: rig.right }, uUp: { value: rig.up }, uSite: { value: siteTex }, uTime: { value: 0 }, uEyeH: { value: 900 }, uPxM: { value: 1 },
-    uTemp: { value: lohi('temp') }, uSnowR: { value: lohi('snow') }, uEyeHi: { value: new THREE.Vector3() }, uEyeLo: { value: new THREE.Vector3() }, uK: { value: 1 }, uCell: { value: cellKm * 1000 }, uShow: { value: 0 }
+    uTemp: { value: lohi('temp') }, uSnowR: { value: lohi('snow') }, uEyeHi: { value: new THREE.Vector3() }, uEyeLo: { value: new THREE.Vector3() }, uK: { value: 1 }, uCell: { value: cellKm * 1000 }, uShow: { value: 0 }, uLook: { value: new THREE.Vector4(0, 0, 0, 0) }
   };
   const stats = { towns: 0, items: 0, trees: 0, rebuilds: 0, layoutMs: 0, treeMs: 0 };
   const make = (geo, vertexShader, fragmentShader, order, extra = {}, own = {}) => {
@@ -79,7 +80,7 @@ export function create(ctx) {
     room(k) { const need = (this.n + k) * this.stride; if (need > this.a.length) this.alloc(Math.ceil(need / this.stride * 1.6)); }
     done(mesh) { this.geo.instanceCount = this.n; if (this.far) this.far.instanceCount = this.n; mesh.visible = this.n > 0; if (this.n) { this.buf.clearUpdateRanges(); this.buf.addUpdateRange(0, this.n * this.stride); this.buf.needsUpdate = true; } }
   }
-  const solid = new THREE.ShaderMaterial({ uniforms: U, vertexShader: G.BUILD_VERT, fragmentShader: G.BUILD_FRAG, side: THREE.FrontSide });
+  const solid = new THREE.ShaderMaterial({ defines: { OPENS: 1 }, uniforms: U, vertexShader: G.BUILD_VERT, fragmentShader: G.BUILD_FRAG, side: THREE.FrontSide });
   const pools = {}, meshes = {};
   for (const k of KIND) { const g = shape(k); pools[k] = new Pool(g, STEP, 256, shape(k, true)); const m = meshes[k] = new THREE.Mesh(g, solid); m.frustumCulled = false; m.renderOrder = 3; m.visible = false; group.add(m); }
   const plane = (w, h) => { const p = new THREE.PlaneGeometry(1, 1, w, h), g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', p.attributes.position); g.setIndex(p.index); g.instanceCount = 0; return g; };
@@ -94,7 +95,11 @@ export function create(ctx) {
   const born = new Map();              // cell -> true: where towns ever stood, for the way roads leave
   function census() {
     past = []; born.clear(); twin.clear(); const held = new Map();
-    for (const k in data.sites) { const s = data.sites[k]; born.set(s.cell, true); const h = held.get(s.cell) || 0; if (h) twin.set(+k, h); held.set(s.cell, h + 1); if (s.ended_step !== null && s.ended_step !== undefined) past.push({ uid: +k, cell: s.cell, end: (s.ended_step - data.step0) / data.stepsPerFrame, pop: 0, asked: false }); }
+    for (const k in data.sites) {
+      const s = data.sites[k]; born.set(s.cell, true); let h = held.get(s.cell); if (!h) held.set(s.cell, h = []);
+      // two towns that ever stood in one cell at the same time keep apart; one founded after the other fell rises on its ruins
+      let n = 0; for (const o of h) if ((o.ended_step ?? Infinity) > (s.founded_step ?? 0) && (s.ended_step ?? Infinity) > (o.founded_step ?? 0)) n++;
+      if (n) twin.set(+k, n); h.push(s); if (s.ended_step !== null && s.ended_step !== undefined) past.push({ uid: +k, cell: s.cell, end: (s.ended_step - data.step0) / data.stepsPerFrame, pop: 0, asked: false }); }
     plans.clear();
   }
   const kinds = new Map(), kind = id => { let k = kinds.get(id); if (k === undefined) { const d = data.designById.get(id); k = kindOf(d); if (d) kinds.set(id, k); } return k; };
@@ -102,11 +107,11 @@ export function create(ctx) {
   // what struck a town: raids, fires and quakes leave holes that are mended over a couple of years
   const HARM = { 13: .30, 14: .5, 15: .22, 18: .4, 23: .35, 24: .55, 30: .8, 31: .35 }, BURN = { 14: .5, 18: .8, 23: .7, 24: .9, 30: .8 };
   let harm = [];
-  const ledger = () => { harm = data.events.filter(e => HARM[e.kind] && e.cell >= 0).map(e => ({ kind: e.kind, cell: e.cell, uid: e.site_uid, t: (e.step - data.step0) / data.stepsPerFrame, mag: e.mag || .3 })); };
+  const ledger = () => { const num = e => typeof e.kind === 'number' ? e.kind : data.manifest.names.events.indexOf(e.kind); harm = data.events.filter(e => HARM[num(e)] && e.cell >= 0).map(e => ({ kind: num(e), cell: e.cell, uid: e.site_uid, t: (e.step - data.step0) / data.stepsPerFrame, mag: e.mag || .3 })); };
 
   // ---- plans ---------------------------------------------------------------------------------------------------------------
   const plans = new Map(), v = new THREE.Vector3(), X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3(), O = new Float64Array(6);
-  const twin = new Map();              // uid -> how many older sites share its cell
+  const twin = new Map();              // uid -> how many older sites stood in its cell in its own time
   /** East (X), up (Y) and south (Z) at a site. A second town in one cell stands a little way off. */
   function basis(cell, uid) {
     grid.dir(cell, Y); X.set(-Y.y, Y.x, 0).normalize(); Z.crossVectors(X, Y);
@@ -149,6 +154,8 @@ export function create(ctx) {
   const byUid = new Map(), cand = []; let candN = 0, tick = 0, dirty = false, waitingPlans = false;
   const offer = (uid, cell, near, weight, ended) => { const c = cand[candN] ||= {}; c.uid = uid; c.cell = cell; c.near = near; c.rank = near - weight; c.ended = ended; candN++; };
   const far = Math.min(75, 7.2 * cellKm), nearFade = far * .55;
+  /** Does anybody live in this cell now? */
+  function settled(cell) { const t = view.a.sites; for (let r = 0; r < t.n; r++) if (t.rows[r * t.stride + S.cell] === cell) return true; return false; }
   function choose(dist) {
     candN = 0; tick++;
     const h = view.height_km, reachKm = Math.min(Math.sqrt(2 * RADIUS_KM * (h + 1.5)) + 6, dist * 3.2 + cellKm * 1.2), reach = Math.cos(Math.min(1.5, reachKm / RADIUS_KM)), f = rig.focus, xyz = grid.xyz;
@@ -165,7 +172,7 @@ export function create(ctx) {
       for (const p of past) {
         if (view.t < p.end - 1 || view.t > p.end + 260 || view.a.sites.find(p.uid) >= 0) continue;
         const c = p.cell * 3, dot = f.x * xyz[c] + f.y * xyz[c + 1] + f.z * xyz[c + 2];
-        if (dot >= reach) offer(p.uid, p.cell, Math.acos(Math.min(1, dot)) * RADIUS_KM, 0, p);
+        if (dot >= reach && !settled(p.cell)) offer(p.uid, p.cell, Math.acos(Math.min(1, dot)) * RADIUS_KM, 0, p);
       }
     }
     // the nearest ones win when there are more than we may draw
@@ -234,7 +241,8 @@ export function create(ctx) {
       if (e.uid !== s.uid) { const x = grid.xyz, d = (x[e.cell * 3] * s.dir.x + x[e.cell * 3 + 1] * s.dir.y + x[e.cell * 3 + 2] * s.dir.z); if (d < Math.cos(cellKm * 1.6 / RADIUS_KM) || e.uid >= 0) continue; }
       hurt = Math.max(hurt, HARM[e.kind] * (.4 + .6 * e.mag) * Math.exp(-age / 7)); burnt = Math.max(burnt, (BURN[e.kind] || 0) * Math.exp(-age / 9));
     }
-    const cap = (P.coast ? .33 : .42) * cellKm * 1000 / (2 * P.half + 260), Kg = larger(dist), K = Math.pow(Math.pow(Kg, -4) + Math.pow(cap, -4), -.25), q = clamp(Kg / K, 1, 3.2);
+    const meals = Math.max(Math.exp(-((view.hour - 7.2) ** 2) / 1.6), Math.exp(-((view.hour - 18.4) ** 2) / 3));                 // hearths are fed in the morning and for the evening meal
+    const cap = (P.coast ? .33 : .42) * cellKm * 1000 / (2 * P.half + 260), Kg = larger(dist), K = Math.pow(Math.pow(Kg, -4) + Math.pow(cap, -4), -.25), q = clamp(Kg / K, 1, 2.3);
     s.fade = Math.min(1, s.fade + dt * 1.6); const fade = s.fade * smooth(far, nearFade, dist);
     s.q = q; s.K = K * fade; s.radius = P.far[Math.min(MAX.home, Math.round(gone ? was * .6 : now))]; s.pop = pop;
     sh.folkColor(one(S.folk), rgb);
@@ -247,7 +255,7 @@ export function create(ctx) {
     w(3, base * cnt, Math.min(MAX.store, base / 12 * (.5 + .5 * fed)) * cnt, Math.min(P.works[2].length, some(works[0])) * ruinWorks, Math.min(P.works[3].length, some(works[1])) * ruinWorks);
     w(4, Math.min(P.works[4].length, some(works[2])), Math.min(P.works[5].length, some(works[3])), Math.min(MAX.field, (pop / 6.5 + P.eaten[Math.round(Math.min(MAX.home, now))]) * (.35 + 1.1 * farm) * (.6 + .4 * fed)), P.pit ? Math.min(3, .75 * Math.pow(ore, .45)) : 0);
     w(5, rgb[0], rgb[1], rgb[2], warm * (.55 + .45 * fed) * (gone ? 0 : 1));
-    w(6, shr, s.ended ? clamp((view.t - s.ended.end) / 240, 0, 1) : 0, wealth, (.25 + .75 * smooth(17, 0, temp)) * warm * (gone ? 0 : 1));
+    w(6, shr, s.ended ? clamp((view.t - s.ended.end) / 240, 0, 1) : 0, wealth, (.34 + .66 * smooth(17, 0, temp)) * (.62 + .38 * meals) * warm * (gone ? 0 : 1));
     // more of something than was sent to the GPU: send again, with room to spare
     for (let i = 0; i < 8; i++) if (rows[o + 12 + i] * shr > s.room[i]) { dirty = true; break; }
     w(7, temp, trend, byte('snow', c), s.radius); w(8, fed, byte('moist', c), hurt, burnt); w(9, s.wind[0], s.wind[1], byte('ash', c) + byte('dirt', c) * .4, fade * smooth(far * .8, far * .35, dist));
@@ -267,7 +275,7 @@ export function create(ctx) {
       const k = n - pool.n; pool.n = n; return k;
     };
     for (const s of list) {
-      const thin = 1.75 / Math.pow(s.lod, 1.6), budget = left > 900 ? 1 : left > 0 ? .4 : .12, max = Math.min(thin, s.near > view.height_km * 2.2 + 3 ? .5 : 2) * budget;
+      const thin = 1.75 / Math.pow(s.lod, 1.6 * smooth(14, 90, rows[s.slot * COLS * 4 + 12])), budget = left > 900 ? 1 : left > 0 ? .4 : .12, max = Math.min(thin, s.near > view.height_km * 2.2 + 3 ? .5 : 2) * budget;
       for (let i = 0, o = s.slot * COLS * 4; i < 8; i++) s.room[i] = rows[o + 12 + i] * rows[o + 24] * 1.3 + 5;
       for (const [k, src] of s.plan.by) left -= put(pools[k], src, s.slot, max, s.room);
       put(paintPool, s.plan.ground, s.slot, 9, s.room); put(shadePool, s.plan.shade, s.slot, max, s.room); put(smokePool, s.plan.smoke, s.slot, max * .8, s.room);
@@ -280,7 +288,18 @@ export function create(ctx) {
   // ---- woods -------------------------------------------------------------------------------------------------------------------------------
   // A lattice of 2^15 steps per cube face (14.4 m). Level L keeps one tree of each 2^L x 2^L block, and the one it keeps
   // is always one that the level below had too, so rising through the levels only ever takes trees away.
-  const N0 = 32768, forestA = { c: null };
+  const N0 = 32768;
+  /** Is this spot inside one of the town's fields, as large as the town is drawn now? */
+  function ploughed(s, p) {
+    if (!(s.K > 0)) return false;
+    const u = (p[0] * s.X.x + p[1] * s.X.y + p[2] * s.X.z) / (M * s.K), w = (p[0] * s.Z.x + p[1] * s.Z.y + p[2] * s.Z.z) / (M * s.K), n = rows[(s.slot * COLS + 4) * 4 + 2];
+    for (const g of s.plan.ground) {
+      if (g[10] !== PAINT.field || g[7] >= n) continue;
+      const dx = u - g[0], dz = w - g[1], c = Math.cos(g[2]), q = Math.sin(g[2]);
+      if (Math.abs(c * dx - q * dz) < g[4] * .5 + 3 && Math.abs(q * dx + c * dz) < g[5] * .5 + 3) return true;
+    }
+    return false;
+  }
   class Scatter {
     constructor(names, defines, tall, wild) {
       this.wild = wild; this.cap = 0; this.sets = [0, 1].map(() => ({ level: -99, pools: null, at: new THREE.Vector3(), n: 0 }));
@@ -301,7 +320,7 @@ export function create(ctx) {
     /** Start gathering plants around the focus. span: metres to cover. */
     start(level, span) {
       const { f, a, b } = faceCoords(rig.focus.x, rig.focus.y, rig.focus.z), cells = N0 / 2 ** level, i0 = Math.floor((a + 1) / 2 * cells), j0 = Math.floor((b + 1) / 2 * cells), half = Math.ceil(span / (RADIUS_KM * 1000 * Math.PI / 2 / cells));
-      const set = this.sets[1 - this.live]; set.level = level; set.at.copy(rig.focus); set.span = span; set.version = dyn; set.t = view.t;
+      const set = this.sets[1 - this.live]; set.level = level; set.at.copy(rig.focus); set.span = span; set.version = dyn; set.t = view.t; set.k = larger(rig.dist * RADIUS_KM);
       this.job = { set, buf: 1 - this.live, f, i0, j0, half, j: 0, level, n: this.kinds.map(() => 0), cells };
     }
     /** Look at some more of the lattice; true when a finished set has just been shown. */
@@ -330,6 +349,7 @@ export function create(ctx) {
         let slot = -1, md = 1e9;
         for (const s of slots) if (s.uid >= 0) { const dx = s.dir.x - O[0], dy = s.dir.y - O[1], dz = s.dir.z - O[2], d = Math.sqrt(dx * dx + dy * dy + dz * dz) / M; if (d < md) { md = d; slot = s.slot; } }
         if (md > cellKm * 600) slot = -1;
+        if (slot >= 0 && !this.wild && ploughed(slots[slot], O)) continue;
         const A = this.kinds[k].buf[J.buf].array, o = n * 8;
         A[o] = O[0] - at.x; A[o + 1] = O[1] - at.y; A[o + 2] = O[2] - at.z; A[o + 3] = s3; A[o + 4] = slot; A[o + 5] = md; A[o + 6] = this.wild ? 1e4 : (stays ? 1 : -1) * waterside(O); A[o + 7] = s1 * 6.283;
         J.n[k]++;
@@ -364,7 +384,7 @@ export function create(ctx) {
     const fade = smooth(26, 13, dist), k = larger(dist), lv = Math.max(0, Math.log2(k)), level = Math.floor(lv) + 1, thin = lv + 1 - level, reach = Math.max(950, 1250 * Math.min(k, 1.28 * dist + .7)) * T.reach;
     if (fade > 0) {
       const set = woods.sets[woods.live], moved = set.level > -99 ? set.at.distanceTo(rig.focus) / M : 1e9;
-      const job = woods.job, want = set.level !== level || moved > reach * .16 || Math.abs(set.t - view.t) > 3 || set.version !== dyn;
+      const job = woods.job, want = set.level !== level || moved > reach * .16 || Math.abs(set.t - view.t) > 3 || set.version !== dyn || k < 4 && Math.abs(Math.log(k / set.k)) > .3;      // fields are drawn larger from afar, and trees make way for them
       if (want && (!job || job.level !== level || job.set.at.distanceTo(rig.focus) / M > reach * .4)) woods.start(level, reach * 1.22);
       const t0 = performance.now();
       if (woods.job) { woods.work(ctx.app.opts.shot ? 1e9 : 2); stats.treeMs = Math.max(stats.treeMs * .98, performance.now() - t0); }
@@ -387,7 +407,7 @@ export function create(ctx) {
   const riverMesh = make(stripGeo, G.RIVER_VERT, G.RIVER_FRAG, 1.4, { ...soft, side: THREE.DoubleSide });
   const MAXV = 24000, rv = { p: new Float32Array(MAXV * 3), lo: new Float32Array(MAXV * 3), ac: new Float32Array(MAXV * 3), s: new Float32Array(MAXV * 4), ix: new Uint16Array(MAXV * 3) };
   stripGeo.setAttribute('position', new THREE.BufferAttribute(rv.p, 3)); stripGeo.setAttribute('aLo', new THREE.BufferAttribute(rv.lo, 3)); stripGeo.setAttribute('aAcross', new THREE.BufferAttribute(rv.ac, 3)); stripGeo.setAttribute('aS', new THREE.BufferAttribute(rv.s, 4)); stripGeo.setIndex(new THREE.BufferAttribute(rv.ix, 1));
-  const per = Math.round(clamp(cellKm * 1000 / 170, 8, 56)), PRE = Math.round(per * .3), line = new Float64Array((per + PRE + 2) * 3), RA = new Float64Array(3), RB = new Float64Array(3);
+  const per0 = Math.round(clamp(cellKm * 1000 / 170, 8, 56)), FINE = 4, line = new Float64Array((per0 * FINE * 1.35 + 4) * 3), path = new Float64Array(line.length), RA = new Float64Array(3), RB = new Float64Array(3);
   // where the rivers near here run, for trees: river points in a hash of 700 m boxes
   const BOX = 700 * M, HN = 16384, first = new Int32Array(HN).fill(-1), after = new Int32Array(MAXV / 2), hk = (x, y, z) => (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & (HN - 1);
   /** Distance to the nearest river in units of that river's half width. */
@@ -402,10 +422,12 @@ export function create(ctx) {
   const after2 = new Float32Array(MAXV / 2 * 3);                         // step from each river point to the next
   function rivers() {
     first.fill(-1);
-    const land = view.land, map = course.rivers(land), xyz = grid.xyz, reach = Math.cos(Math.max(40, cellKm * 3) / RADIUS_KM * T.river), f = rig.focus; let nv = 0, ni = 0;
+    const land = view.land, map = course.rivers(land), xyz = grid.xyz, reach = Math.cos(Math.max(40, cellKm * 3) / RADIUS_KM * T.river), f = rig.focus, fineIn = Math.cos(cellKm * 2.1 / RADIUS_KM); let nv = 0, ni = 0;
     riverKey = land.key; riverAt.copy(f);
     for (let c = 0; c < grid.C; c++) {
       const to = map.next[c]; if (to < 0 || f.x * xyz[c * 3] + f.y * xyz[c * 3 + 1] + f.z * xyz[c * 3 + 2] < reach) continue;
+      // close to the eye the bends are drawn in full, further off a stretch every couple of hundred metres will do
+      const per = per0 * (f.x * xyz[c * 3] + f.y * xyz[c * 3 + 1] + f.z * xyz[c * 3 + 2] > fineIn ? FINE : 1), PRE = Math.round(per * .3);
       if (nv + (per + PRE + 1) * 2 > MAXV) break;
       const pre = map.from[c] < 0 && born.has(c) ? PRE : 0;
       course.riverRun(map, c, RA, 0); course.riverRun(map, to, RB, 0);
@@ -414,14 +436,24 @@ export function create(ctx) {
       for (let i = 0; i < pre; i++) for (let d = 0; d < 3; d++) line[i * 3 + d] = xyz[c * 3 + d] + RA[d] * (i - pre) / per;
       const n = pre + per;
       const h0 = Course.halfWidth(land.river[c]), h1 = land.height[to] <= 0 ? h0 * 1.6 + 10 : Course.halfWidth(land.river[to]);
-      for (let i = 0; i <= n; i++) {
+      for (let i = 0; i <= n; i++) {                                     // the bends
         const t = (i - pre) / per, x = line[i * 3], y = line[i * 3 + 1], z = line[i * 3 + 2], q = i < n ? i : i - 1;
         let ax = line[q * 3 + 3] - line[q * 3], ay = line[q * 3 + 4] - line[q * 3 + 1], az = line[q * 3 + 5] - line[q * 3 + 2];
-        if (i === 0) { ax = RA[0]; ay = RA[1]; az = RA[2]; } else if (i === n) { ax = RB[0]; ay = RB[1]; az = RB[2]; }
         let cx = y * az - z * ay, cy = z * ax - x * az, cz = x * ay - y * ax; const l = span3(cx, cy, cz) || 1; cx /= l; cy /= l; cz /= l;
         const half = mixf(h0, h1, Math.max(0, t)), quiet = (born.has(c) ? smooth(0, .12, Math.abs(t)) : 1) * (born.has(to) ? smooth(0, .12, 1 - t) : 1) * Math.sin(clamp(Math.min(Math.abs(t) * 8, (1 - t) * 8), 0, 1) * Math.PI / 2);
         const g = 1 / (M * Math.max(420, half * 26)), w = (course.noise(x * g, y * g, z * g) * 1.2 + course.noise(x * g * 2.3 + 3, y * g * 2.3, z * g * 2.3) * .5) * Math.max(70, half * 3.2) * M * quiet;
-        const X0 = x + cx * w, Y0 = y + cy * w, Z0 = z + cz * w;
+        path[i * 3] = x + cx * w; path[i * 3 + 1] = y + cy * w; path[i * 3 + 2] = z + cz * w;
+      }
+      // near the eye, water takes a corner in a long curve; it keeps to its line where it runs through a town
+      if (per > per0) for (let k = 0; k < 40; k++) for (let i = 1; i < n; i++) {
+        const t = (i - pre) / per, w = .5 * (born.has(c) ? smooth(.03, .16, Math.abs(t)) : 1) * (born.has(to) ? smooth(.03, .16, 1 - t) : 1) * smooth(0, .05, Math.min(1, Math.abs(t), 1 - t) + (born.has(c) || born.has(to) ? 0 : .01)); if (w <= 0) continue;
+        for (let d = 0; d < 3; d++) { const o = i * 3 + d; path[o] += ((path[o - 3] + path[o + 3]) / 2 - path[o]) * w; }
+      }
+      for (let i = 0; i <= n; i++) {                                     // the banks, square to the way the water really runs
+        const t = (i - pre) / per, X0 = path[i * 3], Y0 = path[i * 3 + 1], Z0 = path[i * 3 + 2], p = Math.max(0, i - 1) * 3, q = Math.min(n, i + 1) * 3, half = mixf(h0, h1, Math.max(0, t));
+        let ax = path[q] - path[p], ay = path[q + 1] - path[p + 1], az = path[q + 2] - path[p + 2];
+        if (i === 0) { ax = RA[0]; ay = RA[1]; az = RA[2]; } else if (i === n) { ax = RB[0]; ay = RB[1]; az = RB[2]; }
+        let cx = Y0 * az - Z0 * ay, cy = Z0 * ax - X0 * az, cz = X0 * ay - Y0 * ax; const l = span3(cx, cy, cz) || 1; cx /= l; cy /= l; cz /= l;
         // the spring starts as a thread; the mouth fades into the sea, a side stream into the main one
         const a = land.height[to] <= 0 ? smooth(1, .72, t) : map.from[to] !== c ? smooth(1, .965, t) : 1, thin = pre ? smooth(-.3, .02, t) * .9 + .1 : map.from[c] < 0 ? smooth(0, .5, t) * .85 + .15 : 1;
         // a side stream that joins inside a town: how far in, in sixteenths, for the shader to hide while the town is drawn larger than life
@@ -443,6 +475,12 @@ export function create(ctx) {
   const api = ctx.region = {
     K: 1, stats, kindOf,
     town: uid => byUid.get(uid) || null,
+    /** Where the heart of a town is, on screen or not: a town by a river stands a little off the middle of its cell. */
+    home(uid, out) {
+      const cell = byUid.get(uid)?.cell ?? data.sites[uid]?.cell; if (cell === undefined) return null;
+      if (!view.land || !view.a) return grid.dir(cell, out);
+      const h = plan(uid, cell).hearth; return api.place(uid, h.x, h.z, out);
+    },
     place(uid, x, z, out) { const s = byUid.get(uid), cell = s ? s.cell : data.sites[uid]?.cell; if (cell === undefined) return null; basis(cell, uid); return out.copy(Y).addScaledVector(X, x * M).addScaledVector(Z, z * M).normalize(); },
     yard(uid, design, copy = 0) {
       const cell = byUid.get(uid)?.cell ?? data.sites[uid]?.cell; if (cell === undefined || !view.land) return null;
@@ -471,6 +509,7 @@ export function create(ctx) {
       if (tick % 60 === 0) baked();
       U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km; U.uPxM.value = 2 * Math.tan(rig.fov * Math.PI / 360) / (view.h * view.dpr) / M;
       api.K = U.uK.value = larger(dist);
+      { const l = U.uLook.value, r = rig.ground, d = dist * 1000; l.set(rig.focus.x * r - E.x, rig.focus.y * r - E.y, rig.focus.z * r - E.z, smooth(110, 60, d)); }
       const hi = U.uEyeHi.value, lo = U.uEyeLo.value; hi.set(Math.fround(E.x), Math.fround(E.y), Math.fround(E.z)); lo.set(E.x - hi.x, E.y - hi.y, E.z - hi.z);
       // few-pixel things need few triangles; a little slack so the switch does not flutter
       plainTrees = dist > (plainTrees ? 2.6 : 3); { const far = dist > (plainTowns ? 13 : 14.5); if (far !== plainTowns) { plainTowns = far; for (const k of KIND) meshes[k].geometry = far ? pools[k].far : pools[k].geo; paintMesh.geometry = far ? paintPool.far : paintPool.geo; } }

@@ -41,7 +41,7 @@ vec3 light(vec3 col, vec3 N, vec3 d, float ao) {
   vec3 cool = mix(vec3(.90,.94,1.06), vec3(1.), smoothstep(.0, .6, wrap));               // shadows lean blue
   vec3 c = col * shade * warm * cool;
   vec3 grey = vec3(dot(col, vec3(.3, .55, .15)));
-  vec3 night = mix(grey, col, .45) * vec3(.185,.225,.335) * (.45 + .8 * wrap) * ao + vec3(.009,.013,.024) * (.4 + .6 * ao);
+  vec3 night = mix(grey, col, .45) * vec3(.255,.315,.460) * (.45 + .8 * wrap) * ao + vec3(.009,.013,.024) * (.4 + .6 * ao);
   return mix(night, c, day);
 }
 vec3 haze(vec3 c, vec3 rel, vec3 d, float k) {
@@ -84,18 +84,19 @@ vec2 standing(Town t, float cat, float idx, float seed) {
   if (fract(cat) > .1) return vec2(alive * (1. - hurt), 0.);
   return vec2(max(alive, was * (1. - t.a.y * .55)), ruin);
 }
-float kept(float lod, float q) { return smoothstep(0., .3, 1.7 * pow(q, -1.6) - lod); }`;
+/** From far off a city is thinned out, a hamlet keeps every house it has. */
+float kept(Town t, float lod) { return smoothstep(0., .3, 1.7 * pow(t.q, -1.6 * smoothstep(14., 90., t.n0.x)) - lod); }`;
 
 const BUILD_ATTR = /* glsl */`
 in vec4 aA, aB, aC;           // x z yaw slot | size height category index | seed lod foot tall (tall < 0: stretch along x)
 in vec4 aPart;`;
 
 export const BUILD_VERT = `${FIELD_GLSL}${GROUND_GLSL}${SITE_GLSL}${BUILD_ATTR}
-out vec3 vRel, vN, vD, vObj; flat out vec3 vFolk; flat out vec4 vS, vT; out vec4 vP; flat out float vPart;
+out vec3 vRel, vN, vD, vObj; flat out vec3 vFolk; flat out vec4 vS, vT; out vec4 vP; flat out float vPart; flat out float vOpen; uniform vec4 uLook;     // uLook: the point looked at, relative to the eye, and whether that is close
 void main() {
   Town t = town(aA.w);
   vec2 st = standing(t, aB.z, aB.w, aC.x);
-  float vis = st.x * kept(aC.y, t.q);
+  float vis = st.x * kept(t, aC.y);
   if (t.K > 1.5 && aC.w > 0. && (aB.z < 1.5 || aB.z > 6.5)) vis *= smoothstep(-2., 3., shoreAt(normalize(t.Y + (t.X * aA.x + t.Z * aA.y) * t.K * M)));      // larger than life, a town may overhang its shore
   if (vis <= .002 || t.K <= 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float part = aPart.x, pivot = aPart.w; vec3 p = position, n = normal;
@@ -115,9 +116,11 @@ void main() {
   p.y *= aB.y;
   float cy = cos(aA.z), sy = sin(aA.z); mat2 yaw = mat2(cy, -sy, sy, cy);
   p.xz = yaw * p.xz; n.xz = yaw * n.xz;
-  float grow = aC.w < 0. ? 1. : t.q;
+  float grow = aC.w < 0. ? 1. : 1. + (t.q - 1.) * smoothstep(8., 3., aC.z);        // what is small is helped more than what is big
   vec3 up = t.Y;
   vec3 rel = stand(t, aA.xy * t.K, 0.) + (t.X * p.x + t.Z * p.z + up * p.y) * (grow * t.K * M);
+  // a house between the eye and what it looks at is cut down to its walls, as in a doll's house
+  { vec3 mid = stand(t, aA.xy * t.K, 2.5); float L = length(uLook.xyz), along = dot(mid, uLook.xyz) / L, side = length(mid - uLook.xyz * (along / L)) / M; vOpen = uLook.w * smoothstep(.97, .86, (along / M + aC.z * aB.x * .7) / (L / M)) * smoothstep(aC.z * aB.x + 5.5, aC.z * aB.x + 1.5, side) * step(aB.z, 5.5); }
   vRel = rel; vN = t.X * n.x + t.Z * n.z + up * n.y; vD = up; vObj = position; vFolk = t.folk.rgb;
   vPart = part; vP = vec4(aPart.yz, position.y * aB.y, n.y);
   vS = vec4(aC.x, st.y, t.folk.w, t.b.z); vT = vec4(t.a.z, t.c.w, t.b.x, t.a.y);
@@ -128,7 +131,13 @@ export const BUILD_FRAG = `precision highp float;
 ${GROUND_GLSL.slice(GROUND_GLSL.indexOf('float sat'))}${LIGHT_GLSL}
 uniform float uTime, uPxM;
 in vec3 vRel, vN, vD, vObj; flat in vec3 vFolk; flat in vec4 vS, vT; in vec4 vP; flat in float vPart;
+#ifdef OPENS
+flat in float vOpen;
+#endif
 void main() {
+#ifdef OPENS
+  if (vOpen > .02 && vP.z > 1.1 + 1.2 * fract(sin(dot(floor(vObj.xz * 1.3), vec2(12.9, 78.2))) * 437.5) * .5 && vOpen > fract(52.9829 * fract(dot(floor(gl_FragCoord.xy), vec2(.06711, .00584))))) discard;
+#endif
   int part = int(vPart + .5); float seed = vS.x, ruin = vS.y, wealth = vT.x, near = smoothstep(.25, .06, length(vRel) * uPxM);   // metres per pixel
   vec3 N = normalize(vN), col; vec3 emit = vec3(0.); float ao = mix(.62, 1., smoothstep(-.2, 2.6, vP.z)), day = dayAt(vD), dark = 1. - day;
   vec3 plaster = mix(vec3(.88,.80,.69), vec3(.78,.66,.53), fract(seed * 7.)), timber = mix(vec3(.47,.35,.26), vec3(.36,.27,.22), fract(seed * 3.));
@@ -183,7 +192,7 @@ void main() {
 export const SHADE_VERT = `${FIELD_GLSL}${GROUND_GLSL}${SITE_GLSL}${LIGHT_GLSL}${BUILD_ATTR.replace('in vec4 aPart;', '')}
 out vec2 vQ; flat out vec2 vL; out float vA;
 void main() {
-  Town t = town(aA.w); vec2 st = standing(t, aB.z, aB.w, aC.x); float vis = st.x * kept(aC.y, t.q);
+  Town t = town(aA.w); vec2 st = standing(t, aB.z, aB.w, aC.x); float vis = st.x * kept(t, aC.y);
   if (t.K > 1.5 && (aB.z < 1.5 || aB.z > 6.5)) vis *= smoothstep(-2., 3., shoreAt(normalize(t.Y + (t.X * aA.x + t.Z * aA.y) * t.K * M)));
   if (vis <= .002 || t.K <= 0. || aC.w <= 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float day = dayAt(t.Y), r = aC.z * aB.x * 1.12, tall = aC.w * aB.y * vis * mix(1., .35, st.y);
@@ -267,7 +276,7 @@ export const SMOKE_VERT = `${FIELD_GLSL}${GROUND_GLSL}${SITE_GLSL}
 in vec4 aA, aB, aC; in vec4 aV;       // aV: chimney x y z in the building, strength (> 1: a furnace)
 out vec2 vQ; out float vA; flat out vec3 vD, vC; out vec3 vRel;
 void main() {
-  Town t = town(aA.w); vec2 st = standing(t, aB.z, aB.w, aC.x); float hot = aV.w > 1. ? 1. : t.a.w, vis = st.x * (1. - st.y) * kept(aC.y, t.q) * hot;
+  Town t = town(aA.w); vec2 st = standing(t, aB.z, aB.w, aC.x); float hot = aV.w > 1. ? 1. : t.a.w, vis = st.x * (1. - st.y) * kept(t, aC.y) * hot;
   if (vis <= .01 || t.K <= 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float n = position.z, big = aV.w, ph = fract(n / 12. + uTime * (.040 + .015 * aC.x) + aC.x * 7.), w = 1. - ph;
   float cy = cos(aA.z), sy = sin(aA.z); vec3 v = aV.xyz * vec3(aB.x, aB.y, aB.x); v.xz = vec2(cy * v.x + sy * v.z, -sy * v.x + cy * v.z);
@@ -277,7 +286,7 @@ void main() {
   float size = (.55 + ph * (1.5 + 1.9 * big)) * mix(.75, 1.2, big * .5) * t.q * t.K * M, r = n + aC.x * 20.; mat2 turn = mat2(cos(r), sin(r), -sin(r), cos(r));
   vec2 q = turn * position.xy; vec3 R = vec3(viewMatrix[0].x, viewMatrix[1].x, viewMatrix[2].x), U = vec3(viewMatrix[0].y, viewMatrix[1].y, viewMatrix[2].y);
   vec3 rel = at + (R * q.x + U * q.y) * size;
-  vQ = position.xy; vRel = rel; vD = t.Y; vA = smoothstep(0., .03, ph) * w * vis * mix(.50, .86, sat(big - 1.));
+  vQ = position.xy; vRel = rel; vD = t.Y; vA = smoothstep(0., .03, ph) * w * vis * mix(.66, .90, sat(big - 1.));
   vC = mix(vec3(.83,.81,.79), vec3(.36,.33,.34), sat((big - 1.) * .75 + t.d.z * .4));
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
@@ -290,7 +299,7 @@ export const GLOW_VERT = `${FIELD_GLSL}${GROUND_GLSL}${SITE_GLSL}${LIGHT_GLSL}
 in vec4 aA, aB, aC; out vec2 vQ; out vec3 vC;
 void main() {
   Town t = town(aA.w); vec2 st = standing(t, aB.z, aB.w, aC.x);
-  float fire = step(3.5, aB.z) * step(aB.z, 4.5), dark = 1. - dayAt(t.Y), a = st.x * (1. - st.y) * kept(aC.y, t.q) * dark * max(t.folk.w * step(fract(aC.x * 61.), .8), fire * 1.3);
+  float fire = step(3.5, aB.z) * step(aB.z, 4.5), dark = 1. - dayAt(t.Y), a = st.x * (1. - st.y) * kept(t, aC.y) * dark * max(t.folk.w * step(fract(aC.x * 61.), .8), fire * 1.3);
   if (a <= .01 || t.K <= 0. || aC.w <= 2.) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float s = (8.5 + 9. * fire + aC.z) * (.92 + .08 * sin(uTime * (2. + aC.x * 3.) + aC.x * 40.));
   vec2 xz = aA.xy + position.xy * s * 2. * t.q + vec2(sin(aA.z), cos(aA.z)) * 3. * t.q;

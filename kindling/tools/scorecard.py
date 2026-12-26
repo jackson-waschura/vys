@@ -109,7 +109,9 @@ def _sources(w, n, d):
 
 
 def watch(w, cfg, luck):
-    """One week of the real `world.step`, and what a historian standing beside it would write down."""
+    """One week of the real `world.step`, and what a historian standing beside it would write down. The sums are the same
+    ones; compiled together with the notes they may round differently in the last digit, so a planet's story here is
+    another possible one than in tools/play.py. luck 0: the planet's own dice; None: the same, untouched even in form."""
     seen, D = {}, cfg.max_designs
     mid = {}
 
@@ -177,7 +179,7 @@ def watch(w, cfg, luck):
     p, s = w.ppl, w.sites
     try:
         with tapped(taps):
-            for m, _ in real:
+            for m, _ in real if luck is not None else ():
                 m.step = dice(m, m.step)
             w2 = world.step(w, cfg)
     finally:
@@ -413,7 +415,7 @@ class Tally:
                          trade=float(n["trade"]), trade_each=52 * per("trade", "person_weeks") if n["person_weeks"] else None,
                          routes=per("routes", "weeks"), hot=float(n["hot"]), charge=float(n["charge"]), raw=float(n["raw"]), made=float(n["made"]),
                          in_use=per("in_use", "weeks"), person_years=n["person_weeks"] / 52).items():
-            self.year[k].append(v if v is None else round(float(v), 5))
+            self.year[k].append(v if v is None or k == "people" else round(float(v), 5))
         self.now = collections.Counter()
 
 
@@ -440,8 +442,13 @@ def result(t, w, years):
     from kindling import workshop
     from kindling.materials import describe_material
     y, end = t.year, t.weeks
-    mean = lambda k, last=None: (lambda v: round(float(np.mean(v)), 5) if v else None)([x for x in (y[k][-last:] if last else y[k]) if x is not None])
     py = sum(y["person_years"])
+
+    def mean(k, last=None):
+        """Over all years or the last few, each year counting by how many people lived it."""
+        v = [(x, n) for x, n in list(zip(y[k], y["person_years"]))[-(last or 0):] if x is not None]
+        return round(sum(x * n for x, n in v) / sum(n for _, n in v), 5) if sum(n for _, n in v) else 0. if v else None
+
     rate = lambda n: round(float(1000 * n / py), 3) if py else None
     lives = lambda xs: [(((x["end"] if x["end"] is not None else end) - x["born"]) / YEAR, x["end"] is not None) for x in xs]
     towns, gone = list(t.towns.values()), [x for x in t.towns.values() if x["end"] is not None]
@@ -550,7 +557,7 @@ def fingerprint():
     h = hashlib.sha256(f"{jax.__version__} {MEASURES}".encode())
     src = Path(world.__file__).resolve().parents[1]
     for f in sorted([*src.rglob("*.py"), *src.rglob("*.np[yz]")]):
-        if f.relative_to(src).parts[0] not in ("web", "server", "watcher", "god"):
+        if f.relative_to(src).parts[0] not in ("web", "server", "watcher", "god", "history"):
             h.update(str(f.relative_to(src)).encode() + f.read_bytes())
     return h.hexdigest()[:12]
 

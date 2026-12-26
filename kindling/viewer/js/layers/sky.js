@@ -1,8 +1,13 @@
-// Space, stars, sun, the edge of the air, and clouds that gather where the ground is moist.
+// Space, stars, sun, the edge of the air, clouds that gather where the ground is moist, and rain or snow under them.
+//
+// The recording keeps the season's average weather and not single days, so when it rains is made up here: more often
+// where the ground is moist, never where it is parched, and as snow when the season is that cold.
 import * as THREE from 'three';
 import { shared } from '../shaders/globe-common.js';
+import { M } from '../grid.js';
+import { hash } from '../course.js';
 import { Baker, bakeClouds } from '../shaders/globe-bake.js';
-import { SKY_VERT, SKY_FRAG, CLOUD_VERT, CLOUD_FRAG } from '../shaders/globe-sky.js';
+import { SKY_VERT, SKY_FRAG, CLOUD_VERT, CLOUD_FRAG, FALL_VERT, FALL_FRAG } from '../shaders/globe-sky.js';
 
 const SHELL = 1.024;
 const smooth = (a, b, x) => { x = Math.min(1, Math.max(0, (x - a) / (b - a))); return x * x * (3 - 2 * x); };
@@ -24,7 +29,32 @@ export function create(ctx) {
   const ball = new THREE.IcosahedronGeometry(1, 24), clouds = new THREE.Mesh(ball, new THREE.ShaderMaterial({
     uniforms: U, vertexShader: CLOUD_VERT, fragmentShader: CLOUD_FRAG, transparent: true, depthWrite: false }));
   clouds.frustumCulled = false; clouds.renderOrder = 20;
-  scene.add(sky, clouds);
+  // ---- what falls ----
+  const DROPS = [600, 1100, 1800, 2600], fallGeo = new THREE.InstancedBufferGeometry(), seeds = new Float32Array(DROPS[3] * 4); for (let i = 0; i < seeds.length; i++) seeds[i] = hash(i, 5);
+  fallGeo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); fallGeo.setIndex([0, 1, 2, 0, 2, 3]); fallGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 4));
+  const FU = { uEast: { value: new THREE.Vector3(1, 0, 0) }, uUpward: { value: new THREE.Vector3(0, 0, 1) }, uSouth: { value: new THREE.Vector3(0, 1, 0) }, uShift: { value: new THREE.Vector3() }, uAhead: { value: new THREE.Vector3() }, uSunDir: S.uSunDir, uBox: { value: new THREE.Vector4(40, 0, 0, .001) }, uTime: U.uTime, uMetre: { value: M } };
+  const fall = new THREE.Mesh(fallGeo, new THREE.ShaderMaterial({ uniforms: FU, vertexShader: FALL_VERT, fragmentShader: FALL_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+  fall.frustumCulled = false; fall.renderOrder = 21; fall.visible = false;
+  const was = new THREE.Vector3(), step = new THREE.Vector3(); let wet = 0;
+  /** How hard it comes down now at a cell, 0..1. Showers last about a minute. */
+  function shower(cell, moist, seconds) {
+    if (opts.weather !== undefined) return opts.weather;
+    const k = seconds / 70, i = Math.floor(k), f = k - i, a = hash(cell >> 3, i, 91), b = hash(cell >> 3, i + 1, 91), x = a + (b - a) * f * f * (3 - 2 * f);
+    return smooth(1.02 - .36 * smooth(.22, .85, moist), 1.2 - .36 * smooth(.22, .85, moist), x);
+  }
+  function weather(view, dt) {
+    const e = rig.eye, d = rig.dist / M, near = 1 - smooth(350, 1100, d); let want = 0, cold = 0;
+    if (near > 0 && view.a) {
+      const f = view.focus, c = ctx.grid.locate(f.x, f.y, f.z), m = view.a.field('moist'), t = view.a.field('temp'), l = ctx.data.lut?.temp;
+      if (m && t && l) { want = shower(c, m[c] / 255, view.time) * near; cold = 1 - smooth(-1, 2.5, l[t[c]]); }
+    }
+    wet += (want - wet) * (ctx.app.opts.shot ? 1 : Math.min(1, dt * .8)); fall.visible = wet > .02 && opts.clouds !== false; if (!fall.visible) { was.copy(e); return; }
+    const up = FU.uUpward.value.copy(e).normalize(), x = FU.uEast.value.set(-up.y, up.x, 0).normalize(), z = FU.uSouth.value.crossVectors(x, up), L = Math.min(260, Math.max(26, d * 1.15)), s = FU.uShift.value;
+    step.copy(e).sub(was).multiplyScalar(1 / M); was.copy(e); s.x = (s.x + step.dot(x)) % 5200; s.y = (s.y + step.dot(up)) % 5200; s.z = (s.z + step.dot(z)) % 5200;
+    const b = rig.back, o = -L * .42; FU.uAhead.value.set(b.dot(x) * o, b.dot(up) * o, b.dot(z) * o);
+    FU.uBox.value.set(L, cold, wet, 2 * Math.tan(rig.fov * Math.PI / 360) / view.h); fallGeo.instanceCount = DROPS[opts.quality] || 1100;
+  }
+  scene.add(sky, clouds, fall);
   let wind = 0, seeThrough = 0;                                  // a measuring overlay clears the sky
   return {
     update(view, dt) {
@@ -44,8 +74,9 @@ export function create(ctx) {
       clouds.visible = on > .01;
       let ash = 0;
       if (view.a) { const f = view.a.field('ash'), g = view.b.field('ash'); if (f) { const c = ctx.grid.locate(e.x, e.y, e.z); ash = (f[c] * (1 - view.mix) + g[c] * view.mix) / 255; } }
-      U.uVeil.value += (ash * .8 - U.uVeil.value) * Math.min(1, dt * 3);
+      weather(view, dt);
+      U.uVeil.value += (Math.max(ash * .8, wet * .55) - U.uVeil.value) * Math.min(1, dt * 3);
     },
-    dispose() { scene.remove(sky, clouds); quad.dispose(); ball.dispose(); sky.material.dispose(); clouds.material.dispose(); wool.dispose(); baker.dispose(); }
+    dispose() { scene.remove(sky, clouds, fall); fallGeo.dispose(); fall.material.dispose(); quad.dispose(); ball.dispose(); sky.material.dispose(); clouds.material.dispose(); wool.dispose(); baker.dispose(); }
   };
 }

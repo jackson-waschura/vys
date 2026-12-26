@@ -135,7 +135,7 @@ const themeOf = {};
 for (const t in THEME) for (const k of THEME[t]) themeOf[k] = t;
 const DARK = new Set(['site_abandoned', 'machine_burst', 'knowhow_lost', 'leader_dies', 'split', 'raid', 'conquest', ...THEME.trouble, ...THEME.sky]);
 const HEIGHT = { quake: 160, eruption: 160, meteor: 200, drought: 160, freeze: 160, flood: 90, fire: 90, split: 90, merge: 90, raid: 60, conquest: 60, trade_opened: 90,
-  invention: 2.5, first_of_kind: 2.5, machine_built: 2.5, machine_burst: 2.5, machine_worn_out: 2.5, new_material: 2.5, leader_rises: 6, leader_dies: 6 };
+  invention: .4, first_of_kind: .4, machine_built: .4, machine_burst: .4, machine_worn_out: .4, new_material: .4, leader_rises: .5, leader_dies: .5 };
 
 const FALL = ['#b8452f', '#d98a3d', '#dcb14c', '#7f9a5a', '#3f8f86', '#3d6d9c', '#5b4f8f', '#a34a78'];
 /** Colour of a people, the same as on the cloth when the globe layer is there. */
@@ -232,8 +232,12 @@ class Words {
     if (open) bus.emit('select', { kind: 'event', id: e.id, quiet: true });
     const start = () => { if (play && this.trip === mine) clock.play(); };
     if (cell < 0 || !fly) return start();
-    rig.flyTo({ dir: grid.dir(cell, rig.focus.clone()), height_km: km }).then(start);
+    rig.flyTo({ dir: this.spot(e, km), height_km: km }).then(start);
   }
+  /** The hearth of the town where it happened when we look from close by, else the middle of the cell. */
+  spot(e, km) { const { rig, grid, region } = this.ctx, v = rig.focus.clone(); return km < 40 && e.site_uid >= 0 && region?.home?.(e.site_uid, v) || grid.dir(this.cell(e), v); }
+  goPlace(e) { const km = this.height(e); if (this.cell(e) >= 0) this.ctx.rig.flyTo({ dir: this.spot(e, km), height_km: km }); }
+  goSite(uid, km) { const { rig, region } = this.ctx, v = rig.focus.clone(); if (region?.home?.(uid, v)) rig.flyTo({ dir: v, height_km: km }); else this.goCell(this.siteRow(uid)?.get('cell') ?? this.d.sites[uid]?.cell ?? -1, km); }
   goCell(cell, km) { const { rig, grid } = this.ctx; if (cell >= 0) rig.flyTo({ dir: grid.dir(cell, rig.focus.clone()), height_km: km }); }
 }
 

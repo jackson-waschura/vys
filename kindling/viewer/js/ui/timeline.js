@@ -227,7 +227,7 @@ export function create(ctx) {
   const ro = new ResizeObserver(measure); ro.observe(dock); ro.observe(weave);
   document.fonts?.ready.then(() => { tapeT = -1; measure(); });
   state(); sync(); redo(); measure(); chip();
-  for (const extra of ['view', 'help', 'marks', 'debug']) import(`./${extra}.js`).then(m => { const p = m.create(ctx); if (p?.update) extras.push(p); sync(); }).catch(e => console.error(`ui/${extra}.js`, e));
+  for (const extra of ['view', 'help', 'marks', 'follow', 'debug']) import(`./${extra}.js`).then(m => { const p = m.create(ctx); if (p?.update) extras.push(p); sync(); }).catch(e => console.error(`ui/${extra}.js`, e));
   const extras = [];
 
   return {
