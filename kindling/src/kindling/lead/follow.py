@@ -164,8 +164,9 @@ def need_of_many_hands(w):
     return jnp.clip(.35 * s.want.max(1) + .2 * s.want[:, E["haul"]] + crew.sum(1) / adults + build, 0, 1)
 
 
-def choose(w, cfg, g, mem, leader, trust, head, seed):
-    """One week of people weighing up leaders. Returns leader, trust, hope and who moved."""
+def choose(w, cfg, g, mem, leader, trust, head, seed, awe=0.):
+    """One week of people weighing up leaders. `awe` [S]: how surely the lord next door could put down a settlement whose
+    head turns on him. Returns leader, trust, memory."""
     p, s, step = w.ppl, w.sites, w.step
     Q, S = cfg.max_people, cfg.max_sites
     me = jnp.arange(Q, dtype=jnp.int32)
@@ -219,7 +220,8 @@ def choose(w, cfg, g, mem, leader, trust, head, seed):
     bond = mem["bond"]
     alone = -.1 + bond * size(rank) + .4 * t("bold") + .2 * t("greedy") + .35 * (mem["craft"] - .4) + worth * size(rank)
     has = leader >= 0
-    stay = jnp.where(has, appeal(leader) + .8 * bond + 1.3 * (trust - .35) * (1 + .5 * t("loyal"))
+    fear = jnp.where(is_head & has, jnp.broadcast_to(awe, S)[site], 0.) * (1 - .4 * t("bold"))
+    stay = jnp.where(has, appeal(leader) + .8 * bond + 1.3 * (trust - .35) * (1 + .5 * t("loyal")) + fear
                      + .3 * pos(p.temper[jnp.clip(leader, 0), T["harsh"]]) + .15, alone)
     tree_key = tree.mix(p.uid, step, seed + 41)
     own_key = tree.mix(p.uid, 0, seed + 42)
@@ -244,7 +246,7 @@ def choose(w, cfg, g, mem, leader, trust, head, seed):
     pref = (.5 * p.skill.max(1) + .3 * t("loyal") + .4 * kin(p.folk, p.folk[w_]) + .1 * jnp.log2(1. + rank)
             + .2 * chem(p.uid, p.uid[w_], seed))
     joins = tree.admit(want, pref, room, want >= 0)
-    quits = has & ~joins & grown & think & ((alone > stay + .1 + mood) | (trust < .06))
+    quits = has & ~joins & grown & think & ((alone > stay + .1 + mood) | ((trust < .06) & (fear < .5)))
     new = jnp.where(joins, want, jnp.where(quits, -1, leader))
     # Newcomers see how the followers live, the leader's cut included; only the boasting of the bold and greedy misleads.
     boast = (fare[site[w_]] - .06 * (1 + p.temper[w_, T["greedy"]])) * (1 + .12 * pos(p.temper[w_, T["bold"]]) + .1 * pos(p.temper[w_, T["greedy"]]))

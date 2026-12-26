@@ -199,6 +199,16 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     hope = jnp.where(lord >= 0, .45, mem["hope"])
 
     pop = segcount(jnp.where(alive, new_site, -1), S)
+    # What keeps a sworn village sworn when its heart is not in it: a lord next door who could come with every third of his
+    # people, and of his other villages' men, and beat it. It ends when his strength does, or when the village outgrows him.
+    force = jnp.where(mine & alive, punch * heart, 0.)
+    host_at = segsum(force, duty, S) * kit * LEVY
+    lent_by = segsum(jnp.where(duty != p.site, force, 0.), p.site, S) * LEVY
+    lord_at = jnp.where((leader[h] >= 0) & alive[jnp.clip(leader[h], 0)], new_site[jnp.clip(leader[h], 0)], -1)
+    reach = (lord_at >= 0) & (lord_at != me) & (s.link == lord_at[:, None]).any(1)
+    L = jnp.clip(lord_at, 0)
+    grip = jnp.where(reach, pos(host_at[L] - jnp.where(seat == lord_at, lent_by * kit[L], 0.)), 0.)
+    awe = grip ** 2 / (grip ** 2 + dfn ** 2)
     threat = jnp.where(hit, 1., jnp.where(go, jnp.maximum(mem["threat"], .4), mem["threat"]))
     # A host that finds no chance in a third of a year goes home, and is not called up again for half a year.
     muster = jnp.where(eager & ~go, mem["muster"] + 1, jnp.where(go, 0., jnp.maximum(mem["muster"] - 2, 0)))
@@ -209,7 +219,7 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     sore = jnp.where(sacked, 1., mem["sore"] * jnp.where(won & (s.uid[f] == mem["foe"]), .3, .997))     # avenged, or slowly forgotten
     grudge = jnp.where(sacked, s.uid[a], mem["foe"]).astype(jnp.int32)
     fallen = segcount(jnp.where(fighter & go[duty], duty, p.site), S, dies)
-    out = {"go": go, "won": won, "bloodless": bloodless, "foe": foe, "taken_by_me": won & taken[f], "root": top, "foe_root": top[f],
+    out = {"go": go, "won": won, "bloodless": bloodless, "foe": foe, "taken_by_me": won & taken[f], "awe": awe, "root": top, "foe_root": top[f],
            "deaths": fallen + fallen[f], "loot": loot.sum(1),
            "conquered": lord >= 0, "captive": cap, "mag": jnp.clip((fallen + fallen[f]) / (.1 * (s.pop + s.pop[f]) + 1) * .5 + .3 * won, 0, 1),
            "size": s.pop[f] / jnp.maximum(s.pop + s.pop[f], 1)}

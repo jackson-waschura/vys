@@ -107,11 +107,15 @@ def plenty(st, book):
     return jnp.clip(.5 * book[:, G.FED] + .5 * st.fed, 0, 1)
 
 
+def hunger_push(w, book):
+    """[S] how hard hunger, felt and foreseen, drives people out."""
+    return 2.5 * jnp.clip(1.1 - .45 * book[:, G.FED] - .65 * w.sites.fed + .6 * dread(w), 0, 1.2)
+
+
 def restlessness(w, book, held):
     """[Q] how badly each person wants to be somewhere else; [S] crowding. `held` from `holdings`."""
     p, st = w.ppl, w.sites
     s = jnp.clip(p.site, 0)
-    hunger = jnp.clip(1.1 - .45 * book[:, G.FED] - .65 * st.fed + .6 * dread(w), 0, 1.2)
     cold = jnp.clip(1 - book[:, G.WARM], 0, 1)
     crowd = jnp.clip(jnp.log2(jnp.maximum(st.pop, 1) / comfort(w)), -1, 2)
     ld = jnp.clip(p.leader, 0)
@@ -125,7 +129,7 @@ def restlessness(w, book, held):
     years = jnp.minimum(age_years(w), ((w.step - st.founded) / K.STEPS_PER_YEAR)[s])
     pull = .35 * (1 - jnp.exp(-years / 15)) + .35 * held[s] * own_share(w) + .35 * jnp.where(bossed, p.trust, .5) * (1 + p.temper[:, T["loyal"]]) \
         + .12 * jnp.log1p(p.rank.clip(0).astype(jnp.float32)) + .3 * jnp.clip((age_years(w) - 45) / 25, 0, 1)
-    push = (2.5 * hunger + .7 * cold + .6 * crowd.clip(0) + .5 * sick)[s] + .6 * yoke + ambition \
+    push = (hunger_push(w, book) + .7 * cold + .6 * crowd.clip(0) + .5 * sick)[s] + .6 * yoke + ambition \
         + .3 * p.temper[:, T["wander"]] + .15 * p.temper[:, T["curious"]]
     return push - pull, crowd
 
@@ -289,7 +293,11 @@ def _depart(w, cfg, g, key, book, lead_row, mum_row, want, held):
     live, dens = livability(w, g), crowding(w, g)
     lived = segcount(jnp.where(st.alive, st.cell, -1), cfg.n_cells) > 0
     toil = km / 90 + sea_km / 45
-    new = 3.2 * live[cell] - .45 * dens[cell] + .5 * (1 + cur[:, None]).clip(0) * ore_lure(w, cell) - toil
+    # Land that looks the same will leave the same mouths as hungry as they are now, and as crowded. It is a few leaving
+    # many who are better off.
+    fed_here = plenty(st, book)[h0]**2
+    hope = 1 - (1 - fed_here) * n / jnp.maximum(pop, 1)
+    new = 3.2 * live[cell] * hope[:, None] - .45 * (dens[cell] + n[:, None] / 60) + .5 * (1 + cur[:, None]).clip(0) * ore_lure(w, cell) - toil
     new = jnp.where(land[cell] & ~lived[cell] & (sea_km <= sail[:, None]) & (live[cell] > .06), new, -jnp.inf)
     # What each spot is really like shows on arrival; the tales only decide which one they set out for.
     far = jnp.argmax(new + .2 * jax.random.gumbel(k3, new.shape), 1)
@@ -304,7 +312,7 @@ def _depart(w, cfg, g, key, book, lead_row, mum_row, want, held):
     gap = jnp.arccos(jnp.clip(xyz[jnp.clip(st.cell[h0], 0)] @ xyz[jnp.clip(st.cell, 0)].T, -1, 1)) * K.RADIUS_KM
     hue = hue_mean(p.folk, p.site, S, p.alive)
     crowd = jnp.log2(jnp.maximum(st.pop, 1) / comfort(w)).clip(-1, 3)
-    other = table(book[:, G.FED])[None] - .55 * crowd[None] - 1.3 * hue_dist(p.folk[L][:, None], hue[None]) \
+    other = table(book[:, G.FED])[None] + LAST_IN_LINE * held[None] - .55 * crowd[None] - 1.3 * hue_dist(p.folk[L][:, None], hue[None]) \
         - gap / 70 - w.life.plague[None] - .35
     other = jnp.where(st.alive[None] & (jnp.arange(S)[None] != base[:, None]) & (gap < 1.2 * reach[:, None]),
                       other, -jnp.inf)
@@ -324,28 +332,30 @@ def _depart(w, cfg, g, key, book, lead_row, mum_row, want, held):
     used = st.alive.mean()
     least = 12 + 36 * jnp.clip((used - .6) / .4, 0, 1)**2
     c0, stake = jnp.clip(st.cell[h0], 0), held[h0] * own_share(w)[L]
-    # They judge a strange valley by its looks, their own by what it has put on the table.
-    here = 3.2 * live[c0] * plenty(st, book)[h0]**2 - .45 * dens[c0] + .5 * (1 + cur).clip(0) * ore_lure(w, c0) + stake
+    # What a band takes along with it is no reason to prefer the unknown: its hunger, weighed above in what both places
+    # would put on the table, and its own crowd. Else it moves on every few weeks from one valley to the next just like it.
+    comes_too = hunger_push(w, book)[h0] + .6 * jnp.minimum(crowd[h0], jnp.log2(jnp.maximum(n, 1) / 40)).clip(0, 2)
+    here = 3.2 * live[c0] * fed_here - .45 * dens[c0] + .5 * (1 + cur).clip(0) * ore_lure(w, c0) + stake
     home = table(book[h0, G.FED]) - .55 * crowd[h0] - w.life.plague[h0] + stake
     first = jnp.argmax((target[:, None] == target[None]) & jnp.isfinite(v_new)[None] & on[None], 1) == jnp.arange(B)
     found = on & first & jnp.isfinite(v_new) & (grown >= 4) & ((n >= least) | whole) & (v_new >= v_old) \
-        & (v_new > here - 1.5 * want[L].clip(0))
+        & (v_new > here - 1.5 * (want[L] - comes_too).clip(0))
 
     # Rows: an abandoned site on that very cell is refound with what still stands there.
     ruined = ~st.alive[None] & (st.cell[None] == target[:, None]) & (st.uid[None] >= 0) \
         & (w.step - book[:, G.LEFT][None] < RUIN_WEEKS)
     ruin = found & ruined.any(1)
     row_r = jnp.argmax(jnp.where(ruined, book[:, G.LEFT][None], -jnp.inf), 1)      # the latest, if several fell there
-    held = jnp.zeros(S + 1, bool).at[jnp.where(ruin, row_r, S)].set(True)[:S]
+    kept = jnp.zeros(S + 1, bool).at[jnp.where(ruin, row_r, S)].set(True)[:S]
     # Never-used rows first, then the oldest ruins, so recent ones keep their walls and machines to be found.
-    empty = ~st.alive & ~held
+    empty = ~st.alive & ~kept
     _, free = jax.lax.top_k(jnp.where(empty, w.step - book[:, G.LEFT], -1.), B)
     free = jnp.where(empty[free], free, S)
     row_n = free[jnp.clip(jnp.cumsum(found & ~ruin) - 1, 0, B - 1)]
     row = jnp.where(ruin, row_r, row_n)
     found = found & (row < S)
     ruin = ruin & found
-    merge = on & ~found & jnp.isfinite(v_old) & (v_old + LAST_IN_LINE * held[host] > home - want[L].clip(0)) & (whole | (n >= 3))
+    merge = on & ~found & jnp.isfinite(v_old) & (v_old > home - want[L].clip(0)) & (whole | (n >= 3))
     go = found | merge
     dest = jnp.where(found, row, host).astype(jnp.int32)
     v_km, v_sea = jnp.where(found, v_km, old_km), jnp.where(found, v_sea, old_sea)

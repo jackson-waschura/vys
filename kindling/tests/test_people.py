@@ -507,6 +507,20 @@ def test_equal_places_do_not_trade_people():
     assert (np.asarray(v.ppl.site)[here] != np.asarray(site)[here])[same].mean() < .1
 
 
+@pytest.mark.parametrize("better", [False, True])
+def test_a_hungry_band_does_not_wander_between_equal_valleys(better):
+    """It splits once at most, or moves on for land that looks richer; it used to camp somewhere new every six weeks until dead."""
+    w, s, home, c = isles(lived()[0], 1)
+    if better:
+        w = w.replace(life=w.life.replace(game=w.life.game.at[home].set(.1), forest=w.life.forest.at[home].set(.1)), land=w.land.replace(soil=w.land.soil.at[home].set(.1)))
+    places = []
+    for i in range(8):
+        v = weeks(w, 13, lambda w: w.replace(sites=w.sites.replace(fed=w.sites.alive * .7, warm=w.sites.alive * 1., stock=w.sites.stock * 0)))
+        places.append(int(v.next_site_uid - w.next_site_uid))
+        w = v
+    assert (sum(places) >= 1) if better else sum(places) <= 1
+
+
 def test_water_keeps_the_timid_from_their_friends():
     w, s, home, c = isles(lived()[0], 3)
     r = (s + 7) % CFG.max_sites

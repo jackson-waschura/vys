@@ -495,3 +495,21 @@ def test_leaders_send_porters_where_trade_pays():
     s = w.sites.replace(value=w.sites.value.at[0, 5].set(1.).at[1, 5].set(200.))
     pay = lambda t: np.asarray(policy.trade_pay(w.replace(sites=s.replace(stock=s.stock.at[0, 5].set(t)))))
     assert pay(0.).max() == 0 and (pay(5.)[:2] > 3).all() and pay(5.)[2:].max() == 0
+
+
+def test_a_conquered_village_stays_while_the_lord_is_strong():
+    """An oath sworn at sword point used to be forgotten within weeks, and the same place was conquered again and again."""
+    w, head = neighbours(4, 90, 8, greedy=.5, bold=-.3)
+    w = w.replace(sites=w.sites.replace(stock=w.sites.stock.at[2, 2].set(2.)))
+    S, Q = CFG.max_sites, CFG.max_people
+    def held(strong):
+        rows = [r for r in fight(w, head, False)[1] if bool(r[4]["taken_by_me"][1])]
+        assert rows
+        v, leader, trust, m, out = rows[0]
+        if not strong:
+            v = v.replace(ppl=v.ppl.replace(health=jnp.where(v.ppl.site == 1, .1, v.ppl.health)))      # sickness in the lord's town
+        _, l2, _, _, o2 = jax.jit(lambda k: raid.raids(v, CFG, {**m, "raid_after": jnp.full(S, 10**6)}, leader, trust, head, k))(jnp.uint32(3))
+        f = jax.jit(lambda k: follow.choose(v, CFG, G, m, l2, jnp.full(Q, .2), head, k, o2["awe"])[0][head[2]])
+        return float(o2["awe"][2]), sum(int(f(jnp.uint32(k))) >= 0 for k in range(40))
+    (a1, n1), (a0, n0) = held(True), held(False)
+    assert a1 > .6 and a0 < .4 and n1 > n0 + 10

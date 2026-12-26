@@ -155,7 +155,7 @@ def step(w, cfg, g, key):
     root, _, rank = stats(leader)
     head = follow.heads(w, mem, leader, rank, cfg)
     w = w.replace(ppl=p.replace(trust=trust))
-    leader, trust, mem = follow.choose(w, cfg, g, mem, leader, trust, head, week)
+    leader, trust, mem = follow.choose(w, cfg, g, mem, leader, trust, head, week, war["awe"])
     leader = follow.shed(w, mem, leader, trust)
     root, _, rank = stats(leader)
     head = follow.heads(w, mem, leader, rank, cfg)
