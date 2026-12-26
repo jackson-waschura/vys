@@ -70,9 +70,9 @@ class Recording:
         return Frame(i, self.step(i), *self._chunk(c)[k], self.manifest)
 
     def land(self, i):
-        """The ground as it was drawn at frame i: height m, plate, river size 0..255."""
+        """The ground as it was drawn at frame i; see `store.read_land`."""
         i = range(len(self))[i]
-        return store.read_land(self.dir / [x for x in self.manifest["land"] if x["frame"] <= i][-1]["path"])
+        return store.read_land(self.dir / [x for x in self.manifest["land"] if x["frame"] <= i][-1]["path"], 6 * self.manifest["n_face"] ** 2)
 
     def _load(self, name):
         if name not in self._json:

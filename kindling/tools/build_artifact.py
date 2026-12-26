@@ -96,22 +96,26 @@ def coarse(m, out, F, C, ns, np_):
 def ground(m, src, C):
     """The recording writes a new terrain whenever the rivers of a year differ enough from the last, although the hills
     are the same; a river's bed lies where it runs over many years. Terrains with the same hills (no cell moved by more than
-    10 m) are joined, up to BED frames, into one whose rivers are the mean over that time. Returns [(frame, bytes)]."""
+    10 m) are joined, up to BED frames, into one whose rivers are the mean over that time. Terrains marked `steady` have
+    such rivers already and pass unchanged. Returns [(frame, bytes)]."""
     import numpy as np
     out, land = [], m["land"]
     ends = [x["frame"] for x in land[1:]] + [m["n_frames"]]
     for x, end in zip(land, ends):
         raw = (src / x["path"]).read_bytes()
         raw = gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw
+        if x.get("steady"):
+            out.append(dict(frame=x["frame"], raw=raw))
+            continue
         h, rest, river = np.frombuffer(raw, "<i2", C), raw[C * 2:C * 3], np.frombuffer(raw, np.uint8, C, C * 3).astype(float)
         w = max(1, end - x["frame"])
         last = out[-1] if out else None
-        if last and x["frame"] - last["frame"] < BED and np.abs(h.astype(int) - last["h"]).max() <= 10:
+        if last and "raw" not in last and x["frame"] - last["frame"] < BED and np.abs(h.astype(int) - last["h"]).max() <= 10:
             last["river"] += river * w
             last["w"] += w
         else:
             out.append(dict(frame=x["frame"], h=h, rest=rest, river=river * w, w=w))
-    return [(x["frame"], x["h"].tobytes() + x["rest"] + np.round(x["river"] / x["w"]).astype(np.uint8).tobytes()) for x in out]
+    return [(x["frame"], x.get("raw") or x["h"].tobytes() + x["rest"] + np.round(x["river"] / x["w"]).astype(np.uint8).tobytes()) for x in out]
 
 
 def recording(src, out, room, limit=None):
@@ -160,9 +164,10 @@ def recording(src, out, room, limit=None):
             names.append(f"chunk_{i // k:05d}.bin")
             (out / names[-1]).write_bytes(join(fr))
         m["chunks"], m["frames_per_chunk"] = names, per * k
+    steady = {x["frame"] for x in m["land"] if x.get("steady")}
     m["land"] = []
     for frame, raw in lands:
-        m["land"].append(dict(frame=frame, path=f"land_{frame:05d}.bin"))
+        m["land"].append(dict(frame=frame, path=f"land_{frame:05d}.bin", **({"steady": True} if frame in steady else {})))
         (out / m["land"][-1]["path"]).write_bytes(gzip.compress(raw, 9, mtime=0))
     coarse(m, out, F, C, ns, np_)
     end = m.get("step0", 0) + n * m["steps_per_frame"]

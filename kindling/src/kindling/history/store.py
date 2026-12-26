@@ -101,16 +101,25 @@ def read_chunk(path, count, n_cells, n_fields, site_w, cast_w):
     return out
 
 
-def pack_land(height, plate, river) -> bytes:
-    raw = np.asarray(height).astype("<i2").tobytes() + np.asarray(plate, np.uint8).tobytes() + np.asarray(river, np.uint8).tobytes()
-    return gzip.compress(raw, 6, mtime=0)
+def pack_land(height, plate, river, down=None, fine=None) -> bytes:
+    """down and fine come together or not at all, as in recordings from before there were any."""
+    parts = [np.asarray(height).astype("<i2"), np.asarray(plate, np.uint8), np.asarray(river, np.uint8)]
+    if down is not None:
+        parts += [np.asarray(down, np.uint8), np.asarray(fine).astype(np.uint8)]
+    return gzip.compress(b"".join(x.tobytes() for x in parts), 6, mtime=0)
 
 
-def read_land(path):
+def read_land(path, n_cells=None):
+    """height m (int16), plate, river 0..255, and unless it is an old file: down 0..3 (which neighbour in grid.nbr takes the
+    water, 255 none) and fine (int8, 1/256 m to add to height)."""
     b = gzip.decompress(Path(path).read_bytes())
-    C = len(b) // 4
-    return {"height": np.frombuffer(b, "<i2", C), "plate": np.frombuffer(b, np.uint8, C, 2 * C),
-            "river": np.frombuffer(b, np.uint8, C, 3 * C)}
+    # six faces of n x n cells, 4 or 6 bytes each: only one of the two gives a whole n
+    C = n_cells or next(c for c in (len(b) // 4, len(b) // 6) if c % 6 == 0 and round((c / 6) ** .5) ** 2 * 6 == c)
+    out = {"height": np.frombuffer(b, "<i2", C), "plate": np.frombuffer(b, np.uint8, C, 2 * C),
+           "river": np.frombuffer(b, np.uint8, C, 3 * C)}
+    if len(b) >= 6 * C:
+        out |= {"down": np.frombuffer(b, np.uint8, C, 4 * C), "fine": np.frombuffer(b, np.int8, C, 5 * C)}
+    return out
 
 
 # --- checkpoints ----------------------------------------------------------------------------------------------------
@@ -148,7 +157,8 @@ def _rebuild(o, get):
     if t == "none":
         return None
     if t == "struct":
-        return _class(o["c"])(**{k: _rebuild(v, get) for k, v in o["f"].items()})
+        c, f = _class(o["c"]), {k: _rebuild(v, get) for k, v in o["f"].items()}
+        return getattr(c, "from_old", lambda f: c(**f))(f)
     if t == "dict":
         return {k: _rebuild(v, get) for k, v in o["f"]}
     if t == "named":

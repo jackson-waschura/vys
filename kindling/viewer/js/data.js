@@ -6,7 +6,10 @@
 //   Table            { n, stride, rows: Float32Array, at(row, col), find(uid) -> row or -1 }
 //   data.S, data.P   column numbers by name: frame.sites.rows[r * frame.sites.stride + data.S.pop]
 //   data.lut[name]   Float32Array(256): byte -> physical value. data.value(name, byte) does the same.
-//   data.land(i)     { height: Int16Array [C] m, plate, river: Uint8Array [C], key, index } or null
+//   data.land(i)     { height: Int16Array [C] m, z: Float32Array [C] m (the same to 1/256 m; use it wherever water has to run
+//                    downhill), plate, river: Uint8Array [C], down: Int32Array [C] (the cell that takes this one's water, -1 for
+//                    the sea and hollows without an outlet) or null in old recordings, key, index } or null.
+//                    `river` is what the river carries over many years: it stays the same until the land or the climate is changed
 //   data.keys        Map: frames kept in memory to scrub and to rush over, by i / frames per chunk, so keys.get(3) is the
 //                    first of chunk 3 and keys.get(3.25) one a quarter further; every one lies `data.every` after the last
 //   data.busiest     {goods, road: greatest byte of these fields, trade: t/week from one town to another, version} in all frames
@@ -22,6 +25,7 @@
 // (bus 'open' {url: 'sim:', seed, causes}); bus 'open' {url: null} goes back to the recording the page began with.
 // While files arrive: bus 'progress' {got, need, what}: bytes so far, bytes the first picture needs (0 when not known).
 import { load } from './worker.js';
+import { Grid } from './grid.js';
 
 const MB = 1 << 20;
 
@@ -111,6 +115,9 @@ export class Data {
     this.S = Object.fromEntries(m.site_fields.map((n, i) => [n, i]));
     this.P = Object.fromEntries(m.person_fields.map((n, i) => [n, i]));
     this.mats = m.mats || [];
+    // an old history still being made: the first whole year has come in, and with it the size of the rivers
+    if (this.live) for (const i of this.lands.keys()) if (m.land[i] && !m.land[i].steady && i === this.landCount - 1 && m.land.length > this.landCount) this.loadLand(i);
+    this.landCount = m.land.length;
     this.replan = true;
   }
   value(name, byte) { return this.lut[name][byte]; }
@@ -369,10 +376,9 @@ export class Data {
     const job = { name, kind: 'land' }, t0 = performance.now();
     this.jobs.set(name, job);
     try {
-      const d = await this.call({ type: 'land', path: e.path, C: this.C, fresh: this.live }, job);
+      const d = e.steady ? await this.call({ type: 'land', path: e.path, C: this.C, fresh: this.live }, job) : await this.oldLand(index);
       if (job.aborted) return;
-      d.index = index; d.key = e.path + '#' + this.nextId;
-      this.lands.set(index, d);
+      this.lands.set(index, this.dress(d, index, e.path));
       this.version++;
       this.note(e.path, t0);
       this.bus?.emit('land', { index, frame: e.frame });
@@ -382,6 +388,51 @@ export class Data {
       console.warn(`could not load ${e.path}: ${err.message}`);
     }
     this.jobs.delete(name);
+  }
+  dress(d, index, path) {
+    const { C } = this, { height, to, fine } = d, z = Float32Array.from(height);
+    if (fine) for (let c = 0; c < C; c++) z[c] += fine[c] / 256;
+    let down = null;
+    if (to) {
+      const { nbr } = this.grid ||= new Grid(this.n);
+      down = new Int32Array(C);
+      for (let c = 0; c < C; c++) down[c] = to[c] < 4 ? nbr[c * 4 + to[c]] : -1;
+    }
+    return { height, z, plate: d.plate, river: d.river, down, index, key: path + '#' + this.nextId++ };
+  }
+
+  /** Recordings from before `steady` hold the rivers of one year each, half or twice as large as the next year's, and a new
+   *  terrain every few years for that reason alone. A river must not change while nobody changes the land, so all terrains
+   *  between two great changes of the ground (75 m somewhere: more than a volcano piles up, so gods) get the same rivers: the mean of them all, or, in a history still being made, those of its first whole
+   *  year (the second terrain), since a mean would go on shifting. That takes all terrains, whichever is asked for. */
+  async oldLand(index) {
+    const L = this.manifest.land, own = this.oldRaw(index), all = await Promise.all(L.map((e, i) => e.steady ? null : i === index ? own : this.oldRaw(i).catch(() => null)));
+    const d = all[index], group = [];
+    let a = index, b = index;
+    const like = (i, k) => all[i] && all[k] && all[i].height.every((h, c) => Math.abs(h - all[k].height[c]) <= 75);
+    while (a > 0 && like(a - 1, a)) a--;
+    while (b < L.length - 1 && like(b + 1, b)) b++;
+    for (let i = a; i <= b; i++) group.push(i);
+    if (this.live) return { ...d, river: all[Math.min(a + 1, b)].river };
+    const flow = new Float64Array(this.C);
+    let time = 0;
+    for (const i of group) {
+      const w = (L[i + 1]?.frame ?? this.frames) - L[i].frame, r = all[i].river;
+      time += w;
+      for (let c = 0; c < flow.length; c++) if (r[c]) flow[c] += w * FLOW[r[c]];
+    }
+    return { ...d, river: Uint8Array.from(flow, q => (q /= time) < FLOW[1] ? 0 : Math.min(255, Math.round(1 + 254 * Math.log(q / FLOW[1]) / Math.log(FLOW[255] / FLOW[1])))) };
+  }
+  oldRaw(i) {
+    const { path } = this.manifest.land[i], raws = this.raws ||= new Map();
+    if (!raws.has(path)) raws.set(path, (async () => {
+      while (this.fetching >= 6) await new Promise(ok => (this.queue ||= []).push(ok));
+      this.fetching = (this.fetching || 0) + 1;
+      try { return await this.call({ type: 'land', path, C: this.C, fresh: this.live }, {}); }
+      catch (e) { raws.delete(path); throw e; }
+      finally { this.fetching--; this.queue?.shift()?.(); }
+    })());
+    return raws.get(path);
   }
 
   // ---- workers --------------------------------------------------------------------------------------------
@@ -483,6 +534,7 @@ export class Data {
     for (const [k, c] of this.chunks) if (k >= k0) { this.stats.bytes -= c.bytes; this.chunks.delete(k); }
     for (const k of [...this.keys.keys()]) if (k * this.perChunk >= frame) { this.keys.delete(k); this.keyBytes -= this.manifest.fields.length * this.C; }
     for (const i of [...this.lands.keys()]) if (this.manifest.land[i]?.frame >= frame) this.lands.delete(i);
+    this.raws?.clear();                                             // the same names will hold other ground
     this.failed.clear();
     this.replan = true;
     this.version++; this.epoch++;
@@ -600,6 +652,7 @@ export class Data {
   }
 }
 
+const FLOW = Float64Array.from({ length: 256 }, (_, b) => b ? .1 * 1e5 ** ((b - 1) / 254) : 0);       // m3/s of a river byte
 function lut({ lo, hi, log }) {
   const t = new Float32Array(256);
   for (let b = 0; b < 256; b++) t[b] = log ? (b ? lo * Math.pow(hi / lo, b / 255) : 0) : lo + (hi - lo) * b / 255;

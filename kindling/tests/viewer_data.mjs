@@ -131,6 +131,57 @@ encode = false;
   d.dispose();
   fs.rmSync(tmp, { recursive: true });
 }
+// land: where the water goes and heights to 1/256 m in new files; steady rivers in old ones, whichever year is asked for first
+{
+  const { gzipSync } = await import('node:zlib');
+  const tmp = fs.mkdtempSync(path.join(dir, 'land-')), m = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'))), C = g.C;
+  for (const f of [...m.chunks, 'events.json', 'designs.json', 'cast.json', 'sites.json']) fs.copyFileSync(path.join(dir, f), path.join(tmp, f));
+  const file = (name, river, { lift = 0, more } = {}) => {
+    const b = Buffer.alloc(C * (more ? 6 : 4));
+    for (let c = 0; c < C; c++) { b.writeInt16LE(c % 900 - 100 + lift, c * 2); b[C * 2 + c] = 7; b[C * 3 + c] = river; if (more) { b[C * 4 + c] = c % 5 === 4 ? 255 : c % 5; b.writeInt8(c % 256 - 128, C * 5 + c); } }
+    fs.writeFileSync(path.join(tmp, name), gzipSync(b));
+  };
+  const write = land => fs.writeFileSync(path.join(tmp, 'manifest.json'), JSON.stringify({ ...m, why: null, land }));
+  const at = (d, i) => until(() => { const l = d.land(i); return l && l.index === d.landIndex(i) && l; });
+  const start = async opts => { const d = new Data(new Bus()); await d.open(url + path.basename(tmp), opts); return d; };
+  const flow = b => .1 * 1e5 ** ((b - 1) / 254);
+
+  file('land_00000.bin', 90, { more: true }); file('land_00040.bin', 99, { more: true, lift: 500 });
+  write([{ frame: 0, path: 'land_00000.bin', steady: true }, { frame: 40, path: 'land_00040.bin', steady: true }]);
+  let d = await start();
+  const a = await at(d, 0), b = await at(d, 41);
+  assert.ok(a.down instanceof Int32Array && a.z instanceof Float32Array && a.height instanceof Int16Array && a.key !== b.key);
+  for (let c = 0; c < C; c++) {
+    assert.equal(a.down[c], c % 5 === 4 ? -1 : g.nbr[c * 4 + c % 5]);
+    assert.equal(a.z[c], c % 900 - 100 + (c % 256 - 128) / 256);
+  }
+  assert.deepEqual([a.river[5], b.river[5], b.height[5] - a.height[5]], [90, 99, 500]);
+  d.dispose();
+
+  const land = [[0, 100], [8, 140], [40, 60], [100, 200, 500], [120, 180, 500]].map(([frame, river, lift]) => { const p = `land_${String(frame).padStart(5, '0')}.bin`; file(p, river, { lift }); return { frame, path: p }; });
+  write(land);
+  const want = Math.round(1 + 254 * Math.log((flow(100) * 8 + flow(140) * 32 + flow(60) * 60) / 100 / .1) / Math.log(1e5));
+  for (const first of [0, 41, 121]) {
+    d = await start({ frame: first });
+    for (const i of [first, 0, 10, 60]) { const l = await at(d, i); assert.equal(l.down, null); assert.equal(l.river[3], i > 100 ? l.river[3] : want); }
+    const x = await at(d, 101), y = await at(d, 130);
+    assert.ok(x.river[3] === y.river[3] && x.river[3] > 180 && x.river[3] < 200 && x.z[7] === x.height[7]);
+    d.dispose();
+  }
+  // still being made, by a simulation that writes the old format: the first year's rivers, then no more changes
+  globalThis.location = { href: url };
+  Data.prototype.connect = () => {};
+  write(land.slice(0, 1));
+  d = await start({ live: true });
+  assert.equal((await at(d, 0)).river[3], 100);
+  for (const n of [2, 3]) {
+    write(land.slice(0, n));
+    d.apply(JSON.parse(fs.readFileSync(path.join(tmp, 'manifest.json'))));
+    await until(() => [0, 8, 40].slice(0, n).every(i => d.land(i)?.index === d.landIndex(i) && d.land(i).river[3] === 140));
+  }
+  d.dispose();
+  fs.rmSync(tmp, { recursive: true });
+}
 // a part that cannot be fetched is known to be gone, so that playing passes over it, and comes back when it can be had again
 {
   lose = /chunk_00001|events/;

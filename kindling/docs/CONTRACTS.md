@@ -76,12 +76,23 @@ in a field for someone to find). Each emits `god_act` and goes in the action log
 A directory. All multi-byte values little-endian. `.bin` files are gzip-compressed bytes.
 
 - `manifest.json`: `{version:1, title, seed, causes:{...}, planet_text, n_face, radius_km:300, step0, steps_per_frame:13,
-  n_frames, frames_per_chunk, chunks:[path...], land:[{frame, path}...], fields:[{name, lo, hi, log:bool}...],
+  n_frames, frames_per_chunk, chunks:[path...], land:[{frame, path, steady:true}...], fields:[{name, lo, hi, log:bool}...],
   site_fields:[...], person_fields:[...], names:{jobs,plan,events,parts,orients,effects,temper,props},
   mats:[{slot, alive_from_frame, text, props[], src[]}...], summary:{pop:[per frame], sites:[per frame], machines:[per frame]},
   events:"events.json", designs:"designs.json", cast:"cast.json", why:"why.json"|null}`
-- `land_XXXXX.bin`: Int16 height (m) [C], then Uint8 [C] plate, Uint8 [C] river size (0..255, log scale). A new one is
-  written when god edits, quakes or eruptions change height noticeably.
+- `land_XXXXX.bin`: Int16 height (m) [C], Uint8 [C] plate, Uint8 [C] river size (0 none, else `0.1 * 1e5^((b-1)/254)` m3/s,
+  so a step is 4.6 %), and since the fourth round also Uint8 [C] `down`: which of the cell's neighbours (0..3 in the order of
+  `grid.nbr`: +i, -i, +j, -j) takes its water, 255 for the sea and for hollows without an outlet; and Int8 [C] `fine`: 1/256 m to
+  add to height, because water finds its way over plains by centimetres and whole metres made some of them level. A file of
+  4 C bytes is an old one without the last two; readers must live with both (the simulation in the browser still writes the old).
+  - An entry marked `steady` in the manifest: rivers have the size they are over many years (the planet's weather run 20 years
+    ahead without people when it is made, and again when a god changes the climate), and a new file is written only when
+    the ground (a cell by 5 m, all by .5 m on average), a coast, the drainage or the climate changed. So whatever differs between two
+    `steady` files was changed by the simulation. Files without the mark hold the rivers of *one year*, which differ by half
+    from year to year, and were written every few years for that reason alone: never draw their differences.
+  - `down` is what the simulation itself uses. In a hollow that brims over, or on ground heaped up after the rivers were laid, a cell
+    can be lower than the one it drains to. Water stands there: its level is `max(height, level[down])`, worked out from the sea upwards.
+  - `python -m kindling.history.upgrade old new` gives an old recording (one without god actions) all this from its checkpoints.
 - `chunk_XXXXX.bin`: for each frame in the chunk, in order:
   - fields block: Uint8 [F, C]. The first frame of a chunk is raw; later ones are byte differences (mod 256) from the
     previous frame. value = lo + (hi-lo) * b/255, or for log fields exp-spaced: `lo * (hi/lo)^(b/255)`, 0 means zero.
@@ -114,7 +125,8 @@ appended; client sends `{"god": action, "at_step": n|null}`, `{"speed": x}`, `{"
 decoded frames either side of `t` (null while loading; never block, draw what is there).
 
 `data` (viewer/js/data.js): `open(urlOrLive)`, `manifest`, `frame(i)` -> decoded or null and schedules loading,
-`land(i)`, `events`, `designs`, `cast`, `sites`, `why`, `mats`. Decoding happens in a worker. World units: planet radius = 1.
+`land(i)` -> `{height (Int16Array m), z (Float32Array, the same to 1/256 m), plate, river, down (Int32Array of cell indices, -1 nowhere; null
+in old recordings), key, index}`, whose `river` is steady for old recordings too, `events`, `designs`, `cast`, `sites`, `why`, `mats`. Decoding happens in a worker. World units: planet radius = 1.
 `bus` events: `select {kind:'event'|'site'|'person'|'design'|'cell', id}`, `goto {frame, cell, height_km}`, `play`, `pause`, `speed`, `god`.
 Cube-sphere layout must match `core/grid.py` exactly (`viewer/js/grid.js` ports `dirs` and `locate`).
 

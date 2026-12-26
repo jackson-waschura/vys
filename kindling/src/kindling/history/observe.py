@@ -5,14 +5,18 @@ functions: `advance` runs up to a season and collects events, inventors and new 
 world into one recorded frame. Live runs, replays and branches all call the same compiled `advance`, because XLA may
 round differently when the same step is compiled inside a different loop.
 """
+import dataclasses
 import functools
+import math
 import jax
 import jax.numpy as jnp
 import numpy as np
 from ..core import config as K
 from ..core.det import segcount, segsum
+from ..core.grid import make_grid
 from ..core.names import EV, PROBES
 from ..core.struct import struct
+from ..nature.water import WEEK_S, gather_rivers
 from .ways import WAYS, ways
 
 SEASON = K.STEPS_PER_SEASON
@@ -70,17 +74,31 @@ class Eye:
     fresh: jnp.ndarray       # [D] not copied out yet
     land_ref: jnp.ndarray    # [C] m, height in the last land file
     river_ref: jnp.ndarray   # [C] uint8, rivers in the last land file
-    flow: jnp.ndarray        # [C] m3/s mean over the last year
-    flow_n: jnp.ndarray      # steps averaged so far
+    down_ref: jnp.ndarray    # [C] drainage in the last land file
+    runoff: jnp.ndarray      # [C] m3/s that rises here in a mean year. Rivers are drawn from this, not from this year's rain
     hue: jnp.ndarray         # [C] last folk seen here
+
+    @classmethod
+    def from_old(cls, have):
+        """An eye from a checkpoint made before rivers were steady; `settle` gives it what it lacks."""
+        names = {f.name for f in dataclasses.fields(cls)}
+        return cls(**{**dict.fromkeys(names), **{k: v for k, v in have.items() if k in names}})
 
 
 def new_eye(w, cfg):
     Q, D, C = cfg.max_people, cfg.max_designs, cfg.n_cells
     n = lambda *s: jnp.full(s, -1, jnp.int32)
     return Eye(n(Q), n(Q), jnp.zeros(Q), n(D), jnp.zeros(D, bool), n(D, 3), n(D, 2), jnp.zeros(D, bool),
-               jnp.asarray(w.land.height) + 0., jnp.zeros(C, jnp.uint8), jnp.asarray(w.water.flow) + 0., jnp.int32(0),
-               jnp.zeros(C))
+               jnp.asarray(w.land.height) + 0., jnp.zeros(C, jnp.uint8), jnp.asarray(w.land.down) + 0, rises(w), jnp.zeros(C))
+
+
+def settle(w, eye):
+    """Complete an old eye: its rivers stay the size they were last drawn."""
+    if eye.runoff is not None:
+        return eye
+    b = eye.river_ref.astype(jnp.float32)
+    flow = jnp.where(b > 0, RIVER_LO * (RIVER_HI / RIVER_LO) ** ((b - 1) / 254), 0)
+    return eye.replace(runoff=rises(w, flow), down_ref=jnp.asarray(w.land.down) + 0)
 
 
 def _isin(x, vals):
@@ -90,6 +108,69 @@ def _isin(x, vals):
 def _river(flow, height):
     b = jnp.log(jnp.maximum(flow, 1e-6) / RIVER_LO) / np.log(RIVER_HI / RIVER_LO) * 254 + 1
     return jnp.where((flow < RIVER_LO) | (height < 0), 0, jnp.clip(jnp.round(b), 1, 255)).astype(jnp.uint8)
+
+
+def _side(C):
+    return round((C / 6) ** .5)
+
+
+def rises(w, flow=None):
+    """m3/s that rises in each cell when its rivers carry `flow` (as they do now), or 300 mm a year where none have run yet."""
+    h, C = w.land.height, w.land.height.shape[0]
+    flow, land = jnp.nan_to_num(w.water.flow if flow is None else flow, posinf=0., neginf=0.), h > 0
+    came = segsum(jnp.where(land & (w.land.down != jnp.arange(C)), jnp.clip(flow, 0, 1e5), 0), w.land.down, C)
+    flat = jnp.asarray(make_grid(_side(C)).area) * 1e6 * .3 / 31557600.
+    return jnp.where(flow.max() > 0, _under_sea(jnp.clip(flow - came, 0, 1e5), land), flat)
+
+
+def _under_sea(runoff, land):
+    """Seabed gets the runoff of the nearest land, in case it is ever raised."""
+    nbr, known, x = make_grid(_side(land.shape[0])).nbr, land, jnp.where(land, runoff, 0)
+    mean = x.sum() / jnp.maximum(land.sum(), 1)
+    for _ in range(8):
+        n = known[nbr].sum(1)
+        x = jnp.where(known, x, (x[nbr] * known[nbr]).sum(1) / jnp.maximum(n, 1))
+        known = known | (n > 0)
+    return jnp.where(known, x, mean)
+
+
+def bed(w, runoff):
+    """[C] uint8 river size when `runoff` follows the drainage of the land as it is now."""
+    h, C = w.land.height, w.land.height.shape[0]
+    return _river(gather_rivers(jnp.clip(runoff, 0, 1e4), w.land.down, h > 0, _side(C)), h)
+
+
+COARSE, AHEAD = 48, 20       # cells along a face, years
+
+
+def climate_runoff(w, cfg):
+    """`runoff` of the coming years, found by running the planet's own weather ahead without people. A river's bed is made by
+    many years, and any one year may bring half or twice as much. Large planets are watched on a coarser map."""
+    from ..core.state import empty_world
+    from ..nature import _climate
+    n, C = cfg.n_face, cfg.n_cells
+    m = max(d for d in range(1, min(n, COARSE) + 1) if n % d == 0)
+    k = n // m
+    small = dataclasses.replace(cfg, n_face=m, max_sites=1, max_people=1, max_designs=1)
+    h, land = w.land.height, w.land.height > 0
+    tot = lambda x: x.reshape(6, m, k, m, k).sum((2, 4)).reshape(-1)
+    n_land = tot(land.astype(jnp.float32))
+    dry = 2 * n_land >= k * k
+    mean = lambda x: jnp.where(dry, tot(jnp.where(land, x, 0.)) / jnp.maximum(n_land, 1), tot(jnp.where(land, 0., x)) / jnp.maximum(k * k - n_land, 1))
+    s, me = empty_world(small, w.key), jnp.arange(6 * m * m, dtype=jnp.int32)
+    part = lambda a, b, names: a.replace(**{f: mean(getattr(b, f)) for f in names})
+    s = s.replace(causes=w.causes, land=part(s.land, w.land, ("height", "soil")).replace(down=me), life=part(s.life, w.life, ("forest", "farm")),
+                  sky=part(s.sky, w.sky, ("temp", "rain", "snow", "ice", "wind", "uv", "ash")),
+                  water=part(s.water, w.water, ("moist",)))
+
+    def week(i, c):
+        s, x = _climate(c[0], small, (w.step + i).astype(jnp.float32))
+        return s, c[1] + x["runoff"]
+    weeks = AHEAD * K.STEPS_PER_YEAR
+    _, mm = jax.lax.fori_loop(0, weeks, week, (s, jnp.zeros(6 * m * m)))
+    mm = _under_sea(mm / weeks, dry).reshape(6, m, 1, m, 1)
+    mm = jnp.broadcast_to(mm, (6, m, k, m, k)).reshape(C)
+    return jnp.nan_to_num(mm) * jnp.asarray(make_grid(n).area) * 1e3 / WEEK_S
 
 
 def _library(w, eye):
@@ -141,9 +222,6 @@ def observe(old, w, eye):
     gone = (eye.tracked >= 0) & (eye.died < 0) & (~p.alive | (p.uid != eye.tracked))
     eye = eye.replace(died=jnp.where(gone, w.step, eye.died))
     eye, old_id, new_id = _library(w, eye)
-
-    k = eye.flow_n + 1
-    eye = eye.replace(flow=eye.flow + (w.water.flow - eye.flow) / jnp.minimum(k, 52), flow_n=jnp.minimum(k, 1000))
 
     # blueprints on their way out
     order = jnp.argsort(~eye.fresh, stable=True)[:NEW_DESIGNS]
@@ -333,25 +411,28 @@ def snap(w, eye, area, living=None):
            "power": segsum(jnp.clip(jnp.nan_to_num(power), 0, 1e6), cell, C, 1e-2), "flowgoods": goods}
     fields = jnp.stack([quantise(raw[name], lo, hi, log) for name, lo, hi, log in FIELDS])
 
-    # ground: a new land file when the shape of it, or of its rivers over a year, has visibly changed
+    # ground: a new land file when its shape, a coast, or the way or size of a river has changed. Rivers are as wide as many
+    # years make them, so weather alone never moves or resizes one.
+    river, down = bed(w, eye.runoff), w.land.down
     moved = jnp.abs(height - eye.land_ref)
-    river = _river(eye.flow, height)
-    ref = eye.river_ref
-    big = jnp.maximum(river, ref) > 60
-    turned = big & (jnp.abs(river.astype(jnp.int32) - ref.astype(jnp.int32)) > 24)
-    yearly = (w.step % K.STEPS_PER_YEAR == 0) & (eye.flow_n >= K.STEPS_PER_YEAR)
-    write = (moved.max() > 20.) | (moved.mean() > 2.) | (yearly & (turned.sum() * 8 > big.sum()))
-    known = eye.flow_n >= SEASON          # before that keep the rivers already drawn
-    river = jnp.where(known, river, ref)
+    write = ((moved.max() > 5.) | (moved.mean() > .5) | ((height > 0) != (eye.land_ref > 0)).any() | (down != eye.down_ref).any()
+             | (jnp.abs(river.astype(jnp.int32) - eye.river_ref) > 4).any())
+    river = jnp.where(write, river, eye.river_ref)
+    way = make_grid(_side(C)).nbr == down[:, None]
+    # 1/256 m, in two parts: the steps by which water finds its way over a plain are centimetres
+    z = jnp.round(jnp.clip(jnp.nan_to_num(height), -32000, 32000) * 256).astype(jnp.int32)
+    z = jnp.where(height > 0, jnp.maximum(z, 1), z)
+    metres = (z + 128) >> 8                 # and what is over, -128..127, is the low byte of z
 
     bad = sum((~jnp.isfinite(x)).sum() for x in jax.tree.leaves((w.land, w.sky, w.water, w.life, s, p))
               if jnp.issubdtype(x.dtype, jnp.floating))
     eye = eye.replace(tracked=tracked, died=died, spot=eye.spot * .85, hue=seen,
-                      land_ref=jnp.where(write, height, eye.land_ref), river_ref=jnp.where(write, river, ref))
+                      land_ref=jnp.where(write, height, eye.land_ref), river_ref=river, down_ref=jnp.where(write, down, eye.down_ref))
     out = {"step": w.step, "fields": fields, "sites": site_rows, "n_sites": n_sites, "cast": cast, "n_cast": n_cast,
            "cast_i": jnp.stack([p.born[row], p.mum[row]], 1), "cast_f": p.temper[row], "deaths": deaths,
            "founded": s.founded[order],
-           "land": write, "height": jnp.clip(jnp.round(jnp.nan_to_num(height)), -32767, 32767).astype(jnp.int16),
+           "land": write, "height": metres.astype(jnp.int16), "fine": (z & 255).astype(jnp.uint8),
+           "down": jnp.where(way.any(1), jnp.argmax(way, 1), 255).astype(jnp.uint8),
            "plate": (w.land.plate & 255).astype(jnp.uint8), "river": river,
            "mats": {"alive": w.mats.alive, "props": w.mats.props, "src": w.mats.src, "found": w.mats.found},
            "sum": {"pop": jnp.where(s.alive, s.pop, 0).sum(), "sites": n_sites, "machines": jnp.where(s.alive[:, None], n, 0).sum(),
@@ -372,7 +453,6 @@ def own(tree):
 
 class Engine:
     def __init__(self, step_fn, cfg):
-        from ..core.grid import make_grid
         from ..economy import blend, market, needs, roles  # noqa: F401  `ways` uses them; their constants must not be made while tracing
         from ..lead import tree  # noqa: F401
         g = jax.tree.map(jnp.asarray, make_grid(cfg.n_face))
@@ -394,6 +474,8 @@ class Engine:
         self._snap = jax.jit(lambda w, eye, area: snap(w, eye, area, ways(w, cfg, g)))
         self._first = jax.jit(lambda w, eye: observe(w, w, eye))
         self.digest = jax.jit(digest)
+        self._runoff = jax.jit(functools.partial(climate_runoff, cfg=cfg))
+        self._bed = jax.jit(lambda w, eye: eye.replace(river_ref=bed(w, eye.runoff)))
 
     def advance(self, w, eye, n):
         """Run n <= 13 steps. Consumes w and eye."""
@@ -402,6 +484,14 @@ class Engine:
 
     def snap(self, w, eye):
         return self._snap(w, eye, self.area)
+
+    def rain(self, w, eye):
+        """Work out what the rivers carry in the long run. Only for worlds that have weather, not for made-up ones."""
+        return eye.replace(runoff=self._runoff(w))
+
+    def first(self, w, eye):
+        """The eye as it is when the first land file is written."""
+        return self._bed(w, eye)
 
     def look(self, w, eye):
         """Notes on the world as it stands (the start, or just after a god action)."""

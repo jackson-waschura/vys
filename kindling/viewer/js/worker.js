@@ -65,9 +65,12 @@ export function decodeChunk(buf, F, C, nSite, nPerson, maxFrames = Infinity) {
   return { fields: buf, at, sites, siteAt, people, personAt, most };
 }
 
+/** `to` (which neighbour takes the water, 255 none) and `fine` (1/256 m on top of height) are null in old recordings. */
 export function decodeLand(buf, C) {
-  const height = new Int16Array(buf.slice(0, C * 2).buffer);
-  return { height, plate: buf.slice(C * 2, C * 3), river: buf.slice(C * 3, C * 4) };
+  if (buf.length < C * 4) throw new Error('the terrain file is cut short');
+  const height = new Int16Array(buf.slice(0, C * 2).buffer), more = buf.length >= C * 6;
+  return { height, plate: buf.slice(C * 2, C * 3), river: buf.slice(C * 3, C * 4),
+    to: more ? buf.slice(C * 4, C * 5) : null, fine: more ? new Int8Array(buf.slice(C * 5, C * 6).buffer) : null };
 }
 
 /** msg.url is fetched, unless msg.bytes brings the file along (a planet simulated in this browser).

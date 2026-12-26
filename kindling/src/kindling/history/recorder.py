@@ -30,7 +30,7 @@ from ..core import config as K
 from ..core import names as I
 from . import names, store
 from .book import Book
-from .observe import FIELDS, PERSON_FIELDS, SEASON, SITE_FIELDS, _river, engine, new_eye, own
+from .observe import FIELDS, PERSON_FIELDS, SEASON, SITE_FIELDS, engine, new_eye, own, settle
 
 
 class ReplayDiverged(RuntimeError):
@@ -124,21 +124,13 @@ def _describers(cfg):
     return out
 
 
-def _drainage(w, area):
-    """m3/s from the shape of the land alone (300 mm of runoff a year), for worlds whose rivers have not run yet."""
-    down, C = np.asarray(w.land.down), len(area)
-    flow = np.asarray(area, np.float64) * 1e6 * .3 / 31557600.
-    flow[np.asarray(w.land.height) < 0] = 0
-    down = np.where((down < 0) | (down >= C), np.arange(C), down)
-    waits = np.bincount(down[down != np.arange(C)], minlength=C)
-    ready = np.nonzero(waits == 0)[0]
-    while len(ready):
-        ready = ready[down[ready] != ready]
-        np.add.at(flow, down[ready], flow[ready])
-        np.subtract.at(waits, down[ready], 1)
-        to = np.unique(down[ready])
-        ready = to[waits[to] == 0]
-    return jnp.asarray(flow, jnp.float32)
+def _act_seen(w, eye, action, apply_fn, eng, builtin):
+    """An action, and what it does to the rivers: a new climate fills them differently for good."""
+    before = jax.device_get(w.causes)
+    w = _act(w, action, apply_fn)
+    if builtin and any(np.any(a != b) for a, b in zip(jax.tree.leaves(before), jax.tree.leaves(jax.device_get(w.causes)))):
+        eye = eng.rain(w, eye)
+    return w, eye
 
 
 # --- the recorder ---------------------------------------------------------------------------------------------------
@@ -181,9 +173,7 @@ class Recorder:
         w, cfg = own(world), self.cfg
         self.step = self.step0 = int(w.step)
         eye = new_eye(w, cfg)
-        known = float(jnp.max(w.water.flow)) > 0
-        river = _river(w.water.flow if known else _drainage(w, np.asarray(self.engine.area)), w.land.height)
-        self.world, self._eye = w, own(eye.replace(river_ref=river))
+        self.world, self._eye = w, own(self.engine.first(w, self.engine.rain(w, eye) if self.builtin else eye))
         self.actions, self.applied = [], 0
         seed = int(w.causes.seed) if seed is None else int(seed)
         self.seed = seed
@@ -294,7 +284,7 @@ class Recorder:
         while self.applied < len(self.actions) and self.actions[self.applied]["step"] == self.step:
             a = self.actions[self.applied]["action"]
             try:
-                w = _act(self.world, json.loads(json.dumps(a)), self.apply_fn)
+                w, eye = _act_seen(self.world, self._eye, json.loads(json.dumps(a)), self.apply_fn, self.engine, self.builtin)
             except Exception as e:
                 # An action the world refuses must not stay in the log, or no replay could get past it. Others due in
                 # the same week still happen.
@@ -303,7 +293,7 @@ class Recorder:
                 refused = refused or e
                 continue
             self.applied += 1
-            self.world, self._eye, notes = self._look(w, self._eye)
+            self.world, self._eye, notes = self._look(w, eye)
             self._put(self._q, ("notes", notes, 1, a))
         if refused:
             raise refused
@@ -402,7 +392,7 @@ class Recorder:
             self._publish()
 
     def _write_frame(self, x, f):
-        heavy = {k: x.pop(k) for k in ("height", "plate", "river")}
+        heavy = {k: x.pop(k) for k in ("height", "plate", "river", "down", "fine")}
         x = jax.device_get(x)
         # fewer columns when an older recording goes on: its rows keep the width they began with
         rows, cast = x["sites"][:int(x["n_sites"]), :len(self.manifest["site_fields"])], x["cast"][:int(x["n_cast"])]
@@ -411,7 +401,7 @@ class Recorder:
         if f == 0 or x["land"]:
             path = f"land_{f:05d}.bin"
             store.write_atomic(self.dir / path, store.pack_land(**heavy))
-            m["land"].append({"frame": f, "path": path})
+            m["land"].append({"frame": f, "path": path, "steady": True})
         for k, v in x["sum"].items():
             m["summary"][k].append(_num(v))
         m["bad_numbers"] += int(x["bad"])
@@ -476,7 +466,7 @@ def _rewind(run_dir, step, step_fn, apply_fn, strict, actions_at_step, from_star
         raise ValueError(f"no usable checkpoint at or before step {step} in {run_dir}")
     eng = engine(step_fn, cfg)
     s, done, step0 = meta["step"], meta["applied"], m["step0"]
-    w, eye = own((w, eye))
+    w, eye = own((w, settle(w, eye)))
 
     def check(w, done):
         f, r = divmod(s - step0, SEASON)
@@ -491,7 +481,7 @@ def _rewind(run_dir, step, step_fn, apply_fn, strict, actions_at_step, from_star
     check(w, done)
     while True:
         while done < want and log[done]["step"] == s:
-            w = _act(w, log[done]["action"], apply_fn)
+            w, eye = _act_seen(w, eye, log[done]["action"], apply_fn, eng, builtin)
             eye, _ = eng.look(w, eye)
             done += 1
         if s >= step:

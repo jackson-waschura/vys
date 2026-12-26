@@ -2,16 +2,19 @@ import gzip
 import json
 import shutil
 import struct
+import zipfile
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from kindling.core.config import Cfg
+from kindling.core.grid import make_grid
 from kindling.core.names import EVENTS
 from kindling.core.state import Learn, empty_world
-from kindling.history import Recorder, Recording, ReplayDiverged, branch, names, replay, resume, standin, store, verify
+from kindling.history import Recorder, Recording, ReplayDiverged, branch, names, observe, replay, resume, standin, store, verify
 from kindling.history.book import Book
 from kindling.history.observe import SITE_FIELDS, quantise
+from kindling.history.upgrade import upgrade
 
 CFG = Cfg(8, 256, 24, 16, 32, 4)       # 16 design slots, so they get reused
 STEP, APPLY = standin.step_fn(CFG), standin.apply_fn
@@ -110,6 +113,78 @@ def test_frames_show_the_world(run):
         s = f.sites
         for k in range(6):
             assert set(s[:, 9 + 2 * k].astype(int)) - {-1} <= R.designs.keys()
+
+
+def test_land_changes_only_when_the_land_changes(run):
+    d, kept = run
+    R, w = Recording(d), kept[624]
+    lands = R.manifest["land"]
+    assert all(x["steady"] for x in lands) and lands[1]["frame"] == 16                     # the mountain raised in week 203
+    for x, y in zip(lands, lands[1:]):                                                    # and later a volcano of its own
+        p, q = R.land(x["frame"]), R.land(y["frame"])
+        assert abs(p["height"].astype(int) - q["height"]).max() > 4 or (p["down"] != q["down"]).any()
+    a, b, C = R.land(0), R.land(48), CFG.n_cells
+    h, down, nbr = np.asarray(w.land.height), np.asarray(w.land.down), make_grid(CFG.n_face).nbr
+    assert abs(b["height"] + b["fine"] / 256 - h).max() <= 1 / 256 and ((b["height"] + b["fine"] / 256 > 0) == (h > 0)).all()
+    assert (np.where(b["down"] < 4, nbr[np.arange(C), b["down"] % 4], np.arange(C)) == down).all()
+    raw = gzip.decompress((d / lands[0]["path"]).read_bytes())
+    assert len(raw) == 6 * C and np.array_equal(np.frombuffer(raw, np.uint8, C, 4 * C), a["down"])
+
+
+def test_rivers_carry_what_rises_above_them():
+    n = 16
+    g, C = make_grid(n), 6 * n * n
+    h = 1000 * np.asarray(g.xyz)[:, 2] + 100.
+    lowest = g.nbr[np.arange(C), h[g.nbr].argmin(1)]
+    down = np.where((h > 0) & (h[lowest] < h), lowest, np.arange(C))
+    w = empty_world(Cfg(n, 8, 4, 4, 4, 4), jax.random.key(1))
+    w = w.replace(land=w.land.replace(height=jnp.asarray(h, jnp.float32), down=jnp.asarray(down, jnp.int32)))
+    x = observe.rises(w)
+    b = np.asarray(observe.bed(w, x)).astype(int)
+    assert b[h > 0].min() > 0 == b[h < 0].max() and (np.diff([b, b[down]], axis=0)[0][(h > 0) & (h[down] > 0)] >= 0).all()
+    # rivers of a known size, seen again from what rises in each cell: the same rivers
+    flow = np.where(b > 0, .1 * 1e5 ** ((b - 1) / 254), 0)
+    again = np.asarray(observe.bed(w, observe.rises(w, jnp.asarray(flow, jnp.float32)))).astype(int)
+    assert abs(again - b).max() <= 2
+
+
+def test_old_recordings(run, tmp_path):
+    """Files and checkpoints from before drainage was recorded can be read, gone on with, and upgraded."""
+    C = CFG.n_cells
+    with Recorder(standin.create(CFG, 5, 60), CFG, tmp_path / "old", ckpt_every=4, **KW) as r:
+        r.run(13 * 8)
+    old, new = tmp_path / "old", Recording(tmp_path / "old").land(0)
+    m = strict_json(old / "manifest.json")
+    m["land"] = []
+    for f, k in ((0, -20), (4, 20)):                       # two years with the same hills and other rivers
+        wet = np.where(new["river"] > 0, new["river"].astype(int) + k, 0).clip(0, 255)
+        store.write_atomic(old / f"land_{f:05d}.bin", store.pack_land(new["height"], new["plate"], wet))
+        m["land"].append({"frame": f, "path": f"land_{f:05d}.bin"})
+    store.write_atomic(old / "manifest.json", store.dumps(m))
+    assert set(Recording(old).land(8)) == {"height", "plate", "river"}
+    for _, p in store.checkpoints(old):
+        with zipfile.ZipFile(p) as z:
+            files = {n: z.read(n) for n in z.namelist()}
+        head = json.loads(files["outline.json"])
+        eye = head["tree"]["f"][1]["f"]
+        eye["flow"], eye["flow_n"] = eye.pop("runoff"), eye.pop("down_ref")
+        files["outline.json"] = json.dumps(head).encode()
+        with zipfile.ZipFile(p, "w") as z:
+            for n, b in files.items():
+                z.writestr(n, b)
+    assert upgrade(old, tmp_path / "new") == (2, 1)
+    got = Recording(tmp_path / "new").land(8)
+    assert np.array_equal(got["down"], new["down"]) and np.array_equal(got["fine"], new["fine"])
+    some = (new["river"] > 30) & (new["river"] < 230)
+    assert some.any() and (abs(got["river"][some] - new["river"][some].astype(int) - 9) <= 1).all()      # the mean of flows, not bytes
+    with resume(old, ckpt_every=4, **KW) as r:
+        r.run(13)
+        r.act(RAISE)
+        r.run(13)
+    R = Recording(old)
+    assert len(R) == 11 and R.land(10)["height"][40] > new["height"][40] + 500 and "down" in R.land(10) and len(R.land(10)["down"]) == C
+    with pytest.raises(ValueError):
+        upgrade(old, tmp_path / "x")
 
 
 def test_events_and_lives(run):
