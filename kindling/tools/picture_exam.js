@@ -3,7 +3,7 @@
 //
 //   tools/look.sh node tools/picture_exam.js [--set fast|full] [--out dir] [--shard 1/2] [--minutes 8] [--only text] [--shim file]
 //        makes the pictures and judges them; run it again to go on where it stopped (what is done is kept in --out; --again forgets it)
-//   node tools/picture_exam.js --table [--set ...] [--out dir] [--save before.json]    one table of everything done so far, worst cases with pictures
+//   node tools/picture_exam.js --table [--set ...] [--out dir] [--save file.json]    one table of everything done so far, worst cases with pictures
 //   node tools/picture_exam.js --sheet [--out dir]                          contact sheets: each zoom ladder in one picture, for eyes
 //   node tools/picture_exam.js --list [--set ...]                           the jobs
 //
@@ -24,6 +24,7 @@ const args = {}; for (let i = 2; i < process.argv.length; i++) { const a = proce
 const SET = args.set || 'fast', OUT = path.resolve(args.out || path.join(require('os').tmpdir(), 'kindling-exam')), RUNS = path.resolve(args.runs || path.join(root, 'runs'));
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm' };
 const slug = s => s.replace(/[^a-z0-9.]+/gi, '-'), file = (d, id, e) => path.join(OUT, d, slug(id) + e), say = (...a) => console.log(...a);
+const NEED = ['sea', 'river', 'road', 'bridge', 'cart', 'person', 'house', 'works', 'tree', 'wood', 'field', 'machine'];      // kinds that some layer must answer for
 const PHONE = { W: 412, H: 915, dpr: 1 };
 
 // ---- the browser ----
@@ -46,9 +47,10 @@ async function browse(rec, view = PHONE, query = {}) {
     await page.waitForFunction(() => window.__kindling.ready() || window.__kindling.error, null, { timeout: 240000, polling: 200 });
     const bad = await page.evaluate(() => window.__kindling.error); if (bad) throw new Error('the viewer says: ' + bad);
     if (!await page.evaluate(() => !!window.__kindling.ctx.probe)) { if (!args.shim) throw new Error('This viewer has no ctx.probe, so nothing can be examined (docs/CONTRACTS.md, "Being examined"). --shim file.js supplies one.'); await page.addScriptTag({ path: path.resolve(args.shim) }); }
+    const answered = await page.evaluate(() => { const p = window.__kindling.ctx.probe, k = p.kinds; return typeof k === 'function' ? k.call(p) : k || null; });
     await page.addScriptTag({ path: path.join(HERE, 'page.js') });
     const next = () => got.length ? Promise.resolve(got.shift()) : new Promise((ok, no) => { const t = setTimeout(() => no(new Error('no picture came back')), 240000); wait.push(d => { clearTimeout(t); ok(d); }); });
-    const B = { page, errors, call: (name, ...a) => page.evaluate(([n, a]) => window.__exam[n](...a), [name, a]),
+    const B = { page, errors, silent: answered ? NEED.filter(k => !answered.includes(k)) : [], call: (name, ...a) => page.evaluate(([n, a]) => window.__exam[n](...a), [name, a]),
       go: async p => { if (!await B.call('go', p)) errors.push(`never settled: ${JSON.stringify(p)}`); },
       take: async o => { const w = next(); await B.call('take', o); const b = await w, n = b.indexOf(10), h = JSON.parse(b.subarray(0, n)), S = { cam: h.cam, compass: h.compass, items: h.items, masks: {}, warps: {}, heights: {} }; let at = n + 1;
         for (const p of h.parts) { const size = p.type === 'Float32Array' ? 4 : 1, raw = b.subarray(at, at + p.length * size); at += p.length * size; const a = size === 4 ? new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length)) : new Uint8Array(raw); const { W, H } = h.cam;
@@ -71,7 +73,7 @@ async function jobs() {
     if (rec === 'tot') shown.unshift({ name: 'Brashiog', uid: 2, town: 'Brashiog', frame: 370 });                  // where the owner looked
     const towns = shown.filter(p => p.uid !== undefined), first = shown[0], tag = p => `${path.basename(run(rec))}/${p.name}`;
     const main = rec === 'tot', part = 14, ladder = fast ? [first] : main ? shown : shown.filter(p => /river town|coast town|mouth|north pole/.test(p.name)), leaning = /Brashiog|coast town|confluence|mountain|north pole/;
-    for (const p of ladder) for (const tilt of !fast && main && leaning.test(p.name) ? [0, 50] : [0]) { const hs = HEIGHTS.filter(h => fast ? h < 260 && h > .09 : main && !tilt || h < 300), n = Math.ceil((hs.length - 1) / part), name = `${tag(p)}/${tilt ? 'tilted' : 'straight'}`; for (let i = 0; i < n; i++) job(`ladder/${name}/${i + 1}`, 'ladder', rec, { p, tilt, ladder: name, heights: hs.slice(i * part, (i + 1) * part + 1) }); job(`zoom/${name}`, 'cross', rec, { p, tilt, ladder: name, parts: n }); }
+    for (const p of ladder) for (const tilt of !fast && main && leaning.test(p.name) ? [0, 50] : [0]) { const hs = HEIGHTS.filter(h => fast ? h < 260 && h > .09 : main && !tilt || h < 300), n = Math.ceil((hs.length - 1) / part), name = `${tag(p)}/${fast ? 'quick' : tilt ? 'tilted' : 'straight'}`; for (let i = 0; i < n; i++) job(`ladder/${name}/${i + 1}`, 'ladder', rec, { p, tilt, ladder: name, heights: hs.slice(i * part, (i + 1) * part + 1) }); job(`zoom/${name}`, 'cross', rec, { p, tilt, ladder: name, parts: n }); }
     for (const p of fast ? [first] : shown) job(`close/${tag(p)}`, 'close', rec, { p });
     if (fast) job(`close/${tag(shown.find(p => p.name === 'mouth') || first)}`, 'close', rec, { p: shown.find(p => p.name === 'mouth') || first });
     for (const p of fast ? towns.slice(0, 1) : towns) { job(`time/${tag(p)}`, 'time', rec, { p }); job(`route/${tag(p)}`, 'route', rec, { p, away: shown[shown.length - 1] }); }
@@ -208,6 +210,7 @@ async function main() {
     const t = Date.now(), R = new Report(j.id); if (j.kind === 'cross') { let ready = true; for (let i = 1; i <= j.parts; i++) if (!fs.existsSync(file('done', `ladder/${j.ladder}/${i}`, '.json'))) ready = false; if (!ready) continue; }
     else if (!BARE[j.kind] && (!B || on !== group(j))) { if (B) await B.close(); B = null; B = await browse(j.rec === 'sim:' ? 'sim:' : run(j.rec), j.view, j.rec === 'sim:' ? { seed: 7 } : {}); on = group(j); }
     try { if (B) B.errors.length = 0; await DO[j.kind](B, j, R); } catch (e) { R.add(C.F('the job ran', 0, 1, 0, 'errors', String(e.stack || e).slice(0, 400)), j.id); if (B && !BARE[j.kind]) { await B.close().catch(() => {}); B = null; } }
+    if (B && !BARE[j.kind]) R.add(C.F('every kind can be examined', 0, B.silent.length, 0, 'kinds', B.silent.length ? `no layer answers ctx.probe for ${B.silent.join(', ')}, so nothing is known about them` : 'all answer'), j.id);
     if (B && !BARE[j.kind]) R.add(C.F('no errors in the console', 0, B.errors.length, 0, 'errors', B.errors[0] || 'none'), j.id);
     const l = R.save({ seconds: Math.round((Date.now() - t) / 1000) }), bad = l.filter(f => f.fail); failed += bad.length; say(`${bad.length ? 'FAIL' : 'pass'}  ${j.id}  (${l.length - bad.length} of ${l.length} checks passed, ${Math.round((Date.now() - t) / 1000)} s)`); for (const f of bad) say(`        ${f.check}: ${f.note} [${f.value} ${f.unit}, limit ${f.limit}] at ${f.at}`);
   } } finally { if (B) await B.close(); }
@@ -216,8 +219,10 @@ async function main() {
 /** Everything done so far in one table, by check. */
 function table(list) {
   const by = new Map(); let n = 0; for (const j of list) { if (!done(j)) continue; n++; for (const f of JSON.parse(fs.readFileSync(file('done', j.id, '.json'))).findings) { const e = by.get(f.check) || by.set(f.check, { check: f.check, law: f.law, looked: 0, failed: 0, worst: null }).get(f.check); e.looked += f.n; e.failed += f.failed; if (!e.worst || f.value > e.worst.value) e.worst = { ...f, job: j.id }; } }
+  // a check that looked at nothing proves nothing: whatever could be judged before must be judged again
+  const ref = path.join(HERE, 'before.json'); if (n === list.length && !args.only && !args.save && fs.existsSync(ref)) for (const r of JSON.parse(fs.readFileSync(ref))[SET]?.checks || []) if (!by.has(r.check)) by.set(r.check, { check: r.check, law: r.law, looked: 0, failed: 1, worst: { value: 0, unit: '', limit: r.limit, note: 'never judged, although it was in tests/picture/before.json: is the thing drawn at all, and reported by ctx.probe?', job: 'none', at: '' } });
   const rows = [...by.values()].sort((a, b) => (b.failed > 0) - (a.failed > 0) || a.law - b.law || a.check.localeCompare(b.check)); say(`${n} of ${list.length} jobs done. ${rows.filter(r => r.failed).length} of ${rows.length} checks fail.\n`); for (const r of rows) { const w = r.worst; say(`${r.failed ? 'FAIL' : 'pass'}  law ${r.law}  ${r.check.padEnd(42)} ${String(r.failed).padStart(5)} of ${String(r.looked).padEnd(5)} worst ${w.value} ${w.unit} (limit ${w.limit})`); if (r.failed) say(`                ${w.note}\n                ${w.job}, ${w.at}${w.picture ? `, ${path.join(OUT, w.picture)}` : ''}`); }
-  if (args.save) fs.writeFileSync(path.resolve(args.save), JSON.stringify({ set: SET, jobs_done: n, jobs: list.length, checks: rows.map(r => ({ check: r.check, law: r.law, looked: r.looked, failed: r.failed, worst: r.worst.value, limit: r.worst.limit, unit: r.worst.unit, note: r.worst.note, where: `${r.worst.job}, ${r.worst.at}` })) }, null, 1) + '\n'); process.exitCode = rows.some(r => r.failed) ? 1 : n < list.length ? 3 : 0;
+  if (args.save) { const f = path.resolve(args.save), all = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f)) : {}; all[SET] = { jobs_done: n, jobs: list.length, not_done: list.filter(j => !done(j)).length > 40 ? 'see jobs' : list.filter(j => !done(j)).map(j => j.id), checks: rows.map(r => ({ check: r.check, law: r.law, looked: r.looked, failed: r.failed, worst: r.worst.value, limit: r.worst.limit, unit: r.worst.unit, note: r.worst.note, where: `${r.worst.job}, ${r.worst.at}` })) }; fs.writeFileSync(f, JSON.stringify(all, null, 1) + '\n'); } process.exitCode = rows.some(r => r.failed) ? 1 : n < list.length ? 3 : 0;
 }
 /** A zoom in one picture, every fourth step at full phone size, eight in a row. */
 async function sheet() { const L = new Map(); for (const j of await jobs()) if (j.kind === 'ladder') for (const h of j.heights) if (HEIGHTS.indexOf(h) % 4 === 0) (L.get(j.ladder) || L.set(j.ladder, new Set()).get(j.ladder)).add(h);
