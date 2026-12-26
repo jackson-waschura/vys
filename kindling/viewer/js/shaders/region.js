@@ -72,7 +72,7 @@ vec2 standing(Town t, float cat, float idx, float seed) {
   float ruin = max(was * (1. - alive), hurt);
   return vec2(max(alive, was * (1. - t.a.y * .55)), ruin);
 }
-float kept(float lod, float q) { return smoothstep(0., .3, 1.3 / (q * q) - lod); }`;
+float kept(float lod, float q) { return smoothstep(0., .3, 1.7 * pow(q, -1.6) - lod); }`;
 
 const BUILD_ATTR = /* glsl */`
 in vec4 aA, aB, aC;           // x z yaw slot | size height category index | seed lod foot tall (tall < 0: stretch along x)
@@ -344,7 +344,7 @@ vec3 onSphere() { return (position - uEyeHi) + (aLo - uEyeLo); }`;
 export const RIVER_VERT = `${STRIP_GLSL}
 uniform float uK, uCell; out vec3 vRel; out vec4 vV; flat out vec3 vD0; out vec3 vD; out vec4 vF; out float vWide;
 void main() {
-  float half0 = aS.z, cap = .3 * uCell / (2. * half0 + 260.), k = pow(pow(uK, -4.) + pow(cap, -4.), -.25), wide = half0 * k;
+  float half0 = aS.z, cap = .42 * uCell / (2. * half0 + 260.), k = pow(pow(uK, -4.) + pow(cap, -4.), -.25), wide = half0 * k;
   vec3 d = normalize(position); float m = max(metresAt(d), 0.);
   vec3 rel = (onSphere() + aAcross * (aS.x * (wide * 1.35 + 1.2 * k) * M) + d * (m * RELIEF * M + .02 * M)) * .9968;
   vRel = rel; vD = d; vD0 = d; vV = vec4(aS.x * 1.35, aS.y, aS.w, k); vF = field(0, d); vWide = wide;

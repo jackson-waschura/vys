@@ -89,8 +89,8 @@ export function create(ctx) {
   let past = [];                       // sites with an end, for ruins: {uid, cell, end (frame)}
   const born = new Map();              // cell -> true: where towns ever stood, for the way roads leave
   function census() {
-    past = []; born.clear();
-    for (const k in data.sites) { const s = data.sites[k]; born.set(s.cell, true); if (s.ended_step !== null && s.ended_step !== undefined) past.push({ uid: +k, cell: s.cell, end: (s.ended_step - data.step0) / data.stepsPerFrame, pop: 0, asked: false }); }
+    past = []; born.clear(); twin.clear(); const held = new Map();
+    for (const k in data.sites) { const s = data.sites[k]; born.set(s.cell, true); const h = held.get(s.cell) || 0; if (h) twin.set(+k, h); held.set(s.cell, h + 1); if (s.ended_step !== null && s.ended_step !== undefined) past.push({ uid: +k, cell: s.cell, end: (s.ended_step - data.step0) / data.stepsPerFrame, pop: 0, asked: false }); }
     plans.clear();
   }
   const kinds = new Map(), kind = id => { let k = kinds.get(id); if (k === undefined) { const d = data.designById.get(id); k = kindOf(d); if (d) kinds.set(id, k); } return k; };
@@ -102,17 +102,23 @@ export function create(ctx) {
 
   // ---- plans ---------------------------------------------------------------------------------------------------------------
   const plans = new Map(), v = new THREE.Vector3(), X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3(), O = new Float64Array(6);
-  function basis(cell) { grid.dir(cell, Y); X.set(-Y.y, Y.x, 0).normalize(); Z.crossVectors(X, Y); }
+  const twin = new Map();              // uid -> how many older sites share its cell
+  /** East (X), up (Y) and south (Z) at a site. A second town in one cell stands a little way off. */
+  function basis(cell, uid) {
+    grid.dir(cell, Y); X.set(-Y.y, Y.x, 0).normalize(); Z.crossVectors(X, Y);
+    const k = twin.get(uid); if (!k) return;
+    const a = k * 2.4 + cell, d = .3 * cellKm / RADIUS_KM; Y.addScaledVector(X, Math.cos(a) * d).addScaledVector(Z, Math.sin(a) * d).normalize(); X.set(-Y.y, Y.x, 0).normalize(); Z.crossVectors(X, Y);
+  }
   function plan(uid, cell) {
     const key = `${uid}:${cell}`, old = plans.get(key);
     if (old && old.land === view.land.key) return old;
-    const t0 = performance.now(), land = view.land; basis(cell);
+    const t0 = performance.now(), land = view.land; basis(cell, uid);
     // roads leave a cell towards its neighbours; the likeliest are those with other towns that way
     const out = [];
     for (let q = 0; q < 4; q++) { let c = cell, near = 0; for (let i = 1; i <= 9; i++) { c = grid.nbr[c * 4 + q]; if (land.height[c] <= 0) break; if (born.has(c)) { near = 10 - i; break; } if (i < 5) near += .1; } const c1 = grid.nbr[cell * 4 + q]; if (land.height[c1] <= 0) near = -1; course.node(c1, born.has(c1), O, 0); v.set(O[0], O[1], O[2]).sub(Y); out.push({ a: Math.atan2(v.dot(Z), v.dot(X)), near }); }
     out.sort((a, b) => b.near - a.near);
     const map = course.rivers(land); let river = null;
-    if (land.river[cell] >= 60 && course.riverRun(map, cell, O, 0)) { v.set(O[0], O[1], O[2]); river = { angle: Math.atan2(v.dot(Z), v.dot(X)), half: Course.halfWidth(land.river[cell]) }; }
+    if (land.river[cell] >= 60 && !twin.get(uid) && course.riverRun(map, cell, O, 0)) { v.set(O[0], O[1], O[2]); river = { angle: Math.atan2(v.dot(Z), v.dot(X)), half: Course.halfWidth(land.river[cell]) }; }
     const p = layout(uid, out.filter(o => o.near >= 0).map(o => o.a), river);
     // to buffers: per shape, slot left empty
     p.land = land.key; p.by = new Map(); p.shade = []; p.smoke = [];
@@ -124,7 +130,7 @@ export function create(ctx) {
       if (b[1] > 0) p.shade.push(row);
       const f = FLUE[k]; if (f && (k !== 'hut' && k !== 'gable' && k !== 'hip' || hash(uid, i, 9) < .42)) p.smoke.push([...row, ...f]);
     }
-    p.ground = p.paint.map(([type, x, z, yaw, len, wid, cat, index, seed]) => [x, z, yaw, 0, len, wid, cat, index, seed, type === PAINT.field ? 0 : 0, type, 0]);
+    p.ground = p.paint.map(([type, x, z, yaw, len, wid, cat, index, seed]) => [x, z, yaw, 0, len, wid, cat, index, seed, 0, PAINT[type], 0]);
     p.ground.sort((a, b) => order(a[10]) - order(b[10]));
     const ms = performance.now() - t0; stats.layoutMs = Math.max(stats.layoutMs * .9, ms);
     plans.set(key, p); if (plans.size > 260) plans.delete(plans.keys().next().value);
@@ -170,7 +176,7 @@ export function create(ctx) {
         const key = `${c.uid}:${c.cell}`, ready = plans.get(key)?.land === view.land.key;
         if (!ready && planned++ > (ctx.app.opts.shot ? 99 : 0)) { waitingPlans = true; continue; }             // one new plan per picture
         s.plan = plan(c.uid, c.cell); s.uid = c.uid; s.cell = c.cell; s.fade = ctx.app.opts.shot ? 1 : 0; s.peak = 0; s.peakAt = -1; s.lod = 0; byUid.set(c.uid, s); dirty = true;
-        basis(c.cell); s.dir.copy(Y); s.X.copy(X); s.Z.copy(Z);
+        basis(c.cell, c.uid); s.dir.copy(Y); s.X.copy(X); s.Z.copy(Z);
         const lat = Math.abs(Y.z), a = (lat < .5 ? Math.PI : 0) + (hash(c.uid, 3) - .5) * 1.4; s.wind[0] = Math.cos(a); s.wind[1] = Math.sin(a);
       } else if (s.plan.land !== view.land.key && !planned++) { s.plan = plan(c.uid, c.cell); dirty = true; }
       s.seen = tick; s.near = c.near; s.ended = c.ended;
@@ -222,7 +228,7 @@ export function create(ctx) {
       if (e.uid !== s.uid) { const x = grid.xyz, d = (x[e.cell * 3] * s.dir.x + x[e.cell * 3 + 1] * s.dir.y + x[e.cell * 3 + 2] * s.dir.z); if (d < Math.cos(cellKm * 1.6 / RADIUS_KM) || e.uid >= 0) continue; }
       hurt = Math.max(hurt, HARM[e.kind] * (.4 + .6 * e.mag) * Math.exp(-age / 7)); burnt = Math.max(burnt, (BURN[e.kind] || 0) * Math.exp(-age / 9));
     }
-    const cap = .3 * cellKm * 1000 / (2 * P.half + 260), Kg = larger(dist), K = Math.pow(Math.pow(Kg, -4) + Math.pow(cap, -4), -.25), q = clamp(Kg / K, 1, 3.2);
+    const cap = .42 * cellKm * 1000 / (2 * P.half + 260), Kg = larger(dist), K = Math.pow(Math.pow(Kg, -4) + Math.pow(cap, -4), -.25), q = clamp(Kg / K, 1, 3.2);
     s.fade = Math.min(1, s.fade + dt * 1.6); const fade = s.fade * smooth(far, nearFade, dist);
     s.q = q; s.K = K * fade; s.radius = P.far[Math.min(MAX.home, Math.round(gone ? was * .6 : now))]; s.pop = pop;
     sh.folkColor(one(S.folk), rgb);
@@ -253,7 +259,7 @@ export function create(ctx) {
       const k = n - pool.n; pool.n = n; return k;
     };
     for (const s of list) {
-      const thin = 1.35 / (s.lod * s.lod), budget = left > 900 ? 1 : left > 0 ? .4 : .12, max = Math.min(thin, s.near > view.height_km * 2.2 + 3 ? .5 : 2) * budget;
+      const thin = 1.75 / Math.pow(s.lod, 1.6), budget = left > 900 ? 1 : left > 0 ? .4 : .12, max = Math.min(thin, s.near > view.height_km * 2.2 + 3 ? .5 : 2) * budget;
       for (const [k, src] of s.plan.by) left -= put(pools[k], src, s.slot, max);
       put(paintPool, s.plan.ground, s.slot, 9); put(shadePool, s.plan.shade, s.slot, max); put(smokePool, s.plan.smoke, s.slot, max * .8);
     }
@@ -404,7 +410,7 @@ export function create(ctx) {
   const api = ctx.region = {
     K: 1, stats, kindOf,
     town: uid => byUid.get(uid) || null,
-    place(uid, x, z, out) { const s = byUid.get(uid), cell = s ? s.cell : data.sites[uid]?.cell; if (cell === undefined) return null; basis(cell); return out.copy(Y).addScaledVector(X, x * M).addScaledVector(Z, z * M).normalize(); },
+    place(uid, x, z, out) { const s = byUid.get(uid), cell = s ? s.cell : data.sites[uid]?.cell; if (cell === undefined) return null; basis(cell, uid); return out.copy(Y).addScaledVector(X, x * M).addScaledVector(Z, z * M).normalize(); },
     yard(uid, design, copy = 0) {
       const cell = byUid.get(uid)?.cell ?? data.sites[uid]?.cell; if (cell === undefined || !view.land) return null;
       const p = plan(uid, cell), k = kindOf(data.designById.get(design)), own = p.works[CATNAME[k]], w = own.length ? own : p.works[5];
@@ -447,9 +453,10 @@ export function create(ctx) {
       const vw = ray.view, d = rig.dist * RADIUS_KM; if (d > 420 || !vw.a) return null;
       const t = vw.a.sites, x = grid.xyz, f = rig.focus, tan = Math.tan(rig.fov * Math.PI / 360); let best = null, bd = 1e9;
       for (let r = 0; r < t.n; r++) {
-        const o = r * t.stride, c = t.rows[o + S.cell] * 3; if (x[c] * f.x + x[c + 1] * f.y + x[c + 2] * f.z < .75) continue;
-        v.set(x[c], x[c + 1], x[c + 2]); if (v.dot(E) < 1) continue;
-        const s = byUid.get(t.rows[o]); if (s) v.addScaledVector(s.X, s.plan.hearth.x * s.K * M).addScaledVector(s.Z, s.plan.hearth.z * s.K * M).normalize();
+        const o = r * t.stride, c = t.rows[o + S.cell] * 3, s = byUid.get(t.rows[o]); if (x[c] * f.x + x[c + 1] * f.y + x[c + 2] * f.z < .75) continue;
+        if (s) v.copy(s.dir); else v.set(x[c], x[c + 1], x[c + 2]);
+        if (v.dot(E) < 1) continue;
+        if (s) v.addScaledVector(s.X, s.plan.hearth.x * s.K * M).addScaledVector(s.Z, s.plan.hearth.z * s.K * M).normalize();
         v.multiplyScalar(s ? s.r : groundRadius(vw.land.height[c / 3])).sub(E); const z = -v.dot(rig.back); if (z <= 0) continue;
         const px = v.dot(rig.right) / (z * tan * vw.w / vw.h) * vw.w / 2 + vw.w / 2 + rig.shift.x, py = vw.h / 2 - v.dot(rig.up) / (z * tan) * vw.h / 2 + rig.shift.y;
         const big = s ? Math.min(90, s.radius * s.K * M / z / tan * vw.h / 2 * .8) : 0, q = Math.max(0, Math.hypot(px - ray.x, py - ray.y) - big);

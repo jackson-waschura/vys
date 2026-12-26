@@ -263,7 +263,8 @@ void main() {
 
   // gold thread where machines give power
   float ply = .5 + .5 * sin((net.g * 9. + fine * .4) * 6.2832);
-  float gold = smoothstep(mix(.10, .62, sqrt(near)), mix(.55, .88, sqrt(near)), net.g + (ply - .5) * .10 * near) * mix(1., .55 + .35 * ply, near) * smoothstep(60., 170., uEyeH) * (1. - over * (id == 5 ? .2 : .85));
+  float slim = smoothstep(620., 130., uEyeH);                                                   // the cord stays a cord as you come down
+  float gold = smoothstep(mix(.10, .50, slim), mix(.55, .74, slim), net.g + (ply - .5) * .10 * near) * mix(1., .55 + .35 * ply, near) * smoothstep(60., 170., uEyeH) * (1. - over * (id == 5 ? .2 : .85));
   vec3 gd = vec3(.86,.62,.25) * (.40 + .80 * clamp(lit, 0., 1.5)) + vec3(1.,.92,.68) * pow(sat(dot(N, Hv)), 10.) * .75;
   c = mix(c, gd * lightCol, gold * .94);
 
@@ -291,7 +292,7 @@ void main() {
   float web = (net.r * net.r * .55 + net.g * net.g * 1.5) * (1. - near * .80);
   vec3 ember = mix(vec3(1.,.44,.15), vec3(1.,.80,.46), smoothstep(.25, .75, pw));
   vec3 lights = ember * (glow * (.30 + .85 * pw) + web * smoothstep(.05, .4, max(pw, ppl * .6)) + (dye.a * dye.a * (.05 + .22 * pw) + smoothstep(.45, .95, dye.a) * .16) * (1. - near * .5));
-  c += lights * dark * (1. - over * .7) * uNightGlow * smoothstep(1.5, 14., uEyeH);                 // closer than this, houses have their own windows
+  c += lights * dark * (1. - over * .7) * uNightGlow * smoothstep(4., 30., uEyeH);                 // closer than this, houses have their own windows
 
   // ---- air ----
   if (uCloudOn > 0.) {

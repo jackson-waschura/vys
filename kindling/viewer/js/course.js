@@ -51,8 +51,15 @@ export class Course {
       const t = i / (end ? n - 1 : n), t2 = t * t, t3 = t2 * t;
       const h0 = 2 * t3 - 3 * t2 + 1, h1 = t3 - 2 * t2 + t, h2 = 3 * t2 - 2 * t3, h3 = t3 - t2;
       const k0 = 6 * t2 - 6 * t, k1 = 3 * t2 - 4 * t + 1, k2 = -k0, k3 = 3 * t2 - 2 * t;
-      let l = 0;
-      for (let d = 0; d < 3; d++) { p[d] = A[a + d] * h0 + OA[oa + d] * h1 + B[b + d] * h2 + IB[ib + d] * h3; l += p[d] * p[d]; }
+      let l = 0, sa = 0, sb = 0;                      // near a town the thread follows its tangent
+      if (quietA && t < .4) { sa = t < .1 ? 1 : (.4 - t) / .3; sa *= sa * (3 - 2 * sa); }
+      if (quietB && t > .6) { sb = t > .9 ? 1 : (t - .6) / .3; sb *= sb * (3 - 2 * sb); }
+      for (let d = 0; d < 3; d++) {
+        let v = A[a + d] * h0 + OA[oa + d] * h1 + B[b + d] * h2 + IB[ib + d] * h3;
+        if (sa) v += (A[a + d] + OA[oa + d] * t - v) * sa;
+        if (sb) v += (B[b + d] - IB[ib + d] * (1 - t) - v) * sb;
+        p[d] = v; l += v * v;
+      }
       l = 1 / Math.sqrt(l); p[0] *= l; p[1] *= l; p[2] *= l;
       const ax = A[a] * k0 + OA[oa] * k1 + B[b] * k2 + IB[ib] * k3, ay = A[a + 1] * k0 + OA[oa + 1] * k1 + B[b + 1] * k2 + IB[ib + 1] * k3,
         az = A[a + 2] * k0 + OA[oa + 2] * k1 + B[b + 2] * k2 + IB[ib + 2] * k3;

@@ -47,7 +47,7 @@ export function layout(uid, arms, river) {
       dir += bend * .35 + sin(s * .031 + wig) * .055;
       const qx = x + cos(dir) * 12, qz = z + sin(dir) * 12;
       if (wet(qx, qz, 7)) {
-        if (!main || !bridgeable) break;
+        if (!main || !bridgeable || Math.abs(across(qx, qz)) >= half + 7) break;
         if (bridge && Math.hypot(bridge.x - qx, bridge.z - qz) > half + 50) break;
         // straight over, square to the water
         const start = across(x, z), sgn = start > 0 ? -1 : 1, gap = Math.abs(start) + half + 9;
@@ -184,17 +184,15 @@ export function layout(uid, arms, river) {
   }
 
   // ---- fields: blocks of strips, each block ploughed its own way ------------------------------------------------------------
-  const plots = [];
-  for (let b = 0; b < 90; b++) {
-    const a = b * 2.39996 + R() * .5, d = 66 + Math.sqrt(b / 90) * 520 + R() * 30, x = px + cos(a) * d, z = pz + sin(a) * d, yaw = a + (R() - .5) * 1.2;
-    const rows = 1 + Math.floor(R() * 3), w = 30 + R() * 16, l = 58 + R() * 30;
-    for (let i = 0; i < rows; i++) {
-      const o = (i - (rows - 1) / 2) * (w + 2.5), fx = x + sin(yaw) * o, fz = z + cos(yaw) * o;
-      if (wet(fx, fz, l * .55)) continue;
-      if (plots.some(p => Math.hypot(p.x - fx, p.z - fz) < (p.l + l) * .37 + 5) || pit && Math.hypot(pit.x - fx, pit.z - fz) < 92) continue;
-      const c = cos(yaw), s = sin(yaw);
-      if ([-1, 1].some(u => wet(fx + c * u * l / 2, fz - s * u * l / 2, 8))) continue;
-      plots.push({ x: fx, z: fz, yaw, w, l, d: Math.hypot(fx - px, fz - pz) * (.8 + R() * .4), block: b });
+  const plots = [], B = 122, tw = R() * PI, tc = cos(tw), ts = sin(tw);
+  for (let i = -5; i <= 5; i++) for (let j = -5; j <= 5; j++) {
+    const u = (i + (j & 1) * .5 + (R() - .5) * .10) * B, w = (j + (R() - .5) * .10) * B * .98, x = px + tc * u - ts * w, z = pz + ts * u + tc * w, d = Math.hypot(x - px, z - pz);
+    if (d > 610 || pit && Math.hypot(pit.x - x, pit.z - z) < 96) continue;
+    const yaw = -tw + (R() - .5) * .30 + (R() < .5 ? PI / 2 : 0), n = 3 + Math.floor(R() * 3), len = 100 + R() * 12, c = cos(yaw), s = sin(yaw);
+    for (let k = 0; k < n; k++) {
+      const wd = 108 / n, o = (k - (n - 1) / 2) * wd, l = len * (.86 + R() * .14), sh = (R() - .5) * 7, fx = x + s * o + c * sh, fz = z + c * o - s * sh;
+      if ([-1, -.5, 0, .5, 1].some(q => wet(fx + c * q * l / 2, fz - s * q * l / 2, 9 + wd / 2))) continue;
+      plots.push({ x: fx, z: fz, yaw, w: wd - 2.6, l, d: d + k * 6 + R() * 50 });
     }
   }
   plots.sort((a, b) => a.d - b.d);

@@ -52,13 +52,21 @@ def fresh_net(key):
 
 
 def drive(x):
-    """[n, N_PLAN] what empty bellies and cold rooms demand of anyone, learned or not."""
+    """[n, N_PLAN] what bellies, rooms and stores demand of anyone, learned or not. Want pulls hands to food and
+    fuel; full stores with no winter coming set them free for tools, digging and new ideas, most of all where
+    much is wanted. The toy economy prices invention poorly, so this part is not left to training there."""
     f = lambda n: x[:, FI[n]]
-    bare = jnp.clip(1 - f("food_weeks") / .33, 0, 1)                   # under four weeks in store
-    chill = jnp.clip(1 - f("fuel") / .1, 0, 1) * jnp.clip(.6 - f("temp"), 0, 1)
+    c = lambda v: jnp.clip(v, 0, 1)
+    bare = c(1 - f("food_weeks") / .33)                                # under four weeks in store
+    chill = c(1 - f("fuel") / .1) * c(.6 - f("temp"))
+    plenty = c((f("food_weeks") - .42) / .28) * f("fed") * c(2 * f("warm") - 1) * (1 - .7 * c(-f("outlook")))   # 6..19 weeks
+    lack = x[:, FI["want_0"]:].max(1)                                  # the machine effect most missed here
     d = jnp.zeros((x.shape[0], K.N_PLAN))
-    d = d.at[:, PL["food"]].set(2.2 * jnp.clip(1 - f("fed"), 0, 1) + .7 * bare)
-    return d.at[:, PL["fuel"]].set(1.8 * jnp.clip(1 - f("warm"), 0, 1) + .7 * chill)
+    put = {"food": 2.2 * c(1 - f("fed")) + .7 * bare - 1.1 * plenty,
+           "fuel": 1.8 * c(1 - f("warm")) + .7 * chill - .8 * c((f("fuel") - .3) / .3),
+           "build": .8 * c(1 - f("housed")), "mine": .5 * plenty, "make": .5 * plenty + 1.6 * f("machines"),
+           "invent": .4 * plenty + 1.3 * lack * (.35 + .65 * plenty), "trade": .4 * plenty}
+    return d.at[:, jnp.array([PL[k] for k in put])].set(jnp.stack(list(put.values()), 1))
 
 
 def load_net(key):
