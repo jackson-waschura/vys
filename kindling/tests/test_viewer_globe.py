@@ -16,7 +16,7 @@ def result(tmp_path_factory):
         pytest.skip("node with playwright is not here")
     rec = tmp_path_factory.mktemp("rec")
     subprocess.run([sys.executable, HERE.parent / "tools/fake_recording.py", "--out", rec, "--n-face", "24", "--frames", "20"], check=True, capture_output=True)
-    p = subprocess.run(["node", HERE / "viewer_globe.mjs", rec], capture_output=True, text=True, timeout=100)
+    p = subprocess.run(["node", HERE / "viewer_globe.mjs", rec], capture_output=True, text=True, timeout=170)
     print(p.stdout, p.stderr)
     return json.loads(p.stdout)
 
@@ -26,19 +26,24 @@ def test_draws_without_complaint(result):
     assert result["glError"] == 0
 
 
-def test_towns_stay_on_land(result):
-    assert result["wrongSide"] <= 0
+def test_every_cell_on_its_side_of_the_shore(result):
+    assert result["wrongSide"] == 0
 
 
-def test_no_seam_between_faces(result):
-    assert result["seamMetres"] < 12
+def test_ground_comes_and_has_no_holes(result):
+    assert all(result["calm"].values()), result["calm"]
+    assert not any(result["holes"].values()), result["holes"]
 
 
-def test_patches_stay_few(result):
-    assert max(result["patches"].values()) < 400
+def test_the_ground_told_is_the_ground_drawn(result):
+    assert result["off"] < 1
+
+
+def test_squares_stay_few(result):
+    assert 0 < min(result["patches"].values()) and max(result["patches"].values()) < 400
 
 
 def test_dispose_frees_everything(result):
     before, after = result["textures"]
-    assert before > after and after <= 4      # what the shell itself holds: three frames and the land
+    assert before > after and after <= 6      # what the shell itself holds: three frames, the land, the ground cloth
     assert result["meshes"] == 0

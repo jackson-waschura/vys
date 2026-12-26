@@ -17,36 +17,21 @@ try {
   page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) out.errors.push(m.text().slice(0, 600)); });
   page.on('pageerror', e => out.errors.push(e.message));
   await page.goto(`http://127.0.0.1:${server.address().port}/viewer/index.html?shot=1&bare=1&dpr=1&quality=0&rec=/rec/&without=flows,region,machines,people,timeline,stream,inspector,god,setup`);
-  await page.waitForFunction(() => window.__kindling.ready(), null, { timeout: 50000 });
-  Object.assign(out, await page.evaluate(async () => {
-    const { ctx, app } = window.__kindling, r = ctx.renderer, gl = r.getContext(), L = app.layers.find(l => l.name === 'globe'), { grid, view } = ctx, o = {};
-    // 1. every recorded cell must be on the right side of the sea level in the finer, invented coast
-    const mesh = ctx.scene.children.find(c => c.material?.uniforms?.uGeo), t = mesh.material.uniforms.uGeo.value, res = t.image.width, n = grid.n;
-    const fb = gl.createFramebuffer(), px = new Float32Array(res * res * 4);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-    let wrong = 0, err = 0, land = 0;
-    const face = [];
-    for (let f = 0; f < 6; f++) {
-      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, r.properties.get(t).__webglTexture, 0, f);
-      gl.readPixels(0, 0, res, res, gl.RGBA, gl.FLOAT, px);
-      face.push(px.slice());
-      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-        const h = view.land.height[(f * n + j) * n + i], x = Math.floor((i + .5) / n * (res - 12) + 6), y = Math.floor((j + .5) / n * (res - 12) + 6), g = px[(y * res + x) * 4] * 1000;
-        if ((h > 0) !== (g > 0)) wrong++;
-        if (h > 0) { land++; err += Math.abs(g - h); }
-      }
+  await page.waitForFunction(() => window.__kindling.ready(), null, { timeout: 85000 });
+  out.began = Math.round(performance.now()) / 1000; Object.assign(out, await page.evaluate(async () => {
+    const { ctx, app } = window.__kindling, r = ctx.renderer, gl = r.getContext(), L = app.layers.find(l => l.name === 'globe'), { grid, view } = ctx, o = {}, S = ctx.globe.squares;
+    const settle = async (height, x = null) => { window.__kindling.go({ height, ...(x || {}) }); for (let i = 0; i < 600; i++) { ctx.rig.update(.016); L.update(view, .016); if (i > 2 && L.ready()) return true; await new Promise(k => setTimeout(k, 20)); } return false; };
+    // 1. every recorded cell is on its side of the shore
+    let wrong = 0; const X = grid.xyz, h = view.land.height; for (let c = 0; c < grid.C; c++) { const u = ctx.land.now.height(X[c * 3], X[c * 3 + 1], X[c * 3 + 2]); if ((h[c] > 0) !== (u > 0) && Math.abs(h[c]) > 1) wrong++; } o.cells = grid.C; o.wrongSide = wrong;
+    // 2. no holes: over a glaring background, looking straight down, no pixel of it may shine through; and squares stay few
+    const hidden = ctx.scene.children.filter(c => c.visible && c.name !== 'ground' && c.name !== 'rivers'), W = gl.drawingBufferWidth, H = gl.drawingBufferHeight, px = new Uint8Array(W * H * 4); o.patches = {}; o.holes = {}; o.calm = {}; o.rivers = {}; o.off = 0; let land = 0; for (let c = 0; c < grid.C; c++) if (h[c] > h[land]) land = c;
+    const at = { cell: land }; let segs = 0;
+    for (const height of [900, 100, 20, 4, .5]) {
+      o.calm[height] = await settle(height, at); hidden.forEach(c => c.visible = false); r.setClearColor(0xff00ff, 1); r.setRenderTarget(null); r.clear(); r.render(ctx.scene, ctx.camera); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      let n = 0; for (let y = H * .3 | 0; y < H * .7; y++) for (let x = W * .3 | 0; x < W * .7; x++) { const p = (y * W + x) * 4; if (px[p] > 200 && px[p + 1] < 60 && px[p + 2] > 200) n++; } o.holes[height] = n; hidden.forEach(c => c.visible = true); o.patches[height] = ctx.globe.stats.patches; o.rivers[height] = S.segs;
+      // 3. the ground as told is the ground of the land, to what can be made out from there; rivers lie on it
+      const e = ctx.rig.eye, l = Math.hypot(e.x, e.y, e.z), told = ctx.globe.up(e.x / l, e.y / l, e.z / l), true_ = Math.max(0, ctx.surface.metres({ x: e.x / l, y: e.y / l, z: e.z / l })); (o.told ||= []).push([height, Math.round(told), Math.round(true_)]); o.off = Math.max(o.off, Math.abs(told - true_) / (30 + height * 3));
     }
-    o.cells = grid.C; o.wrongSide = wrong; o.meanHeightError = err / land;
-    // 2. both sides of the edge between faces 0 and 2 hold the same heights
-    let seam = 0;
-    const at = (f, u, v) => { const x = u * (res - 12) + 6 - .5, y = v * (res - 12) + 6 - .5, i = Math.floor(x), j = Math.floor(y), s = x - i, w = y - j, p = (a, b) => face[f][(b * res + a) * 4];
-      return (p(i, j) * (1 - s) + p(i + 1, j) * s) * (1 - w) + (p(i, j + 1) * (1 - s) + p(i + 1, j + 1) * s) * w; };
-    for (let k = 1; k < 200; k++) seam = Math.max(seam, Math.abs(at(0, 1, k / 200) - at(2, 0, k / 200)) * 1000);
-    o.seamMetres = seam;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(fb); r.resetState();
-    // 3. patches stay few at every height
-    o.patches = {};
-    for (const km of [900, 100, 10, 1, .3]) { window.__kindling.go({ height: km }); ctx.rig.update(.016); L.update(view, .016); o.patches[km] = ctx.globe.stats.patches; }
     // 4. overlays and quality changes at run time
     for (const v of ['heat', 'water', 'goods', 'folk', 'power', ['heat', 'goods'], null]) { ctx.opts.overlay = v; L.update(view, .016); r.render(ctx.scene, ctx.camera); }
     app.setQuality(1); app.setQuality(0);

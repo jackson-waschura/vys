@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { shared } from '../shaders/globe-common.js';
 import { M } from '../grid.js';
-import { hash } from '../course.js';
+import { hash } from '../land/noise.js';
 import { Baker, bakeClouds } from '../shaders/globe-bake.js';
 import { SKY_VERT, SKY_FRAG, CLOUD_VERT, CLOUD_FRAG, FALL_VERT, FALL_FRAG } from '../shaders/globe-sky.js';
 
@@ -49,10 +49,11 @@ export function create(ctx) {
       if (m && t && l) { want = shower(c, m[c] / 255, view.time) * near; cold = 1 - smooth(-1, 2.5, l[t[c]]); }
     }
     wet += (want - wet) * (ctx.app.opts.shot ? 1 : Math.min(1, dt * .8)); fall.visible = wet > .02 && opts.clouds !== false; if (!fall.visible) { was.copy(e); return; }
-    const up = FU.uUpward.value.copy(e).normalize(), x = FU.uEast.value.set(-up.y, up.x, 0).normalize(), z = FU.uSouth.value.crossVectors(x, up), L = Math.min(260, Math.max(26, d * 1.15)), s = FU.uShift.value;
-    step.copy(e).sub(was).multiplyScalar(1 / M); was.copy(e); s.x = (s.x + step.dot(x)) % 5200; s.y = (s.y + step.dot(up)) % 5200; s.z = (s.z + step.dot(z)) % 5200;
-    const b = rig.back, o = -L * .42; FU.uAhead.value.set(b.dot(x) * o, b.dot(up) * o, b.dot(z) * o);
-    FU.uBox.value.set(L, cold, wet, 2 * Math.tan(rig.fov * Math.PI / 360) / view.h); fallGeo.instanceCount = DROPS[opts.quality] || 1100;
+    const up = FU.uUpward.value.copy(e).normalize(), x = FU.uEast.value, z = FU.uSouth.value, s = FU.uShift.value;
+    x.addScaledVector(up, -x.dot(up)); if (x.lengthSq() < .01) x.copy(rig.right); x.normalize(); z.crossVectors(x, up);          // carried along with the eye: no direction is north, or it would whirl at the poles
+    step.copy(e).sub(was).multiplyScalar(1 / M); was.copy(e); s.x = (s.x + step.dot(x)) % 5780; s.y = (s.y + step.dot(up)) % 5780; s.z = (s.z + step.dot(z)) % 5780;
+    const b = rig.back, o = -.42; FU.uAhead.value.set(b.dot(x) * o, b.dot(up) * o, b.dot(z) * o);
+    FU.uBox.value.set(d, cold, wet, 2 * Math.tan(rig.fov * Math.PI / 360) / view.h); fallGeo.instanceCount = DROPS[opts.quality] || 1100;
   }
   scene.add(sky, clouds, fall);
   let wind = 0, seeThrough = 0;                                  // a measuring overlay clears the sky

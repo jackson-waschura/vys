@@ -1,48 +1,69 @@
-// The cloth itself. Vertex: quadtree patches, positions relative to the eye. Fragment: silk, sea, snow, woods and
-// fields, the peoples' dye, gold thread, lamps at night, and the measuring overlays.
+// The cloth itself, and the water that runs over it. Where the ground lies comes from the land's squares alone
+// (layers/squares.js); nothing in here moves it. What is in here is colour and light: silk, sea, snow, woods, the peoples' dye,
+// the measuring overlays. Whatever is patterned has a true size in metres and fades out where it gets finer than a pixel.
 import { RELIEF, M } from '../grid.js';
 import { FIELD_GLSL } from '../textures.js';
+import { COVER_GLSL } from '../land/wood.js';
 import { NOISE_GLSL, CLOUD_GLSL, DYE_GLSL, REMAP_GLSL } from './globe-common.js';
 import { BAKED_GLSL, TANGENT_GLSL } from './globe-bake.js';
 
 const f = x => x.toExponential(8);
 
-export const VERT = `${FIELD_GLSL}
-in vec4 aPatch;                          // a, b of the corner; size; face
-in vec2 aMorph;                          // distances where this patch starts and ends turning into the coarser one
-uniform vec3 uEyeHi, uEyeLo; uniform float uGrid, uEyeH;
-out vec3 vRel; out vec2 vAB; flat out float vFace; out float vMetres;
-vec2 eased(vec2 p) { vec2 i = floor(p), t = p - i; return i + t * t * (3. - 2. * t); }        // as in layers/ground.js: no crease through the towns
-vec3 place(vec2 g, out float m) {
-  vec2 ab = aPatch.xy + g / uGrid * aPatch.z;
-  vec3 d = faceDir(aPatch.w, ab);
-  m = landUV(vec3((eased((ab + 1.) * .5 * uN + .5) + .5) / (uN + 2.), aPatch.w)).r;
-  // the rim of the whole planet is a clean curve; heights there would only look like dents in it
-  float rim = mix(1., .22 + .78 * smoothstep(.10, .55, dot(d, normalize(uEyeHi - d))), smoothstep(260., 620., uEyeH));
-  return ((d * (1. + max(m, 0.) * rim * ${f(RELIEF * M)})) - uEyeHi) - uEyeLo;
-}
+/** One row of the table for every square drawn; see `row` in layers/squares.js. All places are relative to the eye. */
+const ROW = `precision highp float; precision highp int; precision highp sampler2DArray;
+uniform highp sampler2DArray uPos, uAtt; uniform highp sampler2D uInfo;
+vec4 info(int row, int k) { return texelFetch(uInfo, ivec2(k, row), 0); }
+/** 0: the square itself, 1: the quarter of the coarser one, for a point at a distance. */
+float turning(vec4 when, float far) { return when.z < 0. ? 1. : max(clamp((far - when.x) / (when.y - when.x), 0., 1.), 1. - when.z); }`;
+
+export const VERT = `${ROW}
+// position: u, v: 0..32 along the square; z: 1 on the skirt that hangs from its edge
+out vec3 vRel, vHere; out vec2 vAB, vSlope; out vec4 vLand, vWood; flat out float vFace;
+float metres(vec3 c, vec3 o) { float x = 2. * dot(c, o) + dot(o, o); return x / (1. + sqrt(1. + x)) * ${f(1 / (RELIEF * M))}; }        // above the sea, from a place beside the middle c of a square
+vec2 parts(float w) { return vec2(floor(w) / 31., fract(w) * 2. - 1.); }                       // valley, bend
 void main() {
-  float m; vec2 g = position.xy;
-  float far = length(place(g, m));
-  g -= fract(g * .5) * 2. * clamp((far - aMorph.x) / (aMorph.y - aMorph.x), 0., 1.);
-  vec3 rel = place(g, m);
-  vRel = rel; vMetres = m; vFace = aPatch.w; vAB = aPatch.xy + g / uGrid * aPatch.z;
-  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
+  int row = gl_InstanceID; ivec2 g = ivec2(position.xy + .5); vec4 C = info(row, 0), U = info(row, 1), when = info(row, 2), S = info(row, 3), L = info(row, 4), D = info(row, 5);
+  vec4 p = texelFetch(uPos, ivec3(g, int(C.w)), 0), a = texelFetch(uAtt, ivec3(g, int(C.w)), 0); vec3 rel = C.xyz + p.xyz; float h = metres(D.xyz, p.xyz), k = 0.; vec2 b = parts(a.w); float wet = p.w;
+  if (when.w >= 0.) {
+    int q = int(when.w + .5); ivec2 c = ivec2(q & 1, q >> 1) * 16 + g / 2, odd = g & 1, c0 = c + ivec2(odd.x * odd.y, 0), c1 = c + ivec2(odd.x * (1 - odd.y), odd.y); int s = int(U.w);
+    vec4 p0 = texelFetch(uPos, ivec3(c0, s), 0), p1 = texelFetch(uPos, ivec3(c1, s), 0), a0 = texelFetch(uAtt, ivec3(c0, s), 0), a1 = texelFetch(uAtt, ivec3(c1, s), 0); vec4 pp = (p0 + p1) * .5; vec3 there = U.xyz + pp.xyz;
+    k = turning(when, length(when.z < 0. ? there : rel));
+    if (k > 0.) {
+      float hp = metres(D.xyz + (U.xyz - C.xyz), pp.xyz); vec2 bp = (parts(a0.w) + parts(a1.w)) * .5; vec3 ap = (a0.xyz + a1.xyz) * .5;
+      if (k >= 1.) { rel = there; h = hp; wet = pp.w; a.xyz = ap; b = bp; } else { rel = mix(rel, there, k); h = mix(h, hp, k); wet = mix(wet, pp.w, k); a.xyz = mix(a.xyz, ap, k); b = mix(b, bp, k); }
+    }
+  }
+  float cell = S.z * ${f(Math.PI / 4 / M / 32)} * (1. + k), s = .06;                                       // metres between points: what the groves were asked for
+  vec4 len = vec4(3100., 1130., 410., 130.), am = vec4(.62, .56, .44, .30), gone = 1. - smoothstep(vec4(1.), vec4(3.), len / cell); s += dot(gone, am * am);
+  vWood = vec4(a.z, sqrt(s), b); vSlope = a.xy; vLand = vec4(h, wet, cell, 0.); vRel = rel; vHere = L.xyz + (rel - C.xyz) * ${f(1 / M)}; vFace = S.w; vAB = S.xy + position.xy / 32. * S.z;
+  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * (rel - D.xyz * (position.z * L.w)), 1.);
 }`;
 
-export const FRAG = `${FIELD_GLSL}${REMAP_GLSL}${NOISE_GLSL}${BAKED_GLSL}${TANGENT_GLSL}${DYE_GLSL}${CLOUD_GLSL}
-in vec3 vRel; in vec2 vAB; flat in float vFace; in float vMetres;
-uniform sampler2DArray uGeo, uAux, uDyeA, uDyeB, uNetA, uNetB;
-uniform float uGeoRes, uDyeRes, uDyeMix, uPx, uTime, uEyeH, uNightGlow, uHaveDye, uCity;
-uniform vec3 uEyeHi, uEyeLo, uSunDir, uRight, uUp;
-uniform vec4 uAir, uOver, uCut;          // uOver: overlay ids and strengths; uCut: hole for a closer layer (dir, chord)
-uniform int uDetail;
+/** Shared by ground and rivers: the light of the cloth, the air, the end of the picture. */
+const LIGHT = `
+float sat(float x) { return clamp(x, 0., 1.); }
+uniform float uPx, uTime, uEyeH, uNightGlow, uSee; uniform vec3 uEyeHi, uEyeLo, uSunDir, uRight, uUp; uniform vec4 uAir, uOver;
+vec3 lampDir(vec3 d) { return normalize(normalize(uUp * .78 - uRight * .72) * .80 + (uSunDir - d * dot(d, uSunDir)) * .55 + d * .72); }          // a map maker's lamp, top left, leaning towards wherever the sun is
+vec3 warmth(float nl) { return mix(vec3(1.), mix(vec3(1.09,.90,.70), vec3(1.), smoothstep(-.02, .42, nl)), .9); }
+vec3 starlight(vec3 col, float lit) { return mix(vec3(dot(col, vec3(.3, .55, .15))), col, .45) * mix(vec3(.250,.310,.450), vec3(.165,.205,.310), smoothstep(2., 60., uEyeH)) * (.45 + .75 * clamp(lit, 0., 1.6)) + vec3(.004,.006,.013); }
+vec3 air(vec3 c, float dist, float ndv, float nl) {
+  float day = smoothstep(-.10, .20, nl); vec3 skyC = mix(vec3(.93,.60,.42), mix(vec3(.63,.76,.83), vec3(.80,.79,.74), uAir.w * .5), smoothstep(-.02, .38, nl));
+  float rim = pow(1. - ndv, 3.4) * .62 * min(1.3, uAir.x), haze = 1. - exp(-dist * ${f(300)} / (430. / uAir.x) * smoothstep(400., 8., uEyeH) * (.35 + 1.7 * (1. - ndv)));
+  return mix(c, skyC * day + vec3(.035,.050,.085) * (1. - day), sat(max(rim, haze)) * (1. - uOver.y * .45) * smoothstep(-.22, .12, nl + .05));
+}
+/** What a measuring overlay does to the land: it stays the same land, paler and nearly grey, so that a measure can be laid over it in colour. */
+vec3 pale(vec3 c, float ground) { float g = dot(c, vec3(.32, .50, .18)); return mix(mix(vec3(g), c, .42) * .86 + vec3(.085,.075,.06), mix(vec3(g), c, .75) * .80 + vec3(.0,.012,.02), 1. - ground); }
+const vec3 SHALLOW = vec3(.500,.700,.690), DEEP = vec3(.180,.385,.470);`;
+
+export const FRAG = `// app.js knows this shader by the words uDyeA and uGeo
+precision highp float; precision highp int;
+${FIELD_GLSL}${REMAP_GLSL}${NOISE_GLSL}${BAKED_GLSL}${TANGENT_GLSL}${DYE_GLSL}${CLOUD_GLSL}${COVER_GLSL}${LIGHT}
+/*PAINT*/
+in vec3 vRel, vHere; in vec2 vAB, vSlope; in vec4 vLand, vWood; flat in float vFace;
+uniform sampler2DArray uDyeA, uDyeB, uNetA, uNetB;
+uniform float uDyeRes, uDyeMix, uHaveDye; uniform int uDetail, uMask;
 uniform vec2 uTemp;
 
-float sat(float x) { return clamp(x, 0., 1.); }
-vec3 sat3(vec3 x) { return clamp(x, 0., 1.); }
-
-// ---- measuring overlays ----
 vec3 ramp(int id, float v) {
   if (id == 1) {                        // heat: indigo frost, plain silk at freezing point, madder heat
     vec3 c = v < .5 ? mix(vec3(.17,.24,.44), vec3(.55,.68,.76), v * 2.) : mix(vec3(.94,.86,.70), vec3(.88,.55,.27), (v - .5) * 2.8);
@@ -52,284 +73,212 @@ vec3 ramp(int id, float v) {
   if (id == 3) return mix(vec3(.90,.84,.74), mix(vec3(.72,.42,.25), vec3(.32,.11,.13), sat(v * 1.6 - .6)), sat(v * 1.6));
   return mix(vec3(.42,.39,.40), mix(vec3(.80,.55,.24), vec3(1.,.89,.58), sat(v * 1.5 - .5)), sat(v * 1.5));
 }
+const mat3 TURN = mat3(.36,.48,-.8, -.8,.6,0., .48,.64,.6);                                          // askew, or the lattice of the noise shows in straight edges
+float mpp;                                // metres on the ground under one pixel
+/** Noise in waves of L metres, gone where they are finer than some pixels. xyz slope, w height. */
+vec4 wave(vec3 at, float L) { float g = smoothstep(L * .55, L * .20, mpp); return g > 0. ? noise(at / L) * g : vec4(0.); }
 
-float r1p(vec3 p) { return fract(sin(dot(p, vec3(12.99, 78.23, 37.72))) * 43758.55); }
 void main() {
   vec3 pos = uEyeHi + (uEyeLo + vRel), d = normalize(pos), V = -normalize(vRel);
-  if (uCut.w > 0. && length(d - uCut.xyz) < uCut.w) discard;
-  float dist = length(vRel), fw = dist * uPx, ndv = sat(dot(d, V));
-
-  // ---- baked relief, then finer grain in octaves chosen by the size of a pixel ----
-  vec2 guv = bakedUV(vAB, uGeoRes);
-  vec4 geo = unpackGeo(texture(uGeo, vec3(guv, vFace))), aux = texture(uAux, vec3(guv, vFace));
-  float texel = 1.5708 / uGeoRes, h = geo.r * 1000.;
+  float dist = length(vRel), fw = dist * uPx, ndv = sat(dot(d, V)), h = vLand.x, wet = vLand.y; mpp = fw * ${f(1 / M)};
+  // the shore: where the ground dips under the water. One pixel soft; its line has been cut by the squares themselves
+  float shoreW = max(length(vec2(dFdx(wet), dFdy(wet))), 1e-4), ground = sat(.5 - wet / shoreW), edge = abs(wet) / shoreW;
+  wet = sign(wet) * (exp(abs(wet)) - 1.) * 2.;                                                    // it came as a logarithm
+  if (uMask == 1) { gl_FragColor = vec4(vec3(1. - ground), 1.); return; }
   vec3 T1, T2; faceTangents(vFace, d, T1, T2);
-  vec3 slope = T1 * geo.g + T2 * geo.b;                         // rise per run, towards higher ground
-  float steep = length(slope), close = smoothstep(texel * .55, texel * .12, fw);
-  float fine = 0.; vec3 fineG = vec3(0.);
-  if (close > 0.) {
-    float lv = log2(1. / (fw * 3.2)), fr = fract(lv), k0 = floor(lv), k1 = log2(1. / (texel * 3.5));
-    for (int i = 0; i < uDetail; i++) {
-      float k = k0 - float(i), w = smoothstep(k1 - .6, k1 + .6, k) * (i == 0 ? fr : i == uDetail - 1 ? 1. - fr : 1.);
-      if (w <= 0.) continue;
-      float q = exp2(k);
-      // turn the lattice a little every octave so its axes never line up
-      vec4 n = noise((k * .5 == floor(k * .5) ? d : d.yzx) * q + k * 1.7);
-      fine += n.w * w * exp2(k1 - k);
-      fineG += (k * .5 == floor(k * .5) ? n.xyz : n.zxy) * w;
-    }
-    fineG -= d * dot(fineG, d);
-  }
-  float rough = .05 + min(steep * 1.1, .5);
-  h += fine * texel * ${f(1 / M)} * 3.5 * rough * .22;
-  float low = smoothstep(120., 8., uEyeH);                                                     // 1 = close to the ground
-  slope += fineG * rough * mix(.30, .55, low) * smoothstep(-40., 40., h);
-    float ground = smoothstep(-1., 1., h / max(6., fw * ${f(1 / M)} * (.02 + steep) * 1.3));      // 0 sea, 1 land, one pixel soft
+  vec3 slope = T1 * vSlope.x + T2 * vSlope.y; float steep = length(slope), valley = vWood.z, bend = vWood.w, K = ${f(1 / M)};
+  vec3 at = d * K;                                                                               // metres from the middle of the planet: good to some centimetres; vHere to less than one, but starts again every 1024 m
 
-  // ---- the recording, read a little off to the side so that cell edges fray ----
+  // ---- small unevenness for colour and light, in waves of fixed length
+  vec4 w1 = wave(at.yzx, 5200.), w2 = wave(at, 1700.), w3 = wave(at.zxy, 560.), w4 = wave(at, 190.), w5 = wave(at.yzx, 64.), w6 = mpp < 9. ? wave(vHere, 16.) : vec4(0.), w7 = mpp < 2. ? wave(vHere.zxy, 4.) : vec4(0.), w8 = mpp < .5 ? wave(vHere, 1.) : vec4(0.);
+  float far_ = smoothstep(4., 60., vLand.z);                                                       // up close a crease is a crease, no shading by hand
+  float big = w1.w * .6 + w2.w * .5, mid = w3.w * .6 + w4.w * .5, small = w5.w * .45 + w6.w * .55 + w7.w * .5 + w8.w * .3;
+
+  // ---- the recording. Read a little off to the side, or the net of cells would show
   float cell = 1.5708 / uN;
-  vec3 wob = noise(d / cell * .9 + 2.).xyz * .30 + noise(d / cell * 2.7).xyz * .16 + fineG * .12 * close;
-  vec3 fd = normalize(d + wob * cell), fuv = faceUV(fd);
+  vec3 wob = noise(d / cell * .8 + 2.).xyz * .34 + noise(d / cell * 2.3).xyz * .17 + noise(d / cell * 6.1 + 7.).xyz * .07; vec3 fd = normalize(d + wob * cell), fuv = faceUV(fd);
   vec4 F0 = tuned0(fieldUV(0, fuv)), F1 = fieldUV(1, fuv), F2 = tuned2(fieldUV(2, fuv));
-  float blotch = (aux.g - .5) * 2., blotchF = (aux.a - .5) * 2. + fine * .8;
-  float temp = mix(uTemp.x, uTemp.y, F0.r), moist = F0.a, snowB = F0.g, forest = F1.r, farm = F1.g, dirt = F1.b, ash = F1.a;
+  float temp = mix(uTemp.x, uTemp.y, F0.r), moist = F0.a, snowB = min(1., F0.g + F0.b * .8), dirt = F1.b, ash = F1.a;                    // the sea has ice where the land has snow: together, or the coasts of a white land would be bare
+  float damp = moist + (valley - .25) * .22 - bend * .10 * far_ + (big + mid) * .10;                    // water gathers in the valleys, ridges dry out
+  float cool = temp - max(h - 900., 0.) * .004;
 
-  // ---- silk ----
-  vec3 col = mix(vec3(.945,.880,.815), vec3(.885,.800,.735), smoothstep(300., 2600., h));
-  float dry = smoothstep(.34, .06, moist + blotch * .06);
-  col = mix(col, vec3(.930,.795,.575), dry * .75 * smoothstep(-8., 12., temp));                       // parched straw
-  col = mix(col, vec3(.760,.785,.625), smoothstep(.30, .72, moist + blotch * .10) * smoothstep(-2., 9., temp) * .85);
-  col = mix(col, vec3(.800,.765,.700), smoothstep(4., -10., temp) * .5);                             // winter straw
-  col = mix(col, vec3(.700,.625,.580), smoothstep(.10, .30, steep) * .55 + smoothstep(2200., 4200., h) * .35);
-  float crack = dry * smoothstep(18., 30., temp);
-  if (crack > 0.) crack *= smoothstep(.10, .0, abs(noise(fd / cell * 4.3).w + blotchF * .05));
-  col *= 1. - crack * .10;
-  // woods: stitched tufts that open into single stitches where cover is thin
-  vec2 lampAt = normalize(vec2(dot(uUp * .78 - uRight * .72, T1), dot(uUp * .78 - uRight * .72, T2)) + 1e-5);
-  float wood = smoothstep(.0, .22, forest * 1.12 - .5 + blotch * .30 + blotchF * .14 + .06);
-  wood *= smoothstep(.03, .14, forest);
-  vec3 leaf = mix(vec3(.325,.430,.315), vec3(.500,.525,.330), sat(blotchF * .5 + .4));
-  leaf = mix(leaf, vec3(.255,.395,.365), smoothstep(12., 2., temp) * .65);                                                // needle woods of the cold
-  leaf = mix(leaf, vec3(.565,.560,.350), smoothstep(.42, .12, moist + blotch * .12) * .70);                               // dry scrub
-  leaf = mix(leaf, vec3(.225,.400,.270), smoothstep(16., 26., temp) * smoothstep(.45, .8, moist + blotch * .15) * .70);   // wet heat
-  leaf = mix(leaf, vec3(.690,.480,.285), smoothstep(11., 5., temp) * smoothstep(-6., 2., temp) * sat(.55 + blotch));      // turning
-  leaf = mix(leaf, vec3(.440,.425,.400), smoothstep(1., -10., temp) * .75);
-  // from lower down every clump is a French knot, lit on one side
-  float knotty = smoothstep(cell / 90., cell / 260., fw) * step(.02, forest) * (uDetail > 3 ? .7 : 0.);
-  if (knotty > 0.) {
-    float kl = log2(fw * 5.), cover = 0., lite = 0.;
-    for (int i = 0; i < 2; i++) {
-      float sc = exp2(floor(kl) + float(i)), wgt = i == 0 ? 1. - fract(kl) : 1.;
-      vec2 q = vAB * .7854 / sc + vec2(noise(d / sc * .13).x, noise(d / sc * .13 + 5.).y) * 1.4, qi = floor(q);
-      vec2 rr = fract(sin(vec2(dot(qi, vec2(127.1, 311.7)), dot(qi, vec2(269.5, 183.3))) + float(i) * 3.) * 43758.5453);
-      vec2 o = fract(q) - .5 - (rr - .5) * .42; float rd = .34 + .12 * rr.y;
-      float on = step(rr.x, wood * 1.1 + forest * .15) * smoothstep(rd, rd - .14, length(o)) * wgt;
-      cover = max(cover, on); lite = mix(lite, dot(o, lampAt) / rd + (rr.y - .5) * .35, on);
-    }
-    wood = mix(wood, wood * .45, knotty);
-    col = mix(col, col * .80, wood * knotty);
-    col = mix(col, leaf * (.92 + lite * .42), cover * knotty * .95);
-  }
-  col = mix(col, leaf * (1. + blotchF * .10), wood * .82);
-  // fields: a patchwork of plots, each a little different, following the year
-  float plots = smoothstep(.02, .55, farm + blotchF * .05);
-  if (plots > 0.) {
-    vec3 pd = d / cell * 3.1, pid = floor(pd + noise(pd * .35).xyz * .8);
-    float r1 = fract(sin(dot(pid, vec3(12.99, 78.23, 37.72))) * 4375.85), r2 = fract(r1 * 91.7), turn = r1 * 3.14159;
-    // strips and furrows inside a plot, each plot ploughed its own way
-    vec2 fq = mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) * vAB * .7854 / cell;
-    float seen = smoothstep(.05, .012, fw / cell);
-    vec2 sq = fq * vec2(9., 26.) + vec2(floor(fq.y * 26.) * .37, 0.), sid = floor(sq), se = abs(fract(sq) - .5); float r3 = fract(sin(dot(sid, vec2(127.1, 311.7)) + r1 * 60.) * 43758.55);
-    float fl = log2(cell / (fw * 7.)), rows = sin(fq.y * exp2(floor(fl)) * 6.2832) * (1. - fract(fl)) + sin(fq.y * exp2(floor(fl) + 1.) * 6.2832) * fract(fl);
-    r2 = mix(r2, r3, seen * .6);
-    float tone = temp + (r1 - .5) * 5. + (r2 - .5) * mix(6., 17., seen);
-    vec3 crop = mix(vec3(.640,.520,.380), vec3(.545,.640,.330), smoothstep(5., 13., tone));
-    crop = mix(crop, vec3(.905,.730,.345), smoothstep(16., 23., tone) * .85) * (1. + rows * .045 * seen);
-    // balks and hedges between strips once there is room to draw them
-    float strip = cell / 26., hedge = max(smoothstep(.5 - max(.06, fw / strip), .5, se.y), smoothstep(.5 - max(.02, fw / strip * .35), .5, se.x));
-    crop = mix(crop, mix(vec3(.60,.52,.38), vec3(.36,.44,.27), step(.45, r3)), hedge * .75 * smoothstep(.16, .04, fw / strip));
-    plots = mix(plots, max(plots, step(r3, farm * 1.6) * .95), seen);
-    col = mix(col, crop * (.93 + .14 * r2), plots * .78 * (1. - wood * .5) * smoothstep(1.5, 9., uEyeH));           // lower down region.js lays out real fields
-  }
+  // ---- silk
+  vec3 col = mix(vec3(.935,.865,.780), vec3(.870,.780,.705), smoothstep(200., 2200., h));
+  float dry = smoothstep(.34, .06, damp);
+  col = mix(col, vec3(.915,.760,.530), dry * .75 * smoothstep(-8., 12., temp));                       // parched straw
+  float green = smoothstep(.24, .66, damp) * smoothstep(-2., 9., cool);
+  green = max(green, smoothstep(.35, .95, valley + big * .35 + mid * .3) * smoothstep(0., 9., cool) * sat(.55 + mid * .9 + big * .4));          // along the water it is green in dry land too
+  col = mix(col, mix(vec3(.745,.765,.585), vec3(.620,.700,.470), sat(valley * .8 + big * .5)), green * .88);
+  col = mix(col, vec3(.785,.745,.680), smoothstep(4., -10., cool) * .5);                             // winter straw
+  float rock = sat(smoothstep(.16, .42, steep + mid * .05) * .75 + smoothstep(.2, .9, bend) * .16 * far_ + smoothstep(1500., 3200., h + big * 300.) * .35);
+  col = mix(col, mix(vec3(.665,.580,.525), vec3(.560,.520,.510), sat(.5 + big)), rock * .72);
+  col *= 1. + (big * .05 + mid * .11 + small * .10) + bend * .06 * far_;
+
+  // ---- woods: the very groves whose trees stand there (land/wood.js). The recorded share as it is, not frayed, because the trees ask for it so
+  float forest = fieldUV(1, faceUV(d)).r, wood = woodCover(forest, vWood.x, vWood.y) * ground;
+  vec3 leaf = mix(vec3(.300,.405,.285), vec3(.430,.480,.290), sat(.45 + big * .7 + mid * .5));
+  leaf = mix(leaf, vec3(.225,.355,.320), smoothstep(12., 2., cool) * .70);                                                // needle woods of the cold
+  leaf = mix(leaf, vec3(.510,.515,.320), smoothstep(.42, .12, damp) * .60);                               // dry scrub
+  leaf = mix(leaf, vec3(.200,.370,.240), smoothstep(16., 26., temp) * smoothstep(.45, .8, damp) * .70);   // wet heat
+  leaf = mix(leaf, vec3(.640,.430,.250), smoothstep(11., 5., temp) * smoothstep(-6., 2., temp) * sat(.42 + big * 1.4 + mid * .7) * .8);      // turning
+  leaf = mix(leaf, vec3(.400,.390,.360), smoothstep(1., -10., temp) * .65);
+  vec4 crown = wood > .02 && mpp < 60. ? wave(TURN * at, 131.) * .5 + wave(at * TURN, 53.) * .7 + (mpp < 13. ? wave(TURN * at.zxy, 23.) : vec4(0.)) : vec4(0.);          // tree tops, some 15 m apart
+  wood = mix(wood, smoothstep(.30, .70, wood + crown.w * .45), smoothstep(34., 12., mpp) * smoothstep(1.2, 3.5, mpp));                    // its edge is made of trees
+  float floor_ = smoothstep(6., 1.6, mpp);                                                                // lower down the trees themselves stand there, on a dark floor
+  col = mix(col, leaf * (1. + crown.w * .42 + mid * .22 + small * .16) * mix(1., .92, floor_), wood * mix(.92, .70, floor_));
 
   // ---- standing on it: grass in clumps, dry patches, bare earth, the odd flower ----
-  float turf = smoothstep(34., 5., uEyeH);                                                       // slowly, or the land turns grey between the map and the meadow
+  float turf = smoothstep(18., 2.5, mpp) * ground;        // slowly, or the land turns grey between the map and the meadow
   if (turf > 0.) {
-    vec3 gd0 = d * ${f(1 / M)}; float mpp = fw * ${f(1 / M)};                                        // metres; metres per pixel
-    float g1 = noise(gd0 / 61.).w * smoothstep(28., 12., mpp), g2 = noise(gd0.yzx / 17.).w * smoothstep(8., 3., mpp), g3 = noise(gd0.zxy / 4.7).w * smoothstep(1.6, .5, mpp), g4 = noise(gd0 / 1.3).w * smoothstep(.45, .14, mpp);
-    if (mpp < .07) g4 = g4 * .7 + (noise(gd0.zxy * vec3(4.1, 9.7, 4.1)).w * .55 + noise(gd0 * vec3(13., 6., 13.)).w * .45 * smoothstep(.03, .012, mpp)) * smoothstep(.07, .03, mpp);          // blades
-    float lush = sat(smoothstep(.10, .55, moist + g1 * .18 + g2 * .10) * smoothstep(-3., 7., temp)), clump = g3 * .55 + g4 * .55 + g2 * .30;
-    vec3 grass = mix(vec3(.735,.655,.445), vec3(.475,.555,.310), lush); grass = mix(grass, vec3(.600,.560,.480), smoothstep(5., -6., temp) * .7);
-    grass *= 1. + clump * .42; grass = mix(grass, vec3(.655,.560,.430), smoothstep(.16, .42, g2 * .7 + g1 * .5 - g3 * .3) * .55);
-    float bloom = smoothstep(.55, .72, g4 + g2 * .35) * lush * smoothstep(8., 14., temp) * smoothstep(.10, .03, mpp);
-    grass = mix(grass, r1p(floor(gd0 / .9)) > .5 ? vec3(.93,.86,.55) : vec3(.86,.62,.60), bloom * .8);
-    col = mix(col, grass, turf * .72 * (1. - wood * .5) * ground);
-    fineG += (noise(gd0.yzx / 9.).xyz * .30 + noise(gd0.zxy / 2.1).zxy * .30 * smoothstep(.7, .2, mpp)) * turf;
+    vec4 g1 = w5, g2 = w6, g3 = w7, g4 = w8; float gs = g4.w;
+    if (mpp < .07) gs = gs * .7 + (noise(vHere.zxy * vec3(4., 8., 4.)).w * .55 + noise(vHere * vec3(16., 8., 16.)).w * .45 * smoothstep(.03, .012, mpp)) * smoothstep(.07, .03, mpp);          // blades
+    float lush = sat(smoothstep(.10, .55, damp + g1.w * .16 + g2.w * .10) * smoothstep(-3., 7., temp)), clump = g3.w * .55 + gs * .50 + g2.w * .55 + g1.w * .40;
+    vec3 grass = mix(vec3(.740,.630,.420), vec3(.400,.500,.265), lush); grass = mix(grass, vec3(.600,.555,.470), smoothstep(5., -6., temp) * .7);
+    grass *= 1. + clump * .52; grass = mix(grass, vec3(.655,.555,.425), smoothstep(.16, .42, g2.w * .7 + g1.w * .5 - g3.w * .3) * .5);
+    float bloom = smoothstep(.55, .72, gs + g2.w * .35) * lush * smoothstep(8., 14., temp) * smoothstep(.10, .03, mpp);
+    grass = mix(grass, fract(sin(dot(floor(vHere), vec3(12.99, 78.23, 37.72))) * 43758.55) > .5 ? vec3(.93,.86,.55) : vec3(.86,.62,.60), bloom * .8);
+    col = mix(col, grass, turf * .74 * (1. - wood * .72) * (1. - rock * .7));
   }
-
-  // ---- sea ----
-  float depth = max(-h, 0.);
-  vec3 sea = mix(vec3(.610,.745,.725), vec3(.365,.545,.575), smoothstep(0., 900., depth));
-  sea = mix(sea, vec3(.205,.360,.435), smoothstep(700., 4200., depth));
-  float iso = depth / 420.; float line = abs(fract(iso + .5) - .5) / max(fwidth(iso), 1e-4);
-  sea += .050 * smoothstep(1.4, .3, line) * smoothstep(3600., 200., depth);                     // sounding lines, as on a chart
-  float shoal = smoothstep(70. + 70. * aux.g, 0., depth);                                        // sand shines through clear water, then only the beach is left
-  sea = mix(sea, vec3(.640,.835,.800), shoal * .75);
-  sea = mix(sea, vec3(.965,.900,.760), smoothstep(16. + 14. * aux.g, 0., depth + fine * 4.) * .80);
-
-  col = mix(sea, col, ground);
-  col = mix(col, vec3(.965,.925,.855), smoothstep(26., 0., h) * ground * .4);                   // hem of sand
-  // rivers
-  float lowR = smoothstep(38., 23., uEyeH);                                                     // region.js draws the real bed from about 25 km down
-  float nearR = smoothstep(700., 130., uEyeH) * (1. - lowR);                                    // a thread that shows from orbit would be a lake from here
-  float river = smoothstep(.08 + .64 * lowR + .19 * nearR, .34 + .52 * lowR + .24 * nearR, aux.r + fine * .10 * lowR) * ground;
-  col = mix(col, mix(vec3(.400,.560,.580), vec3(.860,.900,.900), smoothstep(.25, .7, F0.b)), river * .80);
+  // a beach as wide as it is: the last two metres above the water where the land is flat
+  col = mix(col, vec3(.900,.825,.680), smoothstep(2.6 + mid, .4, h) * smoothstep(.25, .08, steep) * .85);
 
   // ---- stains: pollution creeps, ash lies ----
-  float grime = smoothstep(.05, .75, dirt + (blotch * .10 + blotchF * .10) * smoothstep(0., .15, dirt));
-  col = mix(col, col * mix(vec3(.66,.70,.58), vec3(.52,.44,.42), ground) + vec3(.02,.0,.03) * ground, grime * mix(.7, .85, ground) * mix(.55, 1., smoothstep(1., 30., uEyeH)));
-  float soot = smoothstep(.10, .85, ash + blotch * .10 * smoothstep(0., .2, ash));
+  float grime = smoothstep(.05, .75, dirt + (big * .10 + mid * .08) * smoothstep(0., .15, dirt));
+  col = mix(col, col * vec3(.52,.44,.42) + vec3(.02,.0,.03), grime * .7 * mix(.55, 1., smoothstep(1., 30., uEyeH)));
+  float soot = smoothstep(.10, .85, ash + big * .10 * smoothstep(0., .2, ash));
 
-  // ---- the peoples ----
-  vec2 fray = (wob.xy * .0 + vec2(dot(fineG, T1), dot(fineG, T2)) * .9 * close + vec2(dot(noise(d / cell * 9.).xyz, T1), dot(noise(d / cell * 9. + 4.).xyz, T2)) * .5) / uDyeRes;
-  vec3 duv = vec3(bakedUV(vAB, uDyeRes) + fray, vFace);
-  vec4 dye = mix(texture(uDyeA, duv), texture(uDyeB, duv), uDyeMix), net = mix(texture(uNetA, duv), texture(uNetB, duv), uDyeMix);
-  dye.a *= uHaveDye; net.rg *= uHaveDye;
-  float near = smoothstep(170., 14., uEyeH);                     // from low down the colour thins out and the ground shows
-  float dens = -log(1.002 - dye.a), a = (1. - exp(-dens * 1.55)) * (1. - near * .36) * mix(1., .30, smoothstep(16., 2.5, uEyeH));
-  a *= mix(.45, 1., ground);
-  a *= 1. + blotchF * .16 * (1. - dye.a);
+  // ---- the peoples: pigment that lies in the hollows and is thin on the ridges, so that it follows the land from every height
+  vec2 fray = vec2(dot(noise(d / cell * 9.).xyz, T1), dot(noise(d / cell * 9. + 4.).xyz, T2)) * .6 / uDyeRes; vec3 duv = vec3(bakedUV(vAB, uDyeRes) + fray, vFace);
+  vec4 dye = mix(texture(uDyeA, duv), texture(uDyeB, duv), uDyeMix), net = mix(texture(uNetA, duv), texture(uNetB, duv), uDyeMix); dye.a *= uHaveDye; net.rg *= uHaveDye;
+  float near = smoothstep(170., 14., uEyeH), dens = -log(1.002 - dye.a) * (1. + (valley - .4) * .5 - bend * .35 + (big + mid) * .22);
+  float a = max(0., 1. - exp(-dens * 1.55)) * (1. - near * .36) * mix(1., .22, smoothstep(16., 2.5, uEyeH)) * ground;
   vec3 ab = -log(clamp(dye.rgb, .06, .97)); ab /= length(ab) + .001;
   vec3 stain = exp(-ab * (1.05 + 1.15 * smoothstep(.35, 2.2, dens) * (1. - near * .8)) * (1.12 - .30 * near));
-  vec3 bare = mix(col, vec3(.945,.880,.815), (.55 + .35 * near) * ground);                                     // dye was laid on silk, not on moss
-  vec3 worn = mix(col, bare, a * .8);
-  col = mix(col, worn * stain * 1.10, sat(a));
+  vec3 bare = mix(col, vec3(.945,.880,.815), .55 + .35 * near), worn = mix(col, bare, a * .75 * (1. - wood * .6));          // dye was laid on silk, not on moss
+  col = mix(col, worn * stain * 1.10, sat(a) * (1. - wood * .45));
 
-  // ---- snow and ice, edges ragged ----
-  float snow = smoothstep(.42, .64, snowB + blotch * .11 + blotchF * .09 + (h - 700.) * .00005 - steep * .22) * ground;
-  float thin = smoothstep(.16, .5, snowB + blotchF * .10) * ground;
-  vec3 white = vec3(.930,.936,.938);
-  col = mix(col, white, thin * .28);
-  col = mix(col, white, snow * (.90 - .30 * a - wood * .30));
-  float ice = smoothstep(.30, .62, F0.b + blotch * .16 + blotchF * .08) * (1. - ground);
-  if (ice > 0.) { float lead = smoothstep(.055, .0, abs(noise(d / cell * 2.2 + wob).w)) * smoothstep(1.05, .55, F0.b);
-    col = mix(col, mix(vec3(.830,.885,.895), vec3(.945,.955,.950), sat(.5 + blotchF)), ice * (.94 - lead * .7)); }
+  // ---- snow, lying longer in the shade of valleys and high up, sliding off what is steep
+  float snow = smoothstep(.40, .62, snowB + big * .09 + mid * .10 + small * .05 + (h - 600.) * .00008 - max(0., steep - .1) * .30 - bend * .05), thin = smoothstep(.14, .5, snowB + mid * .12 + small * .08);
+  vec3 white = vec3(.930,.936,.938); col = mix(col, white, thin * .28); col = mix(col, white, snow * (.92 - .25 * a - wood * .42));
 
-  // ---- overlays ----
-  float over = uOver.y; int id = int(uOver.x + .5), id2 = int(uOver.z + .5);
-  float val = 0., val2 = 0.;
-  float tv = sat((temp + 35.) / 70.), wv = max(moist * ground, river), gv = max(F2.a * .9, 0.), pv = F2.b;
+  // ---- fields, streets, yards, roofs from afar: region's ground cloth
+  { vec4 p = painted(vRel); p *= ground; if (uPaintOnly > .5) { if (p.a < .004) discard; gl_FragColor = vec4(vec3(p.a), 1.); return; } col = col * (1. - p.a) + p.rgb; }
+
+  // ---- sea and lakes, as deep as they are
+  float ice = 0.;
+  if (ground < 1.) {
+    float depth = max(wet, 0.); vec3 sea = mix(vec3(.420,.600,.620), vec3(.330,.505,.550), smoothstep(30., 900., depth)); sea = mix(sea, DEEP * .92, smoothstep(700., 3600., depth));
+    sea = mix(sea, SHALLOW, exp(-depth / 34.) * .85); sea = mix(sea, vec3(.830,.835,.700), exp(-depth / 2.4) * .60);
+    float iso = depth / 420., line = abs(fract(iso + .5) - .5) / max(fwidth(iso), 1e-4); sea += .030 * smoothstep(1.3, .4, line) * step(.5, iso) * smoothstep(4200., 900., depth) * smoothstep(20., 90., uEyeH);          // sounding lines, as on a chart
+    sea *= 1. + (big * .05 + mid * .03); sea = mix(sea, sea * vec3(.90,1.06,1.03), sat(.5 + noise(d * 6. + noise(d * 3.).xyz * .8).w * 1.6));          // shot silk: two threads of different blue
+    if (mpp < 1.5) {                                                                         // it laps at the shore, and small waves run in
+      float t = uTime * .35, lap = depth + .22 * sin(t + w5.w * 5. + w6.w * 3.); sea = mix(sea, vec3(.90,.93,.90), smoothstep(.30, .05, abs(lap - .28)) * .55 * smoothstep(1.5, .3, mpp));
+      vec4 s = noise(vHere / 8. + vec3(uTime * .11, uTime * .07, 0.)) * .5 + noise(vHere.yzx / 2. - vec3(0., uTime * .21, uTime * .16)) * .5 * smoothstep(1., .2, mpp); w7.xyz = s.xyz; sea *= 1. + s.w * .10 * smoothstep(1.5, .4, mpp);
+    }
+    sea = mix(sea, sea * vec3(.66,.70,.58), grime * .5);
+    ice = smoothstep(.30, .62, F0.b + big * .16 + mid * .08) * (1. - ground);
+    if (ice > 0.) { float lead = smoothstep(.055, .0, abs(noise(d / cell * 2.2 + wob).w)) * smoothstep(1.05, .55, F0.b); sea = mix(sea, mix(vec3(.830,.885,.895), vec3(.945,.955,.950), sat(.5 + mid)), smoothstep(.30, .62, F0.b + big * .16 + mid * .08) * (.94 - lead * .7)); }
+    col = mix(sea, col, ground);
+  }
+  // the pen line of a map along the shore, one pixel from afar, nothing close up
+  col *= 1. - .30 * smoothstep(1.5, .3, edge) * smoothstep(6., 60., mpp) * (1. - ice);
+
+  float over = uOver.y;
+  // ---- overlays: the same land, paler, and the measure over it in steps with a thin line round each, so that it can be read and does not blur
+  int id = int(uOver.x + .5), id2 = int(uOver.z + .5);
+  if (over > 0. || uOver.w > 0.) { F0 = F2 = vec4(0.); for (int i = 0; i < 4; i++) { vec3 z = fd + ((i & 1) == 0 ? T1 : -T1) * cell * .42 + (i < 2 ? T2 : -T2) * cell * .42; F0 += tuned0(field(0, z)) * .25; F2 += tuned2(field(2, z)) * .25; } temp = mix(uTemp.x, uTemp.y, F0.r); moist = F0.a; }          // rounder than the cells it was measured in
+  float tv = sat((temp + 35.) / 70.), wv = moist * ground, gv = max(F2.a * .9, 0.), pv = F2.b;
   if (over > 0.) {
-    vec3 cloth = vec3(dot(col, vec3(.35, .45, .2))) * .55 + .33;
-    vec3 c = cloth;
-    if (id == 1) { val = tv; c = ramp(1, tv) * mix(.93, 1., ground); }
-    else if (id == 2) { c = mix(vec3(.55,.68,.71), ramp(2, sat(moist + blotchF * .03)), ground); c = mix(c, vec3(.08,.27,.42), river); c = mix(c, vec3(.97), max(snow, ice) * .8); }
-    else if (id == 3) { val = gv; c = mix(vec3(.72,.76,.76), vec3(.90,.84,.74), ground); c = mix(c, ramp(3, gv), smoothstep(.03, .25, gv)); c = mix(c, vec3(.30,.09,.11), smoothstep(.12, .7, net.r) * .85); }
+    vec3 land = pale(col, ground), c = land; float v = id == 1 ? tv : id == 2 ? wv : id == 3 ? gv : pv, steps = id == 1 ? 14. : 8., st = v * steps, sw = max(fwidth(st), 1e-4), stepped = (floor(st) + smoothstep(.5 - .5 * min(1., sw), .5 + .5 * min(1., sw), fract(st)) ) / steps;
+    float contour = smoothstep(1.2, .3, abs(fract(st) - .5) / sw) * smoothstep(1., .4, sw);
+    float relief = dot(col, vec3(.32, .50, .18)) / .72;
+    if (id == 1) { c = mix(land, ramp(1, mix(stepped, v, .6)) * mix(1., relief, .45), mix(.55, .72, ground)); c *= 1. - contour * .16; }
+    else if (id == 2) { c = mix(land, ramp(2, mix(stepped, v, .5)) * mix(1., relief, .4), .72 * ground); c *= 1. - contour * .12 * ground; }
     else if (id == 4) {
-      vec4 k = fieldUV(3, fuv); float s = length(k.xy - .50196), hu = folkHue(k);
-      float live = smoothstep(.045, .10, s);
-      c = mix(vec3(.80,.82,.80), vec3(.90,.85,.77), ground); c = mix(c, folkDye(hu), live * (.60 + .35 * F2.g));
-      vec4 kx = field(3, normalize(fd + T1 * cell * .28)), ky = field(3, normalize(fd + T2 * cell * .28));
-      vec2 q0 = normalize(k.xy - .50196 + 1e-5), qx = normalize(kx.xy - .50196 + 1e-5), qy = normalize(ky.xy - .50196 + 1e-5);
-      float edge = max(1. - dot(q0, qx), 1. - dot(q0, qy)) * live;
-      c = mix(c, vec3(.16,.12,.11), smoothstep(.05, .35, edge) * .85);
-    } else { val = pv; c = mix(vec3(.30,.33,.37), vec3(.42,.39,.40), ground); c = mix(c, ramp(5, pv), smoothstep(.05, .5, pv)); }
-    col = mix(col, c, over * .92);
+      vec4 k = fieldUV(3, fuv); float s = length(k.xy - .50196), hu = folkHue(k), live = smoothstep(.045, .10, s); c = mix(land, folkDye(hu) * mix(1., relief, .5), live * (.50 + .30 * F2.g) * ground);
+      vec4 kx = field(3, normalize(fd + T1 * cell * .10)), ky = field(3, normalize(fd + T2 * cell * .10)); vec2 q0 = normalize(k.xy - .50196 + 1e-5), qx = normalize(kx.xy - .50196 + 1e-5), qy = normalize(ky.xy - .50196 + 1e-5);
+      c = mix(c, vec3(.16,.12,.11), smoothstep(.05, .35, max(1. - dot(q0, qx), 1. - dot(q0, qy)) * live) * .7);
+    } else { float on = smoothstep(.04, .20, v); c = mix(land * (id == 5 ? .72 : 1.), ramp(id, stepped) * mix(1., relief, .45), on * (id == 5 ? .78 : .74) * ground); c = mix(c, id == 5 ? vec3(1.,.90,.62) : vec3(.30,.09,.11), contour * on * .35 * ground); }
+    col = mix(col, c, over);
   }
   if (uOver.w > 0.) {                                            // a second measure on top, as sized stitches
-    float v2 = id2 == 1 ? tv : id2 == 2 ? wv : id2 == 3 ? gv : id2 == 4 ? F2.g : pv;
-    float pitch = exp2(floor(log2(fw * 9.))), up = fract(log2(fw * 9.));
-    vec2 g1 = fract(vAB * .7854 / pitch) - .5;
-    float dotR = .46 * sqrt(sat(v2)), dd = smoothstep(dotR, dotR - .16, length(g1));
-    col = mix(col, vec3(.12,.10,.13), dd * uOver.w * .75);
+    float v2 = id2 == 1 ? tv : id2 == 2 ? wv : id2 == 3 ? gv : id2 == 4 ? F2.g : pv, pitch = exp2(floor(log2(fw * 9.))); vec2 g1 = fract(vAB * .7854 / pitch) - .5; float dotR = .46 * sqrt(sat(v2));
+    col = mix(col, vec3(.12,.10,.13), smoothstep(dotR, dotR - .16, length(g1)) * uOver.w * .75);
   }
 
-  // ---- light ----
-  float nl = dot(d, uSunDir), day = smoothstep(-.10, .20, nl);
-  float emb = mix(1., .35, close);
-  vec3 dg = (T1 * (net.b - .5) + T2 * (net.a - .5)) * 2. * uHaveDye;
-  float bold = mix(4.3, 3., smoothstep(700., 25., uEyeH)) * mix(mix(.16, .05, low), 1., ground);
-  vec3 G = slope * bold + dg * .85 * emb * (1. - .6 * max(snow, over));
-  G += fineG * plots * .12;
-  G += vec3(noise(d * 13. + noise(d * 5.).xyz).xyz) * .055 * (1. - close);                       // the drape of the silk
-  G += fineG * (wood * .28 + snow * .05) + noise(d / cell * 7.).xyz * wood * .30 * (1. - close);
-  G -= d * dot(G, d);
-  G /= 1. + length(G) * .42;
-  vec3 N = normalize(d - G);
-  // The lamp of a map maker, top left, leaning towards wherever the sun really is.
-  vec3 lamp = normalize(normalize(uUp * .78 - uRight * .72) * .80 + (uSunDir - d * nl) * .55 + d * .72);
-  float lit = dot(N, lamp) / max(.25, dot(d, lamp)), shade = .46 + .56 * clamp(lit, 0., 1.75);
-  shade *= 1. - clamp(-geo.a * 1.5, 0., .24) * ground + clamp(geo.a * .5, 0., .08);
-  vec3 warm = mix(vec3(1.09,.90,.70), vec3(1.), smoothstep(-.02, .42, nl));
-  vec3 lightCol = mix(vec3(1.), warm, .9);
-
+  // ---- light. A measure is read by day, at night too
+  float nl = mix(dot(d, uSunDir), max(dot(d, uSunDir), .5), over), day = smoothstep(-.10, .20, nl), bold = mix(4.6, 2.4, smoothstep(160., 1.5, uEyeH));          // map relief is drawn bolder from afar
+  vec3 G = slope * bold * mix(.10, 1., ground) + (T1 * (net.b - .5) + T2 * (net.a - .5)) * 1.1 * uHaveDye * (1. - near) * ground;
+  if (uEyeH > 30.) G += noise(d * 13. + noise(d * 5.).xyz).xyz * .055 * smoothstep(30., 300., uEyeH);                       // the drape of the silk
+  G += (w2.xyz * .06 + w3.xyz * .10 + w4.xyz * .13 + w5.xyz * .14 + w6.xyz * .15 + w7.xyz * .16 + w8.xyz * .13) * ground * (1. - snow * .6) * (.5 + rock) + crown.xyz * wood * .55 * (1. - floor_) + w7.xyz * .16 * (1. - ground);
+  // woods stand up from the ground like stitches on silk: lit on one side, a shadow on the other
+  { vec3 dx = dFdx(vRel), dy = dFdy(vRel), r1 = cross(dy, d), r2 = cross(d, dx); float det = dot(dx, r1); vec3 up = (r1 * clamp(dFdx(wood), -.6, .6) + r2 * clamp(dFdy(wood), -.6, .6)) / (abs(det) < fw * fw * .02 ? 1e9 : det) * max(${f(14 * M)}, fw * .55) * (1. - floor_) * smoothstep(400., 150., mpp) * mix(.40, 1., smoothstep(15., 70., mpp)); G += up / (1. + length(up) * .8); }
+  G -= d * dot(G, d); G /= 1. + length(G) * .42; vec3 N = normalize(d - G), lamp = lampDir(d);
+  float lit = dot(N, lamp) / max(.25, dot(d, lamp)), shade = .40 + .62 * pow(clamp(lit, 0., 1.75), 1.15); shade *= 1. + (bend * .16 * far_ - .02) * ground;
   // weave: over-under threads, always a few pixels wide
-  float wl = log2(.7854 / (fw * 5.)), wf = fract(wl); vec2 wq = vAB * exp2(floor(wl)) * 3.14159;
-  vec2 c1 = cos(wq * 2.), c2 = cos(wq * 4.), o1 = cos(wq), o2 = cos(wq * 2.);
-  float over1 = sign(o1.x * o1.y), over2 = sign(o2.x * o2.y);
-  float weave = mix(over1 > 0. ? c1.x : c1.y, over2 > 0. ? c2.x : c2.y, smoothstep(.3, .9, wf));
-  float cloth = (1. - ice * .8) * smoothstep(.12, .5, ndv);
-  shade *= 1. + weave * .040 * mix(.25, 1., smoothstep(.3, 12., uEyeH)) * cloth * mix(.6, 1., ground);
-
-  shade = mix(shade, .52 + .46 * shade, snow);                                                  // snow fills the folds
-  vec3 c = col * shade * lightCol;
+  float wl = log2(.7854 / (fw * 5.)), wf = fract(wl); vec2 wq = vAB * exp2(floor(wl)) * 3.14159, c1 = cos(wq * 2.), c2 = cos(wq * 4.), o1 = cos(wq), o2 = cos(wq * 2.);
+  float weave = mix(o1.x * o1.y > 0. ? c1.x : c1.y, o2.x * o2.y > 0. ? c2.x : c2.y, smoothstep(.3, .9, wf));
+  shade *= 1. + weave * .015 * smoothstep(1.5, 25., uEyeH) * (1. - ice * .8) * smoothstep(.12, .5, ndv) * mix(.5, 1., ground);
+  shade = mix(shade, .50 + .50 * shade, snow * ground); vec3 lightCol = warmth(nl), c = col * shade * lightCol;
   // sheen: silk catches light along its folds, dye darker than bare cloth
-  vec3 Hv = normalize(lamp + V); float spec = pow(sat(dot(N, Hv)), 34.);
-  c += spec * (.10 * ground + a * .13 + snow * .08) * day * vec3(1.,.96,.88);
-  c += pow(1. - ndv, 3.) * .07 * day * vec3(1.,.95,.86);
-  // sea glitter under the real sun
-  if (ground < 1.) {
-    vec3 Hs = normalize(uSunDir + V), Ns = normalize(d + noise(d * 420. + uTime * .06).xyz * .05 + noise(d * 90.).xyz * .03);
-    float glit = (pow(sat(dot(Ns, Hs)), 220.) * .55 + pow(sat(dot(d, Hs)), 18.) * .13) * mix(.25, 1., smoothstep(40., 700., uEyeH));
-    c += (glit * (1. - ice) * day * (1. - over) * vec3(1.,.93,.80) + noise(vec3(d.xy, d.z) * 60. + uTime * .05).w * .010) * (1. - ground);
+  vec3 Hv = normalize(lamp + V); float spec = pow(sat(dot(N, Hv)), 34.); c += spec * (.09 * ground + a * .12 + snow * .07) * day * vec3(1.,.96,.88) + pow(1. - ndv, 3.) * .07 * day * vec3(1.,.95,.86);
+  if (ground < 1.) {                                              // sea glitter under the real sun
+    vec3 Hs = normalize(uSunDir + V), Ns = normalize(d + noise(d * 420. + uTime * .06).xyz * .05 + noise(d * 90.).xyz * .03 + w7.xyz * .10 * smoothstep(1.5, .3, mpp));
+    float glit = (pow(sat(dot(Ns, Hs)), 220.) * .55 + pow(sat(dot(d, Hs)), 18.) * .13) * mix(.35, 1., smoothstep(40., 700., uEyeH)); c += glit * (1. - ice) * day * (1. - over) * vec3(1.,.93,.80) * (1. - ground);
   }
 
-  // gold thread where machines give power
-  float ply = .5 + .5 * sin((net.g * 9. + fine * .4) * 6.2832);
-  float slim = smoothstep(620., 130., uEyeH);                                                   // the cord stays a cord as you come down
-  float gold = smoothstep(mix(.10, .50, slim), mix(.55, .74, slim), net.g + (ply - .5) * .10 * near) * mix(1., .55 + .35 * ply, near) * smoothstep(26., 85., uEyeH) * (1. - over * (id == 5 ? .2 : .85));
-  vec3 gd = vec3(.86,.62,.25) * (.40 + .80 * clamp(lit, 0., 1.5)) + vec3(1.,.92,.68) * pow(sat(dot(N, Hv)), 10.) * .75;
-  c = mix(c, gd * lightCol, gold * .94);
+  // ---- night: the same cloth by starlight, and a glow over the towns
+  float dark = 1. - day; c = mix(starlight(col, lit) * (1. + snow * .5), c, day);
+  float ppl = F2.g * uHaveDye, pw = F2.b; vec3 ember = mix(vec3(1.,.44,.15), vec3(1.,.80,.46), smoothstep(.25, .75, pw));
+  vec3 lights = ember * (net.r * net.r * net.r * (.30 + .5 * net.g) + dye.a * dye.a * (.03 + .10 * pw)) * ground;
+  c += lights * dark * (1. - over * .7) * uNightGlow * smoothstep(3., 60., uEyeH);                 // closer than this, houses have their own windows
 
-  // ---- night: the same cloth by starlight, and whatever people keep burning ----
-  float dark = 1. - day;
-  vec3 grey = vec3(dot(col, vec3(.3, .55, .15)));
-  vec3 night = mix(grey, col, .45) * mix(vec3(.250,.310,.450), vec3(.165,.205,.310), smoothstep(2., 60., uEyeH)) *             // the eye gets used to the dark on the way down
-     (.45 + .75 * clamp(lit, 0., 1.6)) * (1. + snow * .5) + vec3(.004,.006,.013);
-  c = mix(night, c, day);
-  float ppl = F2.g * uHaveDye, pw = F2.b;
-  // hearths and lamps: sparks whose number follows the people (uCity: villages 0, a true city 1) and whose colour follows the power
-  float glow = 0.;
-  if (dark > 0. && ppl > .04) {
-    // three sizes of spark at once; as you come down the coarse ones thin out and finer ones take their place
-    float gl = log2(fw * 5.);
-    for (int i = 0; i < 3; i++) {
-      float sc = exp2(floor(gl) + float(i)), wgt = i == 0 ? 1. - fract(gl) : i == 2 ? fract(gl) : 1.;
-      vec2 q = vAB * .7854 / sc + vec2(noise(d / sc * .11).x, noise(d / sc * .11 + 5.).y) * 1.6, qi = floor(q);
-      vec2 rr = fract(sin(vec2(dot(qi, vec2(127.1, 311.7)), dot(qi, vec2(269.5, 183.3))) + vFace * 17. + float(i) * 3.) * 43758.5453);
-      float many = (smoothstep(.12, .95, ppl) * .20 + net.r * (.12 + .25 * net.r) * step(.1, ppl)) * mix(.05, 1., uCity), on = step(rr.x, many);
-      float rad = length(fract(q) - .5 - (vec2(rr.y, fract(rr.x * 997.)) - .5) * .55), flick = .86 + .14 * sin(uTime * (3. + rr.y * 5.) + rr.x * 40.);
-      glow += on * smoothstep(.40, .05, rad) * (.45 + .75 * rr.y) * flick * wgt * 1.15;
-    }
-    glow *= ground;
-  }
-  float web = (net.r * net.r * .55 + net.g * net.g * 1.5) * (1. - near * .80);
-  vec3 ember = mix(vec3(1.,.44,.15), vec3(1.,.80,.46), smoothstep(.25, .75, pw));
-  vec3 lights = ember * (glow * smoothstep(10., 45., uEyeH) * (.30 + .85 * pw) + web * smoothstep(.05, .4, max(pw, ppl * .6)) + (dye.a * dye.a * (.05 + .22 * pw) + smoothstep(.45, .95, dye.a) * .16) * (1. - near * .5));
-  c += lights * dark * (1. - over * .7) * uNightGlow * smoothstep(4., 30., uEyeH);                 // closer than this, houses have their own windows
-
-  // ---- air ----
-  if (uCloudOn > 0.) {
-    vec3 sd = normalize(d + (uSunDir - d * nl) * .014);
-    float cov = cloudCover(sd, moist, 1. - ground), am = cloudAmount(cloudTex(sd), cov);
-    c *= 1. - am * .30 * day * uCloudOn;
-  }
+  // ---- air
+  if (uCloudOn > 0.) { vec3 sd = normalize(d + (uSunDir - d * nl) * .014); float cov = cloudCover(sd, moist, 1. - ground), am = cloudAmount(cloudTex(sd), cov); c *= 1. - am * .30 * day * uCloudOn; }
   c = mix(c, mix(vec3(.40,.36,.34), c, .35) * mix(vec3(.25,.27,.34), vec3(1.), day), soot * .72 * (1. - over));      // smoke and ash aloft
-  vec3 skyC = mix(vec3(.93,.60,.42), mix(vec3(.63,.76,.83), vec3(.80,.79,.74), uAir.w * .5), smoothstep(-.02, .38, nl));
-  float rim = pow(1. - ndv, 3.4) * .62 * min(1.3, uAir.x);
-  float haze = 1. - exp(-dist * ${f(300)} / (430. / uAir.x) * smoothstep(400., 8., uEyeH) * (.35 + 1.7 * (1. - ndv)));
-  c = mix(c, skyC * day + vec3(.035,.050,.085) * dark, sat(max(rim, haze)) * (1. - over * .55) * smoothstep(-.22, .12, nl + .05));
-
+  c = air(c, dist, ndv, nl);
   c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5) / 255.;       // no banding on dark cloth
   gl_FragColor = vec4(c, 1.);
+}`;
+
+/** Rivers: a ribbon along the points that come with each square, one stretch per instance. */
+export const WATER_VERT = `${ROW}
+in vec2 aSeg;                       // position x: which end, y: side; aSeg: number of the first point, row of its square
+uniform highp sampler2DArray uRiver; uniform vec3 uEyeHi, uEyeLo; uniform float uPx, uDpr;
+out vec3 vRel; out vec4 vRun; out vec4 vWide; flat out float vId;
+void main() {
+  int i = int(aSeg.x + .5) + int(position.x + .5), row = int(aSeg.y + .5); ivec3 at = ivec3((i & 511) * 3, 0, i >> 9); vec4 a = texelFetch(uRiver, at, 0), b = texelFetch(uRiver, at + ivec3(1, 0, 0), 0), c = texelFetch(uRiver, at + ivec3(2, 0, 0), 0);
+  vec4 when = info(row, 2); bool lent = when.z < 0.; vec3 rel = info(row, lent ? 1 : 0).xyz + a.xyz, d = normalize(uEyeHi + (uEyeLo + rel)); float k = lent || when.w < 0. ? 0. : turning(when, length(rel));
+  rel += d * (c.x * k * ${f(RELIEF * M)});
+  float dist = length(rel), mpp = dist * uPx * ${f(1 / M)} * uDpr, half_ = a.w; vec3 V = -rel / dist, flat_ = V - d * dot(V, d); float ndv = max(dot(V, d), .06), l = length(flat_), along = l > 1e-4 ? abs(dot(b.xyz, flat_ / l)) : 0.;
+  mpp *= mix(1., 1. / ndv, along * along);                                                    // seen from the side a river across the view is squeezed: keep its line
+  float seen = max(half_, .75 * mpp), strength = pow(half_ / seen, .42), bank = min(half_ * .30 + .8, 5.) * smoothstep(1.2, .3, mpp), wide = seen + .7 * mpp + bank;
+  rel += b.xyz * (position.y * wide * ${f(M)}); rel -= rel / dist * min(dist * .001 + ${f(.04 * M)}, dist * .02);
+  vRel = rel; vRun = vec4(b.w, position.y * wide, half_, c.y); vWide = vec4(seen, mpp, smoothstep(.20, .42, strength) * strength * info(row, 5).w, bank); vId = c.w;
+  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
+}`;
+export const WATER_FRAG = `precision highp float; precision highp int;
+${FIELD_GLSL}${NOISE_GLSL}${LIGHT}
+in vec3 vRel; in vec4 vRun; in vec4 vWide; flat in float vId; uniform int uMask; uniform vec2 uTemp;
+void main() {
+  float x = abs(vRun.y), seen = vWide.x, mpp = vWide.y, a = sat((seen - x) / mpp + .5), q = sat(1. - x * x / (vRun.z * vRun.z)), sea = vRun.w, wide = smoothstep(.8, .2, mpp / vRun.z);     // wide: is there room for more than a line?
+  float cover = a * vWide.z * mix(sea, 1., .15 * (1. - wide));
+  if (uMask == 2) { if (cover < .02) discard; gl_FragColor = vec4(vec3(1.), cover); return; }
+  vec3 d = normalize(uEyeHi + (uEyeLo + vRel)), V = -normalize(vRel); float nl = mix(dot(d, uSunDir), max(dot(d, uSunDir), .5), uOver.y), day = smoothstep(-.10, .20, nl), t = uTime, dist = length(vRel), ndv = sat(dot(d, V));
+  vec4 F0 = field(0, d); float temp = mix(uTemp.x, uTemp.y, F0.r), ice = smoothstep(-2., -9., temp) * .8;
+  vec3 col = mix(vec3(.330,.520,.560), mix(SHALLOW * .92, DEEP * 1.12, sqrt(q)), wide); vec3 G = vec3(0.);
+  if (mpp < .6) {                                               // the water runs: streaks along it, crossing ripples, foam at its edge
+    float s = vRun.x, y = vRun.y, fine = smoothstep(.6, .1, mpp); vec4 n1 = noise(vec3(s * .055 - t * .06, y * .30, vId)), n2 = noise(vec3(s * .21 - t * .19, y * .75, vId + 5.)), n3 = noise(vec3(s * .9 - t * .55, y * 1.6, vId + 9.));
+    float run = n1.w * .6 + n2.w * .5 + n3.w * .3 * smoothstep(.2, .05, mpp); col *= 1. + run * .20 * fine; col += smoothstep(.34, .60, run) * .16 * fine * vec3(.9,1.,.98) * day; G = vec3(n2.xy * .08 + n3.xy * .10, 0.) * fine;
+    float brim = (vRun.z - x) / max(1., vRun.z * .12); col = mix(col, vec3(.80,.87,.84), smoothstep(1.2, .1, brim + n2.w * .9 + n3.w * .5) * .30 * fine);
+  }
+  col = mix(col, vec3(.86,.90,.905), ice);
+  cover *= 1. - ice * .7 * (1. - wide);                                                          // a frozen brook lies under the snow
+  if (uOver.y > 0.) col = mix(col, pale(col, 0.) * .92, uOver.y);
+  vec3 lamp = lampDir(d), N = normalize(d + G); float lit = dot(N, lamp) / max(.25, dot(d, lamp)); vec3 c = col * (.46 + .56 * clamp(lit, 0., 1.75)) * warmth(nl);
+  vec3 Hs = normalize(uSunDir + V); c += pow(sat(dot(normalize(d + G * 1.6), Hs)), 90.) * .30 * day * (1. - ice) * wide;
+  c = mix(starlight(col, lit), c, day); float alpha = cover * mix(1., mix(.62, .96, smoothstep(0., .5, q)), smoothstep(.5, .1, mpp));
+  // the bank just above the water is wet
+  if (vWide.w > 0.) { float w = sat(1. - (x - seen) / vWide.w) * (1. - a) * .34 * vWide.z * sea; vec3 mud = vec3(.36,.29,.21) * (.4 + .6 * day); c = mix(mud, c, alpha / max(alpha + w * (1. - alpha), 1e-4)); alpha += w * (1. - alpha); }
+  if (alpha < .004) discard; gl_FragColor = vec4(air(c, dist, ndv, nl), alpha);
 }`;

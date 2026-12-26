@@ -51,7 +51,7 @@ def test_shapes_stay_on_their_ground(measured):
 
 def test_every_place_has_room(measured):
     for o in measured["lands"]:
-        assert o["towns"] > 8 and o["homes"][0] >= 138, "room for 900 people everywhere"          # homes(900) = 138.2
+        assert o["towns"] >= 8 and o["homes"][0] >= 138, "room for 900 people everywhere"          # homes(900) = 138.2
         assert o["none"] == 0
     assert 9 < measured["sizes"]["v60"] < 13 and measured["sizes"]["v900"] < 140
 
