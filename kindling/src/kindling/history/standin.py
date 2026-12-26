@@ -179,6 +179,7 @@ def step_fn(cfg):
                       path=jnp.full((S, K.LINKS, K.LINK_PATH), -1).at[:, :2].set(path),
                       traded=jnp.zeros((S, K.LINKS)).at[:, :2].set(jnp.where(ok, .9 * s.traded[:, :2] + jax.random.uniform(k[11], (S, 2)), 0.)),
                       fed=jnp.where(s.alive, .8 + .2 * jax.random.uniform(k[12], (S,)), 0.), warm=jnp.where(s.alive, jnp.clip(temp[jnp.clip(s.cell, 0)] / 20 + .6, 0, 1), 0.),
+                      output=jnp.where(s.alive[:, None], .5 * (s.count[..., None] * (s.machine >= 0)[..., None] * lib.prof.effect[jnp.clip(s.machine, 0), 0]).sum(1), 0.),
                       labour=jnp.where(s.alive[:, None], s.pop[:, None] * .1, 0.) * jnp.ones(K.N_JOBS))
         cell_pop = segcount(jnp.where(p.alive, s.cell[p.site], -1), C)
         road = jnp.clip(w.road * .999 + .003 * (segcount(jnp.where(path >= 0, path, -1).reshape(-1), C) > 0), 0, 1)

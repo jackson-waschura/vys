@@ -1,0 +1,130 @@
+"""Blind variation and selection on the workshop's measurements.
+
+    PYTHONPATH=experiments:src python -m workshop_a.search --seconds 60 --out DIR
+
+Starts from heaps of two or three random blocks. Every child is a parent with a few blind changes, or two parents
+pushed together. Children are kept if they do more of some effect in some weather than those kept so far, with and
+without people pushing. The search is told nothing about which parts make sense together.
+"""
+import argparse
+import json
+import os
+import time
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from kindling.core.names import EFFECTS, PART
+from kindling.core.state import Design
+from . import designs, physics, vary
+
+ENVS = {0: "still", 1: "gentle river", 2: "fast river", 3: "fresh wind", 4: "gale", 6: "frost"}
+ELITES = 6
+N_NICHE = 8 * len(ENVS) * 2
+
+
+def scores(design, prof):
+    """[niches] worth of a design in every (effect, weather, needs hands or not) niche; 0 where it does not qualify."""
+    good = prof.effect[jnp.array(list(ENVS))] / physics.UNIT                       # [weather, effect]
+    cost = 1 + .3 * prof.crew + prof.mass.sum() / 4000 + .01 * (design.part > 0).sum()
+    s = jnp.log1p(good) * prof.ok * (1 - prof.burst) * prof.life / (prof.life + 40) / cost ** .5
+    s = jnp.where(good > .3, s, 0.)
+    hands = (design.part == PART["handle"]).any()
+    return jnp.concatenate([jnp.where(hands, 0., s.reshape(-1)), jnp.where(hands, s.reshape(-1), 0.)])
+
+
+def make_round(mats, causes, avail, batch):
+    def child(key, archive, worth):
+        k = jax.random.split(key, 6)
+        pick = lambda k1, k2: jax.tree.map(lambda a: a[_niche(k1, worth), jax.random.randint(k2, (), 0, ELITES)], archive)
+        one, two = pick(k[0], k[1]), pick(k[2], k[1])
+        u = jax.random.uniform(k[3])
+        d = jax.tree.map(lambda a, b: jnp.where(u < .22, a, b), vary.join(k[4], one, two), one)
+        d = vary.mutate(k[5], d, avail)
+        new = designs.random_design(k[4], avail, 2, 3)
+        return jax.tree.map(lambda a, b: jnp.where((u > .97) | ~(one.part > 0).any(), a, b), new, d)
+
+    def _niche(k, worth):
+        some = worth.max(-1) > 0
+        return jax.random.categorical(k, jnp.where(some | ~some.any(), 0., -jnp.inf))
+
+    def one_round(key, archive, worth):
+        d = jax.vmap(child, (0, None, None))(jax.random.split(key, batch), archive, worth)
+        prof, info = jax.vmap(physics.measure, (0, None, None))(d, mats, causes)
+        s = jax.vmap(scores)(d, prof).T                                            # [niche, batch]
+        # keep the best few per niche; equal scores are the same thing twice
+        allw = jnp.concatenate([worth, s], 1)
+        order = jnp.argsort(-allw, axis=1, stable=True)
+        srt = jnp.take_along_axis(allw, order, 1)
+        dup = jnp.concatenate([jnp.zeros((srt.shape[0], 1), bool), jnp.abs(srt[:, 1:] - srt[:, :-1]) < 1e-3], 1)
+        o2 = jnp.argsort(jnp.where(dup, 0., -srt), axis=1, stable=True)[:, :ELITES]
+        keep, w = jnp.take_along_axis(order, o2, 1), jnp.take_along_axis(jnp.where(dup, 0., srt), o2, 1)
+        row = jnp.arange(srt.shape[0])[:, None]
+        put = lambda a, b: jnp.where((keep < ELITES)[..., None, None, None], a[row, jnp.minimum(keep, ELITES - 1)],
+                                     b[jnp.maximum(keep - ELITES, 0)])
+        steam = info["steam_w"].max(-1)
+        saw = dict(steam=steam.max(), hot=(prof.temp * prof.ok[:, None]).max(), best=jnp.argmax(steam),
+                   valid=jax.vmap(designs.is_valid)(d).mean(), ok=prof.ok.mean())
+        return jax.tree.map(put, archive, d), w, saw, jax.tree.map(lambda a: a[jnp.argmax(steam)], d)
+
+    return jax.jit(one_round)
+
+
+def search(mats, causes, avail, seconds=60, batch=256, seed=0, log=True, rounds=None):
+    shape = (N_NICHE, ELITES, 6, 5, 4)
+    archive = Design(*(jnp.zeros(shape, jnp.int32) for _ in range(3)))
+    worth = jnp.zeros((N_NICHE, ELITES))
+    step = make_round(mats, causes, avail, batch)
+    key = jax.random.key(seed)
+    jax.block_until_ready(step(key, archive, worth))                               # compile outside the clock
+    t0, n, marks, last = time.time(), 0, [], 0.
+    while (time.time() - t0 < seconds) if rounds is None else n < rounds:
+        archive, worth, saw, d = step(jax.random.fold_in(key, n), archive, worth)
+        n += 1
+        if n % 20 == 0 or n < 4:
+            w = np.asarray(worth.max(-1))
+            marks.append(dict(evals=n * batch, t=round(time.time() - t0, 1), filled=int((w > 0).sum()), total=float(w.sum()),
+                              steam_w=float(saw["steam"]), hottest=float(saw["hot"]), ok=float(saw["ok"])))
+            if log and time.time() - last > 8:
+                last = time.time()
+                print(marks[-1], flush=True)
+    return archive, worth, marks, n * batch
+
+
+def niche_name(i):
+    e = list(ENVS.values())
+    return f"{EFFECTS[i % 8]} | {e[(i // 8) % len(e)]} | {'with' if i >= N_NICHE // 2 else 'no'} hands"
+
+
+def main():
+    from . import bench
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--seconds", type=float, default=60)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--rounds", type=int, default=None)
+    a = ap.parse_args()
+    mats, causes = bench.bench_mats(), bench.earth()
+    avail = mats.alive.at[jnp.array([2, 3])].set(False)
+    archive, worth, marks, n = search(mats, causes, avail, a.seconds, seed=a.seed, rounds=a.rounds)
+    w = np.asarray(worth[:, 0])
+    print(f"{n} machines tried in {marks[-1]['t']} s, {int((w > 0).sum())} of {N_NICHE} niches filled")
+    best = jax.tree.map(lambda x: x[:, 0], archive)
+    prof, info = jax.jit(jax.vmap(physics.measure, (0, None, None)))(best, mats, causes)
+    prof, info, best = jax.tree.map(np.asarray, (prof, info, best))
+    cell = lambda t, i: jax.tree.map(lambda x: x[i], t)
+    for i in range(N_NICHE):
+        if w[i] > 0:
+            p = list(ENVS)[(i // 8) % len(ENVS)]
+            print(f"{niche_name(i):38s} {prof.effect[i, p, i % 8]:9.3f}  blocks {int((best.part[i] > 0).sum()):2d}  "
+                  f"steam {info['steam_w'][i, p]:5.0f} W  flow {info['flow_w'][i, p]:5.0f} W  crew {prof.crew[i]:.2f}")
+    if a.out:
+        os.makedirs(a.out, exist_ok=True)
+        np.savez_compressed(f"{a.out}/archive.npz", part=archive.part, orient=archive.orient, mat=archive.mat, worth=worth)
+        json.dump(marks, open(f"{a.out}/marks.json", "w"))
+    return archive, worth
+
+
+if __name__ == "__main__":
+    main()

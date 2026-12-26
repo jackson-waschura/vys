@@ -3,7 +3,8 @@ accumulate, summarize, geology, mineral_habits, HABIT_NAMES, HABIT_PLACES."""
 import functools
 import jax
 import jax.numpy as jnp
-from . import crust, ore as _ore
+from . import crust, ore
+from . import ore as _ore
 from .causes import LIMITS, causes_from_seed
 from .noise import fbm, smooth
 from .ore import HABIT_NAMES, HABIT_PLACES
@@ -43,20 +44,23 @@ def _soil(geo, causes, cfg, g, key):
 def _stress(geo, causes, cfg, g, key):
     """Strain already stored in the crust: high along moving borders, uneven along their length."""
     k = jax.random.fold_in(key, SALT + 2)
-    locked = jnp.clip(0.62 + 0.30 * fbm(jnp.asarray(g.xyz), k, 4.5, 3, .5), 0.08, 1)
-    return jnp.clip((0.15 + 0.85 * causes.tectonics) * locked * geo.grind + 0.05 * causes.tectonics * geo.old_root, 0, 1)
+    locked = jnp.clip(0.74 + 0.28 * fbm(jnp.asarray(g.xyz), k, 4.5, 3, .5), 0.08, 1)
+    return jnp.clip((0.12 + 0.88 * causes.tectonics ** 0.7) * locked * geo.grind + 0.05 * causes.tectonics * geo.old_root, 0, 1)
 
 
 @functools.partial(jax.jit, static_argnums=1)
-def _land(causes, cfg, g, key):
+def _land(causes, cfg, g, key, easy):
     geo = crust.shape(causes, cfg, g, jax.random.fold_in(key, SALT))
     return dict(height=geo.height, plate=geo.plate, stress=_stress(geo, causes, cfg, g, key),
-                ore=_ore.deposit(geo, causes, cfg, g, jax.random.fold_in(key, SALT + 3), key), down=geo.down,
+                ore=_ore.deposit(geo, causes, cfg, g, jax.random.fold_in(key, SALT + 3), easy), down=geo.down,
                 soil=_soil(geo, causes, cfg, g, key))
 
 
 def init(w, cfg, g):
-    return w.replace(land=w.land.replace(**_land(w.causes, cfg, g, w.key)))
+    habit, first = _ore.assign(w.causes, w.key)
+    land = _land(w.causes, cfg, g, w.key, habit[first])
+    land["ore"] = land["ore"][:, habit]
+    return w.replace(land=w.land.replace(**land))
 
 
 def step(w, cfg, g, key):

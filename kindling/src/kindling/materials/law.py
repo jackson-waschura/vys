@@ -206,8 +206,9 @@ def react_full(pa, pb, frac, process, temp, key):
         sg(p[TGH], .24, .03) * (1 - sg(p[HRD], 1.55, .12)) * sg(p[HRD], .1, .02), runs(p) * (1 - o))
     sta, stb = sticky(A, oa), sticky(B, ob)
     held = blend * jnp.maximum(sg(A[FIB], .4, .05) * stb, sg(B[FIB], .4, .05) * sta)
-    #   hard grit frozen into metal; softer slag just floats off
-    gritty = jnp.maximum(xa * rock_b * sg(B[HRD], 6.2, .3) * runs(A), xb * rock_a * sg(A[HRD], 6.2, .3) * runs(B))
+    #   hard grit frozen into a larger share of metal; softer slag just floats off
+    gritty = jnp.maximum(xa * rock_b * sg(B[HRD], 6.2, .3) * runs(A) * sg(ma, mb + .06, .01),
+                         xb * rock_a * sg(A[HRD], 6.2, .3) * runs(B) * sg(mb, ma + .06, .01))
     #   fuels run together, char together, or are pressed together with tar
     liquid_a, liquid_b = 1 - sg(A[MLT], 60., 20.), 1 - sg(B[MLT], 60., 20.)
     char2 = sg(T, jnp.maximum(A[IGN], B[IGN]) + 70, 25.)
@@ -246,19 +247,21 @@ def react_full(pa, pb, frac, process, temp, key):
     room = 1 - sg(m[HRD], 7.6, .4)
     m = m.at[STR].multiply(1 + jam * (.35 + 2. * suits - .3 * spoils) * (1 - m[STR] / 3000) * room)
     m = m.at[HRD].add(jam * (.7 + 2.2 * suits + 1.0 * spoils) * (1 - m[HRD] / 10) * room)
-    m = m.at[TGH].multiply(1 - jam * (.12 + .15 * suits + .75 * spoils)).at[CON].multiply(1 - .28 * jam)
+    m = m.at[TGH].multiply(1 - jam * (.12 + .15 * suits + .75 * spoils)).at[CON].set(
+        jnp.maximum(m[CON] * (1 - .28 * jam), jnp.minimum(m[CON], .58)))
     #   mineral compounds
     m = m.at[HRD].add(rocks * two * fused * spark * 2. * suits * (1 - m[HRD] / 10))
     #   fibres in a matrix
     held = jnp.clip(two * held, 0, 1)
     sfib = jnp.where(A[FIB] > B[FIB], A[STR], B[STR])
     m = m.at[STR].set(lerp(m[STR], .62 * sfib * (1 - .45 * sg(sfib, 260., 40.)) + 14, held)).at[TGH].add(held * .5 * (1 - m[TGH]))
-    m = m.at[TIT].set(lerp(m[TIT], jnp.maximum(A[TIT], B[TIT]), held)).at[FIB].multiply(1 - .55 * held)
+    m = m.at[TIT].set(lerp(m[TIT], jnp.maximum(A[TIT], B[TIT]), held)).at[FIB].multiply(1 - .55 * held).at[
+        CON].set(lerp(m[CON], jnp.minimum(A[CON], B[CON]), held))       # metal wire in stone is not ore
     #   grit in metal
     gritty = two * gritty
     m = m.at[HRD].set(lerp(m[HRD], .85 * jnp.maximum(A[HRD], B[HRD]), gritty)).at[TGH].set(
         lerp(m[TGH], .8 * jnp.maximum(A[TGH], B[TGH]), gritty)).at[STR].set(
-        lerp(m[STR], .9 * jnp.maximum(A[STR], B[STR]), gritty)).at[CON].set(lerp(m[CON], jnp.maximum(A[CON], B[CON]) * .8, gritty))
+        lerp(m[STR], .9 * jnp.maximum(A[STR], B[STR]), gritty)).at[CON].set(lerp(m[CON], jnp.maximum(A[CON], B[CON]) * .85 + .05, jnp.sqrt(gritty + 1e-6)))
     #   salt draws the rot out of food
     m = m.at[TOX].multiply(1 - .8 * cure)
 
@@ -284,14 +287,14 @@ def react_full(pa, pb, frac, process, temp, key):
     m = lerp(lerp(m, drink, sweet), pulp, woody)
 
     # spinning and drawing out
-    thread = align * sg(m[FIB], .45, .05) * (1 - sg(T, m[IGN] - 60, 20.) * org)
+    thread = align * (1 - met) * sg(m[FIB], .45, .05) * (1 - sg(T, m[IGN] - 60, 20.) * org)
     line = 185 * m[FIB] * (.5 + m[TGH])
     m = m.at[STR].set(lerp(m[STR], line * (1 - org) * .8 + line * org + .25 * m[STR], thread * (1 - sg(m[STR], .8 * line, .06 * line))))
     m = m.at[TGH].set(lerp(m[TGH], .85, thread)).at[FIB].set(lerp(m[FIB], .95, .8 * thread)).at[D].set(
         lerp(m[D], jnp.maximum(m[D], 650.), thread))
     draw = align * (met * sg(m[TGH], .42, .015) + stone * sg(T, m[MLT] + 20, 25.) * sg(m[MLT], 780., 40.)) * (1 - sg(m[FIB], .4, .05))
-    m = m.at[STR].multiply(1 + .7 * draw * (1 - m[STR] / 3000)).at[FIB].set(lerp(m[FIB], .72, draw)).at[TIT].set(lerp(m[TIT], .1, draw)).at[
-        TGH].set(lerp(m[TGH], jnp.maximum(m[TGH], .5), draw)).at[D].multiply(1 - .55 * draw * stone)
+    m = m.at[STR].multiply(1 + .7 * draw * (1 - m[STR] / 3000)).at[FIB].set(lerp(m[FIB], .88, draw)).at[TIT].set(lerp(m[TIT], .1, draw)).at[
+        TGH].set(lerp(m[TGH], jnp.maximum(m[TGH], .8), draw)).at[D].multiply(1 - .55 * draw * stone)
 
     # cooking
     cook = sg(T, 85., 5.) * org * sg(m[FOO], .02, .005) * sg(m[MLT], 100., 20.) * (1 - sg(m[MLT], 405., 12.))
@@ -309,7 +312,7 @@ def react_full(pa, pb, frac, process, temp, key):
     coke = coke.at[HRD].set(2.).at[MLT].set(3400.).at[IGN].set(jnp.clip(m[IGN] + 90, 330., 640.)).at[
         ENR].set(29. + .08 * jnp.clip(m[ENR], 0, 48)).at[CON].set(.3).at[FIB].multiply(.12).at[TOX].multiply(
         .25).at[FOO].set(0.).at[TIT].set(.12)
-    ashen = org * sg(T, m[IGN] + 260 + 1750 * (.6 - air), 18.)
+    ashen = org * sg(T, m[IGN] + 260 + 1750 * (.6 - air), 10.)
     grey = ash_p.at[TOX].set(.1 + .6 * m[TOX]).at[MLT].set(720 + 600 * jnp.clip(m[TOX], 0, .5))
     m = lerp(lerp(lerp(m, light, vapour), coke, char * (1 - vapour)), grey, ashen)
 
@@ -325,7 +328,7 @@ def react_full(pa, pb, frac, process, temp, key):
     pot = m.at[STR].set(24 + 9 * hard + 45 * press).at[HRD].set(hard).at[TGH].set(.11 + .1 * plastic + .05 * press).at[
         TIT].set(.62 + .12 * plastic + .16 * press).at[D].multiply(1.22).at[MLT].multiply(1.06).at[CON].multiply(.9)
     glass = m.at[STR].set(lerp(m[STR], 48., .8)).at[TGH].set(.04).at[HRD].set(lerp(m[HRD], 6., .7)).at[
-        TIT].set(.94).at[CON].multiply(1 - .55 * ore).at[TOX].multiply(.6).at[FIB].multiply(.05).at[D].set(lerp(m[D], jnp.maximum(m[D], 2300.), .8))
+        TIT].set(.94).at[CON].multiply(1 - .62 * ore).at[TOX].multiply(.6).at[FIB].multiply(.05).at[D].set(lerp(m[D], jnp.maximum(m[D], 2300.), .8))
     m = lerp(lerp(m, pot, bake), glass, glassy * (1 - draw))
     pores = jnp.clip(1.6 * burnt_out, 0, 1) * bake * (1 - press)
     m = m.at[D].multiply(1 - .5 * pores).at[CON].multiply(1 - .55 * pores).at[STR].multiply(1 - .45 * pores).at[
@@ -344,7 +347,7 @@ def react_full(pa, pb, frac, process, temp, key):
     m = m.at[TGH].add(soft * .5 * (.6 - m[TGH])).at[STR].multiply(1 - .15 * soft).at[HRD].multiply(1 - .12 * soft)
     rust = met * sg(air, .45, .03) * sg(T, .6 * m[MLT] + 260, 40.)
     scaly = m.at[D].multiply(.68).at[STR].set(9.).at[TGH].set(.06).at[HRD].set(lerp(m[HRD], 5., .5)).at[MLT].set(
-        jnp.clip(m[MLT] * .8 + 350, 600., 2600.)).at[CON].set(.27).at[TIT].set(.12)
+        jnp.clip(m[MLT] * .8 + 350, 600., 2600.)).at[CON].set(.11).at[TIT].set(.12).at[FIB].multiply(.1)      # scale: too far gone to smelt back
     m = lerp(m, scaly, rust)
 
     # pressing: loose things pack

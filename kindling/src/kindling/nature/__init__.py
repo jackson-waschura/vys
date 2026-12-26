@@ -6,7 +6,7 @@
     shaking(w, cells) -> 0..1 at some cells, from this week's quake events only
 
 Weather is a pure function of (planet key, week), so it needs no hidden state and does not change when people do
-something different. Fires, floods from lightning-quick causes and eruptions use the step's own key.
+something different. Lightning and eruptions use the step's own key.
 """
 import dataclasses
 import jax
@@ -47,7 +47,7 @@ def _absorbed(w, al, n, t, sea, snow_cover):
     cloudy = .30 * smooth01(T, 30, 52) * jnp.where(sea, 1.0, .75)   # very warm places boil up bright cloud
     white = jnp.where(sea, w.sky.ice, snow_cover * (1 - .45 * w.life.forest))
     alb = ground + cloudy
-    alb = alb + (jnp.maximum(alb, .60) - alb) * white
+    alb = alb + (jnp.maximum(alb, .57) - alb) * white
     beam = SUN_W * w.causes.sun * near * day * (1 - .55 * w.sky.ash)
     return beam * (1 - alb), noon, decl, near
 
@@ -212,7 +212,7 @@ def _hazards(w, w0, x, lost, cfg, key):
     big = broke.any()
     felt = jnp.where(big, care[centre], 0)
     q_mag = jnp.clip((M - 5) / 4, 0, 1)                             # M5 -> 0, M9 -> 1
-    ev = events.emit(ev, EV["quake"], centre, -1, -1, q_mag, big & ((M >= 6.7) | ((M >= 5.6) & (felt > .25))))
+    ev = events.emit(ev, EV["quake"], centre, -1, -1, q_mag, big & ((M >= 7.2) | ((M >= 5.6) & (felt > .25))))
 
     # A great quake under the sea lifts the water above it.
     wave_km = jnp.clip((M - 6.6) * 45, 0, 90)
@@ -228,7 +228,7 @@ def _hazards(w, w0, x, lost, cfg, key):
     vent = (hazard.scramble(jnp.arange(C), w.causes.seed + 313) < g.area / 700) & (slip > .1) & (squeeze > -.2) & (height > -1500)
     shaken = broke | air.around(broke, n).any(1)
     u = jax.random.uniform(k_volc, (C,))
-    odds = jnp.where(vent, w.causes.tectonics * (.4 + squeeze) / (170.0 * 52) * jnp.where(shaken, 60, 1), 0) / jnp.maximum(u, 1e-9)
+    odds = jnp.where(vent, w.causes.tectonics * (.4 + squeeze) / (500.0 * 52) * jnp.where(shaken, 60, 1), 0) / jnp.maximum(u, 1e-9)
     v = jnp.argmax(odds)
     blow = odds[v] > 1
     # a table fits here: chamber size is not simulated, and real eruption sizes follow this power law
@@ -256,7 +256,7 @@ def _hazards(w, w0, x, lost, cfg, key):
     burnt, flab, start, lit = hazard.fires(k_fire, dry, x["V3"], cfg, 1.1e-5 * (1 + 3 * care))
     patch = segsum(jnp.where(burnt, g.area * (.3 + care), 0), jnp.where(burnt, flab, -1), 4, q=1e-2)
     ev = events.emit(ev, jnp.full(4, EV["fire"]), start, -1, -1, jnp.clip(jnp.log10(patch + 1) / 3.6 - .15, 0, 1),
-                     lit & (patch > 420) & (jnp.arange(4) == jnp.argmax(patch)))
+                     lit & (patch > 700) & (jnp.arange(4) == jnp.argmax(patch)))
     b = burnt.astype(jnp.float32)
     ash = jnp.clip(ash + .30 * b * forest, 0, 1)
     soil = jnp.clip(soil + .01 * b * forest * land, 0, 1)
@@ -272,7 +272,7 @@ def _hazards(w, w0, x, lost, cfg, key):
     c = jnp.clip(s.cell, 0)
     farmed = s.alive * smooth01(w.life.farm[c], .003, .08) * (s.pop / (s.pop + 40.0))
     m0, m1 = w0.water.moist[c], w.water.moist[c]
-    thirst = farmed * smooth01(crop[c], .05, .5) * ((m0 >= .10) & (m1 < .10))
+    thirst = farmed * smooth01(crop[c], .05, .5) * ((m0 >= .15) & (m1 < .15))
     d = jnp.argmax(thirst)
     ev = events.emit(ev, EV["drought"], c[d], -1, -1, jnp.clip(.2 + .8 * thirst[d], 0, 1), thirst[d] > .12)
     frost = farmed * lost["killed"][c] * (w.sky.temp[c] < -.5) * (w0.life.crop[c] > .3)
@@ -287,10 +287,10 @@ def _hazards(w, w0, x, lost, cfg, key):
 
     # --- sickness
     t = w.step.astype(jnp.float32)
-    plague = life.sickness(w, cfg, w.sky.temp, w.water.moist, w.life.dirt, lake, w.causes.seed + 57, t)
+    plague, peak = life.sickness(w, cfg, w.sky.temp, w.water.moist, w.life.dirt, lake, w.causes.seed + 57, t)
     worst = plague * (pop / (pop + 80))
     p = jnp.argmax(jnp.where((plague > .3) & (w.life.plague <= .3), worst, 0))
-    ev = events.emit(ev, EV["epidemic"], c[p], s.uid[p], -1, jnp.clip(worst[p] * 1.5, 0, 1),
+    ev = events.emit(ev, EV["epidemic"], c[p], s.uid[p], -1, jnp.clip(jnp.maximum(peak[p], plague[p]) * pop[p] / (pop[p] + 80), 0, 1),
                      (plague[p] > .3) & (w.life.plague[p] <= .3) & (worst[p] > .06))
     return w.replace(ev=ev, land=w.land.replace(height=height, soil=soil, stress=stress), sky=w.sky.replace(ash=ash),
                      water=w.water.replace(lake=lake), life=w.life.replace(forest=forest, game=game, crop=crop, plague=plague))

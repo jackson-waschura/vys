@@ -71,7 +71,7 @@ def report(seed, steps, brief=False, **causes):
     w0 = planet(seed, **causes)
     w, depth, heat_in, tops = jax.device_get(explore(w0, steps, jax.random.key(1000 + seed)))
     p, m = w.mats.props, w.mats
-    route = np.asarray(M.metal_route(jnp.asarray(p[4:16]), w0.key))
+    route = np.asarray(M.roll_minerals(w0.key, w0.causes)[2])
     print(f"\n=== planet {seed} ===")
     row = lambda i: (f"d{p[i,0]:6.0f} str{p[i,1]:6.0f} tgh{p[i,2]:.2f} hrd{p[i,3]:4.1f} melt{p[i,4]:5.0f} E{p[i,6]:3.0f} "
                      f"con{p[i,7]:.2f} fib{p[i,8]:.2f} tox{p[i,9]:.2f} food{p[i,10]:.2f} tight{p[i,11]:.2f}")

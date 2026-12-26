@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from ..core.config import RADIUS_KM
 from ..core.struct import struct
 from . import rivers
-from .noise import fbm, ridged, smooth
+from .noise import fbm, fields, ridged, smooth
 
 PLATES = 20
 OLD_PLATES = 9
@@ -70,11 +70,6 @@ def make_plates(key, tect, k_max, k_lo, k_hi) -> Plates:
     spin = jax.random.normal(k[2], (k_max, 3)) * 0.62
     return Plates(_spread_points(k[3], k_max), jnp.where(used, size, -9.0), spin,
                   jax.random.uniform(k[4], (k_max,)), 0.10 + 0.08 * jax.random.uniform(k[5]))
-
-
-def _warp(p, key, amount, finest):
-    d = [fbm(p, jax.random.fold_in(key, 40 + a), 1.7, 6, 0.55, finest) for a in range(3)]
-    return p + amount * jnp.stack(d, -1)
 
 
 def _score(pl, q):
@@ -169,16 +164,21 @@ def shape(causes, cfg, g, key) -> Geology:
     p, area = jnp.asarray(g.xyz), jnp.asarray(g.area)
     K = lambda n: jax.random.fold_in(key, n)
     finest = 1.5 * 1.5708 / cfg.n_face
-    noise = lambda n, f, o, gain=.5: fbm(p, K(n), f, o, gain, finest)
+    specs = [(30 + a, 1.7, 6, .55) for a in range(3)] + [(33 + a, 1.7, 6, .55) for a in range(3)] + [
+        (8, 2.6, 3, .5), (9, 3.0, 3, .5), (11, 1.9, 3, .5), (12, 7.0, 6, .68), (13, 5.0, 5, .6), (15, 6.0, 3, .5),
+        (17, 7.0, 3, .5), (20, 4.0, 4, .5)]
+    f = fields(p, key, specs, finest)
+    warp, warp_old = jnp.stack(f[:3], -1), jnp.stack(f[3:6], -1)
+    n_along, n_fold, n_swell, n_rough, n_sea, n_cone, n_rim, n_soft = f[6:]
     tect, R = causes.tectonics, 9.8 / causes.gravity
     vigour = 0.35 + 0.85 * tect          # how tall the belts stand
 
     # --- plates now, and an older arrangement whose mountains are nearly gone ---
     pl = make_plates(K(1), tect, PLATES, 6, PLATES)
-    q = _warp(p, K(2), pl.warp, finest)
+    q = p + pl.warp * warp
     a, x, close, speed = contacts(pl, p, q)
     old = make_plates(K(3), jnp.float32(.5), OLD_PLATES, 5, OLD_PLATES)
-    _, xo, closeo, _ = contacts(old, p, _warp(p, K(4), 0.14, finest))
+    _, xo, closeo, _ = contacts(old, p, p + 0.14 * warp_old)
 
     # --- where continents are: rank a smooth field so that the wanted share of ground stands above the sea ---
     s = _score(pl, q)
@@ -195,12 +195,12 @@ def shape(causes, cfg, g, key) -> Geology:
     push, pull = jnp.maximum(close, 0), jnp.maximum(-close, 0)
     db = pl.buoy[a][:, None] - pl.buoy[None]
     over = jax.nn.sigmoid(db * 9.0)                      # 1 = this side rides over, 0 = this side dives
-    crest = ridged(_warp(p, K(18), .02, finest), K(7), 6.0, 6, .68, finest)
-    along = jnp.clip(0.75 + 0.35 * noise(8, 2.6, 3), 0.15, 1.4)   # belts rise and sink along their length
+    crest = ridged(p + .02 * warp, K(7), 6.0, 6, .68, finest)
+    along = jnp.clip(0.75 + 0.35 * n_along, 0.15, 1.4)   # belts rise and sink along their length
     c = cont[:, None]
     w_belt = 0.055 + 0.075 * over * (0.6 + 0.8 * tect)
     belt = push * jnp.exp(-jnp.power(x / w_belt, 1.6))
-    fold = 0.5 + 0.5 * jnp.cos(x * 62.0 + 1.6 * noise(9, 3.0, 3)[:, None])
+    fold = 0.5 + 0.5 * jnp.cos(x * 62.0 + 1.6 * n_fold[:, None])
     root = _most(belt * c)
     folds = _most(belt * c * (0.72 + 0.28 * fold))
     isle = _most(push * (1 - c) * over * _bell(x - 0.075, 0.030))
@@ -220,8 +220,8 @@ def shape(causes, cfg, g, key) -> Geology:
     old_root = _most(jnp.maximum(closeo, 0) * jnp.exp(-jnp.power(xo / 0.075, 1.7))) * cont
     h = h + 1150 * old_root * (0.35 + ridged(p, K(10), 6.0, 5, .55, finest))
     # Broad swells and tablelands inside continents, then roughness that grows with the relief.
-    h = h + cont * 520 * jnp.maximum(0, noise(11, 1.9, 3)) ** 1.5 + cont * smooth(u, .0, .08) * 95 * noise(12, 7.0, 6, .68)
-    h = h + 130 * noise(13, 5.0, 5, .6) * (1 - cont)
+    h = h + cont * 520 * jnp.maximum(0, n_swell) ** 1.5 + cont * smooth(u, .0, .08) * 95 * n_rough
+    h = h + 130 * n_sea * (1 - cont)
 
     # --- hotspots: the plate slides over a fixed plume and carries the dead volcanoes away ---
     kh = jax.random.split(K(14), 4)
@@ -235,7 +235,7 @@ def shape(causes, cfg, g, key) -> Geology:
     vents = _unit(spot[:, None] + drift[:, None] * t[None, :, None]
                   + 0.018 * jax.random.normal(kh[3], (HOTSPOTS, CHAIN, 3)))
     big = alive[:, None] * jnp.exp(-t / 0.33) * (0.45 + 0.75 * puff)
-    d = jnp.arccos(jnp.clip(jnp.einsum("ck,hvk->chv", p, vents), -1, 1)) * (1 + 0.15 * noise(15, 6, 3))[:, None, None]
+    d = jnp.arccos(jnp.clip(jnp.einsum("ck,hvk->chv", p, vents), -1, 1)) * (1 + 0.15 * n_cone)[:, None, None]
     cone = (big * jnp.exp(-d / 0.040)).max((1, 2))
     apron = (big * _bell(d, 0.10)).max((1, 2))
     h = h + cone * jnp.where(cont > .5, 3000, 5600) * (0.6 + 0.5 * tect) + apron * jnp.where(cont > .5, 250, 1300)
@@ -247,7 +247,7 @@ def shape(causes, cfg, g, key) -> Geology:
     hit = jnp.arange(CRATERS) < many
     cr = 0.022 + 0.16 * jax.random.uniform(kc[0], (CRATERS,)) ** 4
     z = jnp.arccos(jnp.clip(p @ _unit(jax.random.normal(kc[1], (CRATERS, 3))).T, -1, 1)) / cr
-    z = z * (1 + 0.07 * noise(17, 7, 3))[:, None]
+    z = z * (1 + 0.07 * n_rim)[:, None]
     depth = hit * (250 + 7000 * cr) * (0.4 + 0.6 * jax.random.uniform(kc[2], (CRATERS,)))
     bowl = jnp.where(z < 1, -1 + 1.25 * z ** 2.5, 0.42 * jnp.exp(-(z - 1) * 3.6)) + 0.35 * jnp.exp(-(z / 0.17) ** 2) * (cr > .05)
     h = h + (depth * bowl).sum(-1)
@@ -256,7 +256,7 @@ def shape(causes, cfg, g, key) -> Geology:
     # --- rain and rivers ---
     h = h * R
     core = cont * smooth(x.min(-1), 0.10, 0.28) * smooth(xo.min(-1), 0.03, 0.12) * (1 - hot) * smooth(u, .03, .12)
-    h, down, area_up, basin, gravel, wet = _erode(h, causes, cfg, g, K, R, core, noise)
+    h, down, area_up, basin, gravel, wet = _erode(h, causes, g, R, n_soft)
 
     # Peaks can only stand as high as their own weight allows.
     h = jnp.where(h > 0, 11000 * R * jnp.tanh(h / (11000 * R)), h)
@@ -272,7 +272,7 @@ def shape(causes, cfg, g, key) -> Geology:
 ROUNDS = 7
 
 
-def _erode(h, causes, cfg, g, K, R, core, noise):
+def _erode(h, causes, g, R, n_soft):
     area, n = jnp.asarray(g.area), h.shape[0]
     cell_km = float(4 * 3.14159 * RADIUS_KM ** 2 / n) ** .5
     sweeps = int(700 / cell_km)
@@ -292,7 +292,7 @@ def _erode(h, causes, cfg, g, K, R, core, noise):
     most = jax.ops.segment_max(deep, ids, num_segments=n + 1)[ids]
     pit = (hollow >= 0) & (h <= floor) & (size > 1500) & (most > 200 * R) & (wet < 0.17)
     basin = smooth(deep, 20 * R, 200 * R)
-    soft = jnp.exp(0.55 * noise(20, 4.0, 4))                      # soft beds cut deep, hard ones stand out as ledges
+    soft = jnp.exp(0.55 * n_soft)                      # soft beds cut deep, hard ones stand out as ledges
     age = 0.018 * jnp.clip(causes.air / 1.2, .25, 1.8) ** 0.6     # thin air means little rain ever fell
 
     def once(i, s):

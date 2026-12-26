@@ -8,7 +8,7 @@ from kindling.core.config import Cfg
 from kindling.core.names import EVENTS
 from kindling.core.state import Learn, empty_world
 from kindling.history import Recorder, Recording, ReplayDiverged, branch, names, replay, resume, standin, store, verify
-from kindling.history.observe import FIELDS, quantise
+from kindling.history.observe import quantise
 
 CFG = Cfg(8, 256, 24, 16, 32, 4)       # 16 design slots, so they get reused
 STEP, APPLY = standin.step_fn(CFG), standin.apply_fn
@@ -144,7 +144,7 @@ def test_replay_notices_a_different_past(run, tmp_path):
     log[0]["action"]["amount"] += .01
     (tmp_path / "d" / "actions.json").write_text(json.dumps(log))
     with pytest.raises(ReplayDiverged):
-        replay(tmp_path / "d", 211, **KW)
+        verify(tmp_path / "d", **KW)
 
 
 def test_branch(run, tmp_path):

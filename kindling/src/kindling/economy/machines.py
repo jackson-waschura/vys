@@ -131,7 +131,7 @@ def wear(w, n, share, hands, key):
     s = jnp.where(pp.alive, pp.site, -1)
     hurt = (pop1 * jnp.clip(lib.prof.crew[d] * .5 + 1, 1, 4)).sum(1)
     crew_now = segsum((pp.job == J["work"]).astype(jnp.float32), s, si.pop.shape[0], 1.)
-    risk = jnp.where(pp.job == J["work"], 1., .1) * (hurt / jnp.maximum(crew_now + .1 * n.pop, 1))[jnp.clip(s, 0)]
+    risk = jnp.where(pp.job == J["work"], 1., .02) * (hurt / jnp.maximum(crew_now + .02 * n.pop, 1))[jnp.clip(s, 0)]
     hit = (s >= 0) & (jax.random.uniform(k2, risk.shape) < risk)
     harm = hit * (.2 + .7 * jax.random.uniform(k3, risk.shape))
     pp = pp.replace(health=jnp.clip(pp.health - harm, 0, 1))
@@ -141,9 +141,9 @@ def wear(w, n, share, hands, key):
     return w.replace(sites=si, ppl=pp, ev=ev), hands
 
 
-def score(w, n, d_eff, d_temp, d_fuel, hot):
+def score(w, n, G, d_eff, d_temp, d_fuel, hot):
     """[S,D] ww per week a copy would save here, after its crew and fuel and the work of making it."""
-    lib, G = w.lib, gap(w.sites.want, n.pop)
+    lib = w.lib
     # a hotter furnace than the site has opens new metals, not just more of the same
     heat = jnp.clip((d_temp - 300) / 900, 0, 1.3) * (1 + jnp.clip((d_temp - jnp.maximum(hot, 700)[:, None]) / 300, 0, 2))
     boost = jnp.where(jnp.arange(K.N_EFFECTS) == E["smelt"], heat[..., None], 1.)
@@ -161,7 +161,10 @@ def build(w, n, hot, hands, key):
     S, D, M = si.pop.shape[0], lib.alive.shape[0], K.N_MATS
     wt = weights(w.water.speed[n.cell], w.sky.wind[n.cell], n.temp)
     d_eff = jnp.einsum("sp,dpe->sde", wt, lib.prof.effect)
-    sc, labour = score(w, n, d_eff, wt @ lib.prof.temp.T, wt @ lib.prof.fuel.T, hot)
+    # what is still missing once the machines standing idle for want of hands are counted
+    own = jnp.where(si.machine >= 0, si.count, 0.)[..., None] * jnp.take_along_axis(d_eff, jnp.clip(si.machine, 0)[..., None], 1)
+    G = jnp.maximum(gap(si.want, n.pop) - jnp.maximum(own.sum(1) - si.output, 0) * UNIT, 0)
+    sc, labour = score(w, n, G, d_eff, wt @ lib.prof.temp.T, wt @ lib.prof.fuel.T, hot)
     mass_t = lib.prof.mass / 1000
     t = mass_t.sum(-1)
     can = all_known(w, D) & lib.alive & lib.prof.ok & (t > 1e-4) & si.alive[:, None]
@@ -177,9 +180,9 @@ def build(w, n, hot, hands, key):
     any_ok = ok[jnp.arange(S), best]
     d = pick[jnp.arange(S), best]
     top = psc[jnp.arange(S), best]
-    each, lack_e = d_eff[jnp.arange(S), d] * UNIT, gap(si.want, n.pop)
+    each, lack_e = d_eff[jnp.arange(S), d] * UNIT, G
     main = jnp.argmax(jnp.minimum(each, lack_e), 1)                                  # the job it is built for
-    enough = jnp.ceil(lack_e[jnp.arange(S), main] / jnp.maximum(each[jnp.arange(S), main], 1e-6) - .2)
+    enough = jnp.ceil(lack_e[jnp.arange(S), main] / jnp.maximum(each[jnp.arange(S), main], 1e-6) * .5 - .1)
     x = jnp.minimum(hands * BUILD_EVERY / labour[d], jnp.minimum(copies[jnp.arange(S), best], jnp.minimum(enough, 50)))
     num = jnp.where(any_ok, jnp.floor(x + jax.random.uniform(key, (S,)) * (x < 1)), 0.)
     num = jnp.minimum(num, jnp.floor(copies[jnp.arange(S), best]))

@@ -63,6 +63,7 @@ def succeed(w, mem, seed):
     lost = stay & (boss >= 0) & dead[b]
     grown = age(p, w.step) >= GROWN
 
+    p = p.replace(trust=jnp.where(lost, mem["trust"], p.trust))     # last week's: `people` may have docked it already
     t = lambda n: p.temper[:, T[n]]
     affinity = kin(p.folk, mem["folk"][b]) + .3 * chem(p.uid, uid0[b], seed)
     blood = 4. * (p.mum == uid0[b]) + 2 * affinity + .3 * p.trust + jnp.minimum(age(p, w.step) / 3000., 1.)

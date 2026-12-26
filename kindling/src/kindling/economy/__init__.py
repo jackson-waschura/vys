@@ -13,7 +13,7 @@ from ..core import config as K
 from ..core.names import E, J, P, PL
 from . import links, machines, make, needs, roles
 from .blend import blend, weights
-from .trade import trade
+from .market import trade
 
 __all__ = ["init", "step", "blend", "weights"]
 

@@ -52,8 +52,8 @@ def game(x, f, suit, T, snow, moist, farm, dirt, hunters, height, ice, n):
 
 
 def crop(c, farm, soil, suit_t, moist, uv, dark, lake, T, dirt):
-    """Standing crop, 0..1. It is exactly 1 for the single week it is ripe and starts from bare ground the week after."""
-    c = jnp.where(c >= 1, 0.0, c)
+    """Standing crop, 0..1: 13 perfect weeks from bare ground to fully ripe. It then stands until someone reaps it (economy) or
+    frost, flood or drought takes it."""
     rate = suit_t * smooth01(moist, .08, .38) * (.35 + .65 * soil) * (1 - .55 * uv) * (1 - .6 * dark) * (1 - .5 * dirt)
     c = c + rate / 13.0 * (farm > 0)
     c = c * (1 - .75 * smooth01(-T, .5, 5)) * (1 - .6 * smooth01(lake, .2, 1.0)) * (1 - .25 * smooth01(-moist, -.07, -.02))
@@ -63,10 +63,10 @@ def crop(c, farm, soil, suit_t, moist, uv, dark, lake, T, dirt):
 def soil(s, f, suit, farm, dirt, runoff, slope, ash, silt, land):
     """Leaf litter builds soil over generations; ploughing, bare wet slopes and poison spend it."""
     cover = jnp.clip(f + .6 * suit * (1 - farm), 0, 1)
-    best = .25 + .65 * jnp.clip(cover, 0, 1)
-    gain = jnp.maximum(best - s, 0) * cover / (90 * YEAR)
+    best = .22 + .53 * cover
+    gain = jnp.maximum(best - s, 0) * cover / (220 * YEAR)
     # settling back is slow: rich old soils under thin plants fade over many centuries
-    fade = jnp.maximum(s - best, 0) * .06 / (90 * YEAR)
+    fade = jnp.maximum(s - best, 0) * .1 / (220 * YEAR)
     tilled = farm * suit * s / (70 * YEAR)
     wash = s * (1 - cover) * jnp.clip(slope / .05, 0, 1.5) * jnp.clip(runoff / 25, 0, 2) / (60 * YEAR)
     s = s + gain - fade - tilled - wash - s * dirt / (40 * YEAR) + .0012 * ash * (1 - s) + silt * (1 - s)
@@ -75,7 +75,8 @@ def soil(s, f, suit, farm, dirt, runoff, slope, ash, silt, land):
 
 def sickness(w, cfg, T, moist, dirt, lake, key_salt, t):
     """A town falls ill when people live packed together, in warm wet dirty ground, or trade with a town that is ill.
-    Germs change with the months: each site's current strain is mild or fierce, so outbreaks end as well as begin."""
+    Germs change with the months: each site's current strain is mild or fierce, so outbreaks end as well as begin.
+    Returns (level 0..1, the level it is heading for)."""
     s = w.sites
     c = jnp.clip(s.cell, 0)
     p = w.life.plague
@@ -91,7 +92,8 @@ def sickness(w, cfg, T, moist, dirt, lake, key_salt, t):
     ln = s.link
     near = jnp.where((ln >= 0) & s.alive[jnp.clip(ln, 0)], p[jnp.clip(ln, 0)] * s.traded / (s.traded + 2), 0).max(1)
     new = p + spread * (p + .02 * near + .0006) * (1 - p) - .19 * p
-    return jnp.where(s.alive, jnp.clip(new, 0, 1), 0.0)
+    peak = jnp.clip(1 - .19 / jnp.maximum(spread, .19), 0, 1)       # where it would settle if nothing changed
+    return jnp.where(s.alive, jnp.clip(new, 0, 1), 0.0), peak
 
 
 def wood_taken(w):

@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 from ..core.config import N_MINERAL
 from ..core.grid import make_grid
-from ..core.state import empty_world
+from ..core.state import Land
 from . import ore as _ore, rivers
 from .causes import causes_from_seed
 from .noise import smooth
@@ -16,7 +16,8 @@ REGIONS = (_R / np.linalg.norm(_R, axis=1, keepdims=True)).astype(np.float32)   
 
 def climate_guess(causes, h, g):
     """(yearly mean C, half the summer-winter difference C) for each cell, from a three-term energy balance.
-    Good enough to rank drafts; the weather itself is `nature`'s."""
+    Against one run of `nature` on ten seeds the land means per latitude band were off by 8 C rms (worst 21 C) and
+    the summer-winter difference by 17 C rms: good enough to rank drafts, not to plan a harvest."""
     c = causes
     tilt = jnp.deg2rad(c.tilt)
     x, up = jnp.sin(g.lat), jnp.maximum(h, 0)
@@ -24,11 +25,13 @@ def climate_guess(causes, h, g):
     mean = (beam - 204 + 14 * jnp.log(c.air / 1.2)) / 2.0
     spread = jnp.clip(.55 * (c.air / 1.2) * (c.day_hours / 24) ** .8, .15, 3.0)       # heat carried poleward
     p2 = 1.5 * x ** 2 - 0.5
-    zonal = -1.5 * beam * 0.625 * (1 - 1.5 * jnp.sin(tilt) ** 2) / (2 + 6 * spread) * p2
+    zonal = -1.2 * beam * 0.625 * (1 - 1.5 * jnp.sin(tilt) ** 2) / (2 + 6 * spread) * p2
     beat = 2 * jnp.pi / (52 * c.year_scale)                                            # per week
-    swing = beam * 1.1 * jnp.sin(tilt) * jnp.abs(x) / jnp.sqrt((2 + 2 * spread) ** 2 + (beat * 70) ** 2)
-    swing = swing + beam * 2 * c.ecc * 0.6 / jnp.sqrt(4 + (beat * 90) ** 2)
-    return mean + zonal - .0065 * c.gravity / 9.8 * up, swing
+    swing = beam * 1.4 * jnp.sin(tilt) * jnp.abs(x) / jnp.sqrt((2 + 2 * spread) ** 2 + (beat * 70) ** 2)
+    swing = swing + beam * 2 * c.ecc * 0.8 / jnp.sqrt(4 + (beat * 90) ** 2)
+    base = mean + zonal
+    base = jnp.minimum(base, 27 + 0.35 * (base - 27))        # hot ground radiates hard and grows cloud
+    return base - .0065 * c.gravity / 9.8 * up, swing
 
 
 @jax.jit
@@ -50,7 +53,7 @@ def summarize(causes, land, g):
     T, sw = climate_guess(causes, h, g)
     slope = (jnp.abs(jnp.maximum(h, 0)[:, None] - jnp.maximum(h, 0)[g.nbr]) / g.dist).max(-1)
     # Ground that could feed people: a growing season, not too steep, some fertility.
-    warm = smooth(T + .8 * sw, 6, 15) * (1 - smooth(T + sw, 40, 52))
+    warm = smooth(T + .8 * sw, 6, 15) * (1 - smooth(T + .8 * sw, 40, 55))
     good = warm * (1 - smooth(slope, 80, 260)) * smooth(land.soil, .1, .4)
     region = jnp.argmax(jnp.asarray(g.xyz) @ REGIONS.T, -1)
     onehot = jax.nn.one_hot(region, len(REGIONS))
@@ -63,8 +66,8 @@ def summarize(causes, land, g):
         land=A.sum() / area.sum(), biggest=size.max() / tot, continents=(size > 12000).sum(), islands=((size > 0) & (size <= 12000)).sum(),
         highest=h.max(), relief=jnp.sqrt((A * (h - (A * h).sum() / tot) ** 2).sum() / tot), river_km=(length * dry).max(),
         basin_km2=up.max(), closed=share(h[end] >= 0), flat=share(slope < 20), good=share(good), good_km2=(A * good).sum(),
-        temp=(A * T).sum() / tot, swing=(A * sw).sum() / tot, frozen=share(T + sw < 4), scorched=share(T + sw > 42),
-        shaken=share(land.stress > .35), ore_mt=ore / 1000, ore_apart=jnp.where(has, apart, 0.0), missing=(~has).sum(),
+        temp=(A * T).sum() / tot, swing=(A * sw).sum() / tot, frozen=share(T + sw < 4), scorched=share(T + sw > 46),
+        shaken=share(land.stress > .3), ore_mt=ore / 1000, ore_apart=jnp.where(has, apart, 0.0), missing=(~has).sum(),
         apart=(apart * has)[1:].sum() / jnp.maximum(has[1:].sum(), 1))
 
 
@@ -72,7 +75,7 @@ def summarize(causes, land, g):
 def score(causes, s):
     """(livability, interest) 0..1. Livable = enough good ground to start on. Interesting = regions that need each
     other, tall relief, long rivers, more than one land, and some pressure without being hopeless."""
-    live = smooth(s["good_km2"], 4e3, 9e4) * smooth(s["good"], .02, .3)
+    live = smooth(s["good_km2"], 4e3, 2.5e5) * smooth(s["good"], .02, .4)
     press = jnp.stack([smooth(jnp.log(causes.year_scale), 0, 2.7) * smooth(s["swing"], 4, 20), smooth(s["swing"], 8, 30),
                        causes.uv, smooth(s["shaken"], .05, .3), smooth(s["frozen"], 0, .4), smooth(s["scorched"], 0, .3),
                        smooth(jnp.abs(jnp.log(causes.gravity / 9.8)), .1, .7), smooth(jnp.abs(jnp.log(causes.air / 1.2)), .2, 1.2),
@@ -84,16 +87,21 @@ def score(causes, s):
     return live, want
 
 
-@functools.partial(jax.jit, static_argnums=1)
-def _many(seeds, cfg, g):
-    from . import _land, planet_key
+_keys = jax.jit(jax.vmap(jax.random.PRNGKey))
+_causes = jax.jit(jax.vmap(causes_from_seed))
 
-    def one(seed):
-        c = causes_from_seed(seed)
-        w = empty_world(cfg, planet_key(seed)).land.replace(**_land(c, cfg, g, planet_key(seed)))
-        s = summarize(c, w, g)
-        return c, w, s, *score(c, s), _ore.assign(c, planet_key(seed))[0]
-    return jax.vmap(one)(seeds)
+
+@functools.partial(jax.jit, static_argnums=0)
+def _many(cfg, g, causes, keys, habit, first):
+    from . import _land
+
+    def one(c, k, habit, first):
+        d = _land(c, cfg, g, k, habit[first])
+        d["ore"] = d["ore"][:, habit]
+        land = Land(**d)
+        s = summarize(c, land, g)
+        return land, s, *score(c, s)
+    return jax.vmap(one)(causes, keys, habit, first)
 
 
 def drafts(key, n, cfg_small):
@@ -103,7 +111,12 @@ def drafts(key, n, cfg_small):
     -> dict of numpy arrays with a leading [n]: seed, causes (Causes), height [n,C], plate, down, soil, ore, habit [n,12],
     live, interest, score, summary (dict), and text (list of str)."""
     seeds = jax.random.randint(key, (n,), 1, 2 ** 31 - 1, jnp.int32)
-    c, land, s, live, want, habit = jax.device_get(_many(seeds, cfg_small, make_grid(cfg_small.n_face)))
+    c, k = _causes(seeds), _keys(seeds)
+    # One at a time: this is quick to run but slow to compile, and `init` has compiled it already.
+    each = [_ore.assign(jax.tree.map(lambda x: x[i], c), k[i]) for i in range(n)]
+    habit, first = (jnp.stack(x) for x in zip(*each))
+    c, habit, land, s, live, want = jax.device_get(
+        (c, habit, *_many(cfg_small, make_grid(cfg_small.n_face), c, k, habit, first)))
     total = live ** .5 * want
     o = np.argsort(-total, kind="stable")
     pick = lambda x: jax.tree.map(lambda a: a[o], x)
@@ -150,7 +163,14 @@ def describe(causes, summary=None, habit=None):
     how = lambda x: f"about {_num(x)} years" if x >= 1.5 else "more than a year"
     hard = []
     add = lambda sev, text: hard.append((sev, len(hard), text))
-    if c["year_scale"] > 3.5 and swing > 3:
+    frozen, scorched = g("frozen", 0.), g("scorched", 0.)
+    both = c["year_scale"] > 3.5 and swing > 3 and scorched > .3 and temp - swing < 5
+    if both:
+        add(.7 + .1 * np.log(c["year_scale"]) + .2 * scorched, say(
+            f"winter and summer each last {how(half)} and both of them kill",
+            f"the land freezes for {how(half)} and then bakes for {how(half)}",
+            f"people must outlive {how(half)} of ice and then {how(half)} of furnace heat"))
+    elif c["year_scale"] > 3.5 and swing > 3:
         cold = temp - swing
         add(.55 + .18 * np.log(c["year_scale"] / 3.5) + .02 * min(swing, 20),
             f"each winter lasts {how(half)}" + (", longer than any store of grain" if half > 2 and cold < 8 else "")
@@ -159,10 +179,10 @@ def describe(causes, summary=None, habit=None):
         add(.35 + swing / 60, f"the seasons swing {int(round(2 * swing / 5) * 5)} degrees between summer and winter")
     if c["ecc"] > .22:
         add(.3 + c["ecc"], "the whole globe bakes and then chills as its orbit swings close to the sun and away")
-    frozen, scorched = g("frozen", 0.), g("scorched", 0.)
     if frozen > .22:
-        add(.4 + frozen, "most of the land never thaws" if frozen > .5 else "the ice never leaves the high country and the poles")
-    if scorched > .15:
+        add(.4 + frozen, "most of the land never thaws" if frozen > .5 else say("the ice never leaves the high country and the poles", "a third of the ground stays locked in ice" if .27 < frozen < .4
+                                                               else "ice holds the ends of the world all year"))
+    if scorched > .15 and not both:
         add(.45 + scorched, "a whole belt of land is too hot to work in by day" if scorched < .4 else "the heat kills by midday across most of the land")
     if c["uv"] > .42:
         add(.3 + .6 * c["uv"], say("an hour in the open sun blisters skin", "the sunlight itself is poison", "bare skin burns before noon"))
@@ -171,7 +191,7 @@ def describe(causes, summary=None, habit=None):
     if c["air"] > 2.2:
         add(.2 + .12 * c["air"], "the air is thick enough that a gale hits like a flood")
     if c["gravity"] > 13:
-        add(.35 + (c["gravity"] - 13) / 14, f"every load weighs {_times(c['gravity'])}")
+        add(.35 + (c["gravity"] - 13) / 14, say(f"every load weighs {_times(c['gravity'])}", "nothing tall stands for long under its own weight"))
     if c["day_hours"] > 60:
         add(.3 + c["day_hours"] / 300, f"night goes on for {int(round(c['day_hours'] / 20) * 10)} hours")
     if g("shaken", c["tectonics"] * .25) > .13:
@@ -185,7 +205,7 @@ def describe(causes, summary=None, habit=None):
     if c["water"] > .74:
         add(.45, "there is little land and a lot of sea between")
     if c["metal"] < .3:
-        add(.62 - .5 * c["metal"], "metal is scarce everywhere")
+        add(.62 - .5 * c["metal"], say("metal is scarce everywhere", "the rock gives up very little metal"))
     lack = _lack(s, habit)
     hard.sort(key=lambda t: (-t[0], t[1]))
     lines = [t[2] for t in hard[:3 if len(hard) > 2 and hard[2][0] > .6 and not lack else 2]]
@@ -193,7 +213,7 @@ def describe(causes, summary=None, habit=None):
         lines.append(lack)
     if not lines:
         lines = ["the weather is kind, and the trouble will come from the neighbours"]
-    text = lines[0] if len(lines) == 1 else ", ".join(lines[:-1]) + (", and " if len(lines) > 2 or "," in lines[0] else " and ") + lines[-1]
+    text = lines[0] if len(lines) == 1 else ", ".join(lines[:-1]) + (", and " if len(lines) > 2 or "," in lines[0] or " and " in "".join(lines) else " and ") + lines[-1]
     return f"{place[0].upper()}{place[1:]}, where {text}."
 
 

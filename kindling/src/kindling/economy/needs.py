@@ -15,7 +15,7 @@ MILL_WW = 20.            # ww to grind a tonne of grain with a hand stone
 WOOD_T = .6              # t of wood a feller brings in per week in thick forest
 REAP_KM2 = .007          # km2 a farmhand reaps per week
 TILL_KM2 = .02           # km2 a farmhand keeps under crops
-YIELD_T = 90.            # t of grain per km2 on the best soil, full growth
+YIELD_T = 40.            # t of grain per km2 on the best soil, full growth; warm wet places reap several times a year
 MINE_T = .5              # t of ore a miner brings up per week from soft shallow rock
 LIFT_MAN = .8            # thousand m3-metres of water one person raises per week
 IRR_LIFT = 80.           # thousand m3-metres per km2 per week: 20 mm raised 4 m, as nature counts it
@@ -161,7 +161,7 @@ def new_want(w, n, out):
         urgent = urgent.at[:, E[e]].set(hunger(si))
     save = jnp.maximum(n.load - out, 0) * UNIT * urgent
     target = 1 - jnp.exp(-3 * save / jnp.maximum(n.pop, 1)[:, None])
-    want = si.want + (jnp.minimum(target, .98) - si.want) * .08
+    want = si.want + (jnp.minimum(target, .98) - si.want) * jnp.where(target > si.want, .08, .14)
     return jnp.where(si.alive[:, None], jnp.clip(want, 0, 1), 0.)
 
 
@@ -188,7 +188,7 @@ def new_value(w, n, hot):
     r = jnp.arange(K.N_RAW, K.N_MATS)
     a, b = m.src[r, 0], m.src[r, 1]
     y = roles.recipe_yield(m.src)[r]
-    can = m.alive[r] & (a >= 0) & (hot[:, None] >= roles.fire_needed(pr, m.src)[r])
+    can = recipes(w, st)[0] & (hot[:, None] >= roles.fire_needed(pr, m.src)[r])
     lift = jnp.where(can, .6 * y * si.value[:, r], 0.)
     lift_a = jnp.where(b >= 0, 1.0, .8) * lift
     v = v.at[:, jnp.where(a >= 0, a, K.N_MATS)].max(lift_a, mode="drop")

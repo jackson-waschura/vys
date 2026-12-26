@@ -89,7 +89,7 @@ def mine(w, n, out, g):
     bite = .06 + .94 * jax.nn.sigmoid(1.6 * (n.hard[:, None] - hard + .8))
     drained = jnp.clip((out[:, E["lift"]] + .1 * LIFT_MAN * hands) / jnp.maximum(n.seep, 1e-3), 0, 1)
     sunk = n.depth * jnp.clip(w.water.moist[cell] + w.sky.rain[cell] / 60, 0, 1)[:, None] * (1 - drained[:, None])
-    ease = bite * (1 - .55 * n.depth) * (1 - .9 * sunk) * jnp.clip(ore / area / .3, 0, 1)
+    ease = bite * (1 - .55 * n.depth) * (1 - .9 * sunk) * jnp.clip(ore / area / .15, 0, 1)
     ease = jnp.where(ore > DRY_KT_KM2 * area, ease, 0.)
     # dig what pays: worth per week of work, plus a little of everything out of curiosity
     pull = ease * (si.value[:, rocks] + .3)
@@ -236,9 +236,10 @@ def workshops(w, n, out, hot, cap, stock, hands, key):
     prio = jax.random.uniform(kp, (S,)) - (1 - jnp.exp(-zeal))
     order = jnp.argsort(jnp.where(si.alive, prio, 9.), stable=True)[:min(TRIES, S)]
     discover = _materials()
-    before = m.alive
-    for j in range(order.shape[0]):
-        s = order[j]
+
+    def attempt(carry, j):
+        m, stock, ev = carry
+        pr, s = m.props, order[j]
         kj = jax.random.split(jax.random.fold_in(ke, j), 4)
         go = (prio[s] < 0) & si.alive[s]
         warmth = jax.random.choice(kj[3], jnp.array([.5, .75, 1.])) * fire[s]
@@ -259,6 +260,7 @@ def workshops(w, n, out, hot, cap, stock, hands, key):
         go = go & have[x]
         w2_, slot = discover(w.replace(mats=m), x, z, p, temp)
         fine = go & (slot >= 0)
+        was = m.alive
         m = jax.tree.map(lambda new, old: jnp.where(fine, new, old), w2_.mats, m)
         f = jnp.where(z >= 0, .5, 1.)
         q = jnp.where(fine, jnp.minimum(jnp.minimum(.3, .5 * stock[s, x] / f),
@@ -266,11 +268,12 @@ def workshops(w, n, out, hot, cap, stock, hands, key):
         d = (-q * f * jax.nn.one_hot(x, M) - q * (1 - f) * jax.nn.one_hot(jnp.clip(z, 0), M)
              + .5 * q * jax.nn.one_hot(jnp.clip(slot, 0), M))
         stock = stock.at[s].set(jnp.maximum(stock[s] + d, 0))
-        new = fine & ~before[jnp.clip(slot, 0)] & m.alive[jnp.clip(slot, 0)]
+        new = fine & ~was[jnp.clip(slot, 0)]
         mag = jnp.clip(.35 + .5 * roles.tool_quality(m.props[jnp.clip(slot, 0)]) + .2 * (temp > 1000), 0, 1)
-        w = w.replace(ev=emit_top(w.ev, EV["new_material"], si.cell[s][None], slot, si.uid[s], mag, new[None], 1))
-        before = before | (m.alive & fine)
-    return w.replace(mats=m), stock, w1 + w2
+        return (m, stock, emit_top(ev, EV["new_material"], si.cell[s][None], slot, si.uid[s], mag, new[None], 1)), None
+
+    (m, stock, ev), _ = jax.lax.scan(attempt, (m, stock, w.ev), jnp.arange(order.shape[0]))
+    return w.replace(mats=m, ev=ev), stock, w1 + w2
 
 
 def rot(w, n, stock):

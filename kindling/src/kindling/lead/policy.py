@@ -25,7 +25,7 @@ FI = {n: i for i, n in enumerate(FEATURES)}
 HID = 16
 BINS = 16                 # a settlement remembers how warm each sixteenth of the climate year was
 FORESIGHT = 0.85          # weight of next season's worth against this one's
-HUNCH = 0.35              # size of the seasonal lean, in logits
+HUNCH = 0.15              # size of the seasonal lean, in logits (training uses more; the value lives in learn.lead)
 
 FIXED = jnp.array([.50, .15, .08, .07, .06, .05, .05, .04], jnp.float32)   # the baseline split, in PLAN order
 
@@ -87,7 +87,7 @@ def features(w, cfg, mem):
     cal = mem["calendar"]
     ahead = cal[:, (phase + jnp.arange(1, 5)) % BINS].mean(1)        # the coming quarter of the climate year
     x = [jnp.ones(cfg.max_sites), s.fed, s.warm, sat(food_weeks(w), 8.),
-         per((s.stock * props[:, P["energy"]]).sum(1) * 1000, 3000.),
+         per((s.stock * props[:, P["energy"]] * (props[:, P["food"]] < .02)).sum(1) * 1000, 3000.),
          per((s.stock * (props[:, P["hardness"]] > 3) * (props[:, P["food"]] <= 0)).sum(1), .1),
          jnp.clip(s.house / heads, 0, 1.5), temp / 30, (ahead - temp) / 20, (cal.min(1) - temp) / 30,
          w.life.game[c], w.land.soil[c] * w.water.moist[c] * jnp.clip((temp + 5) / 20, 0, 1), w.life.crop[c],
@@ -121,7 +121,7 @@ def plans(w, mem, x, seed):
     """[Q, N_PLAN] what each person would order, and their hunch."""
     p = w.ppl
     z = hunch(p.uid, w.step, seed)
-    m = logits(mem["net"], x, p.temper, jnp.clip(p.site, 0)) + p.temper @ NATURE + mem["creed"] + HUNCH * z * mem["learning"]
+    m = logits(mem["net"], x, p.temper, jnp.clip(p.site, 0)) + p.temper @ NATURE + mem["creed"] + mem["hunch"] * z * mem["learning"]
     plan = jax.nn.softmax(jnp.clip(m, -8, 8), -1)
     return jnp.where(mem["fixed"] > 0, FIXED, plan), z
 
@@ -157,7 +157,7 @@ def learn(w, mem, x1, xbar, zbar, temper):
 
     def loss(net):
         mu = logits(net, xbar, temper)
-        pg = -(size * a * (mu * zbar).sum(1)).sum() / tot / HUNCH
+        pg = -(size * a * (mu * zbar).sum(1)).sum() / tot / mem["hunch"]
         # Weak pull toward an even split: a job nobody does can never be found useful again.
         even = (size[:, None] * jax.nn.log_softmax(mu)).sum() / tot
         return pg - .003 * even + .5 * (size * (target - mem["x0"] @ net["val"]) ** 2).sum() / tot

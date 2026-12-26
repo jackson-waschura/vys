@@ -6,7 +6,7 @@ from ..core import config as K
 from ..core.det import segcount, segsum
 from ..core.names import J, P, T
 from . import tree
-from .follow import GROWN, age, kin, pos
+from .follow import GROWN, age, kin, pos, span
 from .policy import food_weeks
 from .tree import unit
 
@@ -49,8 +49,18 @@ def tribute(w, cfg, leader, head):
     return w.replace(sites=s.replace(stock=jnp.maximum(stock, 0)))
 
 
+def _bury():
+    """people.kill when that package is there. FALLBACK: just clear `alive`, which the rest of `lead` copes with."""
+    try:
+        from ..people import kill
+        return kill
+    except ImportError:
+        return None
+
+
 def raids(w, cfg, mem, leader, trust, head, seed):
     """At most one raid per attacker and per victim each week. Returns world, leader, trust, mem and an outcome dict [S]."""
+    bury = _bury()
     p, s, step = w.ppl, w.sites, w.step
     Q, S = cfg.max_people, cfg.max_sites
     me = jnp.arange(S, dtype=jnp.int32)
@@ -79,8 +89,9 @@ def raids(w, cfg, mem, leader, trust, head, seed):
     odds = att[:, None] ** 2 / (att[:, None] ** 2 + guess ** 2)
     pop = jnp.maximum(s.pop, 1).astype(jnp.float32)
     # Take what is worth most at home; fall back on food if no prices exist yet.
-    price = jnp.where(s.value.max(1, keepdims=True) > 0, s.value, (w.mats.props[:, P["food"]] > 0) * 1.)
-    like = price / jnp.maximum(price.max(1, keepdims=True), 1e-6)
+    food = w.mats.props[:, P["food"]] > .02
+    price = jnp.where(s.value.max(1, keepdims=True) > 0, s.value, food * 1.)
+    like = price / (price + .5 * jnp.max(price * food, 1, keepdims=True) + 1e-6)
     heap = s.stock[v] * like[:, None, :]                           # [S, 6, M]
     carry = CARRY * nf[:, None]
     part = jnp.minimum(.7, carry / jnp.maximum(heap.sum(-1), 1e-6))
@@ -137,7 +148,6 @@ def raids(w, cfg, mem, leader, trust, head, seed):
 
     # conquest: the beaten head must follow the victor, or someone under the victor with room (weekly tree keys keep
     # this free of cycles: the victor's tree always has the higher key)
-    from .follow import span
     room = span(mem["craft"], p.temper) - segcount(leader, Q)
     host = tree.seg_argmax(-depth.astype(jnp.float32) + .1 * mem["craft"], p.site, S, mine & alive & (room > 0) & ~cap)
     host = jnp.where(alive[top] & (room[top] > 0), top, host)
@@ -158,7 +168,9 @@ def raids(w, cfg, mem, leader, trust, head, seed):
            "conquered": lord >= 0, "mag": jnp.clip((fallen + fallen[f]) / (.1 * (s.pop + s.pop[f]) + 1) * .5 + .3 * won, 0, 1),
            "size": s.pop[f] / jnp.maximum(s.pop + s.pop[f], 1)}
     fame = p.fame.at[jnp.where(go, h, Q)].add(jnp.where(won, 1.5, .5), mode="drop")   # one head per site: no repeats
-    w = w.replace(ppl=p.replace(alive=alive, health=jnp.clip(jnp.where(dies, 0., p.health - hurt), 0, 1),
-                                site=new_site.astype(jnp.int32), fame=fame),
-                  sites=s.replace(stock=stock, pop=pop.astype(jnp.int32)))
+    w = w.replace(ppl=p.replace(health=jnp.clip(jnp.where(dies, 0., p.health - hurt), 0, 1),
+                                site=new_site.astype(jnp.int32), fame=fame), sites=s.replace(stock=stock))
+    if bury:                                                       # lets `people` record the cause of death
+        w = bury(w, dies, "violence")
+    w = w.replace(ppl=w.ppl.replace(alive=alive), sites=w.sites.replace(pop=pop.astype(jnp.int32)))
     return w, leader, trust, {**mem, "threat": threat, "raid_after": after, "hope": hope}, out

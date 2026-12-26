@@ -203,8 +203,8 @@ def heat(T0, cap, absorbed, causes, al, n):
     m = air_n(n)
     air = causes.air / 1.2
     hot = jnp.maximum(T0 - 32, 0)
-    B = 2.0 + .10 * hot                                             # hotter ground radiates faster than linearly
-    olr = 203 - 14 * jnp.log(air) + 2.0 * T0 + .05 * hot ** 2       # thicker air is a thicker blanket
+    B = 2.0 + .16 * hot                                             # hotter ground radiates faster than linearly
+    olr = 204 - 14 * jnp.log(air) + 2.0 * T0 + .08 * hot ** 2       # thicker air is a thicker blanket
     A = olr - B * T0
     K = 15 * jnp.sqrt(air)
     den = cap + B + K

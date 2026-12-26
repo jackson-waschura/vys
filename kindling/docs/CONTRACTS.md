@@ -122,3 +122,29 @@ Budgets: 60 fps on a laptop at 1440p, no allocation in `update`, draw calls < 15
 sliced so no frame uploads more than 2 MB. Works at 390 px wide with touch. Look: "Inheritance" by day (relief-shaded
 cloth, peoples as pigment soaking along where they live and travel, gold where power is dense), glowing networks at
 night. No neon-on-black UI, no emoji icons, no all-caps micro labels, nothing under 13 px, hit targets 44 px on touch.
+
+## First review device: a Pixel 10, through a claude.ai artifact (REQUIRED)
+
+The person will review and debug the draft in Chrome on a Pixel 10, inside a sandboxed artifact frame. This outranks desktop polish.
+
+- Portrait about 410 x 850 CSS px, devicePixelRatio about 2.6, touch only, no hover. Every action must be reachable by
+  thumb: one-finger drag turns, pinch zooms, two-finger drag tilts, tap selects. The globe stays visible while panels are open.
+  Respect `100dvh`. Page scroll and browser gestures must not fight the canvas (`touch-action:none` on the canvas only).
+- Mobile GPU: feature-detect limits, `highp` where precision matters, no float render target without a check for
+  `EXT_color_buffer_float`, dynamic resolution, a "phone" quality tier chosen automatically. Handle WebGL context loss.
+- Artifact frame: all URLs relative, only the artifact's own files plus cdnjs/jsdelivr/unpkg/Google Fonts. No WebSocket
+  or fetch to other hosts, no alert/confirm/prompt, no downloads, no window.open, localStorage only in try/catch. Hash is a
+  plain `#name`. At most 256 files, 32 MB each, 64 MB in all; aim for under 25 MB. The first picture must appear before the
+  whole recording has loaded, with real progress.
+- Built-in debug panel (`viewer/js/ui/debug.js`, opened from the menu, also by `#debug`): frame time graph, draw calls, triangles,
+  GPU name and limits, quality tier with manual override, texture/geometry memory, cache and worker state, chunk load
+  times, simulation step time, the last 100 errors and warnings (window.onerror, unhandledrejection, console.error, shader logs), layer
+  on/off switches, and one "Copy report" button that puts all of it, plus time, place and zoom, on the clipboard as text.
+- `tools/build_artifact.py <recording> <out_dir>` assembles index.html + viewer + a recording into a self-contained folder.
+
+### The simulation in the phone's browser
+
+`src/kindling/web/` compiles the real `world.step` for a small `Cfg` to WebAssembly (`viewer/sim/`). It runs in a worker and
+produces the same frames, events and tables as the recorder, so the viewer's `data` module treats it as one more live
+source (`open('sim:')`): new planet from causes, run, pause, god actions, scrub back. Recorded histories remain the
+default first view because they are longer and larger.

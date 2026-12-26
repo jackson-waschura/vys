@@ -21,8 +21,15 @@ def start(seed=0):
 
 @functools.lru_cache
 def lived(years=60, rich=.5):
-    w, g = start()
-    return sandbox.run(w, CFG, g, years * 52, jax.random.key(5), 0., rich)
+    return decades(start()[0], years // 10, rich)
+
+
+def decades(w, n, rich, seed=5):
+    out = []
+    for _ in range(n):
+        w, o = sandbox.run(w, CFG, start()[1], 520, jax.random.key(seed), 0., rich)
+        out.append(o)
+    return w, jax.tree.map(lambda *x: jnp.concatenate(x), *out)
 
 
 def kinds(ev, name):
@@ -103,9 +110,7 @@ def test_decades_keep_every_invariant():
 
 def test_replay_is_identical():
     w, _ = lived()
-    g = start()[1]
-    one = sandbox.run(w, CFG, g, 520, jax.random.key(9))[0]
-    two = sandbox.run(w, CFG, g, 520, jax.random.key(9))[0]
+    one, two = decades(w, 1, .4, 9)[0], decades(w, 1, .4, 9)[0]
     for x, y in zip(jax.tree.leaves(one.replace(key=0)), jax.tree.leaves(two.replace(key=0))):
         assert np.array_equal(x, y)
 
@@ -137,7 +142,7 @@ def test_each_hardship_kills_in_its_own_name(what):
     live = s.alive * 1.
     ok = dict(fed=live, warm=live, house=s.pop * 1.)
     set_ = {"hunger": lambda w: w.replace(sites=w.sites.replace(**{**ok, "fed": .1 * live})),
-            "cold": lambda w: w.replace(sites=w.sites.replace(**{**ok, "warm": 0 * live, "house": 0 * live}),
+            "cold": lambda w: w.replace(sites=w.sites.replace(**{**ok, "warm": .45 * live, "house": 0 * live}),
                                         sky=sky.replace(temp=sky.temp * 0 - 8)),
             "sun": lambda w: w.replace(sites=w.sites.replace(**{**ok, "house": 0 * live}),
                                        sky=sky.replace(uv=sky.uv * 0 + 1), life=w.life.replace(forest=w.life.forest * 0)),
@@ -149,6 +154,18 @@ def test_each_hardship_kills_in_its_own_name(what):
     assert int(bad.ppl.alive.sum()) < .93 * int(calm.ppl.alive.sum())
     n = n - before
     assert n[at[what]] == n.max()
+
+
+def test_quakes_kill_under_roofs():
+    w, _ = lived()
+    s = int(jnp.argmax(w.sites.pop))
+    def risk(house):
+        ev = w.ev.replace(kind=w.ev.kind.at[0].set(EV["quake"]), cell=w.ev.cell.at[0].set(w.sites.cell[s]),
+                          a=w.ev.a.at[0].set(-1), mag=w.ev.mag.at[0].set(.7), n=jnp.int32(1))
+        p, why = people.bodies.disaster(w.replace(ev=ev, sites=w.sites.replace(house=w.sites.pop * house)), start()[1])
+        assert people.CAUSES[int(why[s])] == "falling walls"
+        return float(p[s])
+    assert .02 < risk(1.) < .5 and risk(0.) < .2 * risk(1.)
 
 
 def test_death_of_a_leader_hands_on():
@@ -287,13 +304,7 @@ def test_people_walk_to_better_places():
 
 
 def test_a_crowded_array_fills_gently():
-    w, _ = lived()
-    plenty = lambda w: w.replace(sites=w.sites.replace(fed=w.sites.alive * 1., warm=w.sites.alive * 1., house=w.sites.pop * 1.))
-    g = start()[1]
-    def f(w, k):
-        w = people.step(plenty(w), CFG, g, k)
-        return w.replace(step=w.step + 1, ev=w.ev.replace(n=jnp.int32(0))), w.ppl.alive.sum()
-    w, pop = jax.jit(lambda w: jax.lax.scan(f, w, jax.random.split(jax.random.key(2), 52 * 60)))(w)
+    w, (_, pop, *_) = decades(lived()[0], 7, 8.)
     check(w)
     lim = CFG.max_people - CFG.max_sites
-    assert .85 * lim < int(pop[-1]) <= lim
+    assert .85 * lim < int(pop[-1]) and int(pop.max()) <= lim

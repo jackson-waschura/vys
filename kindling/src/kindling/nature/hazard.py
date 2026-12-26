@@ -10,6 +10,10 @@ from ..core.names import EV
 from .air import around
 
 
+KEPT = .80               # share of a slipping cell's strain that its neighbours take over; the rest is lost as shaking
+CRACK = .15              # a long crack pries harder at its tip than a short one (stress there grows as root length)
+
+
 def scramble(x, salt):
     """Cheap repeatable random number 0..1 for an integer id."""
     x = jnp.asarray(x).astype(jnp.uint32) * jnp.uint32(2654435761) + jnp.asarray(salt).astype(jnp.uint32) * jnp.uint32(40503)
@@ -60,13 +64,13 @@ def slip_all(stress, slip, strength, cfg, most=60):
     g, _ = _sizes(cfg.n_face)
     C = stress.shape[0]
     me = jnp.arange(C, dtype=jnp.int32)
-    holds = jnp.where(slip > .04, 1.0, .25)
+    holds = jnp.where(slip > .04, 1.0, .06)                         # sound rock outside the broken zone takes little
+    pass_on = KEPT / around(holds, cfg.n_face).sum(1)
     go = stress >= strength
 
     def body(s):
         st, go, done, lab, k = s
-        shed = jnp.where(go, st, 0.0)
-        got = .2425 * around(shed, cfg.n_face).sum(1) * holds
+        got = around(jnp.where(go, st * pass_on, 0.0), cfg.n_face).sum(1) * holds * (1 + CRACK * jnp.sqrt(k))
         from_ = jnp.where(around(go, cfg.n_face), around(lab, cfg.n_face), -1).max(1)
         st = jnp.where(go, 0.0, st) + got
         lab = jnp.where((lab < 0) & (from_ >= 0), from_, lab)

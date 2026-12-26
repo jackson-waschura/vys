@@ -7,7 +7,7 @@ from ..core.det import segcount
 from ..core.events import emit
 from ..core.names import EV, J, P, T
 from . import graves as G
-from .bodies import CA, YEAR, age_years, kill, labour, live_and_die, rations, women
+from .bodies import CA, YEAR, age_years, disaster, kill, labour, live_and_die, rations, women
 from .journeys import along_links, bands, comfort, fresh_rows, is_land, livability, ore_lure
 from .learning import practise
 from .tools import hash01, hue_dist, seg_best
@@ -150,24 +150,28 @@ def births(w, cfg, key, free, book):
 
 
 def tell(w, cfg, book, died, cause, was_at, pop0):
-    """Events for famine, cold and epidemic. One telling per crisis: again only after a year without."""
+    """Events for famine, cold and epidemic. One telling per crisis: again only after a year, unless far worse.
+
+    `nature` tells of a sickness arriving; its deaths are then told only if they run to a fifth of the place."""
     st, S = w.sites, cfg.max_sites
     ev = w.ev
+    heard = ((ev.kind == EV["epidemic"]) & (jnp.arange(ev.kind.shape[0]) < ev.n))[None] & (ev.a[None] == st.uid[:, None])
+    book = book.at[:, G.WAIT_I].set(jnp.where(heard.any(1), jnp.maximum(book[:, G.WAIT_I], 30.), book[:, G.WAIT_I]))
     for col, wait, why, kind in ((G.HUNGER, G.WAIT_H, "hunger", "famine"), (G.COLD, G.WAIT_C, "cold", "cold_deaths"),
                                  (G.ILL, G.WAIT_I, "illness", "epidemic")):
         now = segcount(was_at, S, died & (cause == CA[why]))
         recent = book[:, col] * (1 - 1 / 26) + now
-        bad = st.alive & (recent >= jnp.maximum(3., .06 * pop0)) & (now > 0)
-        ev = emit(ev, EV[kind], st.cell, st.uid, -1, (recent / jnp.maximum(pop0 + recent, 1)).clip(0, 1),
-                  bad & (book[:, wait] <= 0))
+        quiet = book[:, wait]
+        bad = st.alive & (now > 0) & (recent >= jnp.maximum(3., jnp.where(quiet > 0, .2, .06) * pop0)) & (quiet <= 30)
+        ev = emit(ev, EV[kind], st.cell, st.uid, -1, (recent / jnp.maximum(pop0 + recent, 1)).clip(0, 1), bad)
         book = book.at[:, col].set(recent)
-        book = book.at[:, wait].set(jnp.where(bad, 52., jnp.maximum(book[:, wait] - 1, 0)))
+        book = book.at[:, wait].set(jnp.where(bad, 82., jnp.maximum(quiet - 1, 0)))
     return w.replace(ev=ev), book
 
 
 def step(w, cfg, g, key):
     S, Q = cfg.max_sites, cfg.max_people
-    kd, kb, kt, kl, km = jax.random.split(jax.random.fold_in(key, 7002), 5)
+    kd, kb, kq, kl, km = jax.random.split(jax.random.fold_in(key, 7002), 5)
     # Someone else ended a life without `kill`: record it as violence so nothing dangles.
     odd = ~w.ppl.alive & (w.ppl.uid >= 0) & (w.ppl.skill[:, 0] == 0)
     w = w.replace(ppl=w.ppl.replace(alive=w.ppl.alive | odd))
@@ -176,14 +180,16 @@ def step(w, cfg, g, key):
     st = w.sites
     book = book.at[:, G.FED].add((st.fed - book[:, G.FED]) / 26).at[:, G.WARM].add((st.warm - book[:, G.WARM]) / 26)
     free = ~w.ppl.alive                    # rows of people who die this week stay readable until next week
+    risk, how = disaster(w, g)
     was_at, pop0, was = w.ppl.site, st.pop, st.alive
 
     mum_row = find_mothers(w.ppl)
     health, died, cause = live_and_die(w, kd, mum_row)
     w = w.replace(ppl=w.ppl.replace(health=health))
     w, fatal = births(w, cfg, kb, free, book)
-    fatal = fatal & ~died
-    died, cause = died | fatal, jnp.where(fatal, CA["childbirth"], cause)
+    struck = ~free & (jax.random.uniform(kq, (Q,)) < risk[jnp.clip(was_at, 0)])
+    cause = jnp.where(struck, how[jnp.clip(was_at, 0)], jnp.where(fatal & ~died, CA["childbirth"], cause))
+    died = died | fatal | struck
     w = kill(w, died, cause)
     w, book = tell(w, cfg, book, died, cause, was_at, pop0)
     w = w.replace(ppl=w.ppl.replace(skill=practise(w)))

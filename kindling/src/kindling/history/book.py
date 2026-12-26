@@ -24,6 +24,7 @@ _DESIGN_PERSON = {"invention", "first_of_kind", "knowhow_lost"}
 _DESIGN_SITE = {"machine_built", "machine_burst", "machine_worn_out"}
 _SITE = {"site_founded", "site_abandoned", "famine", "cold_deaths", "epidemic", "mine_dry", "pop_record", "collapse",
          "first_people"}
+_NATURE = {"quake", "eruption", "flood", "drought", "freeze", "fire", "meteor"}
 
 # Plain weight of each kind when nothing better ranks events (kindling.watcher does it by surprise).
 _WEIGHT = dict(first_people=1, site_founded=.45, site_abandoned=.5, invention=.5, first_of_kind=.9, machine_built=.15,
@@ -236,6 +237,8 @@ class Book:
             e["site_uid"] = a
         elif name == "trade_opened":
             e["site_uid"], e["site2_uid"] = a, b
+        elif name in _NATURE:            # the economy repeats a quake with a = a site it damaged
+            e["site_uid"] = a
         if name == "site_abandoned":
             self.steps_ended[a] = step
         if acted:
@@ -413,7 +416,7 @@ class Book:
              "god_act": ("A hand from outside", "Something changed that no cause on this planet explains."),
              }.get(k)
         if t is None or k == "god_act":
-            near = self._near(e["cell"])
+            near = f"damages {where}" if e["site_uid"] >= 0 and k in _NATURE else self._near(e["cell"])
             word = {"freeze": "hard freeze", "fire": "wildfire", "quake": "earthquake", "meteor": "meteor strike"}.get(k, k)
             t = (f"{t[0]} {near}", t[1]) if t else (f"{word} {near}", f"{word} {near}.")
         title, text = (s[0].upper() + s[1:] for s in t)

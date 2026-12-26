@@ -10,7 +10,6 @@ Leaders are compared with random grown people of the same settlement in the same
 the toy economy by default; --world real uses kindling.world once that package exists.
 """
 import argparse
-import functools
 import json
 import pathlib
 import time
@@ -40,11 +39,10 @@ def tune(w, **kw):
 def train(seconds, batch=16, years=14, rate=.004, resume=True):
     cfg, g = CFG, grid.make_grid(CFG.n_face)
     shared = ("net", "m", "v", "var", "gen")
-    make = jax.jit(jax.vmap(lambda k: tune(start(cfg, g, k), rate=0.)))
+    make = jax.jit(jax.vmap(lambda k: tune(start(cfg, g, k), rate=0., hunch=.5)))
 
     @jax.jit
     def season(w, on):
-        w = tune(w, rate=0.)
         w = w.replace(learn=w.learn.replace(lead={**w.learn.lead, "rate": jnp.broadcast_to(on, (batch,))}))
         w, pop = jax.vmap(lambda w: toy.run(w, cfg, g, 13, lambda w: ((w.sites.pop * w.sites.fed).sum(), w.sites.pop.sum())))(w)
         m = w.learn.lead
@@ -95,14 +93,112 @@ def compare(n=8, years=16, seed0=500):
     return out
 
 
+def engine(world):
+    """(begin(seeds) -> batched worlds, run(w, seasons) -> world and what each settlement looked like every season)."""
+    def look(w):
+        s, p = w.sites, w.ppl
+        h = jnp.clip(s.head, 0)
+        return {"pop": s.pop * s.alive, "fed": s.fed, "food": policy.food_weeks(w), "tree": jnp.where(s.head >= 0, p.rank[h], 0),
+                "root": jnp.where(s.head >= 0, p.uid[p.root[h]], -1), "uid": s.uid, "warm": s.warm}
+
+    if world == "toy":
+        cfg, g = CFG, grid.make_grid(CFG.n_face)
+        begin = jax.vmap(lambda i: start(cfg, g, jax.random.key(i)))
+        weeks = lambda w: toy.run(w, cfg, g, 13)[0]
+    else:
+        from kindling import world as real          # sibling package; imported only when asked for
+        cfg = TIERS["test"]
+        begin = lambda seeds: jax.tree.map(lambda *a: jnp.stack(a), *[real.create(cfg, int(i)) for i in seeds])
+        weeks = lambda w: (lambda r: r[0] if isinstance(r, tuple) else r)(real.run(w, cfg, 13))
+
+    def run(w, seasons):
+        def one(w, _):
+            w = weeks(w)
+            return w, look(w)
+        return jax.lax.scan(one, w, None, length=seasons)
+    return begin, run
+
+
+def experiment(world="toy", planets=24, batch=4, warm_years=10, after_years=6, places=3, controls=2, out=None):
+    begin, run = engine(world)
+    grow = jax.jit(jax.vmap(lambda w: run(w, warm_years * 4)[0]))
+    copies = places * (1 + controls) + 1
+
+    def kill(w, row):
+        hit = (jnp.arange(w.ppl.alive.shape[0]) == row)
+        return w.replace(ppl=w.ppl.replace(alive=w.ppl.alive & ~hit, health=jnp.where(hit, 0., w.ppl.health)))
+
+    futures = jax.jit(jax.vmap(jax.vmap(lambda w, row: run(kill(w, row), after_years * 4)[1], (None, 0))))
+    rows, t0 = [], time.time()
+    for b in range(0, planets, batch):
+        w = grow(begin(jnp.arange(b, b + batch) + 9000))
+        p, s = jax.tree.map(np.asarray, (w.ppl.replace(know=w.ppl.alive), w.sites))
+        now = np.asarray(w.step)
+        pick, meta = np.full((batch, copies), -1), {}
+        for i in range(batch):
+            rng = np.random.default_rng(b + i)
+            grown = p.alive[i] & (now[i] - p.born[i] >= lead.GROWN)
+            tall = np.where(s.alive[i] & (s.head[i] >= 0) & (s.pop[i] >= 12), p.rank[i][np.clip(s.head[i], 0, None)], -1)
+            for j, site in enumerate(np.argsort(-tall, kind="stable")[:places]):
+                if tall[site] < 8:
+                    continue
+                head = s.head[i][site]
+                others = np.flatnonzero(grown & (p.site[i] == site) & (np.arange(len(grown)) != head))
+                if len(others) < controls:
+                    continue
+                at = 1 + j * (1 + controls)
+                pick[i, at:at + 1 + controls] = [head, *rng.choice(others, controls, replace=False)]
+                meta[i, j] = (int(site), int(tall[site]), int(s.pop[i][site]), int(s.uid[i][site]),
+                              [int(p.rank[i][r]) for r in pick[i, at + 1:at + 1 + controls]])
+        f = jax.tree.map(np.asarray, futures(w, jnp.asarray(pick)))            # [planet, copy, season, site]
+        for (i, j), (site, rank, pop, uid, r_other) in meta.items():
+            same = f["uid"][i, :, :, site] == uid
+            series = {k: np.where(same, f[k][i, :, :, site], 0.) for k in ("pop", "fed", "food", "warm", "tree")}
+            gap = {k: np.abs(v - v[:1]) for k, v in series.items()}
+            sign = {k: v - v[:1] for k, v in series.items()}
+            at = 1 + j * (1 + controls)
+            c = slice(at + 1, at + 1 + controls)
+            rows.append({"planet": b + i, "site": site, "rank": rank, "pop": pop, "other_ranks": r_other,
+                         "leader": {k: float(gap[k][at].mean()) for k in gap}, "other": {k: float(gap[k][c].mean()) for k in gap},
+                         "leader_pop_change": float(sign["pop"][at, -4:].mean()), "other_pop_change": float(sign["pop"][c, -4:].mean()),
+                         "leader_gap_by_season": gap["pop"][at].tolist(), "other_gap_by_season": gap["pop"][c].mean(0).tolist(),
+                         "new_master": bool((np.where(same[at], f["root"][i, at, :, site], 0)[-1]) != f["root"][i, 0, -1, site])})
+        print(f"{b + batch} planets, {len(rows)} settlements, {time.time() - t0:.0f}s", flush=True)
+    report(rows)
+    if out:
+        pathlib.Path(out).write_text(json.dumps(rows))
+    return rows
+
+
+def report(rows):
+    rng = np.random.default_rng(0)
+    print(f"\n{len(rows)} settlements. Mean absolute gap from the untouched run over the following years:")
+    for k in ("pop", "fed", "food", "warm", "tree"):
+        a, b = np.array([r["leader"][k] for r in rows]), np.array([r["other"][k] for r in rows])
+        i = rng.integers(0, len(rows), (4000, len(rows)))
+        ratio = a[i].mean(1) / np.maximum(b[i].mean(1), 1e-9)
+        lo, hi = np.percentile(ratio, [2.5, 97.5])
+        flips = rng.choice([-1, 1], (4000, len(rows)))
+        pval = (1 + (np.abs((flips * (a - b)).mean(1)) >= abs((a - b).mean())).sum()) / 4001
+        print(f"  {k:5s} leader {a.mean():8.3f}   random adult {b.mean():8.3f}   ratio {a.mean() / max(b.mean(), 1e-9):.2f}"
+              f" (95% {lo:.2f}..{hi:.2f})   leader's gap larger in {100 * ((a > b) + .5 * (a == b)).mean():.0f}%   p={pval:.4f}")
+    print(f"  people after the last year, against the untouched run: leader gone {np.mean([r['leader_pop_change'] for r in rows]):+.2f},"
+          f" random adult gone {np.mean([r['other_pop_change'] for r in rows]):+.2f}")
+
+
 if __name__ == "__main__":
     a = argparse.ArgumentParser()
     a.add_argument("--train", type=float, default=0)
     a.add_argument("--fresh", action="store_true")
     a.add_argument("--rate", type=float, default=.004)
     a.add_argument("--compare", action="store_true")
+    a.add_argument("--world", choices=["toy", "real"], default="toy")
+    a.add_argument("--planets", type=int, default=24)
+    a.add_argument("--out", default=None, help="write per-settlement rows as JSON")
     a = a.parse_args()
     if a.train:
         train(a.train, resume=not a.fresh, rate=a.rate)
     elif a.compare:
         compare()
+    else:
+        experiment(a.world, a.planets, out=a.out)

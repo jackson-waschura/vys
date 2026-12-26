@@ -44,7 +44,7 @@ def spoil(props, src):
     food = props[:, P["food"]] > .02
     kept = (src[:, 2] == PR["ferment"]) | (src[:, 2] == PR["heat"]) | (src[:, 2] == PR["burn"])
     made_from_meat = (src[:, 0] == K.MEAT) | (src[:, 1] == K.MEAT)
-    f = jnp.where(i == K.GRAIN, .004, jnp.where(i == K.MEAT, .09, jnp.where(kept, .006, jnp.where(made_from_meat, .07, .01))))
+    f = jnp.where(i == K.GRAIN, .008, jnp.where(i == K.MEAT, .09, jnp.where(kept, .006, jnp.where(made_from_meat, .07, .01))))
     burns = props[:, P["ignite"]] < 900
     return jnp.where(food, f, jnp.where(i < K.N_LIVING, .0015, jnp.where(burns, .0005, 0.)))
 

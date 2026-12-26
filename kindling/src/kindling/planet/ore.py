@@ -50,15 +50,15 @@ LIKES = {
 }
 
 
+@jax.jit
 def assign(causes, world_key):
     """-> (habit of each mineral [12] int32, mineral whose metal is easiest to win). `world_key` is World.key."""
     try:
         from ..materials import rocks
-        props, kinds = rocks.roll_minerals(world_key, causes)
-        first = jnp.argmin(rocks.metal_route(props, world_key))
-        names = rocks.KINDS
-    except (ImportError, AttributeError):        # FALLBACK: without `materials`, habits follow slot order
+    except ImportError:                          # FALLBACK: without `materials`, habits follow slot order
         return jnp.arange(N_MINERAL, dtype=jnp.int32), jnp.int32(3)
+    _, kinds, route = rocks.roll_minerals(world_key, causes)
+    first, names = jnp.argmin(route), rocks.KINDS
     like = np.zeros((len(names), N_MINERAL), np.float32)
     for i, k in enumerate(names):
         for h, v in LIKES.get(k, {}).items():
@@ -104,9 +104,8 @@ def habitat(geo, causes, g):
     return jnp.clip(jnp.stack(f, -1), 0, 1) * land[:, None]
 
 
-def deposit(geo, causes, cfg, g, key, world_key):
-    """[C, 12] kt within reach, by mineral."""
-    habit, first = assign(causes, world_key)
+def deposit(geo, causes, cfg, g, key, easy):
+    """[C, 12] kt within reach, by HABIT. `easy` is the habit of the mineral whose metal is easiest to win."""
     p = jnp.asarray(g.xyz)
     finest = 1.5 * 1.5708 / cfg.n_face
     dens, none, share, follows = (jnp.asarray(np.array([h[i] for h in HABITS], np.float32)) for i in (2, 3, 4, 5))
@@ -115,7 +114,7 @@ def deposit(geo, causes, cfg, g, key, world_key):
     present = jax.random.uniform(k[0], (N_MINERAL,)) >= none * jnp.where(follows > .5, 1.7 - 1.4 * metal, 1.0)
     roll = jnp.exp(0.55 * jax.random.normal(k[1], (N_MINERAL,)))
     # People must be able to start: the easiest metal is never missing, though it may be scarce.
-    present = present | (jnp.arange(N_MINERAL) == habit[first])
+    present = present | (jnp.arange(N_MINERAL) == easy)
     plenty = present * roll * ((0.15 + 1.7 * metal ** 1.3) * follows + (1 - follows))
     share = jnp.clip(share * (1 + follows * (0.9 * metal - .45)), .05, .9)
     cut = jax.scipy.stats.norm.ppf(1 - share)
@@ -124,12 +123,15 @@ def deposit(geo, causes, cfg, g, key, world_key):
         kk = jax.random.fold_in(key, 100 + m)
         # Provinces some 150 km across decide which part of the world has it; pockets decide which valley.
         n = (0.75 * fbm(p, kk, 1.8, 3, .5) + 0.66 * fbm(p, jax.random.fold_in(kk, 1), 7.0, 3, .6))
-        return smooth(n - cut[m], 0.0, 0.55) * jnp.exp(0.9 * (n - cut[m]))
-    luck = jax.lax.map(field, jnp.arange(N_MINERAL)).T
+        return n - cut[m]
+    over = jax.lax.map(field, jnp.arange(N_MINERAL)).T
+    luck = lambda x: smooth(x, 0.0, 0.55) * jnp.exp(0.9 * x)
     suit = habitat(geo, causes, g)
-    veins = 0.33 * jnp.maximum(suit[:, 0] - 0.4, 0)      # and thin veins of it show in bare uplands
-    suit = jnp.where(jnp.arange(N_MINERAL) == habit[first], jnp.maximum(suit, veins[:, None]), suit)
-    ore = dens * plenty * suit ** 1.5 * luck * jnp.asarray(g.area)[:, None]
+    # The easiest metal also shows as thin veins in bare uplands, but only in the luckiest tenth or so of them.
+    veins = (0.45 * jnp.maximum(suit[:, 0] - 0.4, 0)) ** 1.5 * luck(over[:, easy] + cut[easy] - 1.3)
+    rich = suit ** 1.5 * luck(over)
+    rich = jnp.where(jnp.arange(N_MINERAL) == easy, jnp.maximum(rich, veins[:, None]), rich)
+    ore = dens * plenty * rich * jnp.asarray(g.area)[:, None]
     # Under a hundredth of the richest ground is not worth calling a deposit.
     ore = jnp.where(ore < 0.01 * dens * jnp.asarray(g.area)[:, None], 0.0, ore)
-    return jnp.clip(ore, 0, 1e6)[:, habit]
+    return jnp.clip(ore, 0, 1e6)

@@ -11,8 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 from ..core import config as K
 from ..core.det import segcount, segsum
-from ..core.names import EV, J, PROBES
-from ..core.state import World
+from ..core.names import EV, PROBES
 from ..core.struct import struct
 
 SEASON = K.STEPS_PER_SEASON
@@ -201,20 +200,28 @@ def _site_hue(w):
     return (mid + mean) % 1.
 
 
+def _weather_weights(speed, wind, temp):
+    """How much each workshop probe resembles the conditions. The economy's own mix, so that the power shown is the
+    power that ran; nearest probes by distance where that package is missing."""
+    try:
+        from ..economy.blend import weights
+        return weights(speed, wind, temp)
+    except ImportError:
+        gap = (jnp.stack([speed, wind, temp], -1)[:, None] - jnp.asarray(PROBES, jnp.float32)) / jnp.asarray([1., 5., 25.])
+        wt = 1 / ((gap ** 2).sum(-1) + .03) ** 2
+        return wt / wt.sum(1, keepdims=True)
+
+
 def site_power(w):
-    """kW turning at each site: the tested power nearest to today's water, wind and cold, for machines with a crew."""
-    s, lib = w.sites, w.lib
-    c = jnp.clip(s.cell, 0)
-    here = jnp.stack([w.water.speed[c], w.sky.wind[c], w.sky.temp[c]], 1)
-    gap = (here[:, None] - jnp.asarray(PROBES, jnp.float32)) / jnp.asarray([1., 5., 25.])
-    wt = 1 / ((gap ** 2).sum(-1) + .03) ** 2
-    wt = wt / wt.sum(1, keepdims=True)
-    d = jnp.clip(s.machine, 0)
+    """kW turning at each site: tested power in this week's water, wind and cold, times how much of what the machines
+    could do was really delivered (idle for want of crew, fuel or work counts as still)."""
+    s, prof = w.sites, w.lib.prof
+    c, d = jnp.clip(s.cell, 0), jnp.clip(s.machine, 0)
+    wt = _weather_weights(w.water.speed[c], w.sky.wind[c], w.sky.temp[c])
     n = jnp.where((s.machine >= 0) & s.alive[:, None], s.count, 0.)
-    crew = lib.prof.crew[d]
-    staffed = jnp.clip(s.labour[:, J["work"]] / jnp.maximum((n * crew).sum(1), .1), 0, 1)
-    each = (lib.prof.power[d] * wt[:, None]).sum(-1)
-    return (n * each * jnp.where(crew > 0, staffed[:, None], 1.)).sum(1) / 1e3
+    could = jnp.einsum("sp,skpe->ske", wt, prof.effect[d]) * n[..., None]
+    done = jnp.where(could > 0, s.output[:, None] / jnp.maximum(could.sum(1, keepdims=True), 1e-9), 0.).max(-1)
+    return (n * jnp.einsum("sp,skp->sk", wt, prof.power[d]) * jnp.clip(done, 0, 1)).sum(1) / 1e3
 
 
 def _biggest(cell, size, C):

@@ -39,7 +39,7 @@ def sampler(g, n, width):
     return c, ring, w / w.sum(-1, keepdims=True)
 
 
-def draw(land, causes, g, n, width=1600, view="map"):
+def draw(land, causes, g, n, width=1600, view="map", hab=range(12)):
     c, ring, wt = sampler(g, n, width)
     h = (land["height"][ring] * wt).sum(-1)
     R = 9.8 / float(causes.gravity)
@@ -83,12 +83,15 @@ def draw(land, causes, g, n, width=1600, view="map"):
     if view == "geo":
         ore = land["ore"] / g.area[:, None]
         r0 = max(2.0, width / n / 14)
-        for m in range(2, 12):
+        for m in range(12):
+            k = int(hab[m])          # colour by where it forms; bedrock and clay are left out, they are everywhere
+            if k < 2:
+                continue
             top = np.quantile(ore[ore[:, m] > 0, m], .9) if (ore[:, m] > 0).any() else 1
             for i in np.nonzero(ore[:, m] > .12 * top)[0]:
                 r = r0 * min(1.6, .6 + ore[i, m] / top)
-                x, y = xy[i] + 2.2 * np.array([np.cos(m * .63), np.sin(m * .63)])
-                dr.ellipse([x - r, y - r, x + r, y + r], fill=(*map(int, ORE_RGB[m]), 235))
+                x, y = xy[i] + 2.2 * np.array([np.cos(k * .63), np.sin(k * .63)])
+                dr.ellipse([x - r, y - r, x + r, y + r], fill=(*map(int, ORE_RGB[k]), 235))
     return im
 
 
@@ -126,7 +129,7 @@ def main():
         print("   ", {f.name: round(float(getattr(causes, f.name)), 2) for f in dataclasses.fields(causes)})
         print("   ", {k: np.round(v, 2).tolist() for k, v in (s or {}).items()})
         for v in (["map", "geo"] if a.view == "both" else [a.view]):
-            im = draw(land, causes, g, a.n, a.width, v)
+            im = draw(land, causes, g, a.n, a.width, v, hab)
             im.save(f"{a.out}/planet_{seed}_{v}.png")
             sheet.append(im)
     if a.sheet:

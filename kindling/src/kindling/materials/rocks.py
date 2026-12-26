@@ -105,23 +105,24 @@ def _roll(key, causes):
     return p[order], kinds[order]
 
 
-def charcoal(key):
-    wood = jnp.asarray(LIVING[WOOD])
-    return react(wood, wood, 1., HEAT, 560., key)
+# What `react` makes of wood in an airless fire on any planet; a test keeps this copy honest. Written out
+# because every extra call of `react` in a jitted function costs seconds of compiling.
+CHARCOAL = np.array([620, 15.2, .09, 2, 3400, 390, 30.28, .3, .042, 0, 0, .12], np.float32)
 
 
 def metal_route(raw, key):
     """How hot each raw mineral must get to give a workable metal when heated with wood charcoal.
     0 for metal found native, 9999 if it gives none. Rows of `raw` are minerals."""
-    coal = charcoal(key)
+    coal = jnp.asarray(CHARCOAL)
     hot = raw[:, MLT] + 60.
     made = jax.vmap(lambda p, t: react(p, coal, .65, HEAT, t, key))(raw, hot)
     good = lambda p: (classes(p)[1] > .6) & (p[:, STR] > 45) & (p[:, TGH] > .28) & (p[:, TOX] < .55)
     return jnp.where(good(raw), 0., jnp.where(good(made) & (classes(raw)[2] > .5), hot, 9999.))
 
 
+@jax.jit
 def roll_minerals(key, causes):
-    """-> (props [N_MINERAL, N_PROPS], kinds [N_MINERAL] int32 index into KINDS).
+    """-> (props [N_MINERAL, N_PROPS], kinds [N_MINERAL] int32 index into KINDS, metal_route [N_MINERAL] C).
 
     Rolls many candidate geologies and keeps the first livable one: a hard stone, a metal route a charcoal fire can
     reach, and no two minerals alike. Row 0 is the planet's common hard stone and later rows tend to be rarer.
@@ -131,12 +132,14 @@ def roll_minerals(key, causes):
 
     def flaw(raw):
         hard = jnp.any((raw[:, HRD] > 5.4) & (raw[:, STR] > 30))
-        easiest = metal_route(raw, key).min()
+        route = metal_route(raw, key)
+        easiest = route.min()
         u = scale(raw)
         gap = jnp.sqrt(jnp.sum((u[:, None] - u[None]) ** 2, -1)) + 9 * jnp.eye(N_MINERAL)
-        return 1e4 * ~hard + jnp.maximum(easiest - 1320., 0.) + 300. * jnp.sum(gap < .09)
-    best = jnp.argmin(jax.vmap(flaw)(props))        # ties go to the earliest roll
-    return props[best], kinds[best].astype(jnp.int32)
+        return 1e4 * ~hard + jnp.maximum(easiest - 1320., 0.) + 300. * jnp.sum(gap < .09), route
+    flaws, route = jax.vmap(flaw)(props)
+    best = jnp.argmin(flaws)                        # ties go to the earliest roll
+    return props[best], kinds[best].astype(jnp.int32), route[best]
 
 
 def habits(props):
@@ -153,7 +156,7 @@ def habits(props):
 
 
 def init(w, cfg=None, g=None):
-    minerals, _ = roll_minerals(w.key, w.causes)
+    minerals, _, _ = roll_minerals(w.key, w.causes)
     props = jnp.zeros((N_MATS, N_PROPS), jnp.float32).at[:N_LIVING].set(LIVING).at[N_LIVING:N_RAW].set(minerals)
     # Empty slots must be harmless if read by accident.
     props = props.at[N_RAW:].set(jnp.asarray(LO)).at[N_RAW:, P["ignite"]].set(NO_FIRE)

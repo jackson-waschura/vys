@@ -32,12 +32,12 @@ def init(w, cfg, g):
     zero = jax.tree.map(jnp.zeros_like, net)
     temp = jnp.nan_to_num(w.sky.temp[jnp.clip(w.sites.cell, 0)])
     mem = {
-        "net": net, "m": zero, "v": zero, "gen": f(), "var": jnp.float32(.05), "rate": jnp.float32(.004),
+        "net": net, "m": zero, "v": zero, "gen": f(), "var": jnp.float32(.05), "rate": jnp.float32(.0005), "hunch": jnp.float32(policy.HUNCH),
         "learning": jnp.float32(1), "fixed": jnp.float32(0),
         # per person
         "boss": n(Q), "uid": n(Q), "home": n(Q), "folk": p.folk, "rank": jnp.zeros(Q, jnp.int32),
         "root": jnp.arange(Q, dtype=jnp.int32), "peak": jnp.zeros(Q, jnp.int32), "custom": jnp.zeros(Q, jnp.int32),
-        "hope": f(Q), "craft": f(Q), "creed": f(Q, K.N_PLAN),
+        "hope": f(Q), "trust": jnp.full(Q, .5, jnp.float32), "craft": f(Q), "creed": f(Q, K.N_PLAN),
         # per settlement
         "suid": w.sites.uid, "fare": jnp.full(S, .7, jnp.float32), "threat": f(S), "raid_after": jnp.zeros(S, jnp.int32),
         "calendar": jnp.broadcast_to(temp[:, None], (S, policy.BINS)) + 0., "sum_x": f(S, policy.F), "x0": f(S, policy.F),
@@ -92,7 +92,7 @@ def _season(w, mem, x, leader, root, z, seed, week, head):
 
     # Leaders keep the hunches that paid; the poorer copy the creed and the succession custom of a better-off neighbour.
     live = mem["learning"] * (1 - mem["fixed"])
-    creed = mem["creed"] + live * .12 * adv[jnp.clip(p.site, 0)][:, None] * policy.HUNCH * policy.hunch(p.uid, w.step - 1, seed) * grown[:, None]
+    creed = mem["creed"] + live * .12 * adv[jnp.clip(p.site, 0)][:, None] * mem["hunch"] * policy.hunch(p.uid, w.step - 1, seed) * grown[:, None]
     fare = mem["fare"]
     v = jnp.clip(s.link, 0)
     ok = (s.link >= 0) & s.alive[v] & (head[v] >= 0)
@@ -134,7 +134,7 @@ def step(w, cfg, g, key):
     w, leader, trust, mem, war = raid.raids(w, cfg, mem, leader, trust, head, week)
     p = w.ppl
     uid1 = jnp.where(p0.alive, p0.uid, -1)
-    mem = {**mem, "boss": leader, "uid": uid1, "rank": rank}
+    mem = {**mem, "boss": leader, "uid": uid1, "rank": rank, "trust": trust}
     w = w.replace(ppl=p.replace(trust=trust))
     leader, trust, mem, dead2, heir2, _ = follow.succeed(w, mem, seed)
     leader = jnp.where(p.alive, leader, -1)
@@ -197,7 +197,7 @@ def step(w, cfg, g, key):
     ev = _emit(ev, "merge", joined, cell(me), p.uid[root], p.uid, (rank + 1) / jnp.maximum(rank[root], 1))
 
     fame = p.fame + .002 * jnp.where(rank >= 4, jnp.log2(1. + rank) * rank / (rank + size), 0.)
-    mem = {**mem, "boss": leader, "uid": jnp.where(p.alive, p.uid, -1), "home": p.site, "rank": rank, "root": root}
+    mem = {**mem, "boss": leader, "uid": jnp.where(p.alive, p.uid, -1), "home": p.site, "rank": rank, "root": root, "trust": trust}
     return w.replace(ppl=p.replace(leader=leader, trust=trust, plan=plan, rank=rank, root=root, job=job, fame=fame),
                      sites=s.replace(head=head), learn=w.learn.replace(lead=mem), ev=ev)
 

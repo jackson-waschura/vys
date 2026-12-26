@@ -4,12 +4,12 @@ import jax.numpy as jnp
 
 from ..core import config as K
 from ..core.det import segcount, segsum
-from ..core.names import J, T
+from ..core.names import EV, J, T
 from .graves import FED, WARM
 from .tools import hash01, seg_best, seg_mean
 
 CAUSES = ["unknown", "old age", "infancy", "hunger", "cold", "illness", "sun", "accident", "childbirth",
-          "journey", "violence", "heat", "foul air and water"]
+          "journey", "violence", "heat", "foul air and water", "falling walls", "flood", "fire and ash"]
 CA = {n: i for i, n in enumerate(CAUSES)}
 YEAR = K.STEPS_PER_YEAR
 
@@ -88,7 +88,7 @@ def weather_wear(w):
     cold = .16 * chill * (1 - st.warm[s]) * (1 - .4 * roof) + .012 * jnp.clip(chill - .9, 0) * out
     heat = .05 * jnp.clip((temp - 33) / 12, 0, 2) * (1 - .5 * roof)
     shade = 1 - .55 * w.life.forest[c]
-    sun = .055 * w.sky.uv[c] * shade * (out * .8 + .7 * (1 - roof))
+    sun = .042 * w.sky.uv[c] * shade * (out * .8 + .7 * (1 - roof))
     foul = .02 * w.life.dirt[c] + .03 * w.sky.ash[c]
     hungry = 1 - rations(w)
     return {"hunger": .13 * hungry**1.6 * (1 + .25 * (frail - 1)) * (.55 + .9 * hash01(p.uid, 6)), "cold": cold * frail, "heat": heat * frail,
@@ -126,6 +126,26 @@ def live_and_die(w, key, mum_row):
     k = jnp.sum(u[2] >= cum, 0)
     cause = jnp.select([k == 0, k == 1, k == 2], [CA["old age"], CA["infancy"], CA["accident"]], why)
     return jnp.where(p.alive, h, p.health), died, cause
+
+
+def disaster(w, g):
+    """This week's quakes, floods, eruptions and fires, as `nature` told them, where people live.
+    Returns ([S] chance that one person there dies of it, [S] cause)."""
+    st, ev = w.sites, w.ev
+    x = jnp.asarray(g.xyz)
+    km = K.RADIUS_KM * jnp.sqrt(jnp.maximum(2 - 2 * x[jnp.clip(st.cell, 0)] @ x[jnp.clip(ev.cell, 0)].T, 0))
+    live = (jnp.arange(ev.kind.shape[0]) < ev.n) & (ev.a < 0) & (ev.cell >= 0)
+    near = lambda kind, reach: jnp.where(live & (ev.kind == EV[kind]), ev.mag.clip(0, 1) * jnp.exp(-(km / reach)**2), 0.)
+    # `nature` scales a quake's mag as (M - 5) / 4; the ruptured patch has 10^(M - 4) km2, and shaking fades from its rim.
+    M = 5 + 4 * ev.mag
+    rim = jnp.sqrt(10**(M - 4) / jnp.pi)
+    shook = jnp.where(live & (ev.kind == EV["quake"]),
+                      jnp.clip((M - 5) / 2.6, .15, 1) * jnp.exp(-jnp.maximum(km - rim, 0) / 11), 0.).max(1)
+    roof = jnp.clip(st.house / jnp.maximum(st.pop, 1), 0, 1)
+    # It is not the shaking that kills but the roof: people in the open hardly suffer.
+    p = jnp.stack([.45 * jnp.clip(shook - .3, 0, 1)**2 * (.1 + .9 * roof), .10 * near("flood", 8.).max(1),
+                   jnp.maximum(.5 * near("eruption", 22.).max(1), .015 * near("fire", 9.).max(1))])
+    return p.max(0), jnp.array([CA["falling walls"], CA["flood"], CA["fire and ash"]])[jnp.argmax(p, 0)]
 
 
 def on_death(w, died):

@@ -13,7 +13,7 @@ def material_kind(props) -> str:
         if p[MLT] < 60:
             return "drink" if p[FOO] > .02 else "spirit" if p[IGN] < 130 else "oil" if p[TIT] > .15 else "liquid fuel"
         if p[FOO] > .02:
-            return "meal" if p[HRD] < .35 and p[FIB] < .1 else "food"
+            return "meal" if p[HRD] < .35 and p[FIB] < .1 else "meat" if p[FIB] >= .1 else "grain"
         if p[FIB] > .5:
             return "cord" if p[STR] > 60 else "cloth" if p[TIT] > .3 else "fibre"
         if p[FIB] > .15:
@@ -29,7 +29,7 @@ def material_kind(props) -> str:
         if p[TGH] > .2:
             return "clay"
         return "ore powder" if ore > .5 else "ash" if p[D] < 950 and p[TOX] < .5 else "salt" if 500 < p[MLT] < 950 and p[TOX] < .5 else "powder"
-    if p[STR] > 150 and p[FIB] > .15:
+    if p[STR] > 150 and p[TGH] > .3:
         return "composite"
     if p[FIB] > .4:
         return "mineral fibre"
@@ -70,12 +70,16 @@ def describe_material(props) -> str:
         adj.append(_pick(p[D], [(4200, "light"), (9000, "")], "heavy"))
     elif p[ENR] < 1 and p[STR] > 0:
         adj.append(_pick(p[D], [(1500, "light"), (4500, "")], "heavy"))
+    if p[FOO] > .02 and 440 < p[MLT] < 700:
+        adj.append("cooked")
     if kind == "coal":
         adj.append("dirty" if p[TOX] > .1 else "clean")
     adj = [a for a in adj if a][:3]
 
     if p[ENR] > 1:
-        if p[ENR] > 27:
+        if p[ENR] > 41:
+            tail.append("burns fiercely")
+        elif p[ENR] > 27:
             tail.append("burns very hot")
         elif p[ENR] > 21:
             tail.append("burns hot")
@@ -116,7 +120,7 @@ def describe_material(props) -> str:
         if p[D] < 1500 and kind != "ash" and rock_like and p[CON] < .05 and p[STR] > 3:
             tail.append("keeps heat in")
     head = " ".join([*adj, kind])
-    mass_noun = kind in ("glass", "slag glass", "timber", "food", "burnable dust", "pulp", "cloth", "fibre", "coal", "cord", "wire",
+    mass_noun = kind in ("glass", "slag glass", "timber", "grain", "meat", "burnable dust", "pulp", "cloth", "fibre", "coal", "cord", "wire",
                          "mineral fibre", "ore powder", "ash", "drink", "spirit", "oil", "liquid fuel")
     text = head if mass_noun else ("an " if head[0] in "aeiou" else "a ") + head
     if tail:
