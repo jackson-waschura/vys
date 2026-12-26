@@ -17,6 +17,13 @@ float metresAt(vec3 d) {
   float x = texelFetch(uLand, ivec3(a, l), 0).r, y = texelFetch(uLand, ivec3(a + ivec2(1, 0), l), 0).r, z = texelFetch(uLand, ivec3(a + ivec2(0, 1), l), 0).r, w = texelFetch(uLand, ivec3(a + 1, l), 0).r;
   return mix(mix(x, y, t.x), mix(z, w, t.x), t.y);
 }
+#ifdef BAKED
+uniform sampler2DArray uGeo; uniform float uGeoRes;
+/** The lower of the recorded height and the one the globe paints its coast with: below 0 is water on screen. */
+float shoreAt(vec3 d) { vec3 fu = faceUV(d); vec2 ab = (fu.xy * (uN + 2.) - 1.) / uN; return min(metresAt(d), textureLod(uGeo, vec3((ab * (uGeoRes - 12.) + 6.) / uGeoRes, fu.z), 0.).r * 1000.); }
+#else
+float shoreAt(vec3 d) { return metresAt(d); }
+#endif
 float sat(float x) { return clamp(x, 0., 1.); }
 float hash1(float x) { return fract(sin(x * 12.9898) * 43758.5453); }
 float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`;
@@ -34,7 +41,7 @@ vec3 light(vec3 col, vec3 N, vec3 d, float ao) {
   vec3 cool = mix(vec3(.90,.94,1.06), vec3(1.), smoothstep(.0, .6, wrap));               // shadows lean blue
   vec3 c = col * shade * warm * cool;
   vec3 grey = vec3(dot(col, vec3(.3, .55, .15)));
-  vec3 night = mix(grey, col, .45) * vec3(.115,.145,.230) * (.40 + .8 * wrap) * ao;
+  vec3 night = mix(grey, col, .45) * vec3(.125,.155,.240) * (.45 + .8 * wrap) * ao + vec3(.007,.010,.019) * (.4 + .6 * ao);
   return mix(night, c, day);
 }
 vec3 haze(vec3 c, vec3 rel, vec3 d, float k) {
@@ -86,6 +93,7 @@ void main() {
   Town t = town(aA.w);
   vec2 st = standing(t, aB.z, aB.w, aC.x);
   float vis = st.x * kept(aC.y, t.q);
+  if (t.K > 1.5 && aC.w > 0. && aB.z < 1.5) vis *= smoothstep(-2., 3., shoreAt(normalize(t.Y + (t.X * aA.x + t.Z * aA.y) * t.K * M)));      // larger than life, a town may overhang its shore
   if (vis <= .002 || t.K <= 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float part = aPart.x, pivot = aPart.w; vec3 p = position, n = normal;
   if (pivot > 0.) {
@@ -160,7 +168,10 @@ void main() {
     col = mix(col, vec3(.40,.41,.32) * (.85 + .3 * hash2(floor(vObj.xz * 1.3))), ruin * (.45 + .4 * vT.w));
   }
   col = mix(col, vec3(.13,.11,.11), vT.y * (.45 + .5 * step(fract(seed * 31.), .7)));
-  vec3 c = light(col, N, vD, ao);
+  // a town seen from high above is a warm patch by day and a pool of light by night, not a scatter of dark specks
+  float far = smoothstep(3., 26., length(vRel) * uPxM);
+  vec3 c = light(mix(col, col * 1.12 + .03, far), mix(N, vD, far * .6), vD, mix(ao, 1., far));
+  c += (vec3(1.,.50,.19) * (.045 * (1. - smoothstep(0., 7., vP.z)) + .018) + vec3(1.,.60,.27) * .55 * far) * vS.z * dark * (1. - ruin);
   c += emit * mix(.10, 1., dark);
   gl_FragColor = vec4(haze(c, vRel, vD, .4), 1.);
 }`;
@@ -170,12 +181,13 @@ export const SHADE_VERT = `${FIELD_GLSL}${GROUND_GLSL}${SITE_GLSL}${LIGHT_GLSL}$
 out vec2 vQ; flat out vec2 vL; out float vA;
 void main() {
   Town t = town(aA.w); vec2 st = standing(t, aB.z, aB.w, aC.x); float vis = st.x * kept(aC.y, t.q);
+  if (t.K > 1.5 && aB.z < 1.5) vis *= smoothstep(-2., 3., shoreAt(normalize(t.Y + (t.X * aA.x + t.Z * aA.y) * t.K * M)));
   if (vis <= .002 || t.K <= 0. || aC.w <= 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float day = dayAt(t.Y), r = aC.z * aB.x * 1.12, tall = aC.w * aB.y * vis * mix(1., .35, st.y);
   vec3 L = lampDir(t.Y); vec2 to = -vec2(dot(L, t.X), dot(L, t.Z)) / max(dot(L, t.Y), .35), e = normalize(to + 1e-5);
   float len = min(length(to) * tall, 26.);
   vec2 q = vec2(mix(-r * 1.25, len + r * 1.25, position.x + .5), position.y * r * 2.5);
-  vQ = q; vL = vec2(len, r); vA = (.10 + .30 * day) * smoothstep(0., .5, vis);
+  vQ = q; vL = vec2(len, r); vA = (.10 + .30 * day) * smoothstep(0., .5, vis) * smoothstep(34., 9., uEyeH);
   vec2 xz = aA.xy + (e * q.x + vec2(-e.y, e.x) * q.y) * t.q;
   vec3 rel = stand(t, xz * t.K, .02) * .9985;
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
@@ -195,6 +207,7 @@ void main() {
   float cy = cos(aA.z), sy = sin(aA.z); vec2 size = aB.xy * (type < .5 ? vec2(1., mix(.5, 1., vis) * sqrt(t.q)) : vec2(1.)), q = position.xy * size;
   vec2 xz = aA.xy + vec2(cy * q.x + sy * q.y, -sy * q.x + cy * q.y);
   vec3 rel = stand(t, xz * t.K, .05) * (.9975 - aC.x * .0005);
+  if (type > 1.5 && type < 2.5) vis *= smoothstep(2., 9., shoreAt(normalize(t.Y + (t.X * aA.x + t.Z * aA.y) * t.K * M)));                 // nobody ploughs the sea
   vRel = rel; vQ = q; vSize = size; vD = t.Y; vFolk = t.folk.rgb; vI = vec4(aC.x, type, vis * t.d.w, was * (1. - alive)); vB = t.b; vC = vec4(t.c.xy, t.d.z, t.c.w);
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
@@ -218,7 +231,7 @@ void main() {
     a = smoothstep(-.2, soft, edge) * .95;
     float warm = vB.x + (seed - .5) * 5., rising = vB.y; vec3 soil = mix(vec3(.545,.425,.330), vec3(.66,.545,.43), sat(1. - vC.y * 1.6));
     float up = smoothstep(3., 11., warm), ripe = smoothstep(15., 21., warm + (rising < 0. ? 5. : 0.)), cut = (1. - smoothstep(7., 13., warm)) * step(rising, -.02);
-    vec3 green = mix(vec3(.46,.58,.27), vec3(.58,.63,.34), fract(seed * 7.)), gold = mix(vec3(.90,.72,.32), vec3(.84,.62,.30), fract(seed * 5.));
+    vec3 green = mix(vec3(.445,.525,.285), vec3(.575,.585,.355), fract(seed * 7.)), gold = mix(vec3(.875,.715,.375), vec3(.815,.625,.345), fract(seed * 5.));
     vec3 crop = mix(green, gold, ripe); crop = mix(crop, vec3(.74,.62,.42), cut);
     if (fract(seed * 37.) < .16) crop = mix(vec3(.60,.63,.40), vec3(.70,.62,.42), ripe);                                                     // fallow
     float cover = max(up, cut) * (.55 + .45 * vC.x); col = mix(soil, crop, cover * .92);
@@ -284,9 +297,6 @@ export const GLOW_FRAG = `precision highp float; in vec2 vQ; in vec3 vC; void ma
 export const TREE_VERT = `${FIELD_GLSL}${GROUND_GLSL}${SITE_GLSL}
 in vec4 aT, aU; in vec4 aPart;     // offset from the window's anchor (unit sphere), seed | nearest town slot or -1, metres to it, stays (0/1), yaw
 uniform vec3 uAt, uFocus; uniform float uScale, uThin, uReach, uWild, uFade, uK; uniform vec2 uTemp, uSnowR;
-#ifdef BAKED
-uniform sampler2DArray uGeo; uniform float uGeoRes;
-#endif
 out vec3 vRel, vN, vD, vCol; out float vY; flat out vec2 vW;
 void main() {
   vec3 rel0 = uAt + aT.xyz, d = normalize(cameraPosition + rel0); float seed = aT.w, stays = step(0., aU.z);
@@ -298,8 +308,7 @@ void main() {
   vis *= smoothstep(uK * .95, uK * 1.25, abs(aU.z));                                    // not in the river
   float m = metresAt(d);
 #ifdef BAKED
-  { vec3 fu = faceUV(d); vec2 ab = (fu.xy * (uN + 2.) - 1.) / uN; vec4 g = textureLod(uGeo, vec3((ab * (uGeoRes - 12.) + 6.) / uGeoRes, fu.z), 0.); m = min(m, g.r * 1000.); }
-  vis *= smoothstep(3., 9., m); m = metresAt(d);
+  vis *= smoothstep(3., 9., shoreAt(d));
 #else
   vis *= smoothstep(6., 16., m);
 #endif

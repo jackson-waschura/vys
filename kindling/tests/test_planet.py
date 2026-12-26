@@ -175,3 +175,72 @@ def test_drafts_match_the_real_planet_and_read_well():
     for t in d["text"]:
         assert t[0].isupper() and t.endswith(".") and 40 < len(t) < 420 and t.count(".") == 1
     assert len(set(d["text"])) == 6
+
+
+SHARED = jax.jit(lambda c, k: planet.init(empty_world(CFG, k).replace(causes=c), CFG, G).land)
+CORNERS = [{k: v[0] for k, v in LIMITS.items()}, {k: v[1] for k, v in LIMITS.items()}, dict(gravity=3, tectonics=1, water=.1),
+           dict(gravity=3, tectonics=1, water=.85), dict(gravity=20, tectonics=0, water=.85, metal=0), dict(water=.85, tectonics=0, metal=0),
+           dict(water=.1, metal=1), dict(air=.3, tectonics=0), dict(water=.1, tectonics=1)]
+
+
+def test_the_cruellest_causes_still_give_a_sound_planet():
+    from kindling.materials import rocks
+    me, blank = np.arange(CFG.n_cells), empty_world(CFG, planet.planet_key(0)).land
+    for i in range(45):
+        c, key = planet.causes_from_seed(100 + i, **CORNERS[i % len(CORNERS)]), planet.planet_key(100 + i)
+        l = jax.device_get(SHARED(c, key))
+        for f in dataclasses.fields(l):
+            x, z = getattr(l, f.name), getattr(blank, f.name)
+            assert x.shape == z.shape and x.dtype == z.dtype and np.isfinite(x).all(), f.name
+        h, d, land = l.height, l.down, l.height >= 0
+        assert np.abs(h).max() < 32000                  # recordings hold heights as int16
+        assert abs(G.area[~land].sum() / G.area.sum() - float(c.water)) < .02
+        assert (h[d != me] > h[d[d != me]]).all() and (d[~land] == me[~land]).all()
+        pit = np.flatnonzero(land & (d == me))
+        assert (h[pit] < h[G.nbr[pit]].min(1)).all()     # water stops on land only at the bottom of a hollow
+        easy = int(np.argmin(rocks.roll_minerals(key, c)[2]))
+        assert l.ore[:, easy].sum() > 3900              # a first metal can always be found somewhere
+
+
+def test_quakes_and_vents_follow_the_motion_that_raised_the_mountains():
+    from kindling.nature import hazard
+    fit = []
+    for s in range(1, 7):
+        w = make(s)
+        geo = jax.device_get(planet.geology(w.causes, CFG, G, w.key))
+        slip, squeeze = (np.asarray(x) for x in hazard.faults(w, CFG))
+        on = slip > .05
+        fit.append(np.corrcoef((geo.squeeze - geo.part)[on], squeeze[on])[0, 1])
+    assert np.mean(fit) > .3
+
+
+def test_reroute_survives_any_ground():
+    me, r = np.arange(CFG.n_cells), jax.jit(planet.reroute)
+    w, rng = make(3), np.random.default_rng(0)
+    h = w.land.height
+    grounds = dict(level=0 * h, dry=0 * h + 1, drowned=0 * h - 4000, noise=rng.normal(0, 3000, h.shape), spike=np.where(me == 5, 30000, h),
+                   sea_gone=h + 400, untouched=h)
+    for name, x in grounds.items():
+        down = np.asarray(r(w.land.replace(height=jnp.asarray(x, jnp.float32)), G).down)
+        end = down
+        for _ in range(12):
+            end = end[end]
+        assert (down[end] == end).all(), name            # every drop arrives; nothing circles
+        sinks = ((down == me) & (x >= 0)).sum()
+        assert sinks <= (1 if name in ("level", "dry") else 12), name
+        if name == "untouched":
+            assert (down == w.land.down).all()
+
+
+def test_ranking_by_area_is_exact_on_fine_grids():
+    from kindling.planet.crust import WHOLE, _ranked
+    n = 1_500_000
+    upto = np.asarray(_ranked(jnp.arange(n, dtype=jnp.float32), jnp.full(n, .72))[1]) / WHOLE
+    assert abs(upto[n // 2 - 1] - .5) < 2e-3 and abs(upto[-1] - 1) < 2e-3
+
+
+def test_words_claim_no_map_they_have_not_seen():
+    for s in range(40):
+        t = planet.describe(planet.causes_from_seed(s))
+        assert not any(x in t for x in ("continent", "separate lands", "islands")), t
+    assert planet.describe_world(make(3), CFG) != planet.describe(planet.causes_from_seed(3))

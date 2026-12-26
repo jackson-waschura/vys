@@ -92,27 +92,49 @@ vec2 smoothH(vec3 d, float cell) {
   for (int i = 0; i < 12; i++) s += textureLod(uCoef, faceUV(d + KERNEL[i] * cell * .72), 0.).rg;
   return s / 14.;
 }
+/** The large shape: recorded heights with ragged coasts, and in rough country the main ranges. x km, y how rough. */
+vec2 baseKm(vec3 d, float cell, vec3 w) {
+  vec2 hr = smoothH(normalize(d + w * cell * .8), cell);
+  float f = 1. / (cell * 1.5), h = hr.x, r = hr.y, land = smoothstep(-.02, .12, h);
+  // a fine grid has recorded its own ridges; only a coarse one needs many invented ones
+  float need = mix(.30, 1., smoothstep(.006, .03, cell)), rough = (r * .50 + max(h, 0.) * .10) * need;
+  vec3 q = d + w * cell * .5; vec4 n = noise(q * f * .62 + 1.9); q += n.xyz * .20 / f;
+  float v1 = 1. - abs(noise(q * f * .95 + 5.3).w * 1.5), v2 = 1. - abs(noise(q * f * 2.0 + 8.1).w * 1.6);
+  v1 *= v1; v2 *= v2;
+  return vec2(h + land * rough * ((v1 - .42) + (v2 - .42) * .42 * v1), rough * land);
+}
+/** One octave of what running water does: furrows that run down the slope. Around every lattice point the furrows are
+ *  straight and parallel; their blend bends with the slope. Returns the profile -1..1 and its gradient. */
+vec4 furrows(vec3 p, vec3 side, float f) {
+  vec3 q = p * f, i0 = floor(q - .5), g = vec3(0.); float c = 0., W = 1e-4;
+  for (int i = 0; i < 8; i++) {
+    vec3 c0 = i0 + vec3(i & 1, i >> 1 & 1, i >> 2), j = fract(sin(vec3(dot(c0, vec3(127.1, 311.7, 74.7)), dot(c0, vec3(269.5, 183.3, 246.1)), dot(c0, vec3(113.5, 271.9, 124.6)))) * 43758.5453) - .5;
+    vec3 o = q - (c0 + .5 + j * .5); float w = max(0., 1. - dot(o, o) * .85); w *= w; w *= w;
+    float a = dot(o, side) * 6.2832 + j.x * 6.; c += w * cos(a); g -= w * sin(a) * side; W += w;
+  }
+  return vec4(g * 6.2832 * f, c) / W;
+}
 float heightKm(vec3 d, float texel) {
   float cell = 1.5708 / uN, f = 1. / (cell * 1.5);
   vec3 w = noise(d * f * .9 + 3.1).xyz * .55 + noise(d * f * 2.1 + 7.7).xyz * .22 + noise(d * f * 4.7 + 1.3).xyz * .1;
-  vec2 hr = smoothH(normalize(d + w * cell * .8), cell);
-  float h = hr.x, r = hr.y, land = smoothstep(-.02, .12, h);
-  // ridges: folded noise, each octave sharpest where the one before it stood high
-  float a = 1., sum = 0., keep = 1., g = f * 1.1;
-  vec3 q = d + w * cell * .35;
-  for (int i = 0; i < 8; i++) {
-    float fade = smoothstep(1., .45, g * texel * 2.4);
-    if (fade <= 0.) break;
-    vec4 n = noise(q * g + float(i) * 5.3);
-    float v = 1. - abs(n.w * 1.6); v *= v;
-    sum += (v - .42) * a * keep * fade;
-    keep = clamp(v * 1.5, 0., 1.); a *= .55; g *= 1.93;
-    q += n.xyz * .12 / g;
+  vec2 hr = baseKm(d, cell, w);
+  float h = hr.x, land = smoothstep(-.02, .12, h);
+  if (hr.y > .004) {
+    // which way is down, then ravines, their side valleys, and the gullies in those: each octave follows the last
+    vec3 t1 = normalize(cross(d, abs(d.z) < .8 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))), t2 = cross(d, t1); float e = cell * .16;
+    vec3 S = (t1 * (baseKm(normalize(d + t1 * e), cell, w).x - h) + t2 * (baseKm(normalize(d + t2 * e), cell, w).x - h)) / e;       // km per radian
+    float wave = cell * .62, amp = 1., top = 0.;
+    for (int i = 0; i < 5; i++) {
+      float fade = smoothstep(2.2, 4.5, wave / texel); if (fade <= 0.) break;
+      float s = length(S); vec3 side = cross(d, S) / max(s, 1e-5);
+      vec4 g = furrows(d + float(i) * 7.13, side, 1. / wave);
+      float a = min(s * wave * .115, hr.y * .62 * amp) * fade;
+      h += (g.w * .8 - .2) * a * land; S += (g.xyz - d * dot(g.xyz, d)) * a * .8 * land;
+      wave *= .5; amp *= .56;
+    }
   }
-  float plain = noise(q * f * 2.6 + 9.).w * .6 + noise(q * f * 6.1 + 2.).w * .3 + noise(q * f * 13. + 4.).w * .15;
-  // a fine grid has recorded its own ridges; only a coarse one needs many invented ones
-  float need = mix(.30, 1., smoothstep(.006, .03, cell));
-  h += land * sum * (r * .50 + max(h, 0.) * .10) * need + plain * (.018 + r * .16);
+  float plain = noise(d * f * 2.6 + w + 9.).w * .6 + noise(d * f * 6.1 + 2.).w * .3 + noise(d * f * 13. + 4.).w * .15;
+  h += plain * (.018 + min(hr.y, .5) * .10);
   // hold recorded land above water and recorded sea below it where the cell's middle is
   vec3 uv = faceUV(d); vec2 c = fract(uv.xy * (uN + 2.)) - .5;
   float raw = landUV(vec3((floor(uv.xy * (uN + 2.)) + .5) / (uN + 2.), uv.z)).r * .001;

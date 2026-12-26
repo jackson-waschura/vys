@@ -61,15 +61,18 @@ def fields(p, key, specs, finest=0.0):
     """Many fbm fields in one loop, which compiles once. specs: (key number, freq, octaves, gain) each -> list of [C]."""
     rows = []
     for i, (n, freq, octaves, gain) in enumerate(specs):
-        k = jax.random.fold_in(key, n)
-        s0, shift = salt(k), jax.random.uniform(jax.random.fold_in(k, 1), (3,)) * 64.0
         var = sum(gain ** (2 * o) for o in range(octaves))
         for o in range(octaves):
             if o == 0 or finest * freq * 2 ** o <= 1.0:
-                rows.append((i, freq * 2.0 ** o, gain ** o / (0.27 * var ** .5), o, s0 + jnp.uint32(o * 7919), shift))
+                rows.append((i, freq * 2.0 ** o, gain ** o / (0.27 * var ** .5), o, i))
     at, freq, amp = (jnp.asarray(np.array([r[c] for r in rows])) for c in (0, 1, 2))
     turn = jnp.asarray(np.stack([np.linalg.matrix_power(_TURN, r[3]) for r in rows]).astype(np.float32))
-    salts, shifts = jnp.stack([r[4] for r in rows]), jnp.stack([r[5] for r in rows])
+    def dice(n):
+        k = jax.random.fold_in(key, n)
+        return salt(k), jax.random.uniform(jax.random.fold_in(k, 1), (3,)) * 64.0
+    s0, shift = jax.vmap(dice)(jnp.asarray([s[0] for s in specs]))
+    who = np.array([r[4] for r in rows])
+    salts, shifts = s0[who] + jnp.asarray(np.array([r[3] * 7919 for r in rows], np.uint32)), shift[who]
 
     def one(out, r):
         i, f, a, t, s, sh = r

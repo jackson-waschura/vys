@@ -7,7 +7,8 @@ from ..core import config as K
 from ..core.det import segsum
 from ..core.names import E, J, P
 from ..core.struct import struct
-from . import roles
+from ..people import food_need
+from . import recipes, roles
 from .util import sat
 
 # physical constants of unaided human work
@@ -22,6 +23,7 @@ IRR_LIFT = 80.           # thousand m3-metres per km2 per week: 20 mm raised 4 m
 HEAT_GJ = .6048          # GJ in a kW sustained for a week
 HEARTH = .35             # share of a fire's heat that stays in the room
 COOK_GJ = .08            # GJ per person per week
+OPEN_FIRE = 700.         # C, a pit fire anyone can make
 UNIT = jnp.array([MILL_WW, 1.6, 2.0, .16, 2.0, 10., 10., 300.])   # ww saved per unit of effect, EFFECTS order
 
 
@@ -44,7 +46,9 @@ class Now:
     hard: jnp.ndarray        # 0..10 hardest edge in the site's hands
     mult: jnp.ndarray        # labour multiplier from tools
     heat_kw: jnp.ndarray     # heat the homes lose at the temperature people want
-    pays: jnp.ndarray        # bool, a furnace recipe known here would turn a profit
+    book: recipes.Book
+    known: jnp.ndarray       # [S,R] bool, ways of making things remembered here
+    sure: jnp.ndarray        # bool, something known here would pay in a fire hotter than an open one
     load: jnp.ndarray        # [S,E] units of each effect that could be used this week
 
 
@@ -63,36 +67,14 @@ def tools(w):
     return jnp.clip(tool, 0, 1), hard
 
 
-def food_need(w, pop):
-    try:                                    # FALLBACK until `people` is there
-        from ..people import food_need as f
-    except ImportError:
-        return .85 * pop
-    return jnp.where(w.ppl.alive.any(), f(w), .85 * pop)
-
-
-def recipes(w, stock):
-    """For the slots people have filled: (known here, worth gained per tonne of charge, process). A recipe is
-    remembered only while its product is around to be copied from: in store, or at a neighbour's."""
-    si, m = w.sites, w.mats
-    r = jnp.arange(K.N_RAW, K.N_MATS)
-    a, b = m.src[r, 0], m.src[r, 1]
-    a0, b0 = jnp.clip(a, 0), jnp.clip(b, 0)
-    near = ((si.link >= 0)[..., None] & (si.stock[jnp.clip(si.link, 0)][:, :, r] > .02)).any(1)
-    known = m.alive[r] & (a >= 0) & ((stock[:, r] > .0005) | near)
-    y = roles.recipe_yield(m.src)[r]
-    cost = jnp.where(b >= 0, .5 * (si.value[:, a0] + si.value[:, b0]), si.value[:, a0])
-    return known, y * si.value[:, r] - cost, m.src[r, 2]
-
-
 def sensible(w):
     """[S, jobs] Labour as it is really spent. Fellers beside a mountain of logs and miners digging what nobody
-    wants drift to the workshops: up to four fifths of them when a week's work is worth under a quarter of a week."""
+    wants drift to the workshops: nearly all of them once a week's work is worth nothing."""
     si, lab = w.sites, w.sites.labour
     ore = w.land.ore[jnp.clip(si.cell, 0)] > 0
     pay_wood = WOOD_T * si.value[:, K.WOOD]
     pay_ore = .5 * MINE_T * (si.value[:, K.N_LIVING:K.N_RAW] * ore).max(1)
-    off = lambda pay: .8 * jnp.clip(1 - pay / .25, 0, 1)
+    off = lambda pay: .96 * jnp.clip(1 - pay / .3, 0, 1)
     a, b = lab[:, J["wood"]] * off(pay_wood), lab[:, J["mine"]] * off(pay_ore)
     return lab.at[:, J["wood"]].add(-a).at[:, J["mine"]].add(-b).at[:, J["work"]].add(a + b)
 
@@ -145,10 +127,13 @@ def look(w, cfg, g):
         .1 * (lab[:, J["haul"]] + .4 * lab[:, J["build"]] + .2 * lab[:, J["mine"]] + 10 * sat(si.traded.sum(1), 5)),
         .002 * pop * (1.5 - tool),
         1e-4 * pop * (1 + 2 * jnp.clip((10 - temp) / 20, 0, 1))], 1)
-    k, edge, proc = recipes(w, si.stock)
-    pays = (k & (edge > 0) & (proc == roles.PR["heat"])).any(1)
-    return Now(cell, pop, food_need(w, pop), temp, share, field, dry, source, ripe, crop_t, depth, seep, tool, hard, mult, heat_kw,
-               pays, load * si.alive[:, None])
+    bk, k = recipes.book(w), recipes.known(w)
+    # a furnace is a sure thing where something people know how to make needs more than an open fire, else a gamble
+    more = recipes.edge(w, bk, jnp.full(S, 1e4))[0] - jnp.maximum(recipes.edge(w, bk, jnp.full(S, OPEN_FIRE))[0], 0)
+    sure = (k & (more > 0) & roles.by_fire(bk.proc)).any(1)
+    load = load.at[:, E["smelt"]].multiply(jnp.where(sure, 1., .35))
+    return Now(cell, pop, food_need(w), temp, share, field, dry, source, ripe, crop_t, depth, seep, tool, hard, mult, heat_kw,
+               bk, k, sure, load * si.alive[:, None])
 
 
 def tillable(farmhands, mult):
@@ -197,15 +182,15 @@ def new_value(w, n, hot):
     v_tight = 8 * jnp.clip(pr[:, P["tight"]], 0, 1) * q * need / (need + st)
     v = jnp.maximum(v_food, v_fuel) + v_tool + v_cloth + v_wall + v_tight
     # derived demand through every recipe the site is hot enough to run
-    r = jnp.arange(K.N_RAW, K.N_MATS)
-    a, b = m.src[r, 0], m.src[r, 1]
-    y = roles.recipe_yield(m.src)[r]
-    can = recipes(w, st)[0] & (hot[:, None] >= roles.fire_needed(pr, m.src)[r])
-    lift = jnp.where(can, .6 * y * si.value[:, r], 0.)
-    lift_a = jnp.where(b >= 0, 1.0, .8) * lift
+    _, out, part = recipes.edge(w, n.book, hot)
+    a, b = n.book.a, n.book.b
+    gives = jnp.where(n.known & (out > 0), .6 * out * si.value[:, K.N_RAW:], 0.)
+    # a pinch of the right thing is worth much by the tonne, but not without end: its share is counted as a sixth at least
+    worth = lambda other, share: jnp.maximum(gives - (1 - share) * jnp.where(other >= 0, si.value[:, jnp.clip(other, 0)], 0.),
+                                                   0) / jnp.maximum(share, .16)
     via = jnp.zeros_like(v)
-    via = via.at[:, jnp.where(a >= 0, a, K.N_MATS)].max(lift_a, mode="drop")
-    via = via.at[:, jnp.where(b >= 0, b, K.N_MATS)].max(lift_a, mode="drop")
+    via = via.at[:, jnp.where(a >= 0, a, K.N_MATS)].max(worth(b, part), mode="drop")
+    via = via.at[:, jnp.where(b >= 0, b, K.N_MATS)].max(worth(a, 1 - part), mode="drop")
     half_year = 2 + .3 * pop                                  # t of charge a site could get through
     v = jnp.maximum(v, via * half_year / (half_year + st))
     v = jnp.where(m.alive & si.alive[:, None], jnp.clip(v, 0, 2000), 0.)

@@ -3,7 +3,8 @@
 Everything here is plain Python fed by the notes of `observe.py` in step order. `Book.load` rebuilds the same state from
 the files, cut off at any step, which is how branches and resumed runs continue one unbroken story.
 Extra keys beyond docs/CONTRACTS.md are additions only: cast.folk/seen_step/people/site_uid, sites.folk, designs.mass/
-source/what, events.site2_uid, and the file peoples.json.
+source/what, events.act/site2_uid, mats.name/found_step, and the file peoples.json. For split and merge, events.uid is the
+one who acts: who leaves, or who joins.
 """
 import collections
 import math

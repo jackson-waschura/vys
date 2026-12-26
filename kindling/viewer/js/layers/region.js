@@ -122,6 +122,7 @@ export function create(ctx) {
     if (land.river[cell] >= 60 && !twin.get(uid) && course.riverRun(map, cell, O, 0)) { v.set(O[0], O[1], O[2]); river = { angle: Math.atan2(v.dot(Z), v.dot(X)), half: Course.halfWidth(land.river[cell]) }; }
     const p = layout(uid, out.filter(o => o.near >= 0).map(o => o.a), river);
     // to buffers: per shape, slot left empty
+    p.coast = false; for (let q = 0; q < 4; q++) { const c1 = grid.nbr[cell * 4 + q], side = q < 2 ? 2 : 0; if (land.height[c1] <= 0 || land.height[grid.nbr[c1 * 4 + side]] <= 0 || land.height[grid.nbr[c1 * 4 + side + 1]] <= 0) p.coast = true; }      // little room there
     p.land = land.key; p.by = new Map(); p.shade = []; p.smoke = [];
     let i = 0;
     for (const [k, x, z, yaw, size, height, cat, index, seed] of p.items) {
@@ -230,7 +231,7 @@ export function create(ctx) {
       if (e.uid !== s.uid) { const x = grid.xyz, d = (x[e.cell * 3] * s.dir.x + x[e.cell * 3 + 1] * s.dir.y + x[e.cell * 3 + 2] * s.dir.z); if (d < Math.cos(cellKm * 1.6 / RADIUS_KM) || e.uid >= 0) continue; }
       hurt = Math.max(hurt, HARM[e.kind] * (.4 + .6 * e.mag) * Math.exp(-age / 7)); burnt = Math.max(burnt, (BURN[e.kind] || 0) * Math.exp(-age / 9));
     }
-    const cap = .42 * cellKm * 1000 / (2 * P.half + 260), Kg = larger(dist), K = Math.pow(Math.pow(Kg, -4) + Math.pow(cap, -4), -.25), q = clamp(Kg / K, 1, 3.2);
+    const cap = (P.coast ? .24 : .42) * cellKm * 1000 / (2 * P.half + 260), Kg = larger(dist), K = Math.pow(Math.pow(Kg, -4) + Math.pow(cap, -4), -.25), q = clamp(Kg / K, 1, 3.2);
     s.fade = Math.min(1, s.fade + dt * 1.6); const fade = s.fade * smooth(far, nearFade, dist);
     s.q = q; s.K = K * fade; s.radius = P.far[Math.min(MAX.home, Math.round(gone ? was * .6 : now))]; s.pop = pop;
     sh.folkColor(one(S.folk), rgb);
@@ -346,9 +347,10 @@ export function create(ctx) {
   let dyn = 0, globeMat = null;
   /** Trees keep out of the sea and lakes as the globe paints them, if its baked heights can be read. */
   function baked() {
-    let m = null; scene.traverse(o => { if (o.material?.uniforms?.uGeo?.value && o.material.uniforms.uGeoRes && !o.material.uniforms.uSite) m = o.material; });
-    if (!m || m === globeMat || m.defines?.PACKED) return; globeMat = m;
-    for (const s of [woods, wild]) for (const k of s.kinds) { k.own.uGeo = m.uniforms.uGeo; k.own.uGeoRes = m.uniforms.uGeoRes; for (const x of [k.mesh, k.shade]) if (x) { x.material.uniforms.uGeo = m.uniforms.uGeo; x.material.uniforms.uGeoRes = m.uniforms.uGeoRes; x.material.defines.BAKED = 1; x.material.needsUpdate = true; } }
+    const m = ctx.globe?.land; if (!m || m === globeMat || m.packed) return; globeMat = m;
+    for (const s of [woods, wild]) for (const k of s.kinds) { k.own.uGeo = m.uGeo; k.own.uGeoRes = m.uGeoRes; for (const x of [k.mesh, k.shade]) if (x) { x.material.uniforms.uGeo = m.uGeo; x.material.uniforms.uGeoRes = m.uGeoRes; x.material.defines.BAKED = 1; x.material.needsUpdate = true; } }
+    U.uGeo = m.uGeo; U.uGeoRes = m.uGeoRes; for (const x of [paintMesh, shadeMesh]) { x.material.uniforms.uGeo = U.uGeo; x.material.uniforms.uGeoRes = U.uGeoRes; }
+    for (const x of [solid, paintMesh.material, shadeMesh.material]) { x.defines = { ...x.defines, BAKED: 1 }; x.needsUpdate = true; }
   }
   function grow(dist) {
     const fade = smooth(26, 13, dist), k = larger(dist), lv = Math.max(0, Math.log2(k)), level = Math.floor(lv) + 1, thin = lv + 1 - level, reach = Math.max(950, 1250 * Math.min(k, 1.28 * dist + .7)) * T.reach;

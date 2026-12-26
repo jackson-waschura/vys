@@ -11,6 +11,7 @@ from .tools import hue_dist, hue_mean, locate, seg_best, seg_mean
 
 SCOUTED = 48          # spots a band hears about or sees before choosing
 CARRY_T = .06         # tonnes one walker brings along, animals and sledges included
+MAX_DEPARTURES = 256  # bands on the move in one week, planet-wide; the rest set out the week after
 RUIN_WEEKS = 40 * K.STEPS_PER_YEAR
 
 
@@ -45,8 +46,9 @@ def livability(w, g):
     return jnp.where(land, .6 * q + .4 * q[g.nbr].mean(1), 0.)
 
 
-def ore_lure(w):
-    return jnp.clip(jnp.log1p(jnp.maximum(w.land.ore, 0).sum(1)) / 8, 0, 1)
+def ore_lure(w, cell=...):
+    """How strongly the stones at these cells (all by default) catch the eye, 0..1."""
+    return jnp.clip(jnp.log1p(jnp.maximum(w.land.ore[cell], 0).sum(-1)) / 8, 0, 1)
 
 
 def crowding(w, g):
@@ -89,6 +91,7 @@ def restlessness(w, book):
 
 
 THINK = .045          # chance per week that somebody seriously weighs up moving to a neighbouring site
+INERTIA = .55         # how much better elsewhere must look before the bother of moving is worth it
 
 
 # ---------------------------------------------------------------- households along links
@@ -102,11 +105,12 @@ def along_links(w, key, mum_row, book, want):
     n = jnp.maximum(st.pop, 1)
     seg = jnp.where(p.alive, p.site, -1)
     hue = hue_mean(p.folk, seg, S, p.alive)
+    adults = segcount(p.site, S, grown)
     crowd = jnp.clip(jnp.log2(n / comfort(w)), 0, 2)
     wealth = jnp.log1p((st.stock * jnp.clip(st.value, 0, 100)).sum(1) / n)
     lonely = jnp.clip(1 - st.pop / 16, 0, 1)
     know = jnp.log1p(seg_mean(jax.lax.population_count(p.know).sum(1).astype(jnp.float32), seg, S, st.pop))
-    good = 2.0 * book[:, G.FED] + .6 * book[:, G.WARM] - .5 * crowd - w.life.plague - lonely
+    good = 3.0 * book[:, G.FED] + .6 * book[:, G.WARM] - .5 * crowd - w.life.plague - lonely
 
     r = jnp.nonzero(grown & (jax.random.uniform(k1, (Q,)) < THINK), size=max(64, Q // 12), fill_value=Q)[0]
     some, r = r < Q, jnp.minimum(r, Q - 1)
@@ -122,12 +126,16 @@ def along_links(w, key, mum_row, book, want):
     gain = jnp.where(ok, gain + .3 * jax.random.gumbel(k2, t.shape), -jnp.inf)
     pick = jnp.argmax(gain, 1)[:, None]
     drive = jnp.take_along_axis(gain, pick, 1)[:, 0] + .6 * want[r] + .6 * lonely[s]
-    go = jax.random.uniform(k3, r.shape) < jnp.clip(drive - .55, 0, 1.5) / 1.5
+    go = jax.random.uniform(k3, r.shape) < jnp.clip(drive - INERTIA, 0, 1.5) / 1.5
     to = jnp.full(Q + 1, -1, jnp.int32).at[jnp.where(some & go, r, Q)].set(
         jnp.take_along_axis(t, pick, 1)[:, 0], mode="drop")[:Q]
     m = jnp.clip(mum_row, 0)
     child = p.alive & ~grown & (mum_row >= 0) & (p.site[m] == p.site)
     to = jnp.where(child, to[m], to)
+    # Children left with no adult at all are taken in by the nearest neighbours who have some.
+    near = jnp.where((st.link >= 0) & (adults[jnp.clip(st.link, 0)] > 0), st.cost, jnp.inf)
+    kind = jnp.where((adults == 0) & jnp.isfinite(near.min(1)), st.link[jnp.arange(S), jnp.argmin(near, 1)], -1)
+    to = jnp.where(p.alive & (adults[jnp.clip(p.site, 0)] == 0), kind[jnp.clip(p.site, 0)], to)
     return w.replace(ppl=p.replace(site=jnp.where(to >= 0, to, p.site).astype(jnp.int32)))
 
 
@@ -143,6 +151,10 @@ def fresh_rows(w, S, rows, cells, n, stock, step, ruin=None):
     ok = rows < S
     uids = w.next_site_uid + jnp.cumsum(ok) - 1
     nf = n.astype(jnp.float32)
+    # Roads to whoever held these rows before lead nowhere now.
+    stale = (st.link >= 0) & jnp.zeros(S + 1, bool).at[rows].set(True).at[S].set(False)[st.link]
+    st = st.replace(link=jnp.where(stale, -1, st.link), path=jnp.where(stale[..., None], -1, st.path),
+                    traded=jnp.where(stale, 0., st.traded))
     st = st.replace(
         alive=put(st.alive, True), cell=put(st.cell, cells), uid=put(st.uid, uids), founded=put(st.founded, step),
         pop=put(st.pop, n), head=put(st.head, -1), stock=put(st.stock, stock), house=put(st.house, .4 * nf),
@@ -163,6 +175,13 @@ def _walk(xyz, start, bearing, km):
     d = jnp.cos(bearing)[..., None] * e + jnp.sin(bearing)[..., None] * jnp.cross(p, e)
     ang = km / K.RADIUS_KM
     return lambda f: jnp.cos(ang * f)[..., None] * p + jnp.sin(ang * f)[..., None] * d
+
+
+_LEGS = (.12, .25, .38, .5, .62, .75, .88)
+
+
+def _unit(x):
+    return x / jnp.maximum(jnp.linalg.norm(x, axis=-1, keepdims=True), 1e-6)
 
 
 def _depart(w, cfg, g, key, book, lead_row, mum_row, want):
@@ -193,7 +212,9 @@ def _depart(w, cfg, g, key, book, lead_row, mum_row, want):
     pop = st.pop[h0]
     n = segcount(b, B, join)
     # A camp that would be gutted, or that is starving together, goes as one.
-    whole = on & ((n > .7 * pop) | (pop < 14) | (book[h0, G.FED] < .5) & (n > .35 * pop))
+    # Nobody walks off and leaves only children behind.
+    stay = segcount(b, B, (a >= 15) & ~join)
+    whole = on & ((n > .7 * pop) | (pop < 14) | (stay == 0) | (book[h0, G.FED] < .5) & (n > .35 * pop))
     join = join | ((b >= 0) & whole[b0])
     n = segcount(b, B, join)
     grown = segcount(b, B, join & (a >= 14))
@@ -207,13 +228,12 @@ def _depart(w, cfg, g, key, book, lead_row, mum_row, want):
     cell = locate(at(1.0), cfg.n_face)
     land = is_land(w)
     open_sea = ~land & (w.sky.ice < .7)
-    sea_km = km * jnp.mean(jnp.stack([open_sea[locate(at(f), cfg.n_face)] for f in
-                                      (.12, .25, .38, .5, .62, .75, .88)]).astype(jnp.float32), 0)
+    sea_km = km * jnp.mean(jnp.stack([open_sea[locate(at(f), cfg.n_face)] for f in _LEGS]).astype(jnp.float32), 0)
     sail = 14 + 40 * jnp.clip(.3 + bold + .5 * cur, 0, 2)
     live, dens = livability(w, g), crowding(w, g)
     lived = segcount(jnp.where(st.alive, st.cell, -1), cfg.n_cells) > 0
     toil = km / 90 + sea_km / 45
-    new = 3.2 * live[cell] - .45 * dens[cell] + .5 * (1 + cur[:, None]).clip(0) * ore_lure(w)[cell] - toil
+    new = 3.2 * live[cell] - .45 * dens[cell] + .5 * (1 + cur[:, None]).clip(0) * ore_lure(w, cell) - toil
     new = jnp.where(land[cell] & ~lived[cell] & (sea_km <= sail[:, None]) & (live[cell] > .06), new, -jnp.inf)
     new += .2 * jax.random.gumbel(k3, new.shape)
     far = jnp.argmax(new, 1)
@@ -229,8 +249,17 @@ def _depart(w, cfg, g, key, book, lead_row, mum_row, want):
         - gap / 70 - w.life.plague[None] - .35
     other = jnp.where(st.alive[None] & (jnp.arange(S)[None] != home[:, None]) & (gap < 1.2 * reach[:, None]),
                       other, -jnp.inf)
-    host = jnp.argmax(other, 1).astype(jnp.int32)
-    v_old = other.max(1)
+    # Of the four most inviting, what lies between? Water is as hard to cross to a friend as to a wilderness.
+    v4, h4 = jax.lax.top_k(other, min(4, S))
+    here_ = xyz[jnp.clip(st.cell[h0], 0)][:, None]
+    there = xyz[jnp.clip(st.cell[h4], 0)]
+    way = jnp.stack([open_sea[locate(_unit(here_ * (1 - f) + there * f), cfg.n_face)] for f in _LEGS])
+    gap4 = jnp.take_along_axis(gap, h4, 1)
+    sea4 = gap4 * jnp.mean(way.astype(jnp.float32), 0)
+    v4 = jnp.where(sea4 <= sail[:, None], v4 - sea4 / 45, -jnp.inf)
+    best4 = jnp.argmax(v4, 1)
+    pick4 = lambda x: jnp.take_along_axis(x, best4[:, None], 1)[:, 0]
+    host, v_old, old_km, old_sea = pick4(h4).astype(jnp.int32), pick4(v4), pick4(gap4), pick4(sea4)
 
     # As rows run out, only bigger bands strike out on their own (the only effect of the size limit).
     used = st.alive.mean()
@@ -244,9 +273,12 @@ def _depart(w, cfg, g, key, book, lead_row, mum_row, want):
     ruined = ~st.alive[None] & (st.cell[None] == target[:, None]) & (st.uid[None] >= 0) \
         & (w.step - book[:, G.LEFT][None] < RUIN_WEEKS)
     ruin = found & ruined.any(1)
-    row_r = jnp.argmax(ruined, 1)
+    row_r = jnp.argmax(jnp.where(ruined, book[:, G.LEFT][None], -jnp.inf), 1)      # the latest, if several fell there
     held = jnp.zeros(S + 1, bool).at[jnp.where(ruin, row_r, S)].set(True)[:S]
-    free = jnp.nonzero(~st.alive & ~held, size=B, fill_value=S)[0]
+    # Never-used rows first, then the oldest ruins, so recent ones keep their walls and machines to be found.
+    empty = ~st.alive & ~held
+    _, free = jax.lax.top_k(jnp.where(empty, w.step - book[:, G.LEFT], -1.), B)
+    free = jnp.where(empty[free], free, S)
     row_n = free[jnp.clip(jnp.cumsum(found & ~ruin) - 1, 0, B - 1)]
     row = jnp.where(ruin, row_r, row_n)
     found = found & (row < S)
@@ -254,6 +286,7 @@ def _depart(w, cfg, g, key, book, lead_row, mum_row, want):
     merge = on & ~found & jnp.isfinite(v_old) & (v_old > .9 * book[h0, G.FED] - .8 * want[L].clip(0)) & (whole | (n >= 3))
     go = found | merge
     dest = jnp.where(found, row, host).astype(jnp.int32)
+    v_km, v_sea = jnp.where(found, v_km, old_km), jnp.where(found, v_sea, old_sea)
 
     sick = .7 * w.life.plague[h0]
     # Baggage: a fair share, as much as they can carry; food first.
@@ -285,10 +318,10 @@ def _depart(w, cfg, g, key, book, lead_row, mum_row, want):
     moved = join & (b >= 0) & go[b0]
     fame = p.fame + segsum(jnp.where(found, .5 + n / 50, 0.), jnp.where(found, L, -1), Q)
     p = p.replace(site=jnp.where(moved, dest[b0], p.site),
-                  health=jnp.where(moved, (p.health - .05 * (v_km / 80)[b0] * found[b0]).clip(.05), p.health), fame=fame)
+                  health=jnp.where(moved, (p.health - .05 * (v_km / 80)[b0]).clip(.05), p.health), fame=fame)
     w = w.replace(ppl=p)
     # Water crossings drown some.
-    risk = jnp.where(found, .12 * (v_sea / 60).clip(0, 2)**1.5, 0.)[b0]
+    risk = jnp.where(go, .12 * (v_sea / 60).clip(0, 2)**1.5, 0.)[b0]
     drowned = moved & (jax.random.uniform(kv, (Q,)) < risk)
     head = jnp.where(found & ~drowned[L], L, -1).astype(jnp.int32)
     # Sickness travels with them.
@@ -311,7 +344,7 @@ def segsum_rows(x, seg, n):
 def bands(w, cfg, g, key, book, mum_row, want):
     """At each site the most restless capable adult may call people to leave. Returns (w, book, founded info)."""
     p, st, S = w.ppl, w.sites, cfg.max_sites
-    B = max(4, S // 32)
+    B = min(max(4, S // 32), MAX_DEPARTURES)
     k1, k2, k3 = jax.random.split(key, 3)
     a = age_years(w)
     able = p.alive & (a >= 17) & (a < 60) & (p.health > .45)
@@ -322,7 +355,8 @@ def bands(w, cfg, g, key, book, mum_row, want):
     since = w.step - book[:, G.LEFT]
     rested = (since >= 52) | (since >= 13) & (st.fed < .6)
     goes = st.alive & rested & (jax.random.uniform(k2, (S,)) < .05 * jnp.clip(eager - .8, 0, 1.6)**1.5)
-    s = jnp.nonzero(goes, size=B, fill_value=S)[0]
+    turn = (jnp.arange(S) + w.step * 97) % S          # when too many want to go at once, no row is always first
+    s = jnp.append(turn, S)[jnp.nonzero(goes[turn], size=B, fill_value=S)[0]]
     lead_row = jnp.where(s < S, jnp.append(who, -1)[s], -1)
     none = (jnp.zeros(B, bool), jnp.zeros(B, jnp.int32), jnp.zeros(B, jnp.int32))
 

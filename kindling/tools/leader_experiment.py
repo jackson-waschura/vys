@@ -170,9 +170,9 @@ def experiment(world="toy", planets=24, batch=4, warm_years=10, after_years=6, p
                          "leader_gap_by_season": gap["pop"][at].tolist(), "other_gap_by_season": gap["pop"][c].mean(0).tolist(),
                          "new_master": bool((np.where(same[at], f["root"][i, at, :, site], 0)[-1]) != f["root"][i, 0, -1, site])})
         print(f"{b + batch} planets, {len(rows)} settlements, {time.time() - t0:.0f}s", flush=True)
+        if out:                                                     # a long run that dies still leaves its rows
+            pathlib.Path(out).write_text(json.dumps(rows))
     report(rows)
-    if out:
-        pathlib.Path(out).write_text(json.dumps(rows))
     return rows
 
 

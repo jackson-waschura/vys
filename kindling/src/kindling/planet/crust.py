@@ -140,7 +140,7 @@ def _in_pieces(f, n, *cols):
 def sea_level(h, area, water):
     """Height with the given share of the surface below it."""
     o, cum = _ranked(h, area)
-    k = jnp.clip(jnp.searchsorted(cum, (water * WHOLE).astype(jnp.int32)), 1, h.shape[0] - 1)
+    k = jnp.clip(jnp.searchsorted(cum, jnp.asarray(water * WHOLE, jnp.int32)), 1, h.shape[0] - 1)
     return 0.5 * (h[o[k - 1]] + h[o[k]])
 
 

@@ -4,13 +4,12 @@ import jax.numpy as jnp
 
 from ..core import config as K
 from ..core.det import segcount
-from ..core.events import emit
 from ..core.names import EV, J, P, T
 from . import graves as G
 from .bodies import CA, YEAR, age_years, disaster, kill, labour, live_and_die, rations, women
 from .journeys import along_links, bands, comfort, fresh_rows, is_land, livability, ore_lure, restlessness
 from .learning import practise
-from .tools import four_draws, hash01, hue_dist, seg_best
+from .tools import four_draws, hash01, hue_dist, seg_best, tell
 
 MAX_BANDS = 6
 SPACING = 78          # weeks between a mother's chances to bear a child
@@ -69,7 +68,7 @@ def init(w, cfg, g):
         health=jnp.where(alive, .9 - .1 * jax.random.uniform(ks[11], (Q,)), 0.),
         temper=jnp.where(alive[:, None], temper, 0.), skill=skill, know=jnp.zeros_like(p.know),
         folk=jnp.where(alive, jnp.mod(hue[b] + .02 * (u - .5), 1.), 0.), mum=mum.astype(jnp.int32),
-        leader=jnp.full(Q, -1, jnp.int32), trust=jnp.where(alive, .6, 0.), rank=jnp.zeros(Q, jnp.int32),
+        leader=jnp.full(Q, -1, jnp.int32), trust=jnp.where(alive, .6, 0.).astype(jnp.float32), rank=jnp.zeros(Q, jnp.int32),
         root=uid, fame=jnp.zeros(Q))
     book = jnp.tile(G.FRESH, (S, 1))
     w = w.replace(ppl=G.write(p, S, book, 0., False), next_uid=N.astype(jnp.int32))
@@ -125,7 +124,9 @@ def births(w, cfg, key, free, book):
     ok = (m < Q) & (slot < Q)
     m = jnp.where(ok, m, 0)
     opts = men[:, s[m]].T                                                             # [B, 4]
-    like = jax.random.gumbel(k[2], opts.shape) * .3 - 2 * hue_dist(p.folk[m][:, None], p.folk[jnp.clip(opts, 0)])
+    him = jnp.clip(opts, 0)
+    kin = (p.mum[him] == p.uid[m][:, None]) | ((p.mum[him] == p.mum[m][:, None]) & (p.mum[him] >= 0))
+    like = jax.random.gumbel(k[2], opts.shape) * .3 - 2 * hue_dist(p.folk[m][:, None], p.folk[him]) - 9. * kin
     f = jnp.take_along_axis(opts, jnp.argmax(like, 1)[:, None], 1)[:, 0].clip(0)
     # Each temper comes from one parent or the other, drifting a little towards the middle, with rare big jumps.
     temper = jnp.where(jax.random.bernoulli(k[3], .5, (B, K.N_TEMPER)), p.temper[m], p.temper[f])
@@ -150,7 +151,7 @@ def births(w, cfg, key, free, book):
     return w.replace(ppl=q, next_uid=(w.next_uid + ok.sum()).astype(jnp.int32)), fatal
 
 
-def tell(w, cfg, book, died, cause, was_at, pop0):
+def tell_deaths(w, cfg, book, died, cause, was_at, pop0):
     """Events for famine, cold and epidemic. One telling per crisis: again only after a year, unless far worse.
 
     `nature` tells of a sickness arriving; its deaths are then told only if they run to a fifth of the place."""
@@ -164,7 +165,7 @@ def tell(w, cfg, book, died, cause, was_at, pop0):
         recent = book[:, col] * (1 - 1 / 26) + now
         quiet = book[:, wait]
         bad = st.alive & (now > 0) & (recent >= jnp.maximum(3., jnp.where(quiet > 0, .2, .06) * pop0)) & (quiet <= 30)
-        ev = emit(ev, EV[kind], st.cell, st.uid, -1, (recent / jnp.maximum(pop0 + recent, 1)).clip(0, 1), bad)
+        ev = tell(ev, EV[kind], st.cell, st.uid, -1, (recent / jnp.maximum(pop0 + recent, 1)).clip(0, 1), bad)
         book = book.at[:, col].set(recent)
         book = book.at[:, wait].set(jnp.where(bad, 82., jnp.maximum(quiet - 1, 0)))
     return w.replace(ev=ev), book
@@ -180,19 +181,20 @@ def step(w, cfg, g, key):
     w = kill(w, odd, "violence")
     book, best = G.read(w.ppl, S), G.best_ever(w.ppl, S)
     st = w.sites
-    book = book.at[:, G.FED].add((st.fed - book[:, G.FED]) / 26).at[:, G.WARM].add((st.warm - book[:, G.WARM]) / 26)
+    now = jnp.nan_to_num(jnp.stack([st.fed, st.warm], 1)).clip(0, 1)
+    book = book.at[:, jnp.array([G.FED, G.WARM])].add((now - book[:, jnp.array([G.FED, G.WARM])]) / 26)
     risk, how = disaster(w, g)
     was_at, pop0, was = w.ppl.site, st.pop, st.alive
 
     mum_row = find_mothers(w.ppl)
-    health, died, cause = live_and_die(w, kd, mum_row)
+    health, died, cause = live_and_die(w, kd, mum_row, book)
     w = w.replace(ppl=w.ppl.replace(health=health))
     w, fatal = births(w, cfg, kb, free, book)
     struck = ~free & (jax.random.uniform(kq, (Q,)) < risk[jnp.clip(was_at, 0)])
     cause = jnp.where(struck, how[jnp.clip(was_at, 0)], jnp.where(fatal & ~died, CA["childbirth"], cause))
     died = died | fatal | struck
     w = kill(w, died, cause)
-    w, book = tell(w, cfg, book, died, cause, was_at, pop0)
+    w, book = tell_deaths(w, cfg, book, died, cause, was_at, pop0)
     w = w.replace(ppl=w.ppl.replace(skill=practise(w)))
 
     mum_row = find_mothers(w.ppl)
@@ -215,15 +217,16 @@ def step(w, cfg, g, key):
 
     ev = w.ev
     total = jnp.maximum(pop.sum(), 1)
-    ev = emit(ev, EV["first_people"], st.cell, st.uid, -1, pop / total, alive & was & ~G.told(w.ppl, S))
-    ev = emit(ev, EV["site_founded"], st.cell[row], st.uid[row], -1, (n / 60).clip(0, 1), found & alive[row])
+    ev = tell(ev, EV["first_people"], st.cell, st.uid, -1, pop / total, alive & was & ~G.told(w.ppl, S))
+    ev = tell(ev, EV["site_founded"], st.cell[row], st.uid[row], -1, (n / 60).clip(0, 1), found & alive[row])
     peak = book[:, G.PEAK]
-    ev = emit(ev, EV["site_abandoned"], st.cell, st.uid, -1, peak / (peak + 60), ended)
+    # A band that drowned to the last founded nothing, so there is nothing to abandon.
+    ev = tell(ev, EV["site_abandoned"], st.cell, st.uid, -1, peak / (peak + 60), ended & was)
     # The largest settlement there has ever been: told at 60 and then at every half as much again.
     top = jnp.argmax(pop)
     mark = 60 * 1.5**jnp.floor(jnp.log(jnp.maximum(pop[top], 60) / 60) / jnp.log(1.5) + 1e-4)
     new = (pop[top] >= 60) & (mark > best + .5)
-    ev = emit(ev, EV["pop_record"], st.cell[top], st.uid[top], -1, pop[top] / (pop[top] + 300), new)
+    ev = tell(ev, EV["pop_record"], st.cell[top][None], st.uid[top][None], -1, (pop[top] / (pop[top] + 300))[None], new[None])
     best = jnp.where(new, mark, best)
     w = w.replace(ev=ev, ppl=G.write(w.ppl, S, book, best))
     return w.replace(sites=w.sites.replace(labour=labour(w)))

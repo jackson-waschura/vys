@@ -28,11 +28,11 @@ void main() {
   if (show <= .01) { gl_Position = vec4(2., 2., 2., 1.); return; }
   int w = int(aL.x + .5); vec3 along, rel = wayAt(w, position.x, along), eye = uEyeHi + uEyeLo, d = normalize(eye + rel);
   float dist = length(rel); vec3 V = -rel / dist;
-  if (dot(d, V) < .05) { gl_Position = vec4(2., 2., 2., 1.); return; }
+  float face = smoothstep(.05, .16, dot(d, V));                            // fades towards the horizon; one hidden end must not fling the strip away
   float wide = (2.6 + 1.5 * log2(1. + most / max(uLeast, .02))) * uPx * dist; wide = min(wide, 7. * uPx * dist);
   rel += normalize(cross(d, along)) * position.y * wide + d * (max(metresAt(d), 0.) * RELIEF * M);
   rel *= .985;
-  vQ = vec2(position.y * wide / (uPx * dist), 0.); vS = position.x * aL.y; vT = vec4(t, show, aL.z); vCa = folkDye(aH.x); vCb = folkDye(aH.y); vD = d; vK = vec2(aL.y, 0.); vDay = dayAt(d);
+  vQ = vec2(position.y * wide / (uPx * dist), face); vS = position.x * aL.y; vT = vec4(t, show, aL.z); vCa = folkDye(aH.x); vCb = folkDye(aH.y); vD = d; vK = vec2(aL.y, 0.); vDay = dayAt(d);
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
 export const THREAD_FRAG = `precision highp float; ${SMALL}
@@ -56,7 +56,7 @@ void main() {
   float da = max(max(line, tails * .75), sat(heads));
   // after dark the loads carry lanterns
   vec3 lamp = mix(vec3(1.,.68,.30), hc * 1.5, .22), night = lamp * (heads * 1.15 + tails * .38 + line * .10);
-  float k = ends * vT.z * uStrength;
+  float k = ends * vT.z * uStrength * vQ.y;
   gl_FragColor = vec4(mix(day, night, dark), da * mix(1., .12, dark)) * k;
 }`;
 

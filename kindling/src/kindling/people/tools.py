@@ -3,7 +3,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from ..core.config import EVENTS_PER_STEP
 from ..core.det import segsum
+from ..core.events import emit
 from ..core.grid import FACES
 
 
@@ -21,6 +23,12 @@ def four_draws(key, Q):
     """[4, Q] Gumbel noise from one draw, reused at shifted rows: four quick, nearly independent opinions."""
     z = jax.random.gumbel(key, (Q,))
     return jnp.stack([jnp.roll(z, k * (Q // 4)) for k in range(4)])
+
+
+def tell(ev, kind, cell, a, b, mag, where):
+    """core.events.emit after picking the few biggest rows, so thousands of sites are never sorted."""
+    _, i = jax.lax.top_k(jnp.where(where, mag, -1.), min(EVENTS_PER_STEP, where.shape[0]))
+    return emit(ev, kind, cell[i], a[i], b, mag[i], where[i])
 
 
 def seg_mean(x, seg, n, count):

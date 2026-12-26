@@ -10,13 +10,15 @@ const f = x => x.toExponential(8);
 export const VERT = `${FIELD_GLSL}
 in vec4 aPatch;                          // a, b of the corner; size; face
 in vec2 aMorph;                          // distances where this patch starts and ends turning into the coarser one
-uniform vec3 uEyeHi, uEyeLo; uniform float uGrid;
+uniform vec3 uEyeHi, uEyeLo; uniform float uGrid, uEyeH;
 out vec3 vRel; out vec2 vAB; flat out float vFace; out float vMetres;
 vec3 place(vec2 g, out float m) {
   vec2 ab = aPatch.xy + g / uGrid * aPatch.z;
   vec3 d = faceDir(aPatch.w, ab);
   m = landUV(vec3(((ab + 1.) * .5 * uN + 1.) / (uN + 2.), aPatch.w)).r;
-  return ((d * (1. + max(m, 0.) * ${f(RELIEF * M)})) - uEyeHi) - uEyeLo;
+  // the rim of the whole planet is a clean curve; heights there would only look like dents in it
+  float rim = mix(1., .22 + .78 * smoothstep(.10, .55, dot(d, normalize(uEyeHi - d))), smoothstep(260., 620., uEyeH));
+  return ((d * (1. + max(m, 0.) * rim * ${f(RELIEF * M)})) - uEyeHi) - uEyeLo;
 }
 void main() {
   float m; vec2 g = position.xy;
@@ -50,6 +52,7 @@ vec3 ramp(int id, float v) {
   return mix(vec3(.42,.39,.40), mix(vec3(.80,.55,.24), vec3(1.,.89,.58), sat(v * 1.5 - .5)), sat(v * 1.5));
 }
 
+float r1p(vec3 p) { return fract(sin(dot(p, vec3(12.99, 78.23, 37.72))) * 43758.55); }
 void main() {
   vec3 pos = uEyeHi + (uEyeLo + vRel), d = normalize(pos), V = -normalize(vRel);
   if (uCut.w > 0. && length(d - uCut.xyz) < uCut.w) discard;
@@ -145,7 +148,21 @@ void main() {
     float strip = cell / 26., hedge = max(smoothstep(.5 - max(.06, fw / strip), .5, se.y), smoothstep(.5 - max(.02, fw / strip * .35), .5, se.x));
     crop = mix(crop, mix(vec3(.60,.52,.38), vec3(.36,.44,.27), step(.45, r3)), hedge * .75 * smoothstep(.16, .04, fw / strip));
     plots = mix(plots, max(plots, step(r3, farm * 1.6) * .95), seen);
-    col = mix(col, crop * (.93 + .14 * r2), plots * .78 * (1. - wood * .5));
+    col = mix(col, crop * (.93 + .14 * r2), plots * .78 * (1. - wood * .5) * smoothstep(1.5, 9., uEyeH));           // lower down region.js lays out real fields
+  }
+
+  // ---- standing on it: grass in clumps, dry patches, bare earth, the odd flower ----
+  float turf = smoothstep(4.5, .5, uEyeH);
+  if (turf > 0.) {
+    vec3 gd0 = d * ${f(1 / M)}; float mpp = fw * ${f(1 / M)};                                        // metres; metres per pixel
+    float g1 = noise(gd0 / 61.).w, g2 = noise(gd0.yzx / 17.).w, g3 = noise(gd0.zxy / 4.7).w * smoothstep(1.6, .5, mpp), g4 = noise(gd0 / 1.3).w * smoothstep(.45, .14, mpp);
+    float lush = sat(smoothstep(.10, .55, moist + g1 * .18 + g2 * .10) * smoothstep(-3., 7., temp)), clump = g3 * .55 + g4 * .55 + g2 * .30;
+    vec3 grass = mix(vec3(.735,.655,.445), vec3(.475,.555,.310), lush); grass = mix(grass, vec3(.600,.560,.480), smoothstep(5., -6., temp) * .7);
+    grass *= 1. + clump * .42; grass = mix(grass, vec3(.655,.560,.430), smoothstep(.16, .42, g2 * .7 + g1 * .5 - g3 * .3) * .55);
+    float bloom = smoothstep(.55, .72, g4 + g2 * .35) * lush * smoothstep(8., 14., temp) * smoothstep(.10, .03, mpp);
+    grass = mix(grass, r1p(floor(gd0 / .9)) > .5 ? vec3(.93,.86,.55) : vec3(.86,.62,.60), bloom * .8);
+    col = mix(col, grass, turf * .72 * (1. - wood * .5) * ground);
+    fineG += (noise(gd0.yzx / 9.).xyz * .30 + noise(gd0.zxy / 2.1).zxy * .30 * smoothstep(.7, .2, mpp)) * turf;
   }
 
   // ---- sea ----
@@ -154,7 +171,9 @@ void main() {
   sea = mix(sea, vec3(.205,.360,.435), smoothstep(700., 4200., depth));
   float iso = depth / 420.; float line = abs(fract(iso + .5) - .5) / max(fwidth(iso), 1e-4);
   sea += .050 * smoothstep(1.4, .3, line) * smoothstep(3600., 200., depth);                     // sounding lines, as on a chart
-  sea = mix(sea, vec3(.985,.955,.90), smoothstep(45. + 60. * aux.g, 0., depth) * .55);
+  float shoal = smoothstep(70. + 70. * aux.g, 0., depth);                                        // sand shines through clear water, then only the beach is left
+  sea = mix(sea, vec3(.640,.835,.800), shoal * .75);
+  sea = mix(sea, vec3(.965,.900,.760), smoothstep(16. + 14. * aux.g, 0., depth + fine * 4.) * .80);
 
   col = mix(sea, col, ground);
   col = mix(col, vec3(.965,.925,.855), smoothstep(26., 0., h) * ground * .4);                   // hem of sand
@@ -225,7 +244,7 @@ void main() {
   float nl = dot(d, uSunDir), day = smoothstep(-.10, .20, nl);
   float emb = mix(1., .35, close);
   vec3 dg = (T1 * (net.b - .5) + T2 * (net.a - .5)) * 2. * uHaveDye;
-  float bold = mix(4.3, 3., smoothstep(700., 25., uEyeH)) * mix(mix(.35, .10, low), 1., ground);
+  float bold = mix(4.3, 3., smoothstep(700., 25., uEyeH)) * mix(mix(.16, .05, low), 1., ground);
   vec3 G = slope * bold + dg * .85 * emb * (1. - .6 * max(snow, over));
   G += fineG * plots * .12;
   G += vec3(noise(d * 13. + noise(d * 5.).xyz).xyz) * .055 * (1. - close);                       // the drape of the silk
@@ -291,7 +310,7 @@ void main() {
   }
   float web = (net.r * net.r * .55 + net.g * net.g * 1.5) * (1. - near * .80);
   vec3 ember = mix(vec3(1.,.44,.15), vec3(1.,.80,.46), smoothstep(.25, .75, pw));
-  vec3 lights = ember * (glow * (.30 + .85 * pw) + web * smoothstep(.05, .4, max(pw, ppl * .6)) + (dye.a * dye.a * (.05 + .22 * pw) + smoothstep(.45, .95, dye.a) * .16) * (1. - near * .5));
+  vec3 lights = ember * (glow * smoothstep(10., 45., uEyeH) * (.30 + .85 * pw) + web * smoothstep(.05, .4, max(pw, ppl * .6)) + (dye.a * dye.a * (.05 + .22 * pw) + smoothstep(.45, .95, dye.a) * .16) * (1. - near * .5));
   c += lights * dark * (1. - over * .7) * uNightGlow * smoothstep(4., 30., uEyeH);                 // closer than this, houses have their own windows
 
   // ---- air ----

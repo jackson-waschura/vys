@@ -85,8 +85,9 @@ def weather_wear(w):
     out = OUTDOORS[jnp.clip(p.job, 0, K.N_JOBS - 1)]
     temp = w.sky.temp[c]
     chill = jnp.clip((12 - temp) / 35, 0, 1.6)
-    cold = .16 * chill * (1 - st.warm[s]) * (1 - .4 * roof) + .012 * jnp.clip(chill - .9, 0) * out
-    heat = .05 * jnp.clip((temp - 33) / 12, 0, 2) * (1 - .5 * roof)
+    bitter = jnp.clip((-20 - temp) / 35, 0, 8)      # no hearth helps those who work outside in this
+    cold = .16 * chill * (1 - st.warm[s]) * (1 - .4 * roof) + .012 * bitter * (1 + bitter) * out
+    heat = .05 * jnp.clip((temp - 33) / 12, 0, 20) * (1 - .5 * roof)
     shade = 1 - .55 * w.life.forest[c]
     sun = .042 * w.sky.uv[c] * shade * (out * .8 + .7 * (1 - roof))
     foul = .02 * w.life.dirt[c] + .03 * w.sky.ash[c]
@@ -95,7 +96,16 @@ def weather_wear(w):
             "sun": sun, "foul air and water": foul * frail}, frail
 
 
-def live_and_die(w, key, mum_row):
+def frailty_from(w, book):
+    """[Q] cause named when somebody already broken dies in a week that was not itself hard: what this place went
+    through over the last half year, else age, else some ailment."""
+    s = jnp.clip(w.ppl.site, 0)
+    short, chilled = 1 - book[s, FED], 1 - book[s, WARM]
+    worn = jnp.where(age_years(w) >= 50, CA["old age"], CA["illness"])
+    return jnp.where(jnp.maximum(short, chilled) < .15, worn, jnp.where(short >= chilled, CA["hunger"], CA["cold"]))
+
+
+def live_and_die(w, key, mum_row, book):
     """Health for one week, then who dies of what. Returns (health, died, cause)."""
     p = w.ppl
     Q = p.alive.shape[0]
@@ -106,9 +116,9 @@ def live_and_die(w, key, mum_row):
     sick = u[0] < .6 * w.life.plague[s]
     # Some constitutions shrug off what kills others.
     loss["illness"] = jnp.where(sick, (.05 + .42 * u[1]**2) * frail * (.4 + 1.2 * hash01(p.uid, 5)), 0.)
-    total = sum(loss.values())
+    total = jnp.nan_to_num(sum(loss.values()))
     best = 1 - .45 * jnp.clip((a - 40) / 45, 0, 1)
-    h = jnp.clip(p.health + .07 * (best - p.health) - total, 0, 1)
+    h = jnp.nan_to_num(jnp.clip(p.health + .07 * (best - p.health) - total, 0, 1), nan=.5)
 
     orphan = (a < 4) & (p.mum >= 0) & (mum_row < 0)
     base = {"old age": (.003 + .011 * jnp.exp(jnp.clip((a - 58) / 9, -8, 6))) / YEAR,
@@ -118,13 +128,13 @@ def live_and_die(w, key, mum_row):
     collapse = .45 * jnp.clip(1 - h / .28, 0, 1)**2 + .012 * (1 - h)**4
     names = list(loss)
     worst = jnp.argmax(jnp.stack([loss[n] for n in names]), 0)
-    why = jnp.where(total > .004, jnp.array([CA[n] for n in names])[worst], CA["old age"])
+    why = jnp.where(total > .004, jnp.array([CA[n] for n in names])[worst], frailty_from(w, book))
     pr = [base["old age"], base["infancy"], base["accident"], collapse]
     cum = jnp.cumsum(jnp.stack(pr), 0)
     cum = cum / jnp.maximum(1, cum[-1])
     died = p.alive & (u[2] < cum[-1])
     k = jnp.sum(u[2] >= cum, 0)
-    cause = jnp.select([k == 0, k == 1, k == 2], [CA["old age"], CA["infancy"], CA["accident"]], why)
+    cause = jnp.select([k == 0, k == 1, k == 2], [jnp.where(a >= 50, CA["old age"], CA["illness"]), CA["infancy"], CA["accident"]], why)
     return jnp.where(p.alive, h, p.health), died, cause
 
 

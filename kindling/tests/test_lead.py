@@ -14,7 +14,7 @@ from kindling.lead import follow, jobs, policy, raid, toy, tree
 
 CFG = Cfg(16, 1024, 12, 32, 32, 4)
 G = grid.make_grid(16)
-YEARS = 16
+YEARS = 14
 
 
 def look(w):

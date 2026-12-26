@@ -11,7 +11,7 @@ from kindling.core import config as K, know
 from kindling.core.grid import make_grid
 from kindling.core.names import E, EV, J, PL, P, PROBES
 from kindling.core.state import empty_world
-from kindling.economy import links, machines, make, market as tr, needs
+from kindling.economy import links, machines, make, market as tr, needs, recipes
 
 CFG = K.TIERS["test"]
 G = jax.tree.map(jnp.asarray, make_grid(CFG.n_face))
@@ -29,11 +29,18 @@ def props(**k):
 
 @pytest.fixture(autouse=True)
 def nobody_discovers(monkeypatch):
-    """Keep `materials` out of these tests; the one about discovery puts its own law in."""
-    monkeypatch.setattr(make, "_materials", lambda: lambda w, a, b, process, temp: (w, jnp.int32(-1)))
-    monkeypatch.setattr(needs, "food_need", lambda w, pop: .85 * pop)
-    monkeypatch.setattr(machines, "shaking", lambda w, cells, km, live: jnp.where(
-        live & (w.ev.kind == EV["quake"]), w.ev.mag * jnp.exp(-km / 25), 0.).max(1))
+    """One hand-written law of materials: SOFT gives six tenths METAL above 950 C, and nothing new is ever found.
+    The tests at the end use the real one."""
+    monkeypatch.setattr(recipes, "book", plain_book)
+    monkeypatch.setattr(recipes, "try_out", lambda w, a, b, process, temp: (w, jnp.int32(-1), jnp.float32(1), jnp.float32(0)))
+    monkeypatch.setattr(needs, "food_need", lambda w: .85 * w.sites.pop * w.sites.alive)
+
+
+def plain_book(w):
+    m, H = w.mats, len(recipes.HEATS)
+    a, b, proc = m.src[recipes.R].T
+    out = jnp.where((m.alive[recipes.R] & (a >= 0))[:, None] & (recipes.HEATS > 950), .6, 0.)
+    return recipes.Book(a, b, proc, jnp.where(b >= 0, .5, 1.)[:, None] * jnp.ones(H), out)
 
 
 @functools.lru_cache(maxsize=16)
@@ -275,6 +282,22 @@ def test_traffic_makes_roads_and_neglect_unmakes_them():
     assert float(w.road[102]) < .7 * busy
 
 
+def test_roads_count_a_traveller_once_on_any_grid():
+    """The same traffic wears the same road whether or not paths had to be thinned."""
+    got = []
+    for n in (16, 48):
+        cfg, g = K.Cfg(n, 64, 4, 64, 32, 4), jax.tree.map(jnp.asarray, make_grid(n))
+        a, b = 8 * n + 3, 8 * n + n - 4
+        w = empty_world(cfg, jax.random.key(0))
+        w = edit(w.replace(land=w.land.replace(height=w.land.height + 100)), alive=jnp.arange(4) < 2, cell=jnp.array([a, b, 0, 0]))
+        w = w.replace(sites=links.rebuild(w, cfg, g))
+        w = edit(w, traded=jnp.where(w.sites.link >= 0, 5., 0.))
+        road = np.asarray(jax.jit(lambda w: links.roads(w, cfg, g))(w).road)[a + 2:b - 1]
+        assert road.min() > 0 and road.max() < 1.6 * road.min()
+        got.append(road.mean())
+    assert got[1] == pytest.approx(got[0], rel=.25)
+
+
 # ---------------------------------------------------------------- mines, fire, hands
 
 def test_deep_wet_mines_need_pumps_and_run_dry():
@@ -399,8 +422,8 @@ def test_curious_people_find_new_materials(monkeypatch):
         m = w.mats
         slot = jnp.argmin(m.alive).astype(jnp.int32)
         return w.replace(mats=m.replace(alive=m.alive.at[slot].set(True), props=m.props.at[slot].set(m.props[METAL]),
-                                        src=m.src.at[slot].set(jnp.stack([a, b, process])))), slot
-    monkeypatch.setattr(make, "_materials", lambda: law)
+                                        src=m.src.at[slot].set(jnp.stack([a, b, process])))), slot, jnp.float32(.5), jnp.float32(.5)
+    monkeypatch.setattr(recipes, "try_out", law)
     w = world(jobs=(J["invent"], J["work"], J["farm"]))
     w = edit(w, stock=w.sites.stock.at[:, SOFT].set(5.))
     zero, S = jnp.zeros((CFG.max_sites, 8)), CFG.max_sites
@@ -440,3 +463,181 @@ def test_nobody_keeps_digging_what_nobody_wants():
 def test_activity_reports_what_runs():
     share, kw = eco.activity(with_machine(WHEEL), CFG, G)
     assert 0 < float(share[0, 0]) <= 1 and float(share[0, 1]) == 0 and kw.shape == share.shape
+
+
+# ---------------------------------------------------------------- trying to break it
+
+def test_step_keeps_the_contract():
+    w = strong(world())
+    a = _step()(w, w.key)
+    assert jax.tree.structure(a) == jax.tree.structure(w)
+    for (path, x), y in zip(jax.tree_util.tree_leaves_with_path(w), jax.tree.leaves(a)):
+        assert x.shape == y.shape and x.dtype == y.dtype, path
+    # only what it owns, may add to, or has said it writes
+    mine = lambda w: w.replace(sites=0, road=0, ev=0, mats=0, sky=w.sky.replace(ash=0), ppl=w.ppl.replace(health=0, fame=0),
+                               life=w.life.replace(farm=0, dirt=0, crop=0), land=w.land.replace(ore=0), key=0)
+    for (path, x), y in zip(jax.tree_util.tree_leaves_with_path(mine(w)), jax.tree.leaves(mine(a))):
+        assert np.array_equal(np.asarray(x), np.asarray(y)), path
+    for f in ("alive", "cell", "uid", "founded", "pop", "head", "labour"):
+        assert np.array_equal(getattr(w.sites, f), getattr(a.sites, f)), f
+
+
+def test_a_world_without_people_stays_empty():
+    w = world()
+    nobody = edit(w, alive=w.sites.alive & False, stock=w.sites.stock * 0, link=w.sites.link * 0 - 1, machine=w.sites.machine * 0 - 1,
+                  labour=w.sites.labour * 0, pop=w.sites.pop * 0, head=w.sites.head * 0 - 1, house=w.sites.house * 0)
+    nobody = nobody.replace(ppl=w.ppl.replace(alive=w.ppl.alive & False, site=w.ppl.site * 0 - 1))
+    a = run(nobody, 14)
+    sane(a)
+    assert float(a.sites.stock.sum()) == 0 and float(a.road.sum()) == 0 and (np.asarray(a.sites.link) == -1).all()
+    assert np.array_equal(a.land.ore, w.land.ore) and int(a.ev.n) == 0
+
+
+def crowded():
+    """Every table full: each site row alive, a dozen on one cell, all material slots known, all yards full."""
+    r = np.random.RandomState(5)
+    cells = tuple([200] * 12 + [int(c) for c in r.choice(CFG.n_cells, CFG.max_sites - 12, replace=False)])
+    w = world(cells, pop=16)
+    M, S = K.N_MATS, CFG.max_sites
+    src = np.stack([r.randint(0, 16, M), r.randint(-1, 16, M), r.randint(0, 7, M)], 1)
+    pr = np.abs(r.normal(size=(M - 16, len(P)))) * np.asarray(w.mats.props).max(0) * .5
+    w = w.replace(mats=w.mats.replace(alive=w.mats.alive | True, src=w.mats.src.at[16:].set(src[16:]),
+                                      props=w.mats.props.at[16:].set(jnp.asarray(pr, jnp.float32))))
+    return edit(w, stock=jnp.asarray(r.uniform(0, 9, (S, M)), jnp.float32), machine=jnp.asarray(r.randint(0, 4, (S, 6)), jnp.int32),
+                count=jnp.asarray(r.randint(1, 30, (S, 6)), jnp.float32), wear=jnp.asarray(r.uniform(0, 1, (S, 6)), jnp.float32))
+
+
+def test_full_tables_and_a_full_week_of_events():
+    w = crowded()
+    def drown(w):                                  # other systems have already used up every event row
+        return w.replace(ev=w.ev.replace(n=jnp.int32(16), kind=w.ev.kind * 0 + EV["fire"], a=w.ev.a * 0 - 1, cell=w.ev.cell * 0))
+    a = run(w, 27, weather=drown, each=lambda w: (sane(w), kinds(w) == [EV["fire"]] * 16 or pytest.fail("an event row was overwritten")))
+    assert (np.asarray(a.sites.link[:, 0]) >= 0).all()
+
+
+def test_links_do_not_change_with_the_order_things_are_found():
+    s = crowded().sites
+    link, cell = np.asarray(s.link), np.asarray(s.cell)
+    for i in range(CFG.max_sites):
+        mine = link[i][link[i] >= 0]
+        assert len(set(mine)) == len(mine) and i not in mine
+        cost = np.asarray(s.cost[i])[link[i] >= 0]
+        assert (np.diff(cost) >= 0).all() and (cost > 0).all()
+        for k in np.flatnonzero(link[i] >= 0):
+            p = [int(c) for c in s.path[i, k] if c >= 0]
+            assert p[0] == cell[i] and p[-1] == cell[link[i, k]]
+
+
+def test_a_long_road_is_thinned_but_whole():
+    s = world(cells=(5, 16 * 16 * 1 + 8 * 16 + 8)).sites                 # another face of the cube
+    p = np.asarray(s.path[0, 0])
+    assert int(s.link[0, 0]) == 1 and p[0] == int(s.cell[0]) and p[p >= 0][-1] == int(s.cell[1])
+    q = np.asarray(s.path[1, 0])
+    assert float(s.cost[0, 0]) == pytest.approx(float(s.cost[1, 0]), rel=1e-5) and (q >= 0).sum() == (p >= 0).sum()
+
+
+@pytest.mark.parametrize("hell", ["furnace", "deep frost", "flood", "desert", "crushing riches", "ghost town", "violence"])
+def test_extreme_worlds_stay_finite(hell):
+    w = with_machine(WHEEL)
+    one = jnp.ones(CFG.n_cells)
+    w = {"furnace": lambda: w.replace(sky=w.sky.replace(temp=90 * one, wind=60 * one, uv=one, ash=one), life=w.life.replace(dirt=one)),
+         "deep frost": lambda: w.replace(sky=w.sky.replace(temp=-120 * one, snow=5000 * one, ice=one)),
+         "flood": lambda: w.replace(water=w.water.replace(flow=1e6 * one, speed=30 * one, moist=one, lake=50 * one), sky=w.sky.replace(rain=2000 * one)),
+         "desert": lambda: w.replace(water=w.water.replace(flow=0 * one, speed=0 * one, moist=0 * one), life=jax.tree.map(jnp.zeros_like, w.life)),
+         "crushing riches": lambda: edit(w, stock=w.sites.stock * 0 + 1e6, value=w.sites.value * 0 + 2000),
+         "ghost town": lambda: edit(w, pop=w.sites.pop * 0, labour=w.sites.labour * 0, head=w.sites.head * 0 - 1),
+         "violence": lambda: w.replace(ev=w.ev.replace(a=w.ev.a * 0 - 1))}[hell]()
+    def shake(w):
+        if hell != "violence":
+            return w
+        k = jnp.resize(jnp.array([EV["quake"], EV["flood"], EV["eruption"]]), 10)
+        return w.replace(ev=w.ev.replace(kind=w.ev.kind.at[:10].set(k), cell=w.ev.cell * 0 + 100, a=w.ev.a * 0 - 1, mag=w.ev.mag * 0 + 1, n=jnp.int32(10)))
+    a = run(w, 30, weather=shake)
+    sane(a)
+    assert float(a.sites.stock.max()) < 2e6
+
+
+def test_idle_hands_make_nothing():
+    """With nobody working and no machine there is no way for any stock to rise."""
+    w = world()
+    w = edit(w, labour=w.sites.labour * 0, link=w.sites.link * 0 - 1, stock=w.sites.stock + 1.)
+    f = lambda w: np.asarray(w.sites.stock)
+    a = run(w.replace(step=jnp.int32(1)), 1)
+    assert (f(a) <= f(w) + 1e-6).all() and np.array_equal(a.land.ore, w.land.ore)
+
+
+def test_ore_in_store_is_ore_from_the_ground():
+    w = world(jobs=(J["mine"],))
+    w = edit(w, link=w.sites.link * 0 - 1, value=w.sites.value.at[:, SOFT].set(50.))
+    lost = lambda a, b: np.asarray(a.land.ore, np.float64).sum() - np.asarray(b.land.ore, np.float64).sum()
+    n = look(w)
+    after, t = jax.jit(lambda w, n: make.mine(w, n, jnp.zeros((CFG.max_sites, 8)), G))(w, n)
+    assert lost(w, after) * 1000 == pytest.approx(float(t.sum()) * (1 + make.SPOILED), rel=.02) and float(t.sum()) > 1
+
+
+def test_a_good_mill_is_not_torn_down_for_doing_its_job():
+    """Six kinds of machine fill the yard. The mill has ended the longing for flour; the others do nothing here."""
+    w = with_machine(WHEEL)
+    lib, D = w.lib, CFG.max_designs
+    idle = jnp.arange(D)
+    pr = lib.prof
+    pr = pr.replace(effect=pr.effect.at[10:15].set(0.).at[20].set(0.).at[20, :, E["warm"]].set(9.), mass=pr.mass.at[10:21, K.WOOD].set(300.),
+                    life=pr.life, ok=pr.ok.at[20].set(True), crew=pr.crew.at[20].set(0.))
+    w = w.replace(lib=lib.replace(alive=(idle < 4) | ((idle >= 10) & (idle <= 20)), prof=pr),
+                  sky=w.sky.replace(temp=w.sky.temp * 0 - 15.), ppl=w.ppl.replace(know=w.ppl.know | jnp.uint32(1 << 20)))
+    yard = jnp.array([WHEEL, 10, 11, 12, 13, 14])
+    w = edit(w, machine=jnp.where(w.sites.alive[:, None], yard, -1), count=w.sites.alive[:, None] * jnp.array([4., 1, 1, 1, 1, 1]),
+             want=jnp.zeros((CFG.max_sites, 8)).at[:, E["warm"]].set(.9))
+    n = look(w)
+    out = jax.jit(machines.run)(w, n)
+    assert float(out[0][0, E["crush"]]) > .1
+    a = jax.jit(machines.build)(edit(w, output=out[0]), n, out[1], jnp.full(CFG.max_sites, 50.), w.key)
+    assert WHEEL in np.asarray(a.sites.machine[0]) and 20 in np.asarray(a.sites.machine[0])
+
+
+def test_ruins_keep_their_machines_and_forgotten_designs_vanish():
+    w = with_machine(WHEEL)
+    left = edit(w, alive=w.sites.alive.at[1].set(False))
+    a = run(left, 10)
+    assert float(a.sites.count[1, 0]) == 3 and 0 < float(a.sites.wear[1, 0]) < .1 and float(a.sites.output[1].sum()) == 0
+    struck = run(w.replace(lib=w.lib.replace(alive=w.lib.alive.at[WHEEL].set(False))), 1)
+    assert (np.asarray(struck.sites.machine) != WHEEL).all() and float(struck.sites.output[0, E["crush"]]) == 0
+
+
+def test_library_is_surveyed_the_same_in_slices(monkeypatch):
+    w = crowded()
+    n, S = look(w), CFG.max_sites
+    f = lambda: jax.jit(lambda w, n: machines.build(w, n, jnp.zeros(S), jnp.full(S, 9.), w.key))(w, n)
+    a = f()
+    monkeypatch.setattr(machines, "AT_ONCE", 10)
+    b = f()
+    assert np.array_equal(a.sites.machine, b.sites.machine) and np.array_equal(a.sites.count, b.sites.count)
+    assert int((a.sites.count != w.sites.count).sum()) > 0
+
+
+# ---------------------------------------------------------------- the real law of materials
+
+def test_what_was_found_can_be_made_again(monkeypatch):
+    """Discover with the planet's own chemistry, then look the recipe up: same stuff, true share and yield, and never colder."""
+    monkeypatch.undo()
+    from kindling import materials
+    w = materials.init(world(), CFG, G)
+    found = []
+    f = jax.jit(recipes.try_out)
+    for a, b, p, t in ((K.WOOD, -1, 0, 525.), (K.WOOD, -1, 0, 700.), (4, K.WOOD, 0, 1350.), (5, K.WOOD, 0, 1350.), (6, K.WOOD, 0, 1600.),
+                       (7, K.WOOD, 0, 1600.), (K.GRAIN, -1, 1, 20.), (K.FIBRE, -1, 4, 20.), (9, 10, 0, 1350.)):
+        was = w.mats.alive
+        w, slot, share, out = f(w, jnp.int32(a), jnp.int32(b), jnp.int32(p), jnp.float32(t))
+        if not bool(was[slot]) and float(out) > .01:
+            found.append((int(slot), t))
+    assert len(found) >= 3
+    bk, react = jax.jit(recipes.book)(w), jax.jit(materials.react_full)
+    for slot, t in found:
+        h, r = int(recipes.heat_index(t)), slot - K.N_RAW
+        assert float(bk.out[r, h]) > .01
+        a, b = int(bk.a[r]), max(int(bk.b[r]), 0)
+        x = float(bk.part[r, h])
+        ok = [react(w.mats.props[a], w.mats.props[b], x, int(bk.proc[r]), c, w.key) for c in recipes.HEATS[:h + 1]]
+        assert any(float(materials.distance(p, w.mats.props[slot])) < .1 and abs(float(o) - float(bk.out[r, h])) < 1e-5 for p, o in ok)
+    out = np.asarray(bk.out)
+    assert (np.diff(out, axis=1) >= 0).all() and out.max() <= 1 and (out[~np.asarray(w.mats.alive)[K.N_RAW:]] == 0).all()

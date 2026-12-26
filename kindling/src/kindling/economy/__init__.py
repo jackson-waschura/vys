@@ -45,7 +45,7 @@ def init(w, cfg, g):
     # start with a settled idea of need and worth rather than a first year of drift
     want = needs.new_want(w.replace(sites=si.replace(want=zero)), n, zero) / .08
     w = w.replace(sites=si.replace(want=jnp.clip(want, 0, .98)))
-    w = w.replace(sites=w.sites.replace(value=jnp.clip(needs.new_value(w, n, zero[:, 0]) / .15, 0, 2000)))
+    w = w.replace(sites=w.sites.replace(value=jnp.clip(needs.new_value(w, n, zero[:, 0] + needs.OPEN_FIRE) / .15, 0, 2000)))
     return w.replace(sites=links.rebuild(w, cfg, g))
 
 
@@ -103,4 +103,4 @@ def step(w, cfg, g, key):
 
 
 def hot_or_open(hot):
-    return jnp.maximum(hot, make.OPEN_FIRE)
+    return jnp.maximum(hot, needs.OPEN_FIRE)

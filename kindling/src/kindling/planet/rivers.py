@@ -4,6 +4,7 @@ import jax.numpy as jnp
 from ..core.det import segsum
 
 HIGH = 1e9
+BASIN_KM2 = 2500.0    # least catchment that can keep a salt lake from overflowing
 
 
 def _bound(h, base, down, tilt):
@@ -96,12 +97,13 @@ def patch_area(mask, g):
 
 def reroute(land, g):
     """New `down` after the ground has been changed (god edits, eruptions). Sea cells are sinks, and an inland
-    sink that already collects water stays one while it is still the lowest ground around it."""
+    sink that already gathers water from a wide country stays one while it is still the lowest ground around it."""
     h = land.height
     n = h.shape[0]
     self = jnp.arange(n, dtype=jnp.int32)
-    fed = (land.down[g.nbr] == self[:, None]).any(-1)
-    basin = (land.down == self) & fed & (h >= 0) & (h <= h[g.nbr].min(-1))
+    # A hollow with a small catchment (on seabed laid bare, say) brims over and drains like any other ground.
+    fed = accumulate(land.down, jnp.asarray(g.area)) > BASIN_KM2
+    basin = (land.down == self) & fed & (h >= 0) & (h < h[g.nbr].min(-1))
     # A world with no sea at all still needs somewhere for water to end up.
     base = (h < 0) | basin | (self == jnp.argmin(h))
     # A quarter of the fall that `init` leaves everywhere, so ground nobody touched keeps the rivers it has.

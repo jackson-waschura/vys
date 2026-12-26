@@ -5,15 +5,13 @@ import jax.numpy as jnp
 from ..core import config as K
 from ..core.det import segsum
 from ..core.names import E, EV, J, P, T
-from . import roles
-from .needs import (COOK_GJ, HEARTH, HEAT_GJ, IRR_LIFT, LIFT_MAN, MILL_WW, MINE_T, REAP_KM2, WOOD_T, recipes, tillable)
+from . import recipes, roles
+from .needs import (COOK_GJ, HEARTH, HEAT_GJ, IRR_LIFT, LIFT_MAN, MILL_WW, MINE_T, OPEN_FIRE, REAP_KM2, WOOD_T, tillable)
 from .util import emit_top
 
 STAND_T = 15000.         # t of wood per km2 of closed forest, as in nature
 SPOILED = 11.            # t of ore made unreachable by cave-ins and thin faces for every tonne won
-PLOT = .0012             # smallest share of a cell kept open as fields; the area worked is set by hands
 DRY_KT_KM2 = .04         # a deposit thinner than this is given up
-OPEN_FIRE = 700.         # C, a pit fire anyone can make
 TRIES = 3                # new charges tried in the whole world per week
 
 
@@ -42,8 +40,7 @@ def fields(w, n, out, g):
     keep = jnp.minimum(tillable(farm, n.mult), .6 * area * n.share) * (w.land.height[n.cell] > 0)
     goal = _cellsum(keep, w, n, 1e-4) / g.area
     grow = jnp.clip(goal - w.life.farm, -.03 * w.life.farm, .08 * goal + 1e-6)
-    # nature drops cells under 0.1% farmland, which on a coarse grid is every small village: hold the plot open
-    farmed = jnp.clip(jnp.where(goal > 0, jnp.maximum(w.life.farm + grow, PLOT), w.life.farm + grow), 0, 1)
+    farmed = jnp.clip(w.life.farm + grow, 0, 1)
     w = w.replace(life=w.life.replace(crop=crop, farm=farmed))
     return w, grain, .25 * grain
 
@@ -180,14 +177,6 @@ def houses(w, n, out, stock, hands):
     return stock - take / jnp.maximum(b, 1e-3) * (b > 0), jnp.where(si.alive, house, si.house * .995)
 
 
-def _materials():
-    try:                                     # FALLBACK until `materials` is there: nobody discovers anything
-        from .. import materials
-        return materials.discover
-    except (ImportError, AttributeError):
-        return lambda w, a, b, process, temp: (w, jnp.int32(-1))
-
-
 def workshops(w, n, out, hot, cap, stock, hands, key):
     """Turn charges into other materials: known recipes when they pay, and now and then a try at something new.
 
@@ -198,31 +187,28 @@ def workshops(w, n, out, hot, cap, stock, hands, key):
     fire = jnp.maximum(hot, OPEN_FIRE)
     cap_hot = jnp.where(hot > OPEN_FIRE, cap, 0) + .03 * hands
     # --- known recipes
-    r = jnp.arange(K.N_RAW, M)
-    a, b, proc = m.src[r, 0], m.src[r, 1], m.src[r, 2]
-    a0, b0 = jnp.clip(a, 0), jnp.clip(b, 0)
-    fa = jnp.where(b >= 0, .5, 1.)
+    bk, row = n.book, jnp.arange(S)
+    a0, b0, proc = jnp.clip(bk.a, 0), jnp.clip(bk.b, 0), bk.proc
+    edge, y, fa = recipes.edge(w, bk, fire)
     fb = 1 - fa
-    y = roles.recipe_yield(m.src)[r]
-    known, edge, _ = recipes(w, stock)
-    is_hot = (proc == roles.PR["heat"]) | (proc == roles.PR["burn"])
-    enough = fire[:, None] >= roles.fire_needed(pr, m.src)[r]
+    is_hot = roles.by_fire(proc)
     caps = jnp.stack([cap_hot, out[:, E["crush"]] * .3 + .1 * hands, .1 * hands, .3 * hands, out[:, E["spin"]] + .003 * hands,
                       out[:, E["press"]] + .05 * hands, .08 * hands], 1)                  # by process
     room = caps[:, jnp.clip(proc, 0, 6)]
     spare = stock * jnp.where(roles.person_weeks(pr) > 20, .1, .5)
-    room = jnp.minimum(room, spare[:, a0] / fa)
-    room = jnp.where(b >= 0, jnp.minimum(room, spare[:, b0] / .5), room)
-    pay = jnp.where(known & enough, room * edge, 0.)
+    # t of charge that a store allows, by its scarcer half
+    charge = lambda have: jnp.minimum(have[:, a0] / jnp.maximum(fa, 1e-3),
+                                      jnp.where(fb > 1e-3, have[:, b0] / jnp.maximum(fb, 1e-3), 1e9))
+    room = jnp.minimum(room, charge(spare))
+    pay = jnp.where(n.known, room * edge, 0.)
     def do(stock, group):
         p = jnp.where(group, pay, 0.)
         k = jnp.argmax(p, 1)
-        q = jnp.where((p[jnp.arange(S), k] > 0) & si.alive, room[jnp.arange(S), k], 0.)
-        q = jnp.minimum(q, jnp.minimum(stock[jnp.arange(S), a0[k]] / fa[k],
-                                       jnp.where(b[k] >= 0, stock[jnp.arange(S), b0[k]] / .5, 1e9)))
+        q = jnp.where((p[row, k] > 0) & si.alive, jnp.minimum(room, charge(stock))[row, k], 0.)
         one = lambda i: jax.nn.one_hot(i, M)
-        gone = q[:, None] * (fa[k][:, None] * one(a0[k]) + fb[k][:, None] * one(b0[k]))
-        return jnp.maximum(stock - gone + (q * y[k])[:, None] * one(r[k]), 0), q * (1 - y[k]) * ~(proc[k] >= 4)
+        gone = q[:, None] * (fa[row, k][:, None] * one(a0[k]) + fb[row, k][:, None] * one(b0[k]))
+        got = q * y[row, k]
+        return jnp.maximum(stock - gone + got[:, None] * one(K.N_RAW + k), 0), (q - got) * ~(proc[k] >= 4)
     stock, w1 = do(stock, is_hot)
     stock, w2 = do(stock, ~is_hot)
 
@@ -234,21 +220,23 @@ def workshops(w, n, out, hot, cap, stock, hands, key):
     # a furnace hotter than anyone had begs to be tried
     zeal = zeal * jnp.where(hot > OPEN_FIRE, 1 + (hot - OPEN_FIRE) / 400, 1.) * (1 - u) ** 1.5
     prio = jax.random.uniform(kp, (S,)) - (1 - jnp.exp(-zeal))
-    order = jnp.argsort(jnp.where(si.alive, prio, 9.), stable=True)[:min(TRIES, S)]
-    discover = _materials()
+    order = jax.lax.top_k(jnp.where(si.alive, -prio, -9.), min(TRIES, S))[1]
 
     def attempt(carry, j):
         m, stock, ev = carry
         pr, s = m.props, order[j]
         kj = jax.random.split(jax.random.fold_in(ke, j), 4)
         go = (prio[s] < 0) & si.alive[s]
-        warmth = jax.random.choice(kj[3], jnp.array([.5, .75, 1.])) * fire[s]
+        # the hottest fire they have, or one a few colours cooler
+        top = recipes.heat_index(fire[s])
+        warmth = jnp.asarray(recipes.HEATS)[jnp.clip(top - jax.random.randint(kj[3], (), 0, 4), 1, None)]
         # mostly fire, or whatever the machines here are good at
         lp = jnp.log(jnp.array([4., .4, .5, 1.5, .4, .6, .4]) + 3 * jnp.array([0, 1, 0, 0, 1, 1, 0]) *
                      (jnp.array([0, out[s, E["crush"]], 0, 0, out[s, E["spin"]], out[s, E["press"]], 0]) > .01))
         p = jax.random.categorical(kj[0], lp).astype(jnp.int32)
         hotp = (p == 0) | (p == 3)
-        temp = jnp.where(hotp, warmth, jnp.where((p == 5) | (p == 2), jnp.where(warmth < .6 * fire[s], 20., warmth), 20.))
+        warm = hotp | (((p == 5) | (p == 2)) & (warmth >= .6 * fire[s]))      # pressing and stirring may be done hot
+        temp = jnp.where(warm, warmth, recipes.HEATS[0])
         have = stock[s] > .002
         kind = jnp.where(jnp.arange(M) < K.N_LIVING, -.7, 0.).at[K.WOOD].set(.4) + .3 * jnp.log1p(stock[s])
         la = jnp.where(have, kind, -1e9)
@@ -258,19 +246,18 @@ def workshops(w, n, out, hot, cap, stock, hands, key):
         z = jax.random.categorical(kj[2], lb).astype(jnp.int32)
         z = jnp.where(z == M, -1, z)
         go = go & have[x]
-        nothing = lambda: (m, jnp.int32(-1))
+        nothing = lambda: (m, jnp.int32(-1), jnp.float32(1), jnp.float32(0))
         def work_it():
-            w2_, slot = discover(w.replace(mats=m), x, z, p, temp)
-            return w2_.mats, slot.astype(jnp.int32)
-        found, slot = jax.lax.cond(go, work_it, nothing)          # most weeks nobody tries anything
-        fine = go & (slot >= 0)
+            tried, slot, share, out = recipes.try_out(w.replace(mats=m), x, z, p, temp)
+            return tried.mats, slot, share, out
+        found, slot, f, out_t = jax.lax.cond(go, work_it, nothing)          # most weeks nobody tries anything
+        fine = go & (slot >= 0) & (out_t > .01)                  # nothing but smoke teaches nobody anything
         was = m.alive
         m = jax.tree.map(lambda new, old: jnp.where(fine, new, old), found, m)
-        f = jnp.where(z >= 0, .5, 1.)
-        q = jnp.where(fine, jnp.minimum(jnp.minimum(.3, .5 * stock[s, x] / f),
-                                        jnp.where(z >= 0, .5 * stock[s, jnp.clip(z, 0)] / .5, 1e9)), 0.)
+        half = lambda i, f: jnp.where(f > 1e-3, .5 * stock[s, jnp.clip(i, 0)] / jnp.maximum(f, 1e-3), 1e9)
+        q = jnp.where(fine, jnp.minimum(.3, jnp.minimum(half(x, f), half(z, 1 - f))), 0.)
         d = (-q * f * jax.nn.one_hot(x, M) - q * (1 - f) * jax.nn.one_hot(jnp.clip(z, 0), M)
-             + .5 * q * jax.nn.one_hot(jnp.clip(slot, 0), M))
+             + out_t * q * jax.nn.one_hot(jnp.clip(slot, 0), M))
         stock = stock.at[s].set(jnp.maximum(stock[s] + d, 0))
         new = fine & ~was[jnp.clip(slot, 0)]
         mag = jnp.clip(.35 + .5 * roles.tool_quality(m.props[jnp.clip(slot, 0)]) + .2 * (temp > 1000), 0, 1)

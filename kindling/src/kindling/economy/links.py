@@ -163,12 +163,15 @@ def roads(w, cfg, g):
         q = si.path[..., 1:].reshape(-1)
         t = jnp.broadcast_to(si.traded[..., None], si.path[..., 1:].shape).reshape(-1)
         ok = (p >= 0) & (q >= 0) & (t > 0)
+        # a gap of h cells is walked in r samples, each worth h/r of a passage, so every cell on the way counts once
+        chord = jnp.linalg.norm(g.xyz[jnp.clip(p, 0)] - g.xyz[jnp.clip(q, 0)], axis=-1)
+        part = jnp.clip(jnp.round(chord * K.RADIUS_KM / g.dist[jnp.clip(p, 0)].mean(-1)), 1, r) / r
         load = jnp.zeros(C)
         for i in range(r):
             m = i / r
             v = g.xyz[jnp.clip(p, 0)] * (1 - m) + g.xyz[jnp.clip(q, 0)] * m
             at = p if i == 0 else locate(v, cfg.n_face)
-            load = load + segsum(jnp.where(ok, t, 0.), jnp.where(ok, at, -1), C, 1e-3)
+            load = load + segsum(jnp.where(ok, t * part, 0.), jnp.where(ok, at, -1), C, 1e-3)
         # carriers at a site look after the ground round it
         keep = segsum(si.labour[:, J["haul"]], jnp.where(si.alive, si.cell, -1), C, 1e-3)
         sea = w.land.height < 0

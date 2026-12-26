@@ -189,4 +189,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        if type(e).__name__ != "ReplayDiverged":
+            raise
+        sys.exit(str(e))

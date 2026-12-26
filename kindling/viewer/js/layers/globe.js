@@ -174,6 +174,7 @@ export async function create(ctx) {
 
   const offs = [ctx.bus.on('quality', q => build(q))];
   ctx.globe = { legend, folkColor: sh.folkColor, folkCss: sh.folkCss, stats,
+    land: { uGeo: U.uGeo, uGeoRes: U.uGeoRes, packed: !baker.half },          // the baked heights, for layers that must know where the painted shore is
     /** Time, in recording frames, that the dye on screen shows. */
     debugDye: () => pair[0]?.frame && pair[1]?.frame ? pair[0].frame.i + (pair[1].frame.i - pair[0].frame.i) * U.uDyeMix.value : null,
     cut(dir, km = 0) { const c = U.uCut.value; if (dir) c.set(dir.x, dir.y, dir.z, km / RADIUS_KM); else c.w = 0; } };

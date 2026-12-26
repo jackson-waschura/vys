@@ -7,6 +7,7 @@ import pytest
 
 from kindling import people
 from kindling.core import config as K, know
+from kindling.core.det import segcount
 from kindling.core.names import EV, J, T
 from kindling.people import sandbox
 from kindling.people.tools import hue_dist, hue_mean
@@ -138,17 +139,15 @@ def causes(w):
 def test_each_hardship_kills_in_its_own_name(what):
     w, _ = lived()
     before = causes(w)[0]
-    s, sky = w.sites, w.sky
-    live = s.alive * 1.
-    ok = dict(fed=live, warm=live, house=s.pop * 1.)
-    set_ = {"hunger": lambda w: w.replace(sites=w.sites.replace(**{**ok, "fed": .1 * live})),
-            "cold": lambda w: w.replace(sites=w.sites.replace(**{**ok, "warm": .45 * live, "house": 0 * live}),
-                                        sky=sky.replace(temp=sky.temp * 0 - 8)),
-            "sun": lambda w: w.replace(sites=w.sites.replace(**{**ok, "house": 0 * live}),
-                                       sky=sky.replace(uv=sky.uv * 0 + 1), life=w.life.replace(forest=w.life.forest * 0)),
-            "illness": lambda w: w.replace(sites=w.sites.replace(**ok), life=w.life.replace(plague=.9 * live))}[what]
-    calm = weeks(w, 26, lambda w: w.replace(sites=w.sites.replace(**ok)))
-    bad = weeks(w, 26, set_)
+    sky = w.sky
+
+    def held(fed=1., warm=1., house=1., **more):
+        """Every settlement, new ones too, kept at these levels."""
+        return lambda w: w.replace(sites=w.sites.replace(fed=w.sites.alive * fed, warm=w.sites.alive * warm, house=w.sites.pop * house), **more)
+    bad = weeks(w, 26, {"hunger": held(fed=.1), "cold": held(warm=.45, house=0., sky=sky.replace(temp=sky.temp * 0 - 8)),
+                        "sun": held(house=0., sky=sky.replace(uv=sky.uv * 0 + 1), life=w.life.replace(forest=w.life.forest * 0)),
+                        "illness": held(life=w.life.replace(plague=w.life.plague * 0 + .9))}[what])
+    calm = weeks(w, 26, held())
     check(bad)
     n, at = causes(bad)
     assert int(bad.ppl.alive.sum()) < .93 * int(calm.ppl.alive.sum())
@@ -290,14 +289,16 @@ def test_bands_leave_hunger_and_stock_goes_with_them():
 
 def test_people_walk_to_better_places():
     w, _ = lived()
-    s = np.flatnonzero(np.asarray(w.sites.alive))
-    a, b = s[0], s[1]
+    s = np.flatnonzero(np.asarray(w.sites.pop) >= 20)
+    hue = hue_mean(w.ppl.folk, w.ppl.site, CFG.max_sites, w.ppl.alive)[s]
+    apart = np.asarray(hue_dist(hue[:, None], hue[None])) + 9 * np.eye(len(s))
+    a, b = s[list(np.unravel_index(apart.argmin(), apart.shape))]              # two settlements of one people
     S = CFG.max_sites
     def world(w):
         st = w.sites
         link = jnp.full((S, 6), -1, jnp.int32).at[a, 0].set(int(b)).at[b, 0].set(int(a))
         return w.replace(sites=st.replace(link=link * st.alive[:, None] - ~st.alive[:, None], cost=st.cost * 0 + .3,
-                                          fed=(st.alive * 1.).at[a].set(.75), warm=st.alive * 1., house=st.pop * 1.))
+                                          fed=(st.alive * 1.).at[a].set(.7), warm=st.alive * 1., house=st.pop * 1.))
     before = np.asarray(w.ppl.alive & (w.ppl.site == a))
     w2 = weeks(w, 60, world)
     stayed = np.asarray(w2.ppl.alive) & (np.asarray(w2.ppl.uid) == np.asarray(w.ppl.uid)) & before
@@ -309,3 +310,171 @@ def test_a_crowded_array_fills_gently():
     check(w)
     lim = CFG.max_people - CFG.max_sites
     assert .85 * lim < int(pop[-1]) and int(pop.max()) <= lim
+
+
+# ---------------------------------------------------------------- trying to break it
+
+def shapes(cfg):
+    """The world and grid at any size, as shapes only."""
+    from kindling.core.grid import Grid
+    from kindling.core.state import empty_world
+    C, f = cfg.n_cells, lambda *s, t=jnp.float32: jax.ShapeDtypeStruct(s, t)
+    w = jax.eval_shape(lambda: empty_world(cfg, jax.random.key(0)))
+    return w, Grid(f(C, 3), f(C), f(C), f(C), f(C, 4, t=jnp.int32), f(C, 4))
+
+
+def test_shapes_and_types_never_change():
+    for cfg in (CFG, K.TIERS["small"], K.Cfg(8, 100, 7, 32, 8, 4)):
+        w, g = shapes(cfg)
+        a = jax.eval_shape(lambda w, g: people.init(w, cfg, g), w, g)
+        b = jax.eval_shape(lambda w, g: people.step(w, cfg, g, jax.random.key(0)), w, g)
+        c = jax.eval_shape(lambda w: people.kill(w, w.ppl.alive), w)
+        for (path, x), *ys in zip(jax.tree_util.tree_leaves_with_path(w), *map(jax.tree.leaves, (a, b, c))):
+            for y in ys:
+                assert (x.shape, x.dtype) == (y.shape, y.dtype), path
+        for path, y in jax.tree_util.tree_leaves_with_path(b):      # a weak type would compile everything twice
+            assert not y.weak_type, path
+
+
+def test_nothing_grows_out_of_hand_on_the_full_tier():
+    cfg = K.TIERS["full"]
+    w, g = shapes(cfg)
+    top = jax.make_jaxpr(lambda w, g: people.step(w, cfg, g, jax.random.key(0)))(w, g)
+    size, sorts = [], []
+
+    def walk(j):
+        for e in j.eqns:
+            size.extend((int(np.prod(v.aval.shape)), str(e.primitive), v.aval.shape) for v in e.outvars)
+            if e.primitive.name == "sort":
+                sorts.append(max(v.aval.shape[0] for v in e.invars))
+            for sub in jax.tree.leaves(list(e.params.values()), is_leaf=lambda x: hasattr(x, "eqns") or hasattr(x, "jaxpr")):
+                sub = getattr(sub, "jaxpr", sub)
+                if hasattr(sub, "eqns"):
+                    walk(sub)
+    walk(top.jaxpr)
+    assert len(size) > 1000 and max(size)[0] <= cfg.max_people * K.KNOW_WORDS, max(size)
+    assert max(sorts, default=0) <= 64
+
+
+def finite(w):
+    return all(np.isfinite(x).all() for x in jax.tree.leaves(w.replace(key=0)) if np.asarray(x).dtype.kind == "f")
+
+
+def test_an_empty_planet_stays_empty():
+    w, _ = start()
+    w = weeks(people.kill(w, w.ppl.alive, "sun"), 1)
+    assert kinds(w.ev, "site_abandoned") >= 3 and not w.sites.alive.any() and int(people.died_now(w.replace(step=w.step - 1)).sum()) > 60
+    w = weeks(w, 5)
+    assert finite(w) and int(w.ev.n) == 0 and not w.ppl.alive.any()
+
+
+@pytest.mark.parametrize("temp,fewer", [(np.nan, False), (90., True), (-200., True)])
+def test_absurd_weather(temp, fewer):
+    """Broken numbers from outside do not spread; killing weather kills even beside a fire."""
+    w, _ = lived()
+    sky, n = w.sky, int(w.ppl.alive.sum())
+    w = weeks(w, 26, lambda w: w.replace(sky=sky.replace(temp=sky.temp * 0 + temp), sites=w.sites.replace(warm=w.sites.alive * 1.)))
+    w = w.replace(sky=sky)
+    assert finite(w)
+    if fewer:
+        assert int(w.ppl.alive.sum()) < .3 * n
+    else:
+        check(w)
+
+
+def test_only_the_old_die_of_old_age():
+    w, _ = lived()
+    when, why = map(np.asarray, people.death_of(w.ppl))
+    old = (when >= 0) & (why == people.CAUSES.index("old age"))
+    assert old.any() and ((when - np.asarray(w.ppl.born))[old] >= 49.9 * 52).all()
+
+
+def test_abandoned_children_are_taken_in():
+    w, _ = lived()
+    a, b = np.argsort(-np.asarray(w.sites.pop))[:2]
+    link = jnp.full((CFG.max_sites, 6), -1, jnp.int32).at[a, 0].set(int(b))
+    young = np.asarray(people.age_years(w)) < 14
+    here = np.asarray(w.ppl.alive & (w.ppl.site == a))
+    assert (here & young).any()
+    w = people.kill(w.replace(sites=w.sites.replace(link=link)), jnp.asarray(here & ~young))
+    w = weeks(w, 1)
+    assert not w.sites.alive[a]
+    alive = np.asarray(w.ppl.alive) & here
+    assert alive.any() and (np.asarray(w.ppl.site)[alive & young] == b).all()
+
+
+def isles(w, far):
+    """Everything under water but the home of the largest site and one cell `far` steps away. Only that site lives."""
+    g = start()[1]
+    s = int(jnp.argmax(w.sites.pop))
+    home = c = 5 * 256 + 100
+    for _ in range(far):
+        c = int(g.nbr[c, 0])
+    w = people.kill(w, w.ppl.alive & (w.ppl.site != s))
+    n = w.life.game * 0
+    on = lambda v: n.at[jnp.array([home, c])].set(v)
+    st = w.sites
+    st = st.replace(alive=st.alive & (jnp.arange(CFG.max_sites) == s), cell=jnp.full_like(st.cell, 9).at[s].set(home), link=st.link * 0 - 1)
+    w = w.replace(land=w.land.replace(height=on(300.) - 100, soil=on(.8)), sites=st, sky=w.sky.replace(temp=n + 18, ice=n, snow=n),
+                  water=w.water.replace(lake=n, moist=on(.5), flow=on(50.)), life=w.life.replace(game=on(.9), forest=on(.6)))
+    return w, s, home, c
+
+
+def test_a_ruin_is_refound_with_what_still_stands():
+    w, s, home, c = isles(lived()[0], 1)
+    r = (s + 7) % CFG.max_sites
+    st = w.sites
+    st = st.replace(cell=st.cell.at[r].set(c), uid=st.uid.at[r].set(9999), stock=st.stock.at[r].set(0.).at[r, K.WOOD].set(10.),
+                    machine=st.machine.at[r].set(-1).at[r, :2].set(jnp.array([3, 4])), count=st.count.at[r, :2].set(2.), wear=st.wear.at[r].set(.1))
+    lib = w.lib.replace(alive=w.lib.alive.at[jnp.array([3, 4])].set(True), step=w.lib.step.at[4].set(w.step))      # 4 is a newer design in a reused slot
+    ppl = w.ppl.replace(skill=w.ppl.skill.at[CFG.max_people - CFG.max_sites + r, people.graves.LEFT].set(w.step - 520.))
+    w = w.replace(sites=st, lib=lib, ppl=ppl)
+    for i in range(12):
+        w = weeks(w, 13, lambda w: w.replace(sites=w.sites.replace(fed=w.sites.alive * .5, warm=w.sites.alive * 1.)))
+        if w.sites.alive[r]:
+            break
+    st = w.sites
+    assert st.alive[r] and int(st.cell[r]) == c and int(st.uid[r]) != 9999
+    assert int(st.machine[r, 0]) == 3 and int(st.machine[r, 1]) == -1 and float(st.count[r, 0]) == 2 and float(st.count[r, 1]) == 0
+    assert .2 < float(st.wear[r, 0]) < .5 and float(st.stock[r, K.WOOD]) > 2
+    check(w)
+
+
+def test_water_keeps_the_timid_from_their_friends():
+    w, s, home, c = isles(lived()[0], 3)
+    r = (s + 7) % CFG.max_sites
+    p, st = w.ppl, w.sites
+    move = np.flatnonzero(np.asarray(p.alive))[::2]
+    w = w.replace(ppl=p.replace(site=p.site.at[move].set(r), temper=p.temper.at[:, T["bold"]].set(-.1).at[:, T["curious"]].set(-.4).at[:, T["wander"]].set(1.)),
+                  sites=st.replace(alive=st.alive.at[r].set(True), cell=st.cell.at[r].set(c), uid=st.uid.at[r].set(9999)))
+    was = np.asarray(w.ppl.site)
+    feed = lambda w: w.replace(sites=w.sites.replace(fed=(w.sites.alive * 1.).at[s].set(.5), warm=w.sites.alive * 1., link=w.sites.link * 0 - 1))
+    def crossed(w):
+        x = weeks(w, 78, feed)
+        same = np.asarray(x.ppl.alive & (x.ppl.uid == w.ppl.uid)) & (was == s)
+        return int((np.asarray(x.ppl.site)[same] == r).sum())
+    assert crossed(w) == 0
+    frozen = w.replace(sky=w.sky.replace(ice=w.sky.ice + 1))
+    assert crossed(frozen) > 0
+
+
+def test_every_row_taken():
+    """All settlements and all people the arrays can hold, all hungry and restless at once."""
+    w, _ = lived()
+    Q, S = CFG.max_people, CFG.max_sites
+    lim = Q - S - 1
+    p, row = w.ppl, np.arange(Q)
+    src = np.flatnonzero(np.asarray(p.alive))[row % int(p.alive.sum())]
+    on = jnp.asarray(row < lim)
+    full = p.replace(alive=on, uid=jnp.where(on, row, -1), site=jnp.where(on, row % S, -1), born=p.born[src], health=jnp.where(on, .9, 0.),
+                     temper=p.temper[src], folk=p.folk[src], mum=p.mum * 0 - 1, leader=p.leader * 0 - 1, root=jnp.asarray(row),
+                     skill=jnp.where(on[:, None], 0., p.skill))
+    full = jax.tree.map(lambda x, y: jnp.asarray(x, y.dtype), full, p)
+    good = np.argsort(-np.asarray(people.livability(w, start()[1])))[:S]
+    w = w.replace(ppl=full, next_uid=jnp.int32(lim), next_site_uid=jnp.int32(S + 500),
+                  sites=w.sites.replace(alive=w.sites.alive | True, cell=jnp.asarray(good, jnp.int32), uid=jnp.arange(S, dtype=jnp.int32) + 500,
+                                        link=w.sites.link * 0 - 1, head=w.sites.head * 0 - 1, pop=segcount(full.site, S, full.alive)))
+    for hungry in (1., .5):
+        x = weeks(w, 40, lambda w: w.replace(sites=w.sites.replace(fed=w.sites.alive * hungry, warm=w.sites.alive * 1., house=w.sites.pop * 1.)))
+        check(x)
+        assert finite(x) and int(x.ppl.alive.sum()) <= lim
