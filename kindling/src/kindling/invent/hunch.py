@@ -36,6 +36,12 @@ def odds(net, looks):
     return net["bias"] + net["table"][i].sum(-1) + (jnp.maximum(h, 0) @ net["out"])
 
 
+def _odds_flat(net, x, deep):
+    """The same from rows of yes/no. The gradient of a lookup is a float scatter-add, which a GPU does in any order;
+    that of a matrix product is not."""
+    return net["bias"] + x @ net["table"] + jnp.maximum((x * deep) @ net["embed"], 0) @ net["out"]
+
+
 def remember(st, looks, gain, valid):
     """Put trials [n] into the ring; those not `valid` are skipped."""
     at = jnp.where(valid, (st["n"] + jnp.cumsum(valid) - 1) % SEEN, SEEN)
@@ -46,9 +52,12 @@ def remember(st, looks, gain, valid):
 def study(st, key, rounds=4):
     """A few steps of Adam on trials drawn from memory; half of each draw is from the latest quarter."""
     n = jnp.minimum(st["n"], SEEN)
+    every = jnp.arange(int(_N.sum()))
+    deep = jnp.asarray(np.repeat(np.arange(len(_N)) != _WIDE, _N))
 
-    def loss(net, x, y):
-        z = odds(net, x)
+    def loss(net, looks, y):
+        x = ((looks.astype(jnp.int32) + jnp.asarray(_OFF))[..., None] == every).any(-2).astype(jnp.float32)
+        z = _odds_flat(net, x, deep)
         return (jnp.maximum(z, 0) - z * y + jnp.log1p(jnp.exp(-jnp.abs(z)))).mean() + 1e-4 * sum((v ** 2).sum() for v in jax.tree.leaves(net)) / 10
 
     def one(st, k):

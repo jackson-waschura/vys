@@ -20,6 +20,7 @@ N_CH = K.N_EFFECTS + 1
 N_NICHE = N_CH * 4                      # niche = channel * 4 + source; for smelting the four are heat bands instead
 SMELT = E["smelt"]
 BANDS = np.array([800., 1000., 1200.])  # C
+BASE, SHARE, PLAIN = .25, .3, .995     # see quality
 
 
 def source_of(prof: Profile, handled):
@@ -58,13 +59,15 @@ def saving(g, heat, run, make, gap, hot, price):
 
 
 def quality(g, heat, watts, run, make, pop, blocks, price):
-    """[9] how good a contraption is at each output, wanted or not, for its cost. Only used to compare within a niche."""
+    """[9] how good a contraption is at each output, wanted or not, for its cost. Only used to compare within a niche.
+    SHARE of all the work there is to do counts as cost whatever stands there, so that a trinket that costs next to nothing
+    does not hold the place against a mill that would feed everybody."""
     most = 2 + .25 * pop                                                                 # more than a place can use counts little
     v = jnp.concatenate([g, .01 * watts[None]])
     v = v * most / (v + most)
     v = v.at[SMELT].set(jnp.where(heat > OPEN_FIRE, v[SMELT] / (v[SMELT] + .3) * (heat - 600) / 200, 0.))
-    # every block is one more thing to make and to break
-    q = v / (run[0] + price * run[1] + make + .25) * .965 ** blocks.astype(jnp.float32)
+    # of two that do the same, the plainer one
+    q = v / (run[0] + price * run[1] + make + BASE + SHARE * most) * PLAIN ** blocks.astype(jnp.float32)
     return jnp.where(v > .004, q, 0.)
 
 
@@ -100,8 +103,10 @@ def clear(yard, gone):
     return {k: jnp.where(gone.reshape(-1, *[1] * (v.ndim - 1)), z[k], v) for k, v in yard.items() if k != "blocks"} | {"blocks": yard["blocks"]}
 
 
-def bring(yard, site, q, niche, row):
-    """Let new contraptions [P] compete for their places. q, niche [P, 9]; row: dict of [P, ...] to store.
+def bring(yard, site, q, niche, row, tidying):
+    """Let new contraptions [P] compete for their places. q, niche [P, 9]; row: dict of [P, ...] to store. The count of
+    fruitless tries is handed on, less the more was gained: a hair's breadth better is no new beginning, and one that only
+    had something left off (`tidying` [P]) is as finished as before.
     -> (yard, won [P, 9], gain [P, 9] 0..1: a better mill by a tenth is .1, a kind of thing never seen here .86)."""
     S, P = yard["q"].shape[0], q.shape[0]
     seg = jnp.where((site[:, None] >= 0) & (q > 0), site[:, None] * N_NICHE + niche, S * N_NICHE).reshape(-1)
@@ -111,9 +116,11 @@ def bring(yard, site, q, niche, row):
     first = jax.ops.segment_min(jnp.where(x == top[seg], i, P * N_CH), seg, num_segments=S * N_NICHE + 1)
     won = (first[seg] == i) & (x > 1.01 * old[seg])
     to = jnp.where(won, seg, S * N_NICHE)
+    keep = jnp.where(jnp.repeat(tidying, N_CH), 1., jnp.clip(old[seg] / jnp.maximum(x, 1e-9), 0, 1) ** 8)
+    tries = (jnp.concatenate([yard["tries"].reshape(-1), jnp.zeros(1, jnp.int32)])[seg] * keep).astype(jnp.int32)
     new = {}
     for k, v in yard.items():
-        src = x if k == "q" else jnp.repeat(row[k], N_CH, 0)
+        src = x if k == "q" else tries if k == "tries" else jnp.repeat(row[k], N_CH, 0)
         new[k] = v.reshape(S * N_NICHE, *v.shape[2:]).at[to].set(src.astype(v.dtype), mode="drop").reshape(v.shape)
     gain = 1 - jnp.exp(-jnp.clip(jnp.log(jnp.maximum(x, 1e-6) / jnp.maximum(old[seg], 1e-6)), 0, 2))
     return new, won.reshape(P, N_CH), jnp.where(won, gain, 0.).reshape(P, N_CH)

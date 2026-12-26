@@ -34,8 +34,9 @@ __all__ = ["init", "step", "mutate", "join", "kind_of", "kind_text", "name_desig
 
 CANDIDATES = 12           # changes a person turns over in mind before making one
 PER_HAND = 2.             # prototypes a worker-week of inventing is good for
-PATIENCE = 20             # fruitless tries before a contraption counts as finished
-TIDY = 24                 # then this many tries at leaving things off, before it is shown
+VISIT = .15               # share of ideas that come from a contraption seen on the road, where trade is brisk
+PATIENCE = 10             # fruitless tries before a contraption counts as finished
+TIDY = 16                 # then this many tries at leaving things off, before it is shown
 BETTER = 1.5              # a new machine must serve this much better than what is known, or
 LEAST = (.15, .008)       # at least by this many worker-weeks a week, and by this share of everybody's time
 N_KINDS = 64              # source of power, main work, and whether it does a second job
@@ -109,7 +110,13 @@ def _prototype(key, w, mem, mood, s, who, tidy, lib_flat, lib_moves, lib_parts, 
     # what it is for: mostly what is missed most, sometimes just to see something turn
     aim = jax.random.categorical(k[0], jnp.concatenate([1.6 * jnp.log(want + .06), jnp.array([-1.6]) + .6 * curious]))
 
-    y = jax.tree.map(lambda x: x[s], mem["yard"])
+    # now and then it is something seen standing at a trading partner's
+    kv = jax.random.split(jax.random.fold_in(key, 77))
+    l = jax.random.categorical(kv[0], jnp.where(si.link[s] >= 0, jnp.log(jnp.maximum(si.traded[s], 1e-9)), -jnp.inf))
+    load = si.traded[s, l]
+    away = (si.link[s, l] >= 0) & (tidy < 0) & (jax.random.uniform(kv[1]) < VISIT * load / (load + 1))
+    own = jax.tree.map(lambda x: x[s], mem["yard"])
+    y = jax.tree.map(lambda x: x[jnp.where(away, jnp.clip(si.link[s, l], 0), s)], mem["yard"])
     ch = jnp.arange(yard.N_NICHE) // 4
     z_yard = jnp.where(y["q"] > 0, 2.2 * (ch == aim) + .8 * (ch == yard.TURN) - .7 * jnp.log1p(y["tries"] / 25), -jnp.inf)
     here, mine = kn.unpack(mem["known"][s], D), kn.unpack(w.ppl.know[q], D)
@@ -140,7 +147,7 @@ def _prototype(key, w, mem, mood, s, who, tidy, lib_flat, lib_moves, lib_parts, 
     a = jnp.where(two, flat(join(k[4], unflat(a), unflat(b))), a)
     p = jnp.where(two, jnp.stack([p[0], jnp.where(p2[0] == p[0], p[1], p2[0])]), p)
     a, swapped = edits.in_local_stuff(k[5], a, avail, stuff)
-    base = jnp.where(i < yard.N_NICHE, i, -1)
+    base = jnp.where((i < yard.N_NICHE) & ~away, i, -1)
 
     # one to four changes, fewer more often; none at all is enough where the stuff or the pairing is new already
     n = jnp.searchsorted(1 - .5 ** jnp.arange(1, edits.MOST), jax.random.uniform(k[6])) + 1 - ((two | swapped) & (jax.random.uniform(k[7]) < .4))
@@ -158,12 +165,12 @@ def _prototype(key, w, mem, mood, s, who, tidy, lib_flat, lib_moves, lib_parts, 
         return new, (look[pick], (j < n) & (new != a).any())
     a, (looks, did) = jax.lax.scan(change, a, (jnp.arange(edits.MOST), jax.random.split(k[4], edits.MOST)))
     # somebody else's turn: is all of it needed? Idle blocks come off, a few or all of them, and now and then one that moves
-    full = yard.unpack(y["blocks"][jnp.clip(tidy, 0)])
+    full = yard.unpack(own["blocks"][jnp.clip(tidy, 0)])
     u = jax.random.uniform(jax.random.fold_in(k[8], 1), (K.N_BLOCKS + 1,))
-    off = u[:-1] < jnp.where(yard.moving(y["blocks"][jnp.clip(tidy, 0)]), .06, jnp.array([.08, .2, .5, 1.])[(u[-1] * 4).astype(jnp.int32)])
+    off = u[:-1] < jnp.where(yard.moving(own["blocks"][jnp.clip(tidy, 0)]), .06, jnp.array([.08, .2, .5, 1.])[(u[-1] * 4).astype(jnp.int32)])
     tidying = tidy >= 0
     a = edits.fallen(jnp.where(tidying, jnp.where(off, 0, full), a))
-    p, base = jnp.where(tidying, y["parent"][jnp.clip(tidy, 0)], p), jnp.where(tidying, tidy, base)
+    p, base = jnp.where(tidying, own["parent"][jnp.clip(tidy, 0)], p), jnp.where(tidying, tidy, base)
     did, guided = did & ~tidying, guided & ~tidying
     return dict(blocks=a, parent=p, looks=looks, did=did, guided=guided, base=base, ok=(any_ | tidying) & (a[0] > 0).any(), tidying=tidying)
 
@@ -176,7 +183,8 @@ def _ripe(w, mem, n):
     main = jnp.argmax(add, -1) == jnp.arange(yard.N_NICHE) // 4
     bar = jnp.maximum(BETTER * mem["have"], mem["have"] + LEAST[0] + LEAST[1] * w.sites.pop[:, None])
     good = (y["q"] > 0) & main & w.sites.alive[:, None] & (u > bar)
-    rested = y["tries"] - jnp.where(mem["have"] > 0, PATIENCE, PATIENCE // 2)
+    # the better it is than what is known, the sooner it is called finished
+    rested = y["tries"] - (jnp.where(mem["have"] > 0, PATIENCE, PATIENCE // 2) * jnp.clip(bar / jnp.maximum(u, 1e-6), 0, 1)).astype(jnp.int32)
     z = u / (.5 + mem["have"])
 
     def best(ok):
@@ -320,11 +328,10 @@ def step(w, cfg, g, key):
     yd = mem["yard"]
     tried = jax.ops.segment_sum(jnp.ones(P, jnp.int32), jnp.where(base >= 0, base, yd["q"].size), num_segments=yd["q"].size + 1)[:-1]
     yd = {**yd, "tries": yd["tries"] + tried.reshape(yd["tries"].shape)}
-    # a tidied one is as finished as the one it came from
     row = dict(blocks=yard.pack(made["blocks"], jnp.abs(mine.omega.reshape(P, K.N_BLOCKS)) > .05), g=g_, heat=heat, run=run, make=make,
-               parent=made["parent"], who=who, who_uid=w.ppl.uid[jnp.clip(who, 0)], tries=jnp.where(made["tidying"], PATIENCE, 0))
-    yd, won, gain = yard.bring(yd, s, q, n, row)
-    won = won.any(1)
+               parent=made["parent"], who=who, who_uid=w.ppl.uid[jnp.clip(who, 0)])
+    yd, _, gain = yard.bring(yd, s, q, n, row, made["tidying"])
+    won = (gain > .05).any(1)                                 # better by a twentieth, or new: a copy of what stands there is no win
     arm = jnp.where(made["guided"], 1, 0)
     count = lambda x: jnp.stack([(x & (arm == j) & (s >= 0) & ~made["tidying"]).sum() for j in (0, 1)]).astype(jnp.int32)
     h = hunch.remember(mem["hunch"], made["looks"].reshape(-1, made["looks"].shape[-1]), jnp.repeat(1 - (1 - gain).prod(1), edits.MOST),

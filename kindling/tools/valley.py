@@ -5,7 +5,11 @@
   python tools/valley.py run --stuff all --seed 1 2    all minerals and these seeds, the run that is furthest behind first
   python tools/valley.py report --out runs/valley      result.json, and lineage.png: one line of descent from every run
   python tools/valley.py run ... --seconds 1           compiles everything into the cache (about two minutes) and little else
+  python tools/valley.py run ... --without hunch       the same valley where every change is blind; or --without powers: the yard keeps
+                                                       one contraption a kind of work, not one for each source of power
   python tools/valley.py hunch --seed 20 21 22         does the learned proposer beat blind changes? Same seeds, same places
+  python tools/valley.py audit --out runs/valley       does any machine that evolved give out more than it takes in?
+  python tools/valley.py forget --out runs/valley      everybody in a finished run forgets its commonest machine: what becomes of it?
 
 People, their needs, economy and leaders are the real packages; only weather and ground are made up here, the same in every
 run, so that runs differ by nothing but the minerals in the valley and the dice. All minerals come from one fixed table.
@@ -34,7 +38,10 @@ from kindling.core.grid import make_grid
 from kindling.core.names import EV, J, PARTS
 from kindling.core.state import Design, empty_world
 from kindling.nature import life
+from kindling.core.names import PART, PROBES
+from kindling.invent import yard
 from kindling.workshop import describe, evaluate, testbed
+from kindling.workshop.physics import _lanes, measure
 
 CFG = Cfg(16, 1024, 12, 128, 64, 4)
 G = make_grid(CFG.n_face)
@@ -120,14 +127,29 @@ _take = jax.jit(lambda w, d: jax.tree.map(lambda x: x[d], (w.lib.design, w.lib.p
 
 _glance = jax.jit(lambda w: dict(pop=w.ppl.alive.sum(), sites=w.sites.alive.sum(), fed=w.sites.fed, warm=w.sites.warm, alive=w.sites.alive, npop=w.sites.pop,
                                  machine=w.sites.machine, count=w.sites.count, kw=economy.activity(w, CFG, G)[1], know=w.lib.knowers, lib=w.lib.alive,
-                                 want=w.sites.want, inv=w.sites.labour[:, J["invent"]], mats=w.mats.alive))
+                                 want=w.sites.want, inv=w.sites.labour[:, J["invent"]], mats=w.mats.alive, reach=_reach(w)))
+
+
+def _reach(w):
+    """[8] of the work people would like off their hands, the share that one copy of the best machine understood at each place
+    would save it, net of crew, fuel and upkeep. A measure of the art itself, whatever has been built so far."""
+    m, on = w.learn.invent, w.sites.alive[:, None]
+    have = m["have"].reshape(-1, yard.N_CH, 4)[:, :K.N_EFFECTS].max(-1)
+    return (jnp.minimum(have, m["need"]) * on).sum(0) / jnp.maximum((m["need"] * on).sum(0), 1e-6)
 
 
 OF_DESIGN = [EV[k] for k in ("knowhow_lost", "machine_built", "machine_burst", "machine_worn_out")]
 TOLD = [EV[k] for k in ("new_material", "famine", "cold_deaths", "epidemic")]
 
 
-def run(stuff, seed, years, out, seconds):
+def without(what):
+    """Switches one thing off, before anything is compiled."""
+    if what == "powers":
+        f = yard.niches
+        yard.niches = lambda src, heat: f(src * 0, heat)
+
+
+def run(stuff, seed, years, out, seconds, less=None):
     path = Path(out) / f"{stuff}_{seed}.pkl"
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -136,6 +158,8 @@ def run(stuff, seed, years, out, seconds):
         w = w.replace(key=jax.random.wrap_key_data(w.key))
     else:
         w, log = start(stuff, seed), dict(designs=[], slot={}, events=[], years=[], stuff=stuff, seed=seed)
+        if less == "hunch":
+            w = w.replace(learn=w.learn.replace(invent={**w.learn.invent, "trust": jnp.float32(0.)}))
     t0 = time.time()
     while int(w.step) < years * YEAR and time.time() - t0 < seconds:
         w, evs = season(w)
@@ -164,12 +188,12 @@ def run(stuff, seed, years, out, seconds):
             pop = np.maximum(x["npop"][on], 1)
             log["years"].append(dict(year=int(w.step) // YEAR, pop=int(x["pop"]), sites=int(x["sites"]), fed=float((x["fed"][on] * pop).sum() / pop.sum()),
                                      warm=float((x["warm"][on] * pop).sum() / pop.sum()), machines=float(x["count"][on][x["machine"][on] >= 0].sum()), kw=float(x["kw"][on].sum()),
-                                     worst=log.pop("worst"), library=int(x["lib"].sum()), known=int((x["know"][x["lib"]] > 0).sum()), inventing=float(x["inv"][on].sum()),
+                                     worst=log.pop("worst"), library=int(x["lib"].sum()), known=int((x["know"][x["lib"]] > 0).sum()), inventing=float(x["inv"][on].sum()), reach=[round(float(v), 3) for v in x["reach"]],
                                      want=[round(float(v), 2) for v in x["want"][on].mean(0)], stuffs=int(x["mats"].sum())))
             if int(w.step) // YEAR % 10 == 0:
                 y = log["years"][-1]
                 print(f"{stuff}/{seed} year {y['year']:3d}: {y['pop']:4d} people {y['sites']} sites, fed {y['fed']:.2f} warm {y['warm']:.2f} (worst {y['worst'][0]:.2f} {y['worst'][1]:.2f}), {y['machines']:.0f} machines {y['kw']:.2f} kW, "
-                      f"library {y['library']}, inventors {y['inventing']:.1f}, {y['stuffs']} stuffs, want {y['want']}, {len(log['designs'])} so far ({time.time() - t0:.0f}s)", flush=True)
+                      f"library {y['library']}, inventors {y['inventing']:.1f}, {y['stuffs']} stuffs, reach {np.mean(y['reach']):.3f}, {len(log['designs'])} so far ({time.time() - t0:.0f}s)", flush=True)
             if int(x["pop"]) == 0:
                 print("everybody is dead")
                 break
@@ -231,6 +255,20 @@ def ancestry(designs, i, most=6):
     return line[::-1]
 
 
+def ladder(L, step=50):
+    """Fifty years at a time: new blueprints, new kinds, those that came to stand for two years, and how far the art reached (see _reach)."""
+    n, seen, rows = L["years"][-1]["year"], set(), []
+    for a in range(0, n, step):
+        ds = [r for r in L["designs"] if a <= r["step"] // YEAR < a + step]
+        kinds = {r["kind"] for r in ds}
+        ys = L["years"][a:a + step]
+        rows.append(dict(years=f"{a + 1}-{min(a + step, n)}", inventions=len(ds), new_kinds=len(kinds - seen), stood=sum(r["use"] >= 8 for r in ds),
+                         reach=round(float(np.mean(ys[-1]["reach"])), 3) if "reach" in ys[-1] else None, kw=round(float(np.mean([y["kw"] for y in ys])), 1),
+                         stuffs=ys[-1]["stuffs"], blocks=round(float(np.mean([r["n"] for r in ds] or [0])), 1)))
+        seen |= kinds
+    return rows
+
+
 def apart(a, b):
     """0 the same kinds of machine in use, 1 none in common."""
     return 1 - len(a & b) / max(len(a | b), 1)
@@ -252,7 +290,7 @@ def report(out):
             kinds.setdefault(r["kind"], r["step"] // YEAR + 1)
         runs[name] = dict(stuff=L["stuff"], seed=L["seed"], ground=["granite", "limestone"] + STUFF[L["stuff"]], years=L["years"][-1]["year"], tallies=L["report"],
                           first_year_of_kind=kinds, kinds_in_use=sorted(used[name]), hungriest_season=min(y["worst"][0] for y in L["years"]),
-                          coldest_season=min(y["worst"][1] for y in L["years"]), curve=L["years"][9::10],
+                          coldest_season=min(y["worst"][1] for y in L["years"]), curve=L["years"][9::10], ladder=ladder(L),
                           lost=[dict(year=s // YEAR + 1, design=d) for s, k, d, m in L["events"] if k == EV["knowhow_lost"]],
                           designs=[dict(id=r["id"], year=r["step"] // YEAR + 1, kind=r["kind"], name=r["name"], text=r["text"], parent=r["parent"], maker_uid=r["maker"], blocks=r["n"],
                                         blocks_that_matter=r["essential"], seasons_in_use=r["use"], most_copies=r["most"], kw_years=round(r["built"], 1),
@@ -289,6 +327,8 @@ def report(out):
         t = r["tallies"]
         print(f"{n:10s} {r['years']} years: {t['inventions']} inventions, {len(r['kinds_in_use'])} kinds in use, hungriest {r['hungriest_season']:.2f} coldest {r['coldest_season']:.2f}, "
               f"lost {t['lost']}, learned by trade {t['by_trade']} by study {t['by_study']}\n           {', '.join(r['kinds_in_use'])}")
+        for x in r["ladder"]:
+            print("          ", "  ".join(f"{k} {v}" for k, v in x.items()))
     print("runs in which each kind was in use:", share)
     print(json.dumps(res["apart"]))
     for x in odd[:10]:
@@ -304,16 +344,89 @@ def report(out):
         line = ancestry(ds, end["id"], cols)
         items += [(ds[i], caption(ds[i], f"[{n}] {ds[i]['essential']} of {ds[i]['n']} blocks matter, {ds[i]['use'] / 4:.0f} years in use. "), L["mats"]) for i in line]
         items += [None] * (cols - len(line))
-    from PIL import Image
-    from draw_machine import PAPER, picture
-    size = 400
-    im = Image.new("RGB", (cols * size, len(items) // cols * (size + 60)), PAPER)
+    from PIL import Image, ImageDraw, ImageFont
+    from draw_machine import INK, PAPER, picture
+    size, band = 400, 118
+    im = Image.new("RGB", (cols * size, len(items) // cols * (size + band)), PAPER)
+    pen = ImageDraw.Draw(im)
     for i, it in enumerate(items):
         if it:
             r, t, mats = it
-            pic = picture(Design(*(np.asarray(x) for x in r["design"])), mats, t, r["prof"].omega, size)
-            im.paste(pic, (i % cols * size, i // cols * (size + 60)))
+            pic = picture(Design(*(np.asarray(x) for x in r["design"])), mats, "", r["prof"].omega, size).crop((0, 30, size, size + 30))
+            x, y = i % cols * size, i // cols * (size + band)
+            im.paste(pic, (x, y + band))
+            for k, line in enumerate(t.split("\n")[:7]):
+                pen.text((x + 10, y + 8 + 15 * k), line, fill=INK, font=ImageFont.load_default(size=13))
     im.save(out / "lineage.png")
+
+
+def _flows(a, mats, causes):
+    """[8] per probe, watts: what one flat design takes in and gives out, and the most the flows and hands could have given."""
+    p, i = measure(Design(*(v.reshape(K.DESIGN_SHAPE) for v in a)), mats, causes)
+    speed, wind, temp = (jnp.array([q[j] for q in PROBES])[:, None] for j in range(3))
+    y = jnp.arange(K.N_BLOCKS) // 4 % 5
+    rho_v3 = jnp.where((y == 0) & (temp > 0), 1000 * speed ** 3, jnp.where(y >= 2, causes.air * wind ** 3, 0.))
+    one = i["steam"] / jnp.maximum(i["same"].sum(1), 1)                      # several cylinders may share a boiler
+    return dict(ok=p.ok, work=i["work"].sum(1), hands=i["hands_w"], flow=i["flow_w"], steam=i["steam_w"], pulse=i["pulse_w"], burned=i["heat_w"],
+                heat_out=i["charge_w"] + i["warm_w"], boiler=(i["boil_w"] * one).sum(1), betz=.593 * .5 * ((a[0] == PART["paddle"]) * rho_v3 * _lanes(a[0]) ** 3).sum(1),
+                arms=75. * jnp.minimum((a[0] == PART["handle"]).sum(), 8))
+
+
+def audit(out):
+    """Every blueprint and every contraption standing in a yard at the end, checked for watts from nowhere."""
+    flows, worst, n = jax.jit(jax.vmap(_flows, (0, None, None))), {}, 0
+    for path in sorted(Path(out).glob("*_*.pkl")):
+        w, log = pickle.loads(path.read_bytes())
+        y = w.learn.invent["yard"]
+        a = np.asarray(yard.unpack(jnp.asarray(y["blocks"][np.asarray(y["q"]) > 0])))
+        a = np.concatenate([a, [np.stack([x.reshape(-1) for x in r["design"]]) for r in log["designs"]]]).astype(np.int32)
+        for i in range(0, len(a), 400):
+            b = np.zeros((400, 3, K.N_BLOCKS), np.int32)
+            b[:len(a[i:i + 400])] = a[i:i + 400]
+            f = jax.device_get(flows(jnp.asarray(b), jax.tree.map(jnp.asarray, w.mats), jax.tree.map(jnp.asarray, w.causes)))
+            over = lambda x, y: float((x / (y + 1) * f["ok"][:, None]).max())
+            for k, v in dict(work_from_all_that_drives_it=over(f["work"], f["hands"] + f["flow"] + f["steam"] + f["pulse"]), hands_from_75_watts_each=over(f["hands"], f["arms"][:, None]),
+                             flow_from_what_betz_allows=over(f["flow"], f["betz"]), work_of_steam_from_boiler_heat=over(f["steam"], f["boiler"]),
+                             heat_out_from_fuel_burned=over(f["heat_out"] + f["boiler"], f["burned"])).items():
+                worst[k] = max(worst.get(k, 0.), v)
+        n += len(a)
+    res = dict(designs=n, largest_share={k: round(v, 3) for k, v in worst.items()})
+    (Path(out) / "audit.json").write_text(json.dumps(res))
+    print(json.dumps(res))
+
+
+def forget(out, years=20):
+    """The same valley twice from the end of a run: once as it is, once with the know-how of its commonest machine wiped from
+    every living head. Nothing else is touched, the machines and the people least of all."""
+    copies, res = jax.jit(lambda w, d: jnp.where((w.sites.machine == d) & w.sites.alive[:, None], w.sites.count, 0).sum()), {}
+    f = Path(out) / "forget.json"
+    if f.exists():
+        res = json.loads(f.read_text())
+    for path in sorted(Path(out).glob("*_*.pkl")):
+        if path.stem in res:
+            continue
+        w0, log = pickle.loads(path.read_bytes())
+        w0 = jax.tree.map(jnp.asarray, w0)
+        w0 = w0.replace(key=jax.random.wrap_key_data(w0.key))
+        m, c = np.asarray(w0.sites.machine), np.asarray(w0.sites.count * w0.sites.alive[:, None])
+        n = np.bincount(np.clip(m, 0, None).reshape(-1), (c * (m >= 0)).reshape(-1), minlength=CFG.max_designs) * (np.asarray(w0.lib.knowers) > 0)
+        d = int(n.argmax())
+        row = dict(design=log["slot"].get(d), copies_before=float(n[d]), knowers_before=int(w0.lib.knowers[d]))
+        for arm in ("remembered", "forgotten"):
+            w = w0
+            if arm == "forgotten":
+                bit = jnp.zeros(K.KNOW_WORDS, jnp.uint32).at[d // 32].set(jnp.uint32(1) << (d % 32))
+                w = w.replace(ppl=w.ppl.replace(know=w.ppl.know & ~bit))
+            row[arm], row[arm + "_knowers"], born = [], [], int(w0.lib.step[d])
+            for _ in range(years):
+                for _ in range(4):
+                    w, _ = season(w)
+                same = bool(w.lib.alive[d]) and int(w.lib.step[d]) == born                 # its number may have passed to another machine
+                row[arm].append(float(copies(w, d)) if same else 0.)
+                row[arm + "_knowers"].append(int(w.lib.knowers[d]) if same else 0)
+        res[path.stem] = row
+        f.write_text(json.dumps(res, indent=1))
+        print(path.stem, json.dumps(row), flush=True)
 
 
 def hunch_world(seed):
@@ -381,13 +494,15 @@ def hunch_test(seeds, out, seconds):
 
 if __name__ == "__main__":
     a = argparse.ArgumentParser()
-    a.add_argument("what", choices=["run", "report", "hunch"])
+    a.add_argument("what", choices=["run", "report", "hunch", "audit", "forget"])
     a.add_argument("--stuff", nargs="+", default=["clay"], choices=[*STUFF, "all"])
     a.add_argument("--seed", type=int, nargs="+", default=[1])
     a.add_argument("--years", type=int, default=300)
     a.add_argument("--seconds", type=float, default=1e9)
     a.add_argument("--out", default="runs/valley")
+    a.add_argument("--without", choices=["hunch", "powers"])
     n = a.parse_args()
+    without(n.without)
     if n.what == "run":
         t0, reached = time.time(), {(m, s): (Path(n.out) / f"{m}_{s}.txt") for s in n.seed for m in (STUFF if "all" in n.stuff else n.stuff)}
         while time.time() - t0 < n.seconds:
@@ -395,8 +510,10 @@ if __name__ == "__main__":
             k = min(behind, key=behind.get)
             if behind[k] >= n.years:
                 break
-            run(*k, min(n.years, behind[k] + 50), n.out, n.seconds - (time.time() - t0))
+            run(*k, min(n.years, behind[k] + 50), n.out, n.seconds - (time.time() - t0), n.without)
     elif n.what == "hunch":
         hunch_test(n.seed, n.out, n.seconds)
+    elif n.what in ("audit", "forget"):
+        globals()[n.what](n.out)
     else:
         report(n.out)
