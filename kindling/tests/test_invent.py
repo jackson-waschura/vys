@@ -11,8 +11,9 @@ from kindling.core import config as K, events, know as kn
 from kindling.core.config import Cfg
 from kindling.core.names import EV, J, PART, PARTS
 from kindling.core.state import Design, empty_world
-from kindling.invent import library, means, yard
+from kindling.invent import edits, library, means, yard
 from kindling.workshop import evaluate, testbed
+from kindling.workshop.physics import measure
 
 jax.config.update("jax_compilation_cache_dir", str(pathlib.Path(__file__).parents[1] / ".jax_cache"))      # compiling the step is most of the time here
 CFG = Cfg(16, 256, 6, 64, 32, 4)
@@ -205,3 +206,54 @@ def test_changes_keep_to_the_parts_and_stuffs_on_hand():
     assert set(np.unique(d.mat[full])) <= {0, 4}
     assert (np.asarray([(d.part[i] != np.asarray(quern().part)).any() or (d.mat[i] != np.asarray(quern().mat)).any() or (d.orient[i] != np.asarray(quern().orient)).any()
                         for i in range(200)])).mean() > .8
+
+
+def test_nothing_in_the_step_adds_floats_in_an_order_a_gpu_may_change():
+    """Also inside gradients: the slope of a table lookup is such an addition."""
+    bad = []
+
+    def walk(j):
+        for e in j.eqns:
+            if e.primitive.name == "scatter-add" and jnp.issubdtype(e.outvars[0].aval.dtype, jnp.floating) and not e.params["unique_indices"]:
+                bad.append(e.outvars[0].aval.shape)
+            for v in e.params.values():
+                for x in v if isinstance(v, (tuple, list)) else [v]:
+                    x = getattr(x, "jaxpr", x)
+                    if hasattr(x, "eqns"):
+                        walk(x)
+    w = world()
+    walk(jax.make_jaxpr(lambda w: invent.step(w, CFG, None, w.key))(w).jaxpr)
+    assert not bad
+
+
+def test_no_machine_people_made_gives_more_than_it_takes():
+    w, _ = seven_years()
+    y = w.learn.invent["yard"]
+    a = np.asarray(yard.unpack(y["blocks"].reshape(-1, 2, K.N_BLOCKS)))[np.asarray(y["q"]).reshape(-1) > 0]
+    assert len(a) > 40
+    a = jnp.asarray(np.resize(a, (160, 3, K.N_BLOCKS)))
+    f = jax.jit(jax.vmap(lambda a: (lambda p, i: (i["work"].sum(1), i["hands_w"] + i["flow_w"] + i["steam_w"] + i["pulse_w"], i["charge_w"] + i["warm_w"], i["heat_w"]))(
+        *measure(edits.unflat(a), w.mats, w.causes))))
+    work, driven, heat, burned = (np.asarray(x) for x in f(a))
+    assert work.max() > 50 and (work <= driven + 1).all() and (heat <= burned + 1).all()
+
+
+def test_a_hairs_breadth_better_is_no_new_beginning():
+    yd = yard.fresh(1)
+    yd = {**yd, "q": yd["q"].at[0, 0].set(1.).at[0, 4].set(1.), "tries": yd["tries"].at[0, :5].set(10)}
+    q = jnp.zeros((2, yard.N_CH)).at[0, 0].set(1.02).at[1, 1].set(3.)
+    row = {k: jnp.zeros((2, *v.shape[2:]), v.dtype) for k, v in yd.items() if k not in ("q", "tries")}
+    new, won, gain = yard.bring(yd, jnp.zeros(2, jnp.int32), q, jnp.tile(jnp.arange(yard.N_CH) * 4, (2, 1)), row, jnp.zeros(2, bool))
+    assert won[0, 0] and won[1, 1] and won.sum() == 2 and gain[0, 0] < .05 < gain[1, 1]
+    assert new["tries"][0, 0] >= 8 and new["tries"][0, 4] == 0
+
+
+def test_what_serves_far_better_does_not_wait_in_the_yard():
+    """Nothing stands there for years that is several times better than all anybody knows."""
+    w, _ = seven_years()
+    m, y = w.learn.invent, w.learn.invent["yard"]
+    u, add = jax.vmap(jax.vmap(yard.saving, (0, 0, 0, 0, None, None, None)))(y["g"], y["heat"], y["run"], y["make"], m["need"], m["hot"], m["price"])
+    main = np.argmax(np.asarray(add), -1) == np.arange(yard.N_NICHE) // 4
+    far = (np.asarray(y["q"]) > 0) & main & (np.asarray(u) > 4 * np.asarray(m["have"]) + 1) & np.asarray(w.sites.alive)[:, None]
+    known = np.asarray(m["have"]) > .15
+    assert known.sum() >= 10 and far.sum() < .5 * known.sum()
