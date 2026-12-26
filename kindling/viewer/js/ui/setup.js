@@ -41,10 +41,11 @@ function sketchHeight(seed, water) {
   return (x, y, z) => (f(x, y, z) - sea) * 6000;
 }
 /** A planet as a disc: a draft's own relief if the simulation sent it, else a sketch with the right share of sea. */
-function disc(canvas, c, S, seed, height, n) {
-  const g = pencil(canvas, S, S, 2), px = S * 2, im = new ImageData(px, px), r = px / 2 - 2, T = warmth(c), a = c.tilt * Math.PI / 180 * .8, ca = Math.cos(a), sa = Math.sin(a);
+function* disc(canvas, c, S, seed, height, n) {
+  pencil(canvas, S, S, 2); yield;
+  const px = S * 2, im = new ImageData(px, px), r = px / 2 - 2, T = warmth(c), a = c.tilt * Math.PI / 180 * .8, ca = Math.cos(a), sa = Math.sin(a);
   const at = height ? (X, Y, Z) => height[locate(X, Y, Z, n)] : sketchHeight(seed, c.water);
-  for (let y = 0; y < px; y++) for (let x = 0; x < px; x++) {
+  for (let y = 0; y < px; y++) { if (y % 4 === 3) yield; for (let x = 0; x < px; x++) {
     const u = (x - px / 2 + .5) / r, v = -(y - px / 2 + .5) / r, q = u * u + v * v, o = (y * px + x) * 4;
     if (q > 1) continue;
     const d = Math.sqrt(1 - q), Z = v * ca + u * sa, X = u * ca - v * sa, z = at(d, X, Z), t = T + 14 - 42 * Z * Z - Math.max(0, z) * .006;
@@ -54,8 +55,8 @@ function disc(canvas, c, S, seed, height, n) {
     const e = clamp((1 - Math.sqrt(q)) * r, 0, 1);
     for (let i = 0; i < 3; i++) im.data[o + i] = col[i] * sh;
     im.data[o + 3] = 255 * e;
-  }
-  g.putImageData(im, 0, 0);
+  } }
+  canvas.getContext('2d').putImageData(im, 0, 0);
 }
 /** The orbit as a workshop drawing: the sun at its focus, the planet with its lean, the four seasons marked. */
 function orbit(canvas, c, W, H, phase) {
@@ -122,7 +123,7 @@ export function create(ctx) {
       knobs = CAUSES.map(d => knob(d, c, () => { dirty = true; chosen = null; mark(); }));
       const strip = h('div.drafts', { role: 'group', 'aria-label': 'Drafts' });
       const mark = () => { for (const b of strip.children) b.setAttribute?.('aria-pressed', String(b.draft === chosen && !!chosen)); };
-      const cards = () => fill(strip, (drafts || []).map(d => { const k = h('canvas'); const b = h('button.draft', { 'aria-pressed': 'false', onclick: () => { chosen = d; seed = d.seed; Object.assign(c, d.causes); knobs.forEach(x => x.sync()); dirty = true; mark(); } }, k, d.text); b.draft = d; disc(k, d.causes, 104, d.seed, d.height, d.n_face); return b; }), drafts ? null : h('p.dim', 'Sketching a few.'));
+      const cards = () => fill(strip, (drafts || []).map(d => { const k = h('canvas'); const b = h('button.draft', { 'aria-pressed': 'false', onclick: () => { chosen = d; seed = d.seed; Object.assign(c, d.causes); knobs.forEach(x => x.sync()); dirty = true; mark(); } }, k, d.text); b.draft = d; ctx.chore(`draft ${drafts.indexOf(d)}`, () => disc(k, d.causes, 104, d.seed, d.height, d.n_face)); return b; }), drafts ? null : h('p.dim', 'Sketching a few.'));
       cards(); mark(); show.cards = cards;
       const guess = drafts?.[0]?.height ? null : h('p.dim.small', 'These are sketches. The real coasts appear once a planet grows.');
       const go = h('button.btn', { disabled: !can || busy, onclick: () => start(can) }, 'Grow this planet');

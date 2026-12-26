@@ -34,7 +34,7 @@ export async function create(ctx) {
     ...tex.uniforms, ...sh.uniforms,
     uGeo: { value: null }, uAux: { value: null }, uDyeA: { value: null }, uDyeB: { value: null }, uNetA: { value: null }, uNetB: { value: null },
     uGeoRes: { value: 1 }, uDyeRes: { value: 1 }, uDyeMix: { value: 0 }, uHaveDye: { value: 0 }, uPx: { value: .001 }, uTime: { value: 0 }, uEyeH: { value: 900 },
-    uNightGlow: { value: 1.25 }, uEyeHi: { value: new THREE.Vector3() }, uEyeLo: { value: new THREE.Vector3() },
+    uNightGlow: { value: 1.25 }, uCity: { value: 0 }, uEyeHi: { value: new THREE.Vector3() }, uEyeLo: { value: new THREE.Vector3() },
     uRight: { value: ctx.rig.right }, uUp: { value: ctx.rig.up }, uOver: { value: new THREE.Vector4(0, 0, 0, 0) }, uCut: { value: new THREE.Vector4(0, 0, 0, 0) },
     uTemp: { value: lohi('temp') },
     uGrid: { value: 32 }, uDetail: { value: 4 }
@@ -63,10 +63,8 @@ export async function create(ctx) {
     // Going down a step keeps the baked textures and the compiled shader: a slow device must not pay for being slow.
     const g = Math.min(limit, T.geo), d = Math.min(limit, T.dye);
     if (!terrain || terrain.res < g) {
-      const old = terrain;
-      terrain = new TerrainBake(baker, ctx, sh.uniforms.uNoise, g);
-      if (old) { newLand(view.land); while (!terrain.done) terrain.step(); old.dispose(); }
-      U.uGeo.value = terrain.geo.texture; U.uAux.value = terrain.aux.texture; U.uGeoRes.value = stats.geoSize = g;
+      if (!terrain) use(new TerrainBake(baker, ctx, sh.uniforms.uNoise, g));
+      else if (!rising || rising.res < g) { rising?.dispose(); rising = new TerrainBake(baker, ctx, sh.uniforms.uNoise, g); }          // baked behind the one on show
     }
     if (!dye || dye.res < d) { dye?.dispose(); dye = new DyeBake(baker, ctx, sh.uniforms.uNoise, d); pair[0] = pair[1] = null; U.uDyeRes.value = stats.dyeSize = d; U.uHaveDye.value = 0; }
     if (!mesh) {
@@ -75,6 +73,8 @@ export async function create(ctx) {
     }
   }
 
+  let rising = null;
+  function use(t) { terrain = t; U.uGeo.value = t.geo.texture; U.uAux.value = t.aux.texture; U.uGeoRes.value = stats.geoSize = t.res; }
   // ---- patches ----------------------------------------------------------------------------------------------------
   const v = new Float64Array(3), planes = Array.from({ length: 5 }, () => new Float64Array(3));
   let count = 0, eyeR = 1, top = 1, reach = 0;
@@ -89,17 +89,18 @@ export async function create(ctx) {
   // lowest and highest ground under every patch, so that nearness counts from the real ground
   const n = ctx.grid.n, LV = Math.floor(Math.log2(n)), pyr = [];
   for (let l = 0; l <= LV; l++) pyr.push(new Float32Array(6 * 4 ** l * 2));
-  let heights = null;
-  function bounds(h) {
+  let heights = null, counted = null;
+  function* bounds(h) {
     heights = h;
     const N = 1 << LV, p = n + 2, P = ctx.grid.padIndex, fine = pyr[LV];
-    for (let f = 0; f < 6; f++) for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    for (let f = 0; f < 6; f++) { if (f % 2 === 0) yield; for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
       // padded texels that bilinear reads inside this patch can touch
       const i0 = Math.floor(i * n / N + .5), i1 = Math.min(p - 1, Math.ceil((i + 1) * n / N + .5)), j0 = Math.floor(j * n / N + .5), j1 = Math.min(p - 1, Math.ceil((j + 1) * n / N + .5));
       let lo = Infinity, hi = 0;
       for (let y = j0; y <= j1; y++) for (let x = i0; x <= i1; x++) { const m = Math.max(0, h[P[(f * p + y) * p + x]]); if (m < lo) lo = m; if (m > hi) hi = m; }
       const o = ((f * N + j) * N + i) * 2; fine[o] = lo; fine[o + 1] = hi;
-    }
+    } }
+    yield;
     for (let l = LV - 1; l >= 0; l--) {
       const K = 1 << l, a = pyr[l], b = pyr[l + 1];
       for (let f = 0; f < 6; f++) for (let j = 0; j < K; j++) for (let i = 0; i < K; i++) {
@@ -151,8 +152,10 @@ export async function create(ctx) {
   // ---- which dye is on screen ---------------------------------------------------------------------------------------
   let mix = 0;
   function soak(dt) {
-    dye.step(view.a, view.b, ctx.opts.quality < 2 ? 3 : 6);
-    if (view.next && dye.has(view.a) && dye.has(view.b)) dye.step(view.b, view.next, 1);          // the one after, a face a picture
+    // close to the ground, while years are pulled past by hand, the cloth keeps the dye it has until time stands still again
+    const hold = ctx.app.headSpeed > 2 && !ctx.clock.playing && pair[0] && ctx.rig.dist * RADIUS_KM < 25;
+    if (!hold) dye.step(view.a, view.b, ctx.opts.quality < 2 ? 3 : 6);
+    if (!hold && view.next && dye.has(view.a) && dye.has(view.b)) dye.step(view.b, view.next, 1);          // the one after, a face a picture
     const a = dye.has(view.a), b = dye.has(view.b);
     const sa = a || pair[1] || pair[0], sb = b || sa;
     if (!sa) return;
@@ -199,9 +202,12 @@ export async function create(ctx) {
   for (let i = 0; i < 200 && !view.land; i++) await pause(30);
   for (let i = 0; i < 20 && !Object.keys(data.sites).length; i++) await pause(30);        // towns decide where the shore may not cut in
   function newLand(land) {
-    terrain.start(land); bakeStart = performance.now();
+    terrain.start(land); bakeStart = performance.now(); terrain.todo.push(() => heed(land));
+  }
+  /** How high the ground is, for what of it can be in the picture. */
+  function* heed(land) {
     let hi = 0; for (let i = 0; i < land.height.length; i++) if (land.height[i] > hi) hi = land.height[i];
-    top = 1 + hi * RELIEF * M; bounds(land.height);
+    top = 1 + hi * RELIEF * M; yield* bounds(land.height);
   }
   if (view.land) { newLand(view.land); while (!terrain.done) { terrain.step(); await pause(0); } stats.terrainMs = performance.now() - bakeStart; }
   return {
@@ -210,6 +216,8 @@ export async function create(ctx) {
       if (land && (terrain.key !== land.key || grown && terrain.outgrown())) newLand(land);
       if (terrain.done) grown = false;
       if (!terrain.done) { terrain.step(); if (terrain.done) stats.terrainMs = performance.now() - bakeStart; }
+      else if (rising && land) { if (rising.key !== land.key) rising.start(land); rising.step(); if (rising.done) { const old = terrain; use(rising); rising = null; old.dispose(); } }
+      if (view.a && view.a !== counted) { counted = view.a; const t = counted.sites; let big = 0; for (let r = 0; r < t.n; r++) big = Math.max(big, t.at(r, data.S.pop)); const u = Math.min(1, Math.max(0, Math.log10(Math.max(1, big) / 150) / 1.5)); U.uCity.value = u * u * (3 - 2 * u); }
       if (view.a && tex.ready) soak(dt);
       overlay(dt);
       const hi = U.uEyeHi.value, lo = U.uEyeLo.value;
@@ -220,9 +228,10 @@ export async function create(ctx) {
       mesh.visible = terrain.key !== null;
     },
     /** Screenshots wait for the terrain and for the dye of the frame on show. */
-    ready() { return terrain.done && !!view.a && !!dye.has(view.a) && !!dye.has(view.b) && pair[0] === dye.has(view.a); },
+    warm() { return dye.sets.flatMap(s => [s.dye, s.net].map(t => [() => renderer.initRenderTarget(t)])); },
+    ready() { return terrain.done && !rising && !!view.a && !!dye.has(view.a) && !!dye.has(view.b) && dye.measured === data.busiest.version && dye.has(view.a).face >= 6 && dye.has(view.b).face >= 6 && pair[0] === dye.has(view.a); },
     dispose() {
-      offs.forEach(f => f()); scene.remove(mesh); geo.dispose(); mat.dispose(); terrain.dispose(); dye.dispose(); baker.dispose();
+      offs.forEach(f => f()); scene.remove(mesh); geo.dispose(); mat.dispose(); terrain.dispose(); rising?.dispose(); dye.dispose(); baker.dispose();
       if (ctx.surface?.detail === follow) ctx.surface.detail = null;
       if (ctx.globe?.stats === stats) ctx.globe = null;
     }

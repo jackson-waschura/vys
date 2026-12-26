@@ -7,6 +7,7 @@ import { compile, conditions } from './compile.js';
 import { build } from './build.js';
 import { makeLooks, dye } from './looks.js';
 import { Crowd } from './crowd.js';
+import { figures } from './build-worker.js';
 import { MOVES, wear } from './folk.js';
 import { beside, hold, need } from './crew.js';
 
@@ -39,7 +40,7 @@ export class Show {
     this.root = new THREE.Group(); this.scene.add(this.root);
     this.ground = new Ground(this.yard, this.root, { size: 44, n: 24, px: 640 });
     this.puffs = new Puffs(this.yard, this.root, { most: 420 });
-    this.crowd = new Crowd(this.yard, this.root, 5); this.people = true; this._at = [0, 0, 0, 0];
+    this.crowd = new Crowd(this.yard, this.root, 5, figures()); this.people = true; this._at = [0, 0, 0, 0];
     this.yaw = .7; this.pitch = .38; this.zoom = 1; this.auto = true; this.T = 0; this.time = 0; this.hour = 10;
     this.env = { speed: 2.5, wind: 7, temp: 15 }; this.fast = 1; this.fire = 1; this.frost = 0;
     this.focus = new THREE.Vector3(0, 1.5, 0); this.want = new THREE.Vector3(0, 1.5, 0); this.dist = this.wantDist = 10;

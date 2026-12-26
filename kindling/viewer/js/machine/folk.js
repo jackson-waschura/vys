@@ -16,8 +16,9 @@ const HIP = .80, THIGH = .40, SHIN = .40, UPPER = .26, FORE = .25, SHY = .43, SH
 export const WEAR = { hoe: 1, basket: 2, axe: 3, pick: 4, sack: 5, mallet: 6, shovel: 7, board: 8, spear: 9, shield: 10, cloak: 11, tall: 12, banner: 13, straw: 14, bun: 15, beard: 16, cap: 17, apron: 18, cane: 19, hood: 20, stool: 21, crown: 22 };
 export const wear = (...names) => names.reduce((m, n) => m | 1 << WEAR[n], 0);
 
-export function figure() {
-  const k = new Kit(), on = (body, acc = 0) => { k.body = body; k.block = acc; };
+/** fine < 1: the same figure with fewer corners, for people a few pixels tall. */
+export function figure(fine = 1) {
+  const k = new Kit(fine), on = (body, acc = 0) => { k.body = body; k.block = acc; };
   // ---- torso: tunic with a flared skirt, belt
   on(TORSO); k.mat = X.cloth; k.seed = 1;
   k.lathe([[.215, -.27], [.205, -.25], [.150, -.02], [.142, .06], [.168, .26], [.172, .36], [.135, .45], [.062, .50], [0, .50]], 14);

@@ -111,7 +111,7 @@ async function start(place, more = {}) {
     if (o.frame !== undefined) clock.seek(o.frame);
     const dir = new THREE.Vector3(), d = Math.PI / 180;
     let has = true;
-    if (o.site !== undefined) grid.dir(data.sites[o.site].cell, dir);
+    if (o.site !== undefined) has = !!ctx.home(o.site, dir);
     else if (o.cell !== undefined) grid.dir(o.cell, dir);
     else if (o.lat !== undefined) dir.set(Math.cos(o.lat * d) * Math.cos((o.lon || 0) * d), Math.cos(o.lat * d) * Math.sin((o.lon || 0) * d), Math.sin(o.lat * d));
     else has = false;
@@ -129,6 +129,11 @@ async function start(place, more = {}) {
   for (const k of ['frame', 'cell', 'site', 'lat', 'lon', 'height', 'heading', 'tilt']) { const v = num(k) ?? (hash[k] === undefined || hash[k] === '' ? undefined : +hash[k]); if (Number.isFinite(v)) begin[k] = v; }
   if (begin.site !== undefined && !Object.keys(data.sites).length) await new Promise(ok => bus.on('data', e => e.name === 'sites' && ok()));
   go(begin);
+  // a river keeps a town off the middle of its cell: aim again once the land is here to tell, unless somebody has moved since
+  if (begin.site !== undefined) {
+    const aim = () => { if (mine !== app || mine.touched || rig.flight) return; if (ctx.region && ctx.view.land && ctx.view.a) go({ site: begin.site }); else setTimeout(aim, 100); };
+    setTimeout(aim, 100);
+  }
 
   Object.assign(window.__kindling, {
     app, ctx, go, error: undefined,

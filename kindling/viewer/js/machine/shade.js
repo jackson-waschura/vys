@@ -6,6 +6,7 @@
 // whole machine, however many wheels it has, be one draw call.
 import * as THREE from 'three';
 import { N_LOOKS } from './looks.js';
+import { tagFloats } from './kit.js';
 
 /** Rows of rigid motions. Row layout: texel 0 = state (4 floats), then 3 texels per body. */
 export class Bones {
@@ -299,11 +300,5 @@ export class Yard {
     }
   }
   dispose() { this.target?.dispose(); this.target?.depthTexture?.dispose(); this.looksTex.dispose(); this.bones.tex.dispose(); this.machineMat.dispose(); this.machineDepth.dispose(); }
-}
-function tagFloats(t, n, people) {
-  // bytes 0..255 are read back as whole numbers; heat and block travel normalised for the fragment shader
-  const f = new Float32Array(n * 4);
-  for (let i = 0; i < n * 4; i += 4) { f[i] = t[i]; f[i + 1] = t[i + 1]; f[i + 2] = t[i + 2] / 255; f[i + 3] = people ? t[i + 3] : t[i + 3] / 255; }
-  return f;
 }
 const smooth = (a, b, x) => { x = Math.min(1, Math.max(0, (x - a) / (b - a))); return x * x * (3 - 2 * x); };

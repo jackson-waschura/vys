@@ -33,7 +33,7 @@ void main() {
 export const FRAG = `${FIELD_GLSL}${REMAP_GLSL}${NOISE_GLSL}${BAKED_GLSL}${TANGENT_GLSL}${DYE_GLSL}${CLOUD_GLSL}
 in vec3 vRel; in vec2 vAB; flat in float vFace; in float vMetres;
 uniform sampler2DArray uGeo, uAux, uDyeA, uDyeB, uNetA, uNetB;
-uniform float uGeoRes, uDyeRes, uDyeMix, uPx, uTime, uEyeH, uNightGlow, uHaveDye;
+uniform float uGeoRes, uDyeRes, uDyeMix, uPx, uTime, uEyeH, uNightGlow, uHaveDye, uCity;
 uniform vec3 uEyeHi, uEyeLo, uSunDir, uRight, uUp;
 uniform vec4 uAir, uOver, uCut;          // uOver: overlay ids and strengths; uCut: hole for a closer layer (dir, chord)
 uniform int uDetail;
@@ -181,7 +181,8 @@ void main() {
   col = mix(col, vec3(.965,.925,.855), smoothstep(26., 0., h) * ground * .4);                   // hem of sand
   // rivers
   float lowR = smoothstep(38., 23., uEyeH);                                                     // region.js draws the real bed from about 25 km down
-  float river = smoothstep(.08 + .64 * lowR, .34 + .52 * lowR, aux.r + fine * .10 * lowR) * ground;
+  float nearR = smoothstep(700., 130., uEyeH) * (1. - lowR);                                    // a thread that shows from orbit would be a lake from here
+  float river = smoothstep(.08 + .64 * lowR + .19 * nearR, .34 + .52 * lowR + .24 * nearR, aux.r + fine * .10 * lowR) * ground;
   col = mix(col, mix(vec3(.400,.560,.580), vec3(.860,.900,.900), smoothstep(.25, .7, F0.b)), river * .80);
 
   // ---- stains: pollution creeps, ash lies ----
@@ -297,7 +298,7 @@ void main() {
      (.45 + .75 * clamp(lit, 0., 1.6)) * (1. + snow * .5) + vec3(.004,.006,.013);
   c = mix(night, c, day);
   float ppl = F2.g * uHaveDye, pw = F2.b;
-  // hearths and lamps: sparks whose number follows the people and whose colour follows the power
+  // hearths and lamps: sparks whose number follows the people (uCity: villages 0, a true city 1) and whose colour follows the power
   float glow = 0.;
   if (dark > 0. && ppl > .04) {
     // three sizes of spark at once; as you come down the coarse ones thin out and finer ones take their place
@@ -306,7 +307,7 @@ void main() {
       float sc = exp2(floor(gl) + float(i)), wgt = i == 0 ? 1. - fract(gl) : i == 2 ? fract(gl) : 1.;
       vec2 q = vAB * .7854 / sc + vec2(noise(d / sc * .11).x, noise(d / sc * .11 + 5.).y) * 1.6, qi = floor(q);
       vec2 rr = fract(sin(vec2(dot(qi, vec2(127.1, 311.7)), dot(qi, vec2(269.5, 183.3))) + vFace * 17. + float(i) * 3.) * 43758.5453);
-      float many = smoothstep(.12, .95, ppl) * .20 + net.r * (.12 + .25 * net.r) * step(.1, ppl), on = step(rr.x, many);
+      float many = (smoothstep(.12, .95, ppl) * .20 + net.r * (.12 + .25 * net.r) * step(.1, ppl)) * mix(.05, 1., uCity), on = step(rr.x, many);
       float rad = length(fract(q) - .5 - (vec2(rr.y, fract(rr.x * 997.)) - .5) * .55), flick = .86 + .14 * sin(uTime * (3. + rr.y * 5.) + rr.x * 40.);
       glow += on * smoothstep(.40, .05, rad) * (.45 + .75 * rr.y) * flick * wgt * 1.15;
     }

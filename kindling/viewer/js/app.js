@@ -36,6 +36,10 @@
 //                 surface.detail = (vec3, metres) => metres to add relief the camera and people then follow
 //       rig       camera control: flyTo({dir, height_km, heading, tilt}), jump(...), inset, tool (below), height_km
 //       upload    upload.take(bytes) -> true if this rendered frame may still send that much to the GPU
+//       home      home(site uid, out) -> unit vector to the heart of a town, or null: what to fly to
+//       chore     chore(key, steps): work that may wait, done in the spare time of coming pictures. `steps` is a generator
+//                 function that yields every millisecond or so. Asked again under the same key while it waits, the new one
+//                 takes its place; while it is under way, the new one follows it. Screenshots do it at once.
 //       view      the object passed to update
 // view  t a b mix height_km focus zoom sun px       as in the contract. `a` and `b` are never null once anything
 //       loaded: while scrubbing they are the nearest frame in memory and `exact` is false.
@@ -169,6 +173,13 @@ export class App {
       // one item larger than the budget is let through when nothing else was sent this frame, so it cannot starve
       upload: { left: 0, fresh: true, take(bytes) { if (bytes > this.left && !this.fresh) return false; this.left -= bytes; this.fresh = false; return true; } }
     };
+    this.chores = new Map(); this.starved = 0;
+    // the heart of a town, which a river keeps off the middle of its cell; the middle until region.js is in
+    this.ctx.home = (site, out) => { const s = this.data.sites[site]; return !s ? null : this.ctx.region?.home(site, out) || this.grid.dir(s.cell, out); };
+    this.ctx.chore = (key, steps) => {
+      if (this.opts.shot) { for (const it = steps(); !it.next().done;); return; }
+      const c = this.chores.get(key); if (c?.run) c.then = steps; else this.chores.set(key, { steps, run: null, then: null });
+    };
     this.wire();
     this.resize();
     this.watch = new ResizeObserver(() => this.resize());
@@ -247,6 +258,18 @@ export class App {
     this.bus.emit('layers', this.layers.map(l => l.name));
   }
 
+  /** Go on with what was put off, for about `ms`. */
+  work(ms) {
+    const until = performance.now() + ms;
+    for (const [key, c] of this.chores) {
+      try {
+        c.run ||= c.steps();
+        for (;;) { if (c.run.next().done) break; if (performance.now() > until) return; }
+      } catch (e) { console.warn(`${key} could not be finished`, e); }
+      this.chores.delete(key); if (c.then) this.chores.set(key, { steps: c.then, run: null, then: null });
+      if (performance.now() > until) return;
+    }
+  }
   /** Line up every material there is, so that its shader is built before it is first drawn. */
   warm() { clearTimeout(this.warmer); this.warmer = setTimeout(() => { this.cold ||= []; this.gather = true; }, 400); }
   warmed = new WeakSet();
@@ -256,16 +279,21 @@ export class App {
     const { renderer, scene, camera } = this, cold = this.cold;
     if (this.gather) {
       this.gather = false;
-      const add = (o, target) => o.traverse(x => { for (const m of [x.material].flat()) if (m && !this.warmed.has(m)) { this.warmed.add(m); cold.push([x, target]); } });
+      const add = (o, target) => typeof o === 'function' ? cold.push([o]) : o.traverse(x => { for (const m of [x.material].flat()) if (m && !this.warmed.has(m)) { this.warmed.add(m); cold.push([x, target]); } });
       for (const l of this.layers) if (!l.off && l.raw?.warm) try { for (const [o, target] of l.raw.warm() || []) add(o, target); } catch (e) { console.warn(`${l.name}: warm failed`, e); }
+      if (!this.primed) { this.primed = true; for (const s of this.tex.sets) add(() => renderer.initTexture(s.tex)); }
       add(scene, null);                                     // last: warm() may just have put something there
       return;
     }
-    const [o, target] = cold.shift(), old = renderer.getRenderTarget();
+    const [o, target] = cold.shift();
+    if (typeof o === 'function') { try { if (o() === false) cold.push([o]); } catch (e) { console.warn('something could not be made ready ahead', e); } if (!cold.length) this.cold = null; return; }
+    const old = renderer.getRenderTarget();
     // the object alone, without its children, with the lights of the whole scene
     const kids = o.children; o.children = NONE;
     try { renderer.setRenderTarget(target); renderer.compile(o, camera, scene); } catch (e) { console.warn('a shader could not be built ahead', e); }
     finally { o.children = kids; renderer.setRenderTarget(old); }
+    // asking a new shader what it wants to be fed takes as long again, once it is built
+    for (const m of [o.material].flat()) cold.push([() => { const p = renderer.properties.get(m).currentProgram; if (!p) return; if (!p.isReady()) return false; p.getUniforms(); p.getAttributes(); }]);
     if (!cold.length) this.cold = null;
   }
 
@@ -277,9 +305,7 @@ export class App {
     bus.on('grow', ({ n }) => { clock.setLength(n); });
     bus.on('goto', g => {
       if (g.frame !== undefined || g.step !== undefined) clock.seek(g.frame ?? clock.frameOfStep(g.step));
-      let cell = g.cell;
-      if (g.site !== undefined && data.sites[g.site]) cell = data.sites[g.site].cell;
-      const to = g.dir || (cell >= 0 ? grid.dir(cell, dir) : null);
+      const to = g.dir || (g.site !== undefined && this.ctx.home(g.site, dir)) || (g.cell >= 0 ? grid.dir(g.cell, dir) : null);
       if (to || g.height_km) { this.touched = true; rig.flyTo({ dir: to || undefined, height_km: g.height_km, heading: g.heading, tilt: g.tilt }); }
     });
     bus.on('god', a => { if (!data.send({ god: a, at_step: clock.follow ? null : Math.round(clock.step) })) this.ui.toast('This is a recording. Start a live planet to change it.'); });
@@ -489,6 +515,7 @@ export class App {
     this.chipClock.begin();
     this.renderer.render(this.scene, this.camera);
     this.chipClock.end();
+    if (this.chores.size) { const spare = 9 - (performance.now() - t0); if (spare > 1.5 || ++this.starved > 3) { this.starved = 0; this.work(Math.min(4, Math.max(2, spare))); } }
     if (this.cold && !rig.dragging && !rig.flight && performance.now() - t0 < 8) { this.cold.length || this.gather ? this.heat() : this.cold = null; }
     this.frames++;
     P.gap[P.at] = ms; P.work[P.at] = this.lastWork = performance.now() - t0; P.at = (P.at + 1) % P.gap.length;

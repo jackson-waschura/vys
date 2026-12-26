@@ -8,6 +8,7 @@
 import * as THREE from 'three';
 import { M } from '../grid.js';
 import { Crowd } from '../machine/crowd.js';
+import { figures } from '../machine/build.js';
 import { MOVES, POSE, wear } from '../machine/folk.js';
 import { hash } from '../machine/kit.js';
 import { beside, hold, need } from '../machine/crew.js';
@@ -27,6 +28,7 @@ const cl = (x, a, b) => Math.min(b, Math.max(a, x)), wrap = a => a - Math.PI * 2
 export function create(ctx) {
   const { data, bus, rig, view } = ctx, P = data.P, S = data.S;
   let crowd = null, yard = null, folk = [], epoch = -1, uid = -1, plan = null, homes = [], seats = [], fields = [], tick = 0, near = null, chosen = -1, frameRef = null, head = -1, leader = null;
+  let shapes = null, fresh = false; const model = () => figures().then(f => { shapes = f; });          // takes a quarter of a second on a phone, so not here and not when the first town comes near
   const v = new THREE.Vector3();
   const names = document.createElement('div'); names.className = 'yard-names'; names.setAttribute('aria-hidden', 'true');
   names.style.cssText = 'position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:0;contain:strict'; (document.querySelector('#view')?.parentNode || document.body).insertBefore(names, document.querySelector('#view')?.nextSibling || null);
@@ -181,11 +183,13 @@ export function create(ctx) {
   return {
     update(vw, dt) {
       const W = ctx.workshop;
+      if (!shapes) { if (W) model(); return; }
       if (!W || !view.a || W.dist > FAR) { if (crowd && (!W || W.yard !== yard)) gone(); else { crowd?.part.count(0); tags.forEach(hide); } return; }
-      if (W.yard !== yard || !crowd) { gone(); yard = W.yard; crowd = new Crowd(yard, W.group, MOST[ctx.opts.quality]); }
+      if (W.yard !== yard || !crowd) { gone(); yard = W.yard; crowd = new Crowd(yard, W.group, MOST[ctx.opts.quality], shapes); if (!ctx.app.opts.shot) return; }
       if (W.uid !== uid || !near) { folk = []; uid = W.uid; epoch = -1; }
       const now = view.time;
-      if (epoch !== W.epoch || !plan && tick % 60 === 0 && ctx.region?.town(uid)) { const had = !!plan; epoch = W.epoch; for (const p of folk) p.seat = null; survey(W); if (plan && !had) for (const p of folk) p.home = null; roll(W, true); }
+      if (epoch !== W.epoch || !plan && tick % 60 === 0 && ctx.region?.town(uid)) { const had = !!plan; epoch = W.epoch; for (const p of folk) p.seat = null; survey(W); if (plan && !had) for (const p of folk) p.home = null; if (!ctx.app.opts.shot) { fresh = true; return; } roll(W, true); }
+      else if (fresh) { fresh = false; roll(W, true); tick++; return; }
       else if (view.a !== frameRef && tick % 20 === 0) roll(W);
       tick++;
       const out = cl(W.dist * 1.7, 38, OUT), few = W.dist < 260 ? folk.length : Math.ceil(folk.length * cl(1.35 - W.dist / 750, .4, 1)), F = W.focus, E = W.eye, rate = Math.min(dt, .05); order.length = 0;
@@ -213,7 +217,7 @@ export function create(ctx) {
         crowd.bend(row);
         if (p.id >= 0 && !p.hidden) { p.far = span3(p.x - E[0], y - E[1], p.z - E[2]) * (p.id === chosen ? .001 : p.chief ? .4 : 1); order.push(p); }
       }
-      crowd.send(shown);
+      crowd.send(shown, W.dist);
       // names
       order.sort(byD); const n = NAMES[ctx.opts.quality]; let used = 0;
       for (let i = 0; i < order.length && used < n; i++) {
@@ -238,6 +242,8 @@ export function create(ctx) {
       }
       return best;
     },
+    warm() { model(); return []; },
+    ready() { return !ctx.workshop || !!shapes; },
     /** Where a person stands now, as a unit vector on the planet, or null when they are not in the yard. */
     where(id, out = new THREE.Vector3()) { const W = ctx.workshop, p = W && folk.find(q => q.id === id && !q.hidden); return p ? out.set(p.x, p.y, p.z).applyMatrix4(W.group.matrix).normalize() : null; },
     dispose() { offs.forEach(f => f()); gone(); names.remove(); }

@@ -102,6 +102,15 @@ export class Grid {
     return (v00 * (1 - s) + v10 * s) * (1 - t) + (v01 * (1 - s) + v11 * s) * t;
   }
 
+  /** The four corner texels of a padded face of RGBA bytes: the mean of the three around them. */
+  corners(dst, base) {
+    const p = this.n + 2, L = p - 1;
+    for (const [i, j, di, dj] of CORNERS) for (let k = 0; k < 4; k++) {
+      const x = i * L, y = j * L, q = (a, b) => dst[base + (b * p + a) * 4 + k];
+      dst[base + (y * p + x) * 4 + k] = (q(x + di, y) + q(x, y + dj) + q(x + di, y + dj)) / 3;
+    }
+  }
+
   /** Copy per-cell values of one face into padded texels: dst[k*stride + offset]. */
   padFace(src, face, dst, base, stride, offset, map) {
     const n = this.n, p = n + 2, P = this.padIndex, start = face * p * p;

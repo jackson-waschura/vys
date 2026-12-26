@@ -172,3 +172,12 @@ It stops after `--minutes` and carries on when run again. The twins show how muc
 Starting point: 923, 0, 249, 66, 0 and 161 people at the end; half of all towns gone after about 5 years, 14% last 80;
 56% of ended towns had joined another town and 28% had moved to a new place; no metal, though furnaces reach 900-1000 C on
 four of six planets; almost no raids; deaths of infancy 21%, hunger 21%, illness 14%, accident 10%, cold 9%.
+
+## Shared points in the viewer added later
+
+- `ctx.chore(key, steps)`: work cut into steps and done a little per picture. `warm()` of a layer may return functions, run the same way.
+- `ctx.home(site, out)`: where a town really stands (its square), not the middle of its map cell. `ctx.follow`, bus event `follow`.
+- `data.busiest`, `Course.scale`: roads, threads and carts are drawn relative to the busiest road of the recording.
+- An event's `kind` may be a name or a number. `data.why[id].headline` marks a proven cause; `event.story` names a story's sort.
+- `why.json` entries may also have `headline`, `verdict` (needed, held_back, changed, anyway, luck, unclear), `reruns`, `with_same`,
+  `with_trials`, `years`, `people`, `with_people`, `tries`. `trials` is 0 when the reruns bear out no claim about the event itself.

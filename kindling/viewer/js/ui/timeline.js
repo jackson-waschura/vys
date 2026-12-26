@@ -72,13 +72,15 @@ export function create(ctx) {
     w.shares.set(f.i, s);
     return s;
   };
-  function drawBand() {
-    bandDirty = false; bandAt = performance.now();
-    const c = pencil(cloth, W, HH), n = Math.max(2, clock.n), sum = data.manifest.summary || {}, pop = sum.pop || [], base = HH - 11;
+  /** In small steps, the drawing itself in one, so that the band never blinks. */
+  function* drawBand() {
+    const n = Math.max(2, clock.n), sum = data.manifest.summary || {}, pop = sum.pop || [], base = HH - 11;
     const X = f => f / (n - 1) * W;
     let top = 1; for (const p of pop) if (p > top) top = p;
     const Y = p => Math.sqrt(p / top) * (base - 2);
-    const sm = w.samples(260).filter(f => f.sites.n).map(f => [f.i, shareOf(f)]);
+    const sm = w.samples(260).filter(f => f.sites.n), shares = [];
+    yield; for (const f of sm) { shares.push([f.i, shareOf(f)]); if (shares.length % 12 === 0) yield; }
+    sm.length = 0; sm.push(...shares); yield;
     const cols = Math.ceil(W / 2), at = new Float32Array(BINS), low = new Float32Array(cols + 1).fill(base), edge = Array.from({ length: BINS }, () => new Float32Array(cols + 1));
     let k = 0;
     for (let i = 0; i <= cols; i++) {
@@ -88,12 +90,13 @@ export function create(ctx) {
       let u = base;
       for (let q = 0; q < BINS; q++) { at[q] = a ? a[1][q] + (b[1][q] - a[1][q]) * m : q ? 0 : 1; u -= at[q] * H; edge[q][i] = u; }
     }
-    let under = low;
+    const dyes = []; for (let q = 0; q < BINS; q++) { dyes.push(folkCss(ctx, (q + .5) / BINS)); if (q % 4 === 3) yield; }
+    const c = pencil(cloth, W, HH); let under = low;
     for (let q = 0; q < BINS; q++) {
       const e = edge[q];
       let any = false; for (let i = 0; i <= cols; i++) if (under[i] - e[i] > .05) { any = true; break; }
       if (any) {
-        c.fillStyle = sm.length ? folkCss(ctx, (q + .5) / BINS) : '#8c8672'; c.beginPath();
+        c.fillStyle = sm.length ? dyes[q] : '#8c8672'; c.beginPath();
         for (let i = 0; i <= cols; i++) c.lineTo(i / cols * W, e[i]);
         for (let i = cols; i >= 0; i--) c.lineTo(i / cols * W, under[i] + .4);
         c.fill();
@@ -149,7 +152,7 @@ export function create(ctx) {
     const x = f / Math.max(1, clock.n - 1) * W, bw = weave.parentNode.getBoundingClientRect();
     ghost.style.transform = `translateX(${x}px)`;
     preview.style.transform = `translateX(${clamp(x - 94, 8 - bw.left, innerWidth - bw.left - 196)}px)`;
-    if (fr && fr !== preview.frame) { preview.frame = fr; try { drawMap(ctx, pmap, fr); } catch { /* land not here yet */ } }
+    if (fr && fr !== preview.frame) { preview.frame = fr; ctx.chore('preview', () => drawMap(ctx, pmap, fr)); }
     pday.textContent = w.short(step);
     pline.textContent = `${count(sum.pop?.[i] || 0)} people, ${count(sum.machines?.[i] || 0)} machines`;
     let best = null; const reach = Math.max(1, clock.n / W * 5);
@@ -249,7 +252,7 @@ export function create(ctx) {
       if (now - tick > 120) {
         tick = now;
         captions(now, t);
-        if (bandDirty || (late && now - bandAt > 900)) { late = false; drawBand(); }
+        if ((bandDirty || (late && now - bandAt > 900)) && !drag) { late = bandDirty = false; bandAt = now; ctx.chore('band', drawBand); }
         const step = clock.step, i = Math.round(t), pop = data.manifest.summary?.pop?.[i], q = w.season(step).text;
         const A = `Year ${count(w.year(step))}`, B = q ? q[0].toUpperCase() + q.slice(1) : '', near = here(), C = near ? `${count(near[1])} at ${near[0]}, ${count(pop || 0)} in all` : pop === undefined ? '' : `${count(pop)} people`;
         if (A !== a) y.textContent = a = A;

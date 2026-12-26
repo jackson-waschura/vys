@@ -9,6 +9,8 @@
 //   data.land(i)     { height: Int16Array [C] m, plate, river: Uint8Array [C], key, index } or null
 //   data.keys        Map: frames kept in memory to scrub and to rush over, by i / frames per chunk, so keys.get(3) is the
 //                    first of chunk 3 and keys.get(3.25) one a quarter further; every one lies `data.every` after the last
+//   data.busiest     {goods, road: greatest byte of these fields, trade: t/week from one town to another, version} in all frames
+//                    seen so far; the files that hold moments from all of time come first, so it settles in the first seconds
 //   data.epoch       grows when history was rewritten and frames known by their number are no longer the same
 //   data.events, data.designs, data.cast, data.sites, data.why, data.mats   (empty until loaded; bus 'data' {name})
 //   data.eventById / designById: Map
@@ -63,6 +65,7 @@ export class Data {
     this.stats = { loaded: 0, evicted: 0, failed: 0, bytes: 0, lastMs: 0 };
     this.chunks = new Map();       // chunk index -> { frames, bytes, used }
     this.keys = new Map();         // chunk index -> first frame, kept for instant scrubbing
+    this.busiest = { goods: 0, road: 0, trade: 0, version: 0 };
     this.keyBytes = 0; this.every = Infinity; this.epoch = 0;
     this.lands = new Map();
     this.jobs = new Map();         // name -> { id, kind, ... }
@@ -154,7 +157,11 @@ export class Data {
     this.sowing = false; this.replan = true;
   }
   framesOf(d, number) {
-    const m = this.manifest, FC = m.fields.length * this.C;
+    const m = this.manifest, FC = m.fields.length * this.C, B = this.busiest, S = this.S, stride = m.site_fields.length;
+    let goods = d.most?.[this.F.flowgoods] || 0, road = d.most?.[this.F.road] || 0, trade = 0;
+    if (S.l0 !== undefined) for (let r = 0; r < d.sites.length; r += stride) for (let i = 0; i < 6; i++) if (d.sites[r + S.l0 + i * 2] >= 0) trade = Math.max(trade, d.sites[r + S.t0 + i * 2]);
+    // small rises are let pass: every step means painting the roads anew
+    if (goods > B.goods + 5 || road > B.road * 1.15 || trade > B.trade * 1.15) { B.goods = Math.max(B.goods, goods); B.road = Math.max(B.road, road); B.trade = Math.max(B.trade, trade); B.version++; }
     return d.at.map((o, j) => new Frame(this, number(j), d.fields.subarray(o, o + FC), new Table(d.sites, m.site_fields.length, d.siteAt[j], d.siteAt[j + 1]),
       new Table(d.people, m.person_fields.length, d.personAt[j], d.personAt[j + 1])));
   }

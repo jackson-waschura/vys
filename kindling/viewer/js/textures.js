@@ -73,13 +73,16 @@ export class FieldTextures {
     if (set.next !== frame) { set.next = frame; set.frame = null; set.layer = 0; }
     let sent = 0;
     const px = this.p * this.p, out = set.tex.image.data, C = this.data.C;
+    const P = this.grid.padIndex, words = set.words ||= new Uint32Array(out.buffer, out.byteOffset, out.length / 4), none = this.none ||= new Uint8Array(C);
     while (set.layer < LAYERS && sent < budget) {
-      const L = set.layer++, g = (L / 6) | 0, f = L % 6, base = L * this.layerBytes;
-      if (g < 3) for (let k = 0; k < 4; k++) {
-        const src = frame.field(GROUPS[g][k]);
-        if (src) this.grid.padFace(src, f, out, base, 4, k);
+      const L = set.layer++, g = (L / 6) | 0, f = L % 6, base = L * this.layerBytes, G = GROUPS[g];
+      if (g < 3) {
+        // four fields in one go, a word per texel; then the corners, where three faces meet
+        const a = frame.field(G[0]) || none, b = frame.field(G[1]) || none, c = frame.field(G[2]) || none, d = frame.field(G[3]) || none;
+        for (let i = f * px, e = i + px, o = base / 4; i < e; i++, o++) { const q = P[i]; words[o] = a[q] | b[q] << 8 | c[q] << 16 | d[q] << 24; }
+        this.grid.corners(out, base);
       } else {
-        const hue = frame.field('folk'), who = frame.field('people'), P = this.grid.padIndex;
+        const hue = frame.field('folk'), who = frame.field('people');
         if (hue && who) for (let k = 0, i = f * px, o = base; k < px; k++, i++, o += 4) {
           const c = P[i], w = who[c] / 255 * 127;
           out[o] = 128 + this.cos[hue[c]] * w; out[o + 1] = 128 + this.sin[hue[c]] * w; out[o + 2] = hue[c]; out[o + 3] = who[c];
@@ -128,6 +131,10 @@ export class FieldTextures {
     if (aOk && bOk) { this.show[0] = a; this.show[1] = b; this.mix = view.mix; this.ready = true; }
     else if (aOk) { this.show[0] = this.show[1] = a; this.mix = 0; this.ready = true; }
     this.settled = aOk && bOk;
+    if (view.next && this.settled && budget > 0) {                    // what comes after b, a little at a time, so that it is there when it is needed
+      const s = has(view.next) || this.sets.find(x => x !== a && x !== b);
+      if (s && s.frame !== view.next) { s.used = this.tick; budget -= this.fill(s, view.next, Math.min(budget, 30000)); }
+    }
     const u = this.uniforms;
     u.uFieldA.value = this.show[0].tex; u.uFieldB.value = this.show[1].tex; u.uMix.value = this.mix;
     return start - budget;

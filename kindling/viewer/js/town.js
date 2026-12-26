@@ -28,12 +28,20 @@ class Near {
     return false;
   }
 }
-/** arms: directions (radians, atan2(z, x)) in which roads leave. river: {angle, half} or null, through (0, 0). */
-export function layout(uid, arms, river) {
-  const R = seeded(uid * 7919 + 13), items = [], paint = [], add = (...a) => items.push(a), lay = (...a) => paint.push(a);
-  const half = river ? river.half : 0, rx = river ? cos(river.angle) : 1, rz = river ? sin(river.angle) : 0;
+/** Where a town begins: beside its river, never in it. */
+function seat(uid, river) {
+  const R = seeded(uid * 7919 + 13), half = river ? river.half : 0, rx = river ? cos(river.angle) : 1, rz = river ? sin(river.angle) : 0;
   const side = R() < .5 ? 1 : -1, nx = -rz * side, nz = rx * side;                 // towards the town's own bank
-  const off = river ? half + 40 + R() * 14 : 0, px = nx * off, pz = nz * off;     // the hearth
+  const off = river ? half + 40 + R() * 14 : 0;
+  return { R, half, rx, rz, nx, nz, px: nx * off, pz: nz * off };                   // p: the hearth
+}
+/** The hearth alone, long before the rest is laid out. */
+export function hearthOf(uid, river) { const s = seat(uid, river); return { x: s.px, z: s.pz }; }
+/** arms: directions (radians, atan2(z, x)) in which roads leave. river: {angle, half} or null, through (0, 0). */
+export function layout(uid, arms, river) { const g = laying(uid, arms, river); for (;;) { const r = g.next(); if (r.done) return r.value; } }
+/** The same in small steps, so that a picture need not wait for a whole town: each next() is about a millisecond of work. */
+export function* laying(uid, arms, river) {
+  const { R, half, rx, rz, nx, nz, px, pz } = seat(uid, river), items = [], paint = [], add = (...a) => items.push(a), lay = (...a) => paint.push(a);
   const across = (x, z) => x * nx + z * nz;                                         // > half: town side; < -half: far bank
   const wet = (x, z, m) => river && Math.abs(across(x, z)) < half + m;
 
@@ -76,6 +84,7 @@ export function layout(uid, arms, river) {
   if (river) ways.push(river.angle + (R() - .5) * .1, river.angle + PI + (R() - .5) * .1);
   const mains = ways.map((a, i) => walk(px + cos(a) * 13, pz + sin(a) * 13, a, 330 - i * 22, 13 + Math.max(0, i - 1) * 26, true));
   // a ring lane grows once the town is big enough, and side lanes off every arm
+  yield;
   for (const m of mains) {
     let flip = R() < .5 ? 1 : -1;
     for (let i = 2 + Math.floor(R() * 2); i < m.pts.length - 1; i += 3 + Math.floor(R() * 2.2)) {
@@ -86,6 +95,7 @@ export function layout(uid, arms, river) {
     }
   }
 
+  yield;
   // ---- works, before homes fill the ground ------------------------------------------------------------------------
   const works = [[], [], [], [], [], []];
   const work = (cat, kind, x, z, yaw, r) => { const list = works[cat]; list.push({ x, z, yaw }); add(kind, x, z, yaw, 1, .92 + R() * .2, cat, list.length - 1, R()); take(x, z, r); };
@@ -131,6 +141,7 @@ export function layout(uid, arms, river) {
     streets.push({ pts: line(px, pz, pit.x, pit.z, 14, R), main: false, cat: CAT.pit });
   }
 
+  yield;
   // ---- homes along the lanes, nearest to the hearth first ------------------------------------------------------------
   const lots = [];
   for (const st of streets) {
@@ -151,8 +162,11 @@ export function layout(uid, arms, river) {
   lots.sort((a, b) => a.d - b.d);
   const far = new Float32Array(MAX.home + 1).fill(24);
   let home = 0, store = 0, reach = 24;
+  yield;
+  let step = 0;
   for (const l of lots) {
     if (home >= MAX.home) break;
+    if (++step % 60 === 0) yield;
     if (wet(l.x, l.z, 9)) continue;
     const isHall = home === 3, isStore = !isHall && store < MAX.store && home >= store * 12 + 6, size = isHall ? 11 : 6.3;
     if (!free(l.x, l.z, size)) continue;
@@ -169,6 +183,7 @@ export function layout(uid, arms, river) {
   }
   for (let i = home; i <= MAX.home; i++) far[i] = reach;
 
+  yield;
   // ---- lanes appear with the first house that needs them ----------------------------------------------------------------
   for (const st of streets) {
     let need = 1e9;
@@ -189,9 +204,11 @@ export function layout(uid, arms, river) {
     for (let i = 0; i < 4; i++) { const s = (R() - .5) * 60 + (i - 1.5) * 34; if (bridge && Math.hypot(bridge.x - rx * s, bridge.z - rz * s) < 12) continue; if (i < 2) add('jetty', jx + rx * s, jz + rz * s, yaw, 1, 1, CAT.home, 10 + i * 30, R()); add('boat', nx * (half - 5) * (half > 7 ? 1 : .2) + rx * (s + 5), nz * (half - 5) * (half > 7 ? 1 : .2) + rz * (s + 5), Math.atan2(-rz, rx) + (R() - .5) * .3, .9 + R() * .4, 1, CAT.home, 8 + i * 22, R()); }
   }
 
+  yield;
   // ---- fields: blocks of strips, each block ploughed its own way ------------------------------------------------------------
   const plots = [], B = 122, tw = R() * PI, tc = cos(tw), ts = sin(tw);
   for (let i = -5; i <= 5; i++) for (let j = -5; j <= 5; j++) {
+    if (j === -5 && i % 3 === 0) yield;
     const u = (i + (j & 1) * .5 + (R() - .5) * .10) * B, w = (j + (R() - .5) * .10) * B * .98, x = px + tc * u - ts * w, z = pz + ts * u + tc * w, d = Math.hypot(x - px, z - pz);
     if (d > 610 || pit && Math.hypot(pit.x - x, pit.z - z) < 96) continue;
     const yaw = -tw + (R() - .5) * .30 + (R() < .5 ? PI / 2 : 0), n = 3 + Math.floor(R() * 3), len = 100 + R() * 12, c = cos(yaw), s = sin(yaw);
@@ -201,6 +218,7 @@ export function layout(uid, arms, river) {
       plots.push({ x: fx, z: fz, yaw, w: wd - 2.6, l, d: d + k * 6 + R() * 50 });
     }
   }
+  yield;
   plots.sort((a, b) => a.d - b.d);
   plots.slice(0, MAX.field).forEach((p, i) => { lay('field', p.x, p.z, p.yaw, p.l, p.w, CAT.field, i, R()); });
   return { uid, items, paint, far, homes: home, works, pit, half, hearth: { x: px, z: pz }, bank: { x: nx, z: nz }, river, arms: mains.map(m => m.pts) };

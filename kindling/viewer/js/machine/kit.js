@@ -30,7 +30,8 @@ export const hash = (a, b = 0, c = 0) => {
 };
 
 export class Kit {
-  constructor() {
+  constructor(fine = 1) {
+    this.fine = fine;                                                   // under 1: fewer corners on everything round
     this.cap = 4096; this.n = 0;
     this.pos = new Float32Array(this.cap * 3); this.pat = new Float32Array(this.cap * 3);
     this.nrm = new Int8Array(this.cap * 4); this.tag = new Uint8Array(this.cap * 4);
@@ -82,6 +83,7 @@ export class Kit {
   // ---- solids (centred on the frame unless said) --------------------------------------------------------------
   /** Box with chamfered edges. Grain runs along `grain` (0 x, 1 y, 2 z; default the longest side). */
   box(w, h, d, c = .02, grain = -1) {
+    if (this.fine < 1) c = 0;
     const s = [w / 2, h / 2, d / 2];
     c = Math.min(c, s[0] * .45, s[1] * .45, s[2] * .45);
     if (grain < 0) grain = w >= h && w >= d ? 0 : h >= d ? 1 : 2;
@@ -133,6 +135,7 @@ export class Kit {
   }
   /** Spin a profile [[r, y], ...] about the frame's y axis. Sharp where the profile bends by more than ~35 degrees. */
   lathe(prof, seg = 16, { a0 = 0, arc = TAU, wob = 0, heat, bore = false } = {}) {
+    if (this.fine < 1) seg = Math.max(4, Math.round(seg * this.fine));
     // outside is the side away from the axis, whichever way the profile was written
     let A = 0; const E = prof[prof.length - 1], S = prof[0], loop = [...prof, [0, E[1]], [0, S[1]]];
     if (!(S[0] === E[0] && S[1] === E[1])) { for (let i = 0; i < loop.length; i++) { const p = loop[i], q = loop[(i + 1) % loop.length]; A += p[0] * q[1] - q[0] * p[1]; } }
@@ -160,6 +163,7 @@ export class Kit {
   }
   /** Cylinder along y, chamfered; grain along y. `ends` false leaves it open. */
   cyl(r, h, seg = 14, { r1 = r, c = .012, ends = true } = {}) {
+    if (this.fine < 1) return this.lathe(ends ? [[0, -h / 2], [r, -h / 2], [r1, h / 2], [0, h / 2]] : [[r, -h / 2], [r1, h / 2]], seg);
     const H = h / 2; c = Math.min(c, r * .3, h * .3);
     return this.lathe(ends ? [[0, -H], [r - c, -H], [r, -H + c], [r1, H - c], [r1 - c, H], [0, H]] : [[r, -H], [r1, H]], seg);
   }
@@ -168,6 +172,7 @@ export class Kit {
     return this.lathe([[ri, H], [ri, -H], [r - c, -H], [r, -H + c], [r, H - c], [r - c, H], [ri, H]], seg);
   }
   torus(R, r, seg = 20, sides = 7, { a0 = 0, arc = TAU } = {}) {
+    if (this.fine < 1) { seg = Math.max(6, Math.round(seg * this.fine)); sides = 3; }
     const s = this.n;
     for (let i = 0; i <= seg; i++) {
       const a = a0 + arc * i / seg, c = Math.cos(a), sn = Math.sin(a);
@@ -181,6 +186,7 @@ export class Kit {
   }
   /** Round bar along a list of world points. */
   hose(pts, r, sides = 7, { ends = true, r1 = r, cap = this.cap2?.[this.mat] } = {}) {
+    if (this.fine < 1) sides = 3;
     let N = null; const rings = [], K = pts.length;
     let along = 0;
     this.push(); this.o = [0, 0, 0]; this.X = [1, 0, 0]; this.Y = [0, 1, 0]; this.Z = [0, 0, 1];
@@ -235,6 +241,7 @@ export class Kit {
   }
   /** Double-sided curved sheet: f(u, v) -> [x, y, z] in the frame, u and v in 0..1. */
   sheet(f, nu = 6, nv = 6, { thick = .012, pu = 1, pv = 1 } = {}) {
+    if (this.fine < 1) { nu = Math.max(2, Math.round(nu * this.fine)); nv = Math.max(2, Math.round(nv * this.fine)); }
     const e = 1e-3, N = (u, w) => {
       const a = f(Math.min(1, u + e), w), b = f(Math.max(0, u - e), w), c = f(u, Math.min(1, w + e)), d = f(u, Math.max(0, w - e));
       return v3.unit(v3.cross(v3.sub(a, b), v3.sub(c, d)));
@@ -273,6 +280,7 @@ export class Kit {
   }
   /** Rounded lump, squashed by (sx, sy, sz) and made uneven. */
   lump(sx, sy = sx, sz = sx, rough = .12, seg = 8, rows = 5) {
+    if (this.fine < 1) { seg = Math.max(4, Math.round(seg * this.fine)); rows = Math.max(3, Math.round(rows * this.fine)); }
     const s = this.n, k = this.seed * 100 | 0;
     for (let i = 0; i <= rows; i++) for (let j = 0; j <= seg; j++) {
       const t = Math.PI * i / rows, a = TAU * j / seg, q = 1 + rough * (hash(i, j % seg, k) - .5) * 2 * Math.sin(t) + (i === 0 || i === rows ? 0 : 0);
@@ -318,3 +326,10 @@ export class Ghost extends Kit {
   done() { return { n: 0, tris: 0, pos: [] }; }
 }
 for (const m of ['at', 'move', 'turnX', 'turnY', 'turnZ', 'push', 'pop', 'box', 'bar', 'lathe', 'cyl', 'tube', 'torus', 'hose', 'plateau', 'sheet', 'helix', 'lump', 'rivet', 'bakeShade']) Ghost.prototype[m] = function () { return this; };
+
+export function tagFloats(t, n, people) {
+  // bytes 0..255 are read back as whole numbers; heat and block travel normalised for the fragment shader
+  const f = new Float32Array(n * 4);
+  for (let i = 0; i < n * 4; i += 4) { f[i] = t[i]; f[i + 1] = t[i + 1]; f[i + 2] = t[i + 2] / 255; f[i + 3] = people ? t[i + 3] : t[i + 3] / 255; }
+  return f;
+}

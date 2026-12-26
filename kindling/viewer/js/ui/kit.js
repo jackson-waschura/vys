@@ -235,9 +235,9 @@ class Words {
     rig.flyTo({ dir: this.spot(e, km), height_km: km }).then(start);
   }
   /** The hearth of the town where it happened when we look from close by, else the middle of the cell. */
-  spot(e, km) { const { rig, grid, region } = this.ctx, v = rig.focus.clone(); return km < 40 && e.site_uid >= 0 && region?.home?.(e.site_uid, v) || grid.dir(this.cell(e), v); }
+  spot(e, km) { const { rig, grid, home } = this.ctx, v = rig.focus.clone(); return km < 40 && e.site_uid >= 0 && home(e.site_uid, v) || grid.dir(this.cell(e), v); }
   goPlace(e) { const km = this.height(e); if (this.cell(e) >= 0) this.ctx.rig.flyTo({ dir: this.spot(e, km), height_km: km }); }
-  goSite(uid, km) { const { rig, region } = this.ctx, v = rig.focus.clone(); if (region?.home?.(uid, v)) rig.flyTo({ dir: v, height_km: km }); else this.goCell(this.siteRow(uid)?.get('cell') ?? this.d.sites[uid]?.cell ?? -1, km); }
+  goSite(uid, km) { const { rig, home } = this.ctx, v = rig.focus.clone(); if (home(uid, v)) rig.flyTo({ dir: v, height_km: km }); else this.goCell(this.siteRow(uid)?.get('cell') ?? this.d.sites[uid]?.cell ?? -1, km); }
   goCell(cell, km) { const { rig, grid } = this.ctx; if (cell >= 0) rig.flyTo({ dir: grid.dir(cell, rig.focus.clone()), height_km: km }); }
 }
 
@@ -274,28 +274,32 @@ export const meter = (label, x, text, cls = '') => h('div.meter' + (cls ? '.' + 
 
 // The whole planet as a small flat map: relief as cloth, peoples as dye. Used by the time preview.
 const maps = new WeakMap();
-export function drawMap(ctx, canvas, frame, W = 144, H = 72) {
+/** In small steps, for ctx.chore: a generator that has drawn the frame when it is done. */
+export function* drawMap(ctx, canvas, frame, W = 144, H = 72) {
   const { grid, data } = ctx;
   let m = maps.get(ctx);
   if (!m || m.W !== W) {
     m = { W, cell: new Int32Array(W * H), land: null, base: new Uint8ClampedArray(W * H * 3), img: new ImageData(W, H) };
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    for (let y = 0; y < H; y++) { if (y % 12 === 11) yield; for (let x = 0; x < W; x++) {
       const la = Math.PI / 2 - (y + .5) / H * Math.PI, lo = (x + .5) / W * 2 * Math.PI - Math.PI;
       m.cell[y * W + x] = grid.locate(Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la));
-    }
+    } }
     maps.set(ctx, m);
   }
   const L = data.land(frame.i);
   if (L && m.land !== L.key) {
-    m.land = L.key;
+    m.land = null;
     for (let p = 0; p < W * H; p++) {
+      if (p % 1500 === 1499) yield;
       const c = m.cell[p], z = L.height[c], s = clamp((z - L.height[m.cell[p % W ? p - 1 : p]]) / 900, -.25, .25);
       const k = z < 0 ? [58, 92, 108] : [206, 190, 156];
       for (let i = 0; i < 3; i++) m.base[p * 3 + i] = k[i] * (1 + s + (z < 0 ? clamp(z / 9000, -.35, 0) : 0));
     }
+    m.land = L.key;
   }
   const o = m.img.data, ppl = frame.field('people'), folk = frame.field('folk'), snow = frame.field('snow'), cache = m.dye ||= {};
   for (let p = 0; p < W * H; p++) {
+    if (p % 1500 === 1499) yield;
     const c = m.cell[p], q = p * 4, a = ppl ? Math.min(1, ppl[c] / 120) : 0, w = snow && snow[c] > 90 ? .55 : 0;
     const hue = folk ? folk[c] >> 3 : 0, dye = cache[hue] ||= rgb(folkCss(ctx, hue / 32));
     for (let i = 0; i < 3; i++) { const b = m.base[p * 3 + i]; o[q + i] = (b + (235 - b) * w) * (1 - a) + dye[i] * a; }

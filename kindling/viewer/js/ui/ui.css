@@ -143,6 +143,11 @@ h3 { font-size: var(--t1); margin: var(--s4) 0 var(--s2); }
 .log .item[aria-current="true"] { background: var(--paper-3); } .log .needle { position: absolute; left: 12px; right: 12px; height: 2px; background: var(--madder); pointer-events: none; z-index: 1; margin-top: -1px; }
 
 
+/* A cause that was tested: two linked rings. */
+.why { flex: none; position: relative; width: 22px; height: 14px; } .why[hidden] { display: none; }
+.why::before, .why::after { content: ""; position: absolute; top: 1px; width: 12px; height: 12px; border: 2px solid var(--ink-2); border-radius: 50%; box-sizing: border-box; } .why::before { left: 0; } .why::after { right: 0; }
+.chip[aria-pressed="true"] .why::before, .chip[aria-pressed="true"] .why::after { border-color: currentColor; }
+
 /* tree */
 .treebox { overflow: auto; background: var(--paper-2); margin: 0 calc(-1 * var(--s4)); max-height: 420px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; } .treebox svg { display: block; margin: 0 auto; } .treebox text { font: 500 15px var(--sans); fill: var(--ink); } .treebox g[role="button"] { cursor: pointer; } .treebox g[role="button"]:hover circle, .treebox g:focus-visible circle.dot { stroke: var(--ink); stroke-width: 2.5; }
 

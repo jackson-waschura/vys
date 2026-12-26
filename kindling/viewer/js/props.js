@@ -166,7 +166,10 @@ const LOW = {
   bridge(s) { const N = 3, f = t => .62 + 2 * Math.sin(t * Math.PI); for (let i = 0; i < N; i++) { const a = i / N, b = (i + 1) / N, x = a - .5, X = b - .5; s.quad([x, f(a), 2.4], [X, f(b), 2.4], [X, f(b), -2.4], [x, f(a), -2.4], S); s.quad([x, f(a) - 1, 2.4], [X, f(b) - 1, 2.4], [X, f(b), 2.4], [x, f(a), 2.4], S); } },
   heap(s) { s.turned([[4.4, 0], [1.6, 2.8], [0, 3.6]], 5, PART.spoil); },
   bush(s) { s.turned([[.8, 0], [1.1, .8], [0, 1.6]], 4, PART.leaf); },
-  broad(s) { s.turned([[1.3, 1.2], [2.9, 3.6], [1.9, 6.4], [0, 7.3]], 5, PART.leaf); },
+  broad(s) {
+    const lobe = (x, y, z, rings, sides, phase) => { const from = s.p.length; s.turned(rings, sides, PART.leaf, x, z, phase); for (let i = from; i < s.p.length; i += 3) { const a = s.p[i] - x, b = s.p[i + 1] - y, c = s.p[i + 2] - z, l = Math.hypot(a, b, c) || 1; s.n[i] = a / l; s.n[i + 1] = b / l; s.n[i + 2] = c / l; } };      // lit as if it were round
+    lobe(-.1, 3.3, 0, [[2.55, 2.6], [1.95, 5.9], [0, 7.2]], 7, 0); lobe(1.75, 2.2, .95, [[1.6, 2.4], [0, 4.8]], 5, .1);
+  },
   conifer(s) { s.turned([[2.1, 1.1], [1.0, 4.6], [0, 8.6]], 5, PART.leaf); },
   cart(s) { s.box(0, .5, 0, 3.2, 1.3, 1.7, PART.load, PART.load, .8); s.box(3.7, .4, 0, 2.2, 1.2, .75, PART.trunk); }
 };

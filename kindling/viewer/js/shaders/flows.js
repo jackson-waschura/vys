@@ -21,7 +21,7 @@ vec3 wayAt(int w, float t, out vec3 along) {
 
 export const threadVert = (P, ROWS) => `${FIELD_GLSL}${GROUND_GLSL}${DYE_GLSL}${LIGHT_GLSL}${WAY_GLSL(P, ROWS)}
 in vec4 aL, aT, aH;       // way, km, seed, fade | t/week there and back: frame a, frame b | hue at each end, -, -
-uniform float uPx, uLeast;
+uniform float uPx, uLeast, uUnit;       // uUnit: t/week that count as one
 out vec2 vQ; out float vS; flat out vec4 vT; flat out vec3 vCa, vCb; out vec3 vD; flat out vec2 vK; out float vDay;
 void main() {
   vec2 t = mix(aT.xy, aT.zw, uMix); float most = t.x + t.y, show = smoothstep(uLeast * .45, uLeast * 1.8, most) * aL.w;
@@ -29,17 +29,17 @@ void main() {
   int w = int(aL.x + .5); vec3 along, rel = wayAt(w, position.x, along), eye = uEyeHi + uEyeLo, d = normalize(eye + rel);
   float dist = length(rel); vec3 V = -rel / dist;
   float face = smoothstep(.05, .16, dot(d, V));                            // fades towards the horizon; one hidden end must not fling the strip away
-  float wide = (2.6 + 1.5 * log2(1. + most / max(uLeast, .02))) * uPx * dist; wide = min(wide, 7. * uPx * dist);
+  float wide = (2.6 + 1.5 * log2(1. + most / max(uLeast, .02 * uUnit))) * uPx * dist; wide = min(wide, 7. * uPx * dist);
   rel += normalize(cross(d, along)) * position.y * wide + d * (max(metresAt(d), 0.) * RELIEF * M);
   rel *= .985;
   vQ = vec2(position.y * wide / (uPx * dist), face); vS = position.x * aL.y; vT = vec4(t, show, aL.z); vCa = folkDye(aH.x); vCb = folkDye(aH.y); vD = d; vK = vec2(aL.y, 0.); vDay = dayAt(d);
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
 export const THREAD_FRAG = `precision highp float; ${SMALL}
-uniform float uOff, uGap, uStrength; in vec2 vQ; in float vS; flat in vec4 vT; flat in vec3 vCa, vCb; in vec3 vD; flat in vec2 vK; in float vDay;
+uniform float uOff, uGap, uStrength, uUnit; in vec2 vQ; in float vS; flat in vec4 vT; flat in vec3 vCa, vCb; in vec3 vD; flat in vec2 vK; in float vDay;
 // loads on one lane; o = where along the lane, y = pixels from its middle
 vec2 beads(float o, float y, float t, float seed) {
-  float lv = log2(uGap), l0 = floor(lv), fr = lv - l0, sp = exp2(l0), dens = sat(.10 + .20 * log2(1. + t * 2.)); vec2 sum = vec2(0.);
+  float lv = log2(uGap), l0 = floor(lv), fr = lv - l0, sp = exp2(l0), dens = sat(.10 + .20 * log2(1. + t * 2. / uUnit)); vec2 sum = vec2(0.);
   float k = floor(o / sp), f = o / sp - k, id = k * sp;                     // the finest loads; every other one stays when seen from higher up
   float odd = step(.5, fract(k * .5)), on = step(hash1(id * .37 + seed * 57.), dens) * (1. - odd * fr);
   float px = (f - .72) * sp / uGap * 30.;                                  // pixels ahead of the head
@@ -55,7 +55,7 @@ void main() {
   vec3 day = thread * line * (1. - sat(heads)) + (hc * .62 * tails * .75) * (1. - sat(heads)) + mix(hc, vec3(1.,.93,.74), .55) * sat(heads);
   float da = max(max(line, tails * .75), sat(heads));
   // after dark the loads carry lanterns
-  vec3 lamp = mix(vec3(1.,.68,.30), hc * 1.5, .22), night = lamp * (heads * 1.15 + tails * .38 + line * .10);
+  vec3 lamp = mix(vec3(1.,.68,.30), hc * 1.5, .22) * mix(.50, 1., smoothstep(.02, 1., uUnit)), night = lamp * (heads * 1.15 + tails * .38 + line * .10);
   float k = ends * vT.z * uStrength * vQ.y;
   gl_FragColor = vec4(mix(day, night, dark), da * mix(1., .12, dark)) * k;
 }`;
@@ -130,6 +130,21 @@ void main() {
   vec3 c = mix(vC * .55, mix(vC, vec3(1.,.93,.76), .65), pulse); float a = (core * (.50 + .50 * pulse) + rim * .22 * (1. - core)) * vP.y * smoothstep(0., .04, vQ.x);
   c = mix(mix(vec3(.16,.11,.10), c, core), c * mix(.95, 1.35, pulse), uDark); gl_FragColor = vec4(c, mix(1., .6, uDark)) * a;
 }`;
+
+// ---- lamps ------------------------------------------------------------------------------------------------------------------
+/** One small light for every place where people live, so that they can be found after dark from high up. It says that
+ *  somebody is there and a little about how many; it is never larger than a few pixels. */
+export const LAMP_VERT = `${FIELD_GLSL}${GROUND_GLSL}${LIGHT_GLSL}
+in vec4 aAt; uniform float uPx, uLamps; uniform vec3 uEyeHi, uEyeLo; out vec2 vQ; flat out float vA;       // unit vector, people
+void main() {
+  vec3 d = aAt.xyz, eye = uEyeHi + uEyeLo, rel = d * (1. + max(metresAt(d), 0.) * RELIEF * M) - eye; float dist = length(rel), big = log2(1. + aAt.w / 12.);
+  vA = (1. - dayAt(d)) * uLamps * smoothstep(.06, .18, dot(d, -rel / dist)) * min(1., .42 + .11 * big);
+  if (vA <= .01) { gl_Position = vec4(2., 2., 2., 1.); return; }
+  rel += (uRight * position.x + uUp * position.y) * 2. * (3.2 + .62 * big) * uPx * dist; rel *= .985; vQ = position.xy * 2.;
+  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
+}`;
+export const LAMP_FRAG = `precision highp float; in vec2 vQ; flat in float vA;
+void main() { float r = dot(vQ, vQ), core = exp(-r * 11.), halo = max(0., 1. - r); gl_FragColor = vec4((vec3(1.,.80,.50) * core * 1.1 + vec3(1.,.52,.20) * halo * halo * .30) * vA, 0.); }`;
 
 // ---- marks of events --------------------------------------------------------------------------------------------------
 export const MARK_VERT = `${FIELD_GLSL}${GROUND_GLSL}${LIGHT_GLSL}

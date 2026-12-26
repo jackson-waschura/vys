@@ -16,8 +16,10 @@ const DENS = { beam: .3, plate: .8, wheel: .25, gear: .35, pinion: .15, stone: .
 export const MAX_BODIES = 72;
 
 /** looks: from looks.makeLooks. detail 0.5..1 trims segments. -> see the return at the end. */
-export function compile(design, looks, detail = 1, k = new Kit()) {
-  const net = readTrain(design), { cells, near, bodies, sliders, across, DIRS } = net;
+export function compile(...args) { const g = compiling(...args); for (;;) { const r = g.next(); if (r.done) return r.value; } }
+/** The same in small steps: a generator that returns it. */
+export function* compiling(design, looks, detail = 1, k = new Kit(), net = readTrain(design)) {
+  const { cells, near, bodies, sliders, across, DIRS } = net;
   k.cap2 = { [X.log]: X.peg };
   const kind = m => looks.list[m]?.kind || 'wood', seg = n => Math.max(6, Math.round(n * detail));
   const motions = [Motions.still()], bodyOf = new Map(), blocks = [], emitters = [], stations = [], lights = [], beats = [];
@@ -63,7 +65,7 @@ export function compile(design, looks, detail = 1, k = new Kit()) {
   // ================================================ turning parts ================================================
   const wooden = m => ['wood', 'cloth', 'leather', 'rope'].includes(kind(m));
   const wet = [];
-  for (const b of bodies) {
+  for (const b of bodies) { yield;
     const a = AXES[b.ax], [u, w] = basis(a), C = b.at, on = s => add(C, a, s), mid = c => c.xyz[b.ax] - C_idx(b);
     k.body = b.k;
     const hub = b.hub.cells, first = hub[0], last = hub[hub.length - 1];
@@ -530,7 +532,7 @@ export function compile(design, looks, detail = 1, k = new Kit()) {
   const groups = new Map();
   for (const c of cranks) { const g = groups.get(c.axle) || groups.set(c.axle, []).get(c.axle); c.turnOff = 0; g.push(c); }
   for (const g of groups.values()) g.forEach((c, i) => { c.turnOff = i * TAU / g.length; });
-  for (const c of cranks) {
+  for (const c of cranks) { yield;
     if (!c.axle) continue;
     const b = c.axle, a = AXES[b.ax], [u, w] = basis(a), C = c.centre, m = iron(c.mat), th = c.turnOff;
     c.pin = new Pin(C, a, u, w, CRANK_R, T => b.angle(T) + th);
@@ -546,7 +548,7 @@ export function compile(design, looks, detail = 1, k = new Kit()) {
     k.pop();
   }
 
-  for (const s of sliders) {
+  for (const s of sliders) { yield;
     const c = s.c, u = s.u;
     if (s.how === 'rod') {
       const b = s.crank.axle, C = s.crank.centre, D = Math.abs(dot(sub(c.at, C), s.e)), L = Math.max(.42, D - (c.part === 'piston' ? .02 : .26)), pin = s.crank.pin;
@@ -604,7 +606,7 @@ export function compile(design, looks, detail = 1, k = new Kit()) {
   }
   function frac(x) { return x - Math.floor(x); }
 
-  for (const s of sliders) {
+  for (const s of sliders) { yield;
     const c = s.c, u = c.part === 'handle' ? s.move : dot(c.dir, s.move) < 0 ? mul(s.move, -1) : s.move;   // the way it strikes
     const A = s.how === 'cam' ? 0 : s.how === 'free' ? .17 : CRANK_R;
     tint(c);
@@ -765,7 +767,7 @@ export function compile(design, looks, detail = 1, k = new Kit()) {
     g.closed = walls.length >= 3; g.mouth = best[0]?.[0] || [[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0]].find(d => !near(g, d)) || [0, 0, 1];
   }
   const beamDone = new Set();
-  for (const c of cells) {
+  for (const c of cells) { yield;
     tint(c); k.body = 0;
     if (still(c)) props(c);
     if (c.part === 'beam' && !beamDone.has(c)) beam(c);

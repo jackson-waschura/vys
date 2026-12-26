@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { GRID_GLSL, M } from '../grid.js';
 import { FIELD_GLSL } from '../textures.js';
 import { NOISE_GLSL, DYE_GLSL, REMAP_GLSL, remap } from './globe-common.js';
+import { courses, Course } from '../course.js';
 
 export const PAD = 6;
 const QUAD = /* glsl */`out vec2 vUV; void main() { vUV = uv; gl_Position = vec4(position.xy, 0., 1.); }`;
@@ -275,7 +276,7 @@ export class TerrainBake {
     });
     const m = new THREE.Mesh(this.rivers.g, this.mRiver); m.frustumCulled = false;
     this.riverScene = new THREE.Scene(); this.riverScene.add(m);
-    this.key = null; this.face = 6;
+    this.key = null; this.face = 6; this.todo = [];
   }
   get done() { return this.face >= 6; }
 
@@ -291,10 +292,14 @@ export class TerrainBake {
   /** Has a town appeared on a shore that was drawn without it? */
   outgrown() { if (!this.towns || !this.done) return false; const t = this.coastTowns(this.land); for (let i = 0; i < t.length; i++) if (t[i] && !this.towns[i]) return true; return false; }
 
-  /** Start over for new land. One face is drawn per call to step(). */
+  /** Start over for new land. step() then does the sums in a few portions and draws one face per call. */
   start(land) {
     this.key = land.key; this.face = 0; this.land = land;
-    const { grid } = this.ctx, { nbr, C, n } = grid, h = land.height, c = new Float32Array(C), r = new Float32Array(C), H = THREE.DataUtils.toHalfFloat;
+    const p = this.ctx.grid.n + 2, T = this.tmp ||= new Float32Array(6 * p * p * 4), H = THREE.DataUtils.toHalfFloat, out = this.coef.image.data, half = T.length / 2;
+    this.todo = [() => this.sharpen(land), () => { for (let i = 0; i < half; i++) out[i] = H(T[i]); }, () => { for (let i = half; i < T.length; i++) out[i] = H(T[i]); this.coef.needsUpdate = true; }, () => this.riverLines(land)];
+  }
+  sharpen(land) {
+    const { grid } = this.ctx, { nbr, C, n } = grid, h = land.height, c = new Float32Array(C), r = new Float32Array(C);
     // sharpen first, so that the smoothing in the shader gives the recorded heights back
     for (let i = 0; i < C; i++) {
       const o = i * 4, a = h[nbr[o]], b = h[nbr[o + 1]], d = h[nbr[o + 2]], e = h[nbr[o + 3]], v = h[i];
@@ -305,19 +310,16 @@ export class TerrainBake {
     const c2 = this.c2 ||= new Float32Array(C);
     for (let i = 0; i < C; i++) { const o = i * 4; c2[i] = c[i] + h[i] * .001 - (c[i] * .56 + .11 * (c[nbr[o]] + c[nbr[o + 1]] + c[nbr[o + 2]] + c[nbr[o + 3]])); }
     c.set(c2);
-    const t = this.towns = this.coastTowns(land), p = n + 2, tmp = this.tmp ||= new Float32Array(6 * p * p * 4), out = this.coef.image.data;
+    const t = this.towns = this.coastTowns(land), p = n + 2, tmp = this.tmp;
     for (let f = 0; f < 6; f++) { const o = f * p * p * 4; grid.padFace(c, f, tmp, o, 4, 0); grid.padFace(r, f, tmp, o, 4, 1); grid.padFace(t, f, tmp, o, 4, 2); }
-    for (let i = 0; i < tmp.length; i++) out[i] = H(tmp[i]);
-    this.coef.needsUpdate = true;
-    this.riverLines(land);
   }
 
   // The recording has river sizes but not which cell drains where. Water goes to the neighbour that carries most without
   // climbing. Then each course is eased off the grid: a river does not turn at right angles.
-  riverLines(land) {
+  * riverLines(land) {
     const { grid } = this.ctx, { nbr, C, xyz } = grid, { height: h, river } = land, a = this.rivers.buf.array;
     const least = 60, max = a.length / STRIDE, next = new Int32Array(C).fill(-1), from = new Int32Array(C).fill(-1), size = 1.5708 / grid.n;
-    let node = bend(grid, .75), other = new Float32Array(node);
+    let node = new Float32Array(this.bent ||= bend(grid, .75)), other = new Float32Array(node);
     for (let i = 0; i < C; i++) {
       if (river[i] < least || h[i] <= 0) continue;
       let to = -1, best = -Infinity;
@@ -331,21 +333,26 @@ export class TerrainBake {
       next[i] = to;
       if (from[to] < 0 || river[i] > river[from[to]]) from[to] = i;          // the main stem runs straight on
     }
+    yield;
     for (let round = 0; round < 3; round++) {
+      if (round) yield;
       for (let i = 0; i < C; i++) {
         const to = next[i];
-        if (to < 0 && from[i] < 0) continue;
-        const p = from[i] < 0 ? i : from[i], q = to < 0 ? i : to;
+        if (to < 0) { if (from[i] >= 0) for (let d = i * 3; d < i * 3 + 3; d++) other[d] = node[d]; continue; }      // a mouth stays out in the sea
+        const p = from[i] < 0 ? i : from[i], q = to;
         for (let d = 0; d < 3; d++) other[i * 3 + d] = node[i * 3 + d] * .4 + (node[p * 3 + d] + node[q * 3 + d]) * .3;
       }
       [node, other] = [other, node];
     }
-    let k = 0;
+    // A river rises over its first few cells, so that it narrows to a thread instead of ending in a stump.
+    const young = new Float32Array(C), RISE = [.62, .36, .22, .10];
+    for (let i = 0; i < C; i++) if (next[i] >= 0 && from[i] < 0) for (let c = i, s = 0; s < RISE.length && c >= 0; s++) { young[c] = RISE[s]; if (from[next[c]] !== c) break; c = next[c]; }
+    yield; let k = 0;
     for (let i = 0; i < C && k < max; i++) {
       const to = next[i];
       if (to < 0) continue;
       const w = Math.max(0, river[i] - least) / (255 - least), w2 = h[to] <= 0 ? w : Math.max(0, river[to] - least) / (255 - least), o = k++ * STRIDE;
-      a[o + 6] = w; a[o + 7] = w2; a[o + 8] = from[i] < 0 ? .9 : 0; a[o + 9] = next[to] < 0 && h[to] > 0 ? .9 : 0;   // springs and sinks taper off instead of ending in a stump
+      a[o + 6] = w; a[o + 7] = w2; a[o + 8] = young[i]; a[o + 9] = h[to] <= 0 ? young[i] : next[to] < 0 ? .9 : young[to];
       const up = from[i] < 0 ? i : from[i], on = next[to] < 0 ? to : next[to];
       for (let d = 0; d < 3; d++) {
         a[o + d] = node[i * 3 + d]; a[o + 3 + d] = node[to * 3 + d];
@@ -357,6 +364,8 @@ export class TerrainBake {
 
   step() {
     if (this.done) return;
+    // a portion may itself be a generator, which then goes one step a picture
+    if (this.todo.length) { let t = this.todo[0]; if (!t.next) { const g = t(); if (g?.next) this.todo[0] = t = g; else { this.todo.shift(); return; } } if (t.next().done) this.todo.shift(); return; }
     const f = this.face++, u = this.u, last = f === 5;
     u.uFace.value = f;
     this.b.draw(this.scratch, 0, this.mHeight);
@@ -424,7 +433,7 @@ const BLOB_VERT = RIBBON_VERT.replace(/void main\(\) \{[\s\S]*$/, `void main() {
 export class DyeBake {
   constructor(baker, ctx, noise, res, sets = 3) {
     this.b = baker; this.ctx = ctx; this.res = res;
-    this.sets = Array.from({ length: sets }, () => ({ dye: baker.array(res, 6, false), net: baker.array(res, 6, false), frame: null, next: null, face: 6, used: 0 }));
+    this.sets = Array.from({ length: sets }, () => ({ dye: baker.array(res, 6, false), net: baker.array(res, 6, false), frame: null, next: null, face: 6, used: 0, stale: false }));
     this.scratch = baker.flat(res); this.scratchDye = baker.flat(res);
     const t = ctx.tex.uniforms;
     const c = ctx.app.cloth.uniforms;
@@ -463,37 +472,8 @@ export class DyeBake {
 
   /** Roads as threads: each cell ties to its two strongest neighbours, so a dense quarter stays a web, not a grid. */
   threads(frame) {
-    const { grid, data } = this.ctx, { nbr, C, xyz } = grid, road = frame.field('road'), flow = frame.field('flowgoods'), power = frame.field('power');
-    const a = this.roads.buf.array, max = a.length / STRIDE, v = this.val ||= new Float32Array(C), mark = this.mark ||= new Uint8Array(C), least = .07;
-    const [fs, fo] = this.map.flowgoods, [ps, po] = this.map.power, gold = b => b ? Math.min(1, Math.max(0, (b / 255 * ps + po) * 1.5 - .5)) : 0;
-    for (let i = 0; i < C; i++) v[i] = Math.min(1, road[i] / 255 * .55 + Math.max(0, (flow[i] ? flow[i] / 255 * fs + fo : 0) - .12) * .75);
-    // roads bend off the grid between towns; in a town they meet at its middle, where everything else puts it
-    const node = this.node ||= new Float32Array(C * 3), best = this.best ||= new Int32Array(C * 2), near = this.near ||= new Int32Array(8), size = 1.5708 / grid.n;
-    mark.fill(0);
-    for (let r = 0; r < frame.sites.n; r++) mark[frame.sites.at(r, data.S.cell)] = 1;
-    for (let i = 0; i < C; i++) {
-      if (v[i] < least) continue;
-      const o = i * 4, j = mark[i] ? 0 : size * .62;
-      for (let d = i * 3; d < i * 3 + 3; d++) { const r = Math.sin((d + 1) * 12.9898) * 43758.5453; node[d] = xyz[d] + (r - Math.floor(r) - .5) * j; }
-      near[0] = nbr[o]; near[1] = nbr[o + 1]; near[2] = nbr[o + 2]; near[3] = nbr[o + 3];
-      near[4] = nbr[nbr[o] * 4 + 2]; near[5] = nbr[nbr[o] * 4 + 3]; near[6] = nbr[nbr[o + 1] * 4 + 2]; near[7] = nbr[nbr[o + 1] * 4 + 3];
-      let b1 = -1, b2 = -1, s1 = 0, s2 = 0;
-      for (let q = 0; q < 8; q++) {
-        const m = near[q], s = v[m] * (q < 4 ? 1 : .93);
-        if (m === i || v[m] < least) continue;
-        if (s > s1) { s2 = s1; b2 = b1; s1 = s; b1 = m; } else if (s > s2 && m !== b1) { s2 = s; b2 = m; }
-      }
-      best[i * 2] = b1; best[i * 2 + 1] = b2;
-    }
-    // ease each stretch between towns towards the line of its neighbours, twice
-    const soft = this.soft ||= new Float32Array(C * 3);
-    for (let round = 0; round < 2; round++) {
-      for (let i = 0; i < C; i++) if (v[i] >= least && !mark[i]) {
-        const p = best[i * 2], q = best[i * 2 + 1];
-        for (let d = 0; d < 3; d++) soft[i * 3 + d] = p < 0 || q < 0 ? node[i * 3 + d] : node[i * 3 + d] * .5 + (node[p * 3 + d] + node[q * 3 + d]) * .25;
-      }
-      for (let i = 0; i < C; i++) if (v[i] >= least && !mark[i]) for (let d = i * 3; d < i * 3 + 3; d++) node[d] = soft[d];
-    }
+    const { grid, data } = this.ctx, { C, xyz } = grid, power = frame.field('power'), course = courses(this.ctx, this.u.uNoise.value), { node, best, v } = course.graph(frame, data.S.cell), least = Course.LEAST;
+    const a = this.roads.buf.array, max = a.length / STRIDE, [ps, po] = this.map.power, gold = b => b ? Math.min(1, Math.max(0, (b / 255 * ps + po) * 1.5 - .5)) : 0;
     // the way a thread runs through cell c, turned to agree with the step from f to t
     const run = (c, f, t, e) => {
       let p = best[c * 2 + 1], q = best[c * 2], s = 0, l = 0, L = 0;
@@ -532,13 +512,16 @@ export class DyeBake {
   /** Work towards having dye for frames a and b. Draws at most `faces` faces. */
   step(a, b, faces) {
     this.tick++;
+    // measured anew: painted over where it stands
+    const v = this.ctx.data.busiest.version; if (v !== this.measured) { this.measured = v; this.work = null; for (const s of this.sets) s.stale = !!s.next; }
     for (let turn = 0; turn < 2 && faces > 0; turn++) {
       const f = turn ? b : a;
       if (!f) continue;
       let s = null;
       for (const x of this.sets) if (x.next === f) s = x;
       if (s) s.used = this.tick;
-      if (s && s.frame === f) continue;
+      if (s?.stale) { s.stale = false; s.face = 0; }
+      if (s && s.face >= 6 && s.frame === f) continue;
       let src = null;
       for (const x of this.ctx.tex.sets) if (x.frame === f) src = x;
       if (!src) continue;                                       // its fields are still being uploaded
@@ -546,9 +529,9 @@ export class DyeBake {
         for (const x of this.sets) if (x.next !== a && x.next !== b && x !== this.showA && x !== this.showB && (!s || x.used < s.used)) s = x;
         if (!s) for (const x of this.sets) if (x.next !== a && x.next !== b && (!s || x.used < s.used)) s = x;
         if (!s) continue;
-        s.next = f; s.frame = null; s.face = 0; s.used = this.tick;
+        s.next = f; s.frame = null; s.face = 0; s.stale = false; s.used = this.tick;
       }
-      if (this.work !== f) { this.threads(f); this.work = f; }
+      if (this.work !== f) { this.threads(f); this.work = f; if (!this.ctx.app.opts.shot) return; }
       const u = this.u;
       u.uFieldA.value = u.uFieldB.value = src.tex; u.uMix.value = 0;
       while (s.face < 6 && faces-- > 0) {

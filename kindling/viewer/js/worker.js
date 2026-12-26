@@ -59,7 +59,10 @@ export function decodeChunk(buf, F, C, nSite, nPerson, maxFrames = Infinity) {
     pb.set(buf.subarray(po, po + p * nPerson * 4), personAt.at(-1) * nPerson * 4);
     siteAt.push(siteAt.at(-1) + s); personAt.push(personAt.at(-1) + p);
   }
-  return { fields: buf, at, sites, siteAt, people, personAt };
+  // the greatest byte of every field in these frames
+  const most = new Uint8Array(F);
+  for (const start of at) for (let f = 0, k = start; f < F; f++) { let m = most[f]; for (const end = k + C; k < end; k++) if (buf[k] > m) m = buf[k]; most[f] = m; }
+  return { fields: buf, at, sites, siteAt, people, personAt, most };
 }
 
 export function decodeLand(buf, C) {

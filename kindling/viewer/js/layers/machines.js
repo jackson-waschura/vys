@@ -80,6 +80,8 @@ export function create(ctx) {
   // ---- building the yard -----------------------------------------------------------------------------------------------
   async function lay(r) {
     clear(); const mine = ++job; busy = true;
+    // a yard takes as long as ten pictures to set up, so it is spread over them; true when it is no longer wanted
+    const rest = async () => { if (!ctx.app.opts.shot) await new Promise(requestAnimationFrame); return mine !== job || !yard; };
     const t = view.a.sites, cell = t.at(r, S.cell), place = new THREE.Vector3(), town = ctx.region?.town(t.at(r, S.uid));
     uid = t.at(r, S.uid); key = slotKey(r) + view.land?.key; const hue = t.at(r, S.folk);
     if (town) place.copy(town.dir); else grid.dir(cell, place);
@@ -91,6 +93,7 @@ export function create(ctx) {
     const list = [], xy = [0, 0];
     for (const [k, c] of want) {
       const kind = ctx.region?.kindOf(k.d) || 'crew', n = count[kind] = (count[kind] ?? -1) + 1, y = ctx.region?.yard(uid, k.d.id, n); let x, z, yaw;
+      if (used.length && await rest()) return;
       if (y) {
         local(ctx.region.place(uid, y.x, y.z, place) || place, xy); yaw = y.yaw; let best = -1e9;
         // beside the house that keeps it, wherever there is most room; mills stay on the bank, their tail race towards the water
@@ -111,13 +114,16 @@ export function create(ctx) {
     for (const L of list) {
       let part = parts.find(p => p.design === L.design);
       if (!part) {
-        let m; try { m = await build(L.design, looks, T.detail); } catch (e) { if (failed !== L.design.id) console.warn('machine', L.design.id, e); failed = L.design.id; continue; }
+        let m; try { m = await build(L.design, looks, T.detail, rest); } catch (e) { if (failed !== L.design.id) console.warn('machine', L.design.id, e); failed = L.design.id; continue; }
         if (mine !== job || !yard) return;
         const bytes = m.mesh.n * 38 + m.mesh.idx.byteLength;
         while (!ctx.upload.take(bytes)) { await new Promise(requestAnimationFrame); if (mine !== job || !yard) return; }
-        part = yard.mesh(group, m.mesh, T.copies); part.design = L.design; part.m = m; part.n = 0; parts.push(part);
+        if (await rest()) return; part = yard.mesh(group, m.mesh, T.copies); part.design = L.design; part.m = m; part.n = 0; parts.push(part);
       }
-      add(L, part);
+      if (await rest()) return; const row = add(L, part);
+      // the ground it stands on reaches under its neighbours
+      for (let i = 0; i <= row; i++) if (i === row || Math.hypot(machines[i].cx - L.x, machines[i].cz - L.z) < 40) { if (await rest()) return; ground.shape(height, i, machines[i].cx, machines[i].cz); }
+      ground.count(machines.length); W.epoch = ++epoch;
     }
     if (mine === job) busy = false;
   }
@@ -134,9 +140,7 @@ export function create(ctx) {
     ground.begin(row); soil(ground, m, (a, b) => [x - L.x + c * a + s * b, z - L.z + c * b - s * a], L.yaw, row + uid * .1);
     const plan = ctx.region?.town(uid)?.plan; if (plan?.river) { const h = plan.bank, d = L.x * h.x + L.z * h.z, side = d < 0 ? -1 : 1; ground.wipe(-h.x * side, -h.z * side, Math.abs(d) - plan.river.half - .2); }
     ground.end();
-    for (let i = 0; i <= row; i++) if (i === row || Math.hypot(machines[i].cx - L.x, machines[i].cz - L.z) < 40) ground.shape(height, i, machines[i].cx, machines[i].cz);
-    ground.count(machines.length); W.epoch = ++epoch;
-    seat(it);
+    seat(it); return row;
   }
 
   // ---- working conditions ----------------------------------------------------------------------------------------------
@@ -169,6 +173,8 @@ export function create(ctx) {
         const r = nearest();
         if (r < 0) { if (uid >= 0 && !view.exact) return; if (uid >= 0) clear(); uid = -1; return; }           // while scrubbing, wait for the frame itself
         const id = view.a.sites.at(r, S.uid);
+        // nor is a yard set up for a town that is gone again in a moment
+        if (id !== uid && ctx.app.headSpeed > 2 && !ctx.clock.playing) { if (uid >= 0) clear(); uid = -1; return; }
         if (id !== uid) lay(r); else if (!busy && view.exact && slotKey(r) + view.land?.key !== key) lay(r);
         weather(); for (const m of machines) seat(m);
       }

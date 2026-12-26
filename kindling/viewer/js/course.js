@@ -3,6 +3,7 @@
 // cart rolls along the very thread the globe has painted. Also route finding, since a recording says which sites
 // trade but not the way the loads take. No allocation in the hot paths.
 import { RADIUS_KM } from './grid.js';
+import { remap } from './shaders/globe-common.js';
 
 /** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
 const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
@@ -26,7 +27,7 @@ export class Course {
     this.p = new Float64Array(3); this.q = new Float64Array(3);
     this.open = new Float64Array(0);
     const C = grid.C;
-    this.g = new Float32Array(C); this.from = new Int32Array(C); this.seen = new Int32Array(C); this.run_ = 0; this.flowMap = [1, 0];          // how recorded bytes of `flowgoods` become 0..1; flows.js sets it
+    this.g = new Float32Array(C); this.from = new Int32Array(C); this.seen = new Int32Array(C); this.run_ = 0; this.flowMap = [1, 0]; this.scale = 1; this.busyVersion = -1;         // how recorded bytes of `flowgoods` become 0..1
     this.heapK = new Float32Array(4096); this.heapC = new Int32Array(4096); this.size = 0;
   }
 
@@ -117,22 +118,34 @@ export class Course {
    *  where the globe itself paints the greatest rivers. */
   static halfWidth(size) { const v = Math.max(0, (size - 60) / 195); return 3 + 26 * v + 420 * Math.pow(Math.max(0, v - .5) * 2, 2.2); }
 
-  // ---- roads, as TerrainBake.threads draws them --------------------------------------------------------------------
+  // ---- roads, which DyeBake.threads paints from here ---------------------------------------------------------------
   /** The web of roads the globe paints for one recorded frame: {frame, node (C*3, where roads meet in a cell), best
-   *  (C*2, the two cells each is tied to, or -1), v (how much road)}. Two frames are kept; about a millisecond each. */
+   *  (C*2, the two cells each is tied to, or -1), v (how much road)}. Three frames are kept; about a millisecond each. shaders/globe-bake.js paints from the same. */
+  static LEAST = .07;                    // the smallest amount of road that is drawn
+  /** Set what the traffic is measured against: the busiest road of the whole recording. Poor worlds move kilograms where rich
+   *  ones move hundreds of tonnes, and in either the roads that matter are those that are busy for their own time.
+   *  goods, road: greatest bytes; trade: greatest t/week between two towns; decades: natural logs from least to greatest byte. */
+  measure({ goods, road, trade, version }, decades) {
+    if (version === this.busyVersion) return; this.busyVersion = version;
+    const [fs, fo] = this.flowMap, B = this.busy = { goods, slope: decades / 255 / 5.7, top: goods ? Math.min(1, .40 + .60 * Math.max(0, goods / 255 * fs + fo)) : 0, road: road ? .35 * Math.min(1, road / 8) / road : 0 };
+    B.flow = Float32Array.from({ length: 256 }, (_, b) => b ? Math.max(Math.max(0, b / 255 * fs + fo - .12) * .75, B.top * Math.max(0, 1 + (b - goods) * B.slope)) : 0);
+    B.tread = Float32Array.from({ length: 256 }, (_, b) => Math.max(b / 255 * .55, b * B.road));
+    this.scale = Math.min(1, Math.max(1e-3, trade ? trade / 12 : 1));                    // t/week that count as one where little is traded
+    for (const g of this.graphs || []) g.frame = null;
+  }
   graph(frame, siteCell) {
-    const G = this.graphs ||= [0, 1].map(() => ({ frame: null, used: 0, node: new Float32Array(this.grid.C * 3), best: new Int32Array(this.grid.C * 2), v: new Float32Array(this.grid.C), mark: new Uint8Array(this.grid.C) }));
+    const G = this.graphs ||= [0, 1, 2].map(() => ({ frame: null, used: 0, node: new Float32Array(this.grid.C * 3), best: new Int32Array(this.grid.C * 2), v: new Float32Array(this.grid.C), mark: new Uint8Array(this.grid.C) }));
     this.tick = (this.tick || 0) + 1;
     for (const g of G) if (g.frame === frame) { g.used = this.tick; return g; }
-    const g = G[0].used < G[1].used ? G[0] : G[1], { nbr, C, xyz } = this.grid, { node, best, v, mark } = g, near = this.near ||= new Int32Array(8), soft = this.soft ||= new Float32Array(C * 3), size = this.cell, least = .07;
+    const g = G.reduce((a, b) => b.used < a.used ? b : a), { nbr, C, xyz } = this.grid, { node, best, v, mark } = g, near = this.near ||= new Int32Array(8), soft = this.soft ||= new Float32Array(C * 3), size = this.cell, least = Course.LEAST;
     g.frame = frame; g.used = this.tick;
-    const road = frame.field('road'), flow = frame.field('flowgoods'), [fs, fo] = this.flowMap;
-    for (let i = 0; i < C; i++) v[i] = Math.min(1, road[i] / 255 * .55 + Math.max(0, (flow[i] ? flow[i] / 255 * fs + fo : 0) - .12) * .75);
+    const road = frame.field('road'), flow = frame.field('flowgoods'), { flow: F, tread: R } = this.busy;
+    for (let i = 0; i < C; i++) v[i] = road[i] || flow[i] ? Math.min(1, R[road[i]] + F[flow[i]]) : 0;
     mark.fill(0); for (let r = 0; r < frame.sites.n; r++) mark[frame.sites.at(r, siteCell)] = 1;
+    const stray = this.stray ||= Float32Array.from({ length: C * 3 }, (_, d) => { const r = Math.sin((d + 1) * 12.9898) * 43758.5453; return xyz[d] + (r - Math.floor(r) - .5) * size * .62; });
+    node.set(stray); best.fill(-1); for (let i = 0; i < C; i++) if (mark[i]) for (let d = i * 3; d < i * 3 + 3; d++) node[d] = xyz[d];
     for (let i = 0; i < C; i++) {
-      const j = mark[i] ? 0 : size * .62;
-      for (let d = i * 3; d < i * 3 + 3; d++) { const r = Math.sin((d + 1) * 12.9898) * 43758.5453; node[d] = xyz[d] + (r - Math.floor(r) - .5) * j; }
-      best[i * 2] = best[i * 2 + 1] = -1; if (v[i] < least) continue;
+      if (v[i] < least) continue;
       this.around(i, near); let b1 = -1, b2 = -1, s1 = 0, s2 = 0;
       for (let q = 0; q < 8; q++) {
         const m = near[q], s = v[m] * (q < 4 ? 1 : .93); if (m === i || v[m] < least) continue;
@@ -225,6 +238,8 @@ export class Course {
 
 /** The one Course both layers use, so routes are found once. */
 export function courses(ctx, noise) {
-  if (!ctx.app.course) { ctx.app.course = new Course(ctx.grid, noise); }
-  return ctx.app.course;
+  const { data } = ctx, c = ctx.app.course ||= new Course(ctx.grid, noise), f = data.manifest.fields.find(x => x.name === 'flowgoods');
+  if (c.busyVersion < 0) try { c.flowMap = remap(data, 'flowgoods'); } catch { /* a recording without goods still has roads */ }
+  c.measure(data.busiest, f?.log ? Math.log(f.hi / f.lo) : 14);
+  return c;
 }

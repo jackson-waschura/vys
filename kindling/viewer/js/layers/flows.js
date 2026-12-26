@@ -6,12 +6,15 @@
 // follows log(t/week), each direction in its own lane and in the sender's dye, with lanterns at night. Close up the
 // thread becomes a road with carts on it. All motion happens in shaders; a new recorded frame costs one small buffer.
 //
+// What counts as much is measured against the busiest of the recording (course.js `measure`): where the greatest trade is
+// a hundred kilograms a week, that is drawn as a great route, and a cart stands for a small load.
+//
 // ctx.opts.authority   falsy | true | uid of a person or of a tree's root: arcs from towns to their leader's town
 // ctx.opts.trade === false hides trade;  ctx.opts.marks === false hides event marks
 // ctx.flows            {stats, authority(uid|true|null), routeOf(uidA, uidB) -> {points: Float64Array unit vectors, n, km} | null}
 import * as THREE from 'three';
 import { M, RELIEF, RADIUS_KM } from '../grid.js';
-import { shared, remap } from '../shaders/globe-common.js';
+import { shared } from '../shaders/globe-common.js';
 import { courses, larger, hash } from '../course.js';
 import { shape } from '../props.js';
 import { BUILD_FRAG } from '../shaders/region.js';
@@ -40,14 +43,13 @@ const MARCH = { 2: 0, 23: 1, 24: 2 }, MAXM = 48, MAXP = 40, MAXA = 400, MAXR = 2
 export function create(ctx) {
   const { scene, data, grid, view, rig, bus, tex, clock } = ctx, sh = shared(ctx), course = courses(ctx, sh.uniforms.uNoise.value), S = data.S, E = rig.eye;
   const heightOf = eased(grid);
-  try { course.flowMap = remap(data, 'flowgoods'); } catch { /* a recording without goods still has roads */ }
   const group = new THREE.Group(); group.name = 'flows'; scene.add(group);
   let T = TIER[ctx.opts.quality];
   const LAYERS = Math.ceil((TIER[3].ways + MAXR + TIER[3].roads) / ROWS), ways = new Float32Array(P * 2 * ROWS * LAYERS * 4), wayTex = new THREE.DataArrayTexture(ways, P * 2, ROWS, LAYERS);
   Object.assign(wayTex, { format: THREE.RGBAFormat, type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false, unpackAlignment: 4 }); wayTex.needsUpdate = true;
   const U = {
     ...tex.uniforms, ...sh.uniforms, uRight: { value: rig.right }, uUp: { value: rig.up }, uBack: { value: rig.back }, uWays: { value: wayTex }, uEyeHi: { value: new THREE.Vector3() }, uEyeLo: { value: new THREE.Vector3() }, uEye: { value: new THREE.Vector3() },
-    uPx: { value: .001 }, uPxM: { value: 1 }, uTime: { value: 0 }, uEyeH: { value: 900 }, uK: { value: 1 }, uLeast: { value: 1 }, uOff: { value: 0 }, uGap: { value: 1 }, uStrength: { value: 1 }, uShow: { value: 0 }, uDark: { value: 0 }
+    uPx: { value: .001 }, uPxM: { value: 1 }, uTime: { value: 0 }, uEyeH: { value: 900 }, uK: { value: 1 }, uLeast: { value: 1 }, uUnit: { value: 1 }, uOff: { value: 0 }, uGap: { value: 1 }, uStrength: { value: 1 }, uLamps: { value: 0 }, uShow: { value: 0 }, uDark: { value: 0 }
   };
   const stats = { pairs: 0, ways: 0, queue: 0, roads: 0, carts: 0, marks: 0, arcs: 0, routeMs: 0 };
   const over = { transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor };
@@ -64,6 +66,7 @@ export function create(ctx) {
   const marches = instanced(strip((P - 1) * 2), ['aL', 'aT'], MAXR, G.marchVert(P, ROWS), G.MARCH_FRAG, 8);
   const arcs = instanced(strip(28), ['aA', 'aB', 'aP'], MAXA, G.ARC_VERT, G.ARC_FRAG, 9, { ...over, depthTest: true });
   const disc = new THREE.PlaneGeometry(1, 1, 20, 20), marks = instanced(disc, ['aAt', 'aUp', 'aM', 'aC'], MAXM, G.MARK_VERT, G.MARK_FRAG, 7);
+  const lamps = instanced(new THREE.PlaneGeometry(1, 1), ['aAt'], 512, G.LAMP_VERT, G.LAMP_FRAG, 6);
   const post = new THREE.PlaneGeometry(1, 1).translate(0, .42, 0), plumes = instanced(post, ['aAt', 'aUp', 'aM', 'aC'], MAXP, G.PLUME_VERT, G.PLUME_FRAG, 10);
   const cartShape = shape('cart'), carts = instanced(cartShape, ['aAt', 'aGo', 'aC'], TIER[3].carts, `
 #define M ${M.toExponential(9)}
@@ -89,7 +92,7 @@ void main() {
   let held = null, heldT = 0;
   /** The roads now. When years fly past they are looked at twice a second, not at every recorded frame. */
   function web() {
-    if (held && clock.playing && Math.abs(view.t - heldT) < clock.rate * .5) return held;
+    if (held && (clock.playing || ctx.app.headSpeed > 2) && Math.abs(view.t - heldT) < Math.max(clock.playing ? clock.rate : 0, ctx.app.headSpeed) * .5) return held;
     heldT = view.t; return held = course.graph(view.mix < .5 ? view.a : view.b, S.cell);
   }
   /** Along the roads if there is a way over land; otherwise a straight crossing. */
@@ -101,17 +104,17 @@ void main() {
   }
 
   // ---- who trades with whom ------------------------------------------------------------------------------------------------
-  const pairs = new Map(), BIG = 1 << 21; let stamp = 0, lastA = null, lastB = null, wanted = [], queue = [], sortAt = new THREE.Vector3(), sortD = 0;
+  let readAt = -9; const pairs = new Map(), BIG = 1 << 21; let stamp = 0, lastA = null, lastB = null, wanted = [], queue = [], sortAt = new THREE.Vector3(), sortD = 0;
   const cellOf = uid => { let r = view.a.sites.find(uid); if (r >= 0) return view.a.sites.at(r, S.cell); r = view.b.sites.find(uid); return r >= 0 ? view.b.sites.at(r, S.cell) : data.sites[uid]?.cell ?? -1; };
   const hueOf = uid => { for (const f of [view.a, view.b]) { const r = f.sites.find(uid); if (r >= 0) return f.sites.at(r, S.folk); } return 0; };
   function read() {
-    stamp++; lastA = view.a; lastB = view.b;
+    stamp++; lastA = view.a; lastB = view.b; const few = Math.max(.002, .02 * course.scale);          // two kilograms a week are not a trade route
     for (let k = 0; k < 2; k++) {
       const t = (k ? view.b : view.a).sites, R = t.rows;
       for (let r = 0; r < t.n; r++) {
         const o = r * t.stride, me = R[o];
         for (let i = 0; i < 6; i++) {
-          const you = R[o + S.l0 + i * 2], w = R[o + S.t0 + i * 2]; if (!(you >= 0) || !(w > .02) || you === me) continue;
+          const you = R[o + S.l0 + i * 2], w = R[o + S.t0 + i * 2]; if (!(you >= 0) || !(w > few) || you === me) continue;
           const lo = Math.min(me, you), key = lo * BIG + Math.max(me, you); let p = pairs.get(key);
           if (!p) { p = { key, a: lo, b: Math.max(me, you), t: [0, 0, 0, 0], stamp: 0, way: null, row: -1, land: -1, when: 0, fade: 0, ca: -1, cb: -1, score: 0, ha: 0, hb: 0, wait: false }; pairs.set(key, p); }
           if (p.stamp !== stamp) { p.stamp = stamp; p.t[0] = p.t[1] = p.t[2] = p.t[3] = 0; p.ca = cellOf(p.a); p.cb = cellOf(p.b); p.ha = hueOf(p.a); p.hb = hueOf(p.b); }
@@ -121,6 +124,9 @@ void main() {
     }
     for (const [k, p] of pairs) if (p.stamp !== stamp) { if (p.row >= 0) { free.push(p.row); p.row = -1; } if (stamp - p.stamp > 40) pairs.delete(k); }
     stats.pairs = pairs.size; choose();
+    let n = 0; const A = lamps.a, X = grid.xyz, t = view.a.sites;
+    for (let r = 0; r < t.n && n < lamps.max; r++) { const pop = t.at(r, S.pop), c = t.at(r, S.cell) * 3, o = n * 4; if (!(pop > 0)) continue; A[o] = X[c]; A[o + 1] = X[c + 1]; A[o + 2] = X[c + 2]; A[o + 3] = pop; n++; }
+    lamps.show(n);
   }
   const load = p => Math.max(p.t[0] + p.t[1], p.t[2] + p.t[3]);
   /** Which pairs get a way and a place in the buffers: the busiest, and those near the focus. */
@@ -133,18 +139,19 @@ void main() {
     wanted.sort((a, b) => b.score - a.score);
     for (let i = T.ways; i < wanted.length; i++) { const p = wanted[i]; if (p.row >= 0) { free.push(p.row); p.row = -1; } }
     if (wanted.length > T.ways) wanted.length = T.ways;
-    const g = web(); for (const p of wanted) if (p.row < 0 || stale(p) || course.moved(p.way, g)) queue.push(p);
+    const g = web(); rough = ctx.app.headSpeed > 2;
+    for (const p of wanted) if (p.row < 0 || !p.way || !rough && (stale(p) || course.moved(p.way, g))) queue.push(p);
     dirty = true;
   }
   const stale = p => !p.way || p.land !== view.land.key || Math.abs(p.when - view.t) > 60;
-  let dirty = false;
+  let dirty = false, rough = false;      // rough: years are flying past and the ways are those of a while ago
   function route() {
     const shot = ctx.app.opts.shot, t0 = performance.now(), until = t0 + (shot ? 1e9 : 2.5); let n = 0;
     while (queue.length && performance.now() < until) {
       const p = queue.shift(); if (p.stamp !== stamp) continue;
       const t1 = performance.now();
-      if (stale(p)) { p.way = findWay(p.ca, p.cb); p.land = view.land.key; p.when = view.t; }
-      else if (course.moved(p.way, web())) p.way = course.way(p.way.cells, web(), P);
+      if (!p.way || !rough && stale(p)) { p.way = findWay(p.ca, p.cb); p.land = view.land.key; p.when = view.t; }
+      else if (!rough && course.moved(p.way, web())) p.way = course.way(p.way.cells, web(), P);
       if (p.row < 0) { if (!free.length) break; p.row = free.pop(); p.fade = shot ? 1 : 0; }
       store(p.row, p.way.points); n++; stats.routeMs = Math.max(stats.routeMs * .97, performance.now() - t1);
     }
@@ -205,8 +212,8 @@ void main() {
         // carts: evenly spaced places that roll along, some of them taken
         const L = p.way.km * 1000, Q = p.way.fine, m = p.way.m, cells = p.way.cells, legs = cells.length - 1; if (legs < 1) continue;
         for (let dir = 0; dir < 2; dir++) {
-          const t = p.t[dir] * (1 - view.mix) + p.t[dir + 2] * view.mix; if (t < .05) continue;
-          const dens = clamp(.12 + .22 * Math.log2(1 + t), 0, .95), mid = (dir ? 1 - p.at : p.at) * L, j0 = Math.ceil((Math.max(0, mid - win) - rolled) / sp), j1 = Math.floor((Math.min(L, mid + win) - rolled) / sp);
+          const t = p.t[dir] * (1 - view.mix) + p.t[dir + 2] * view.mix; if (t < .05 * course.scale) continue;
+          const dens = clamp(.12 + .22 * Math.log2(1 + t / course.scale), 0, .95), mid = (dir ? 1 - p.at : p.at) * L, j0 = Math.ceil((Math.max(0, mid - win) - rolled) / sp), j1 = Math.floor((Math.min(L, mid + win) - rolled) / sp);
           for (let j = j0; j <= j1 && nc < T.carts; j++) {
             if (hash(p.a * 31 + dir, p.b, j * 2 ** l0) > dens) continue;
             const size = (j & 1 ? 1 - smooth(.3, .9, fr) : 1) * show; if (size < .02) continue;
@@ -324,13 +331,16 @@ void main() {
       group.visible = !!(view.a && view.land && tex.ready); if (!group.visible) return;
       const dist = rig.dist * RADIUS_KM, hi = U.uEyeHi.value, lo = U.uEyeLo.value; hi.set(Math.fround(E.x), Math.fround(E.y), Math.fround(E.z)); lo.set(E.x - hi.x, E.y - hi.y, E.z - hi.z); U.uEye.value.copy(E);
       U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km; U.uPx.value = view.px / rig.dist; U.uPxM.value = view.px / rig.dist / view.dpr / M; U.uK.value = larger(dist); U.uDark.value = 1 - view.day;
-      if (view.a !== lastA || view.b !== lastB) read();
+      if (course.busyVersion !== data.busiest.version) { courses(ctx, sh.uniforms.uNoise.value); held = null; lastA = null; }
+      if ((view.a !== lastA || view.b !== lastB) && (clock.playing || ctx.app.headSpeed <= 2 || view.time - readAt > .15)) { readAt = view.time; read(); }
       else if (Math.abs(Math.log(rig.dist / sortD)) > .5 || sortAt.distanceTo(rig.focus) > Math.max(.02, rig.dist * .4)) choose();
+      if (rough && ctx.app.headSpeed <= 2) { rough = false; choose(); }
       if (queue.length) route();
       if (dirty) fill();
       // from far away only the great routes, near by every one; the number of threads on screen stays about the same
-      U.uLeast.value = .10 + 2.6 * Math.pow(dist / 500, 1.5); const gap = view.px * RADIUS_KM * 30; U.uGap.value = gap; U.uOff.value = (U.uOff.value + dt * gap * .85) % 4096;
+      U.uUnit.value = course.scale; U.uLeast.value = (.10 + 2.6 * Math.pow(dist / 500, 1.5)) * course.scale; const gap = view.px * RADIUS_KM * 30; U.uGap.value = gap; U.uOff.value = (U.uOff.value + dt * gap * .85) % 4096;
       U.uStrength.value = ctx.opts.trade === false ? 0 : smooth(16, 27, dist) * .95; threads.mesh.visible = U.uStrength.value > .01 && threads.mesh.geometry.instanceCount > 0;
+      U.uLamps.value = smooth(45, 160, dist); lamps.mesh.visible = U.uLamps.value > 0 && lamps.mesh.geometry.instanceCount > 0;
       ground(dist, dt); events(dist); authority(dt);
     },
     pick(ray) {

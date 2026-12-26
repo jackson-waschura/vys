@@ -72,7 +72,9 @@ export class MachineDrawing {
   get moving() { return this.blocks.some(b => b.w); }
   parts() { const m = new Map(); for (const b of this.blocks) m.set(b.name, (m.get(b.name) || 0) + 1); return [...m].sort((a, b) => b[1] - a[1]); }
 
-  draw(time) {
+  draw(time) { for (const s = this.drawing(time); !s.next().done;); }
+  /** The same in small steps. */
+  * drawing(time) {
     const { W, H, blocks } = this, c = this.c = pencil(this.canvas, W, H);
     const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw), cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
     const [ax, ay, az] = this.span, wide = Math.abs(cy) * ax + Math.abs(sy) * az, tall = ay * cp + (Math.abs(sy) * ax + Math.abs(cy) * az) * sp;
@@ -85,7 +87,7 @@ export class MachineDrawing {
     c.lineJoin = 'round'; c.lineCap = 'round';
     if (!this.bare) this.floor(c);
     blocks.sort((a, b) => this.depth([a.x, a.y, a.z]) - this.depth([b.x, b.y, b.z]));
-    for (const b of blocks) this.block(b, time);
+    for (const b of blocks) { this.block(b, time); yield; }
   }
   floor(c) {
     const [ax, , az] = this.span, M = this.mid, y = M[1] - this.span[1] / 2, e = .7;
@@ -188,19 +190,23 @@ export class MachineDrawing {
 }
 
 const thumbs = new WeakMap();
+/** The canvas is handed out empty and filled in the spare time of the next pictures, one machine after another. */
 export function thumb(ctx, design, w = 64, hh = 52) {
   let m = thumbs.get(ctx.data);
   if (!m) thumbs.set(ctx.data, m = new Map());
-  const key = `${design.id}.${design.step}.${w}`;
-  if (!m.has(key)) {
-    const cv = document.createElement('canvas');
-    new MachineDrawing(cv, design, { mats: ctx.data.mats, names: ctx.data.manifest.names.parts, W: w, H: hh, bare: true }).draw(0);
-    if (m.size > 200) m.delete(m.keys().next().value);
-    m.set(key, cv);
-  }
-  const src = m.get(key), out = document.createElement('canvas');       // the same machine may be shown twice
-  out.width = src.width; out.height = src.height; out.style.cssText = src.style.cssText; out.className = 'thumb';
+  const key = `${design.id}.${design.step}.${w}`, out = document.createElement('canvas'), dpr = Math.min(3, devicePixelRatio || 1);
+  out.width = Math.round(w * dpr); out.height = Math.round(hh * dpr); out.style.width = w + 'px'; out.style.height = hh + 'px'; out.className = 'thumb';
   out.setAttribute('aria-hidden', 'true');
-  out.getContext('2d').drawImage(src, 0, 0);
+  const copy = to => to.getContext('2d').drawImage(m.get(key).cv, 0, 0);       // the same machine may be shown twice
+  let t = m.get(key);
+  if (t?.cv) { copy(out); return out; }
+  if (!t) m.set(key, t = { cv: null, wait: [] });
+  t.wait.push(out);
+  ctx.chore(`thumb ${key}`, function* () {
+    if (!ctx.app.opts.shot && !t.wait.some(c => c.isConnected)) { m.delete(key); return; }          // the panel was closed meanwhile
+    const cv = document.createElement('canvas'), d = new MachineDrawing(cv, design, { mats: ctx.data.mats, names: ctx.data.manifest.names.parts, W: w, H: hh, bare: true });
+    yield; yield* d.drawing(0); yield; t.cv = cv; t.wait.forEach(copy); t.wait = [];
+    if (m.size > 200) m.delete(m.keys().next().value);
+  });
   return out;
 }
