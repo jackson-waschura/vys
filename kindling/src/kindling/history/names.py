@@ -5,6 +5,7 @@ slowly starts to sound different, with no sudden border anywhere on the ring.
 Pure functions of their arguments: the same uid, folk and seed always give the same name.
 """
 import functools
+import math
 
 # onsets | vowels | middles between syllables | endings of a person | endings of a place | endings of a people
 _STYLES = [tuple(tuple(p.split()) for p in s.split("|")) for s in (
@@ -59,7 +60,8 @@ def _ring(seed):
 
 
 def _style(d, folk, seed):
-    x = (float(folk) % 1.0) * N_STYLES
+    folk = float(folk)
+    x = (folk % 1.0 if math.isfinite(folk) else 0.) * N_STYLES
     lo = int(x)
     r = _ring(seed)
     # squared so that a folk near a style keeps to it

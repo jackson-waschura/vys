@@ -185,7 +185,7 @@ class Words {
     const p = ((step / (52 * long)) % 1 + 1) % 1, k = Math.floor(p * 4), left = ((k + 1) / 4 - p) * long;
     const name = ['spring', 'summer', 'autumn', 'winter'][k];
     const none = (c.tilt ?? 23) < 4 && (c.ecc || 0) < .06;
-    return { k, p, name, left, long, text: none ? '' : long > 1.6 ? `northern ${name}, ${left < .75 ? 'nearly over' : `${plural(Math.max(1, Math.round(left)), 'more year')}`}` : `northern ${name}` };
+    return { k, p, name, left, long, text: none ? '' : long > 1.6 ? `northern ${name}, ${left < .75 ? 'nearly over' : left < 1.5 ? 'one more year of it' : `${Math.round(left)} more years of it`}` : `northern ${name}` };
   }
   date(step) { const s = this.season(step); return `Year ${count(this.year(step))}${s.text ? ', ' + s.text : ''}`; }
   short(step) { return `Year ${count(this.year(step))}`; }
@@ -393,7 +393,7 @@ class Desk {
     const { ui, view } = this.ctx, mode = this.mode;
     document.body.dataset.desk = mode;
     ui.root.style.setProperty('--dock', this.dock + 'px');
-    ui.inset('left', 0); ui.inset('right', 0); ui.inset('bottom', this.dock);
+    ui.inset('left', 0); ui.inset('right', 0); ui.inset('top', mode === 'sheet' ? 56 : 0); ui.inset('bottom', this.dock);
     const open = this.shown.map(id => this.panels.get(id));
     if (mode === 'sheet') {
       const p = open.at(-1);

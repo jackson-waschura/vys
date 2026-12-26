@@ -99,7 +99,7 @@ def discover(w, a, b, process, temp, ok=True):
     """
     m = w.mats
     a, b, process = (jnp.asarray(x, jnp.int32) for x in (a, b, process))
-    ok = jnp.asarray(ok) & (a >= 0) & m.alive[a] & ((b < 0) | m.alive[b])
+    ok = jnp.asarray(ok) & (a >= 0) & (a < N_MATS) & (b < N_MATS) & m.alive[a] & ((b < 0) | m.alive[b])
     got = preview(m, w.key, a, b, process, temp)
     slot, fresh = settle(m, got.props, got.gain)
     fresh = fresh & ok

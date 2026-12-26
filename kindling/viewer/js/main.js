@@ -2,15 +2,20 @@
 //   rec=path   recording folder, relative to this page (default: the first of PLACES that exists)
 //   live=1     expect a live server at <rec>/live
 //   frame, cell | site | lat+lon, height (km), heading, tilt (degrees), hour (0..24, holds the sun)
+//   seed=N with rec=sim: grows planet N in this browser
 //   quality=0..3, dpr, without=globe,people (skip layers), shot=1 (screenshots: no adaptive scaling), bare=1 (no panels)
+// A page packed by tools/build_artifact.py sets window.KINDLING = {recording, modules, sizes, code}: there the address
+// carries nothing but a plain #name (#debug), and the last view is remembered in localStorage instead.
 import * as THREE from 'three';
 import { App } from './app.js';
 
 const PLACES = ['./recording/', '../recording/', '../runs/latest/', '../runs/fake/'];
 const q = new URLSearchParams(location.search), num = k => q.has(k) && q.get(k) !== '' ? +q.get(k) : undefined;
-const cover = document.getElementById('cover');
+const cover = document.getElementById('cover'), page = window.KINDLING, log = window.__klog;
+const MB = n => n > 999e3 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
 
 async function find() {
+  if (page?.recording) return page.recording;
   if (q.get('rec')) return q.get('rec');
   for (const p of PLACES) {
     const ok = await fetch(p + 'manifest.json', { method: 'HEAD' }).then(r => r.ok, () => false);
@@ -21,24 +26,73 @@ async function find() {
 
 function fail(e) {
   console.error(e);
-  cover.classList.add('failed');
-  cover.querySelector('p').textContent = e.message;
   window.__kindling.error = e.message;
+  log?.fatal(e.message);
+}
+
+// ---- the last view, for a page whose address may not carry it ----
+const KEY = 'kindling.view';
+const kept = { get() { try { const v = JSON.parse(localStorage.getItem(KEY)); localStorage.removeItem(KEY); return v || {}; } catch { return {}; } },
+  set(v) { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch { /* not allowed here; the page works without */ } } };
+
+if (log) log.begun = true;
+let app = null, timer = 0, lost = 0, home = null;
+/** Cover text while bytes arrive. */
+function progress({ got, need, what }) {
+  if (!cover.isConnected || cover.classList.contains('gone')) return;
+  const share = need ? Math.min(1, got / need) : 0;
+  const text = what === 'simulation' ? (need ? `Loading the simulation, ${Math.round(share * 100)} %` : 'Loading the simulation and growing a planet')
+    : need ? `Unrolling the planet, ${MB(got)} of ${MB(need)}` : 'Unrolling the planet';
+  log?.progress(text, share);
+}
+function lift() {
+  cover.classList.add('gone');
+  setTimeout(() => { if (cover.classList.contains('gone')) cover.remove(); }, 900);
+  log?.up();
+}
+function drop() { cover.classList.remove('gone', 'failed'); document.body.append(cover); }
+
+/** Take down what is there and begin again on a fresh canvas. */
+async function again(place, opts) {
+  clearInterval(timer);
+  drop(); progress({ need: 0, what: place === 'sim:' ? 'simulation' : 'planet' });
+  await new Promise(r => setTimeout(r, 60));                  // let the cover be seen before the work starts
+  const old = document.getElementById('view'), canvas = old.cloneNode(false), ui = document.getElementById('ui');
+  app?.close();
+  old.replaceWith(canvas);
+  for (const s of [...ui.children]) if (s.dataset.slot) s.replaceChildren(); else s.remove();
+  try { await start(place, opts); } catch (e) { fail(e); }
 }
 
 window.__kindling = { ready: () => false };
-try {
-  if (!document.createElement('canvas').getContext('webgl2')) throw new Error('This browser has no WebGL 2, which the planet needs.');
-  const shot = q.has('shot');
-  const app = new App(document.getElementById('view'), document.getElementById('ui'), {
-    shot, adaptive: !shot, quality: num('quality') ?? null, dpr: num('dpr'), frame: num('frame'),
+
+async function start(place, more = {}) {
+  const shot = q.has('shot'), sim = place === 'sim:';
+  const canvas = document.getElementById('view');
+  const view = more.view || (page && !sim ? kept.get() : {});
+  app = new App(canvas, document.getElementById('ui'), {
+    shot, adaptive: !shot, quality: more.quality ?? num('quality') ?? null, dpr: num('dpr'), frame: num('frame') ?? view.frame, sizes: sim ? {} : page?.sizes,
     without: q.get('without')?.split(',') || [], ...(q.has('hour') ? { sun: 'fixed', hour: num('hour') } : {})
   });
+  window.__kindling.app = app;
   if (q.has('bare')) document.body.classList.add('bare');
-  const place = await find();
-  const ctx = await app.open(place, { live: q.has('live') });
-  const { rig, clock, grid, bus, data } = ctx;
-  document.title = data.manifest.title || 'Kindling';
+  const { bus } = app;
+  bus.on('progress', progress);
+  let shown = false;
+  const first = () => { if (!shown) { shown = true; lift(); } };
+  bus.on('loaded', first);
+  bus.on('open', ({ url, seed, causes }) => { again(url === 'sim:' ? url : home, { seed: seed ?? Math.floor(Math.random() * 1e6), causes }); });
+  bus.on('contextlost', () => {
+    console.error(`The graphics chip dropped the page (${++lost}). Starting the picture again at the lowest quality.`);
+    if (lost > 3) return fail(new Error('The graphics chip has dropped the page four times. Close other tabs, then open it again.'));
+    // a simulated planet lives in a worker that goes with the page's data, so it starts over from its causes
+    const m = app.data?.manifest;
+    again(place, { view: where(app), quality: 0, seed: more.seed, causes: sim ? m?.causes : undefined });
+  });
+  const mine = app, ctx = await app.open(place, { live: q.has('live'), seed: more.seed ?? num('seed'), causes: more.causes });
+  if (!ctx || mine !== app) return;
+  const { rig, clock, grid, data } = ctx;
+  document.title = page ? document.title : data.manifest.title || 'Kindling';
 
   /** Put time and camera somewhere, without flying. */
   const go = o => {
@@ -50,34 +104,52 @@ try {
     else if (o.lat !== undefined) dir.set(Math.cos(o.lat * d) * Math.cos((o.lon || 0) * d), Math.cos(o.lat * d) * Math.sin((o.lon || 0) * d), Math.sin(o.lat * d));
     else has = false;
     if (has || o.height !== undefined) {
-      app.placed = true;
+      mine.placed = true;
       const face = has ? dir : undefined;
       rig.jump({ dir: face, height_km: o.height, heading: o.heading === undefined ? undefined : o.heading * d, tilt: o.tilt === undefined ? undefined : o.tilt * d });
-      if (app.opts.sun !== 'fixed' && has) app.sunLon = Math.atan2(rig.focus.y, rig.focus.x) - (app.opts.hour - 12) * Math.PI / 12;
+      if (mine.opts.sun !== 'fixed' && has) mine.sunLon = Math.atan2(rig.focus.y, rig.focus.x) - (mine.opts.hour - 12) * Math.PI / 12;
     }
-    app.settled = 0;
+    mine.settled = 0;
   };
   // the address bar keeps the view, so a reload or a shared link comes back to it
-  const hash = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
-  for (const k in hash) hash[k] = +hash[k];
-  const start = {};
-  for (const k of ['frame', 'cell', 'site', 'lat', 'lon', 'height', 'heading', 'tilt']) { const v = num(k) ?? hash[k]; if (Number.isFinite(v)) start[k] = v; }
-  if (start.site !== undefined && !Object.keys(data.sites).length) await new Promise(ok => bus.on('data', e => e.name === 'sites' && ok()));
-  go(start);
+  const hash = page || sim ? view : Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
+  const begin = {};
+  for (const k of ['frame', 'cell', 'site', 'lat', 'lon', 'height', 'heading', 'tilt']) { const v = num(k) ?? (hash[k] === undefined || hash[k] === '' ? undefined : +hash[k]); if (Number.isFinite(v)) begin[k] = v; }
+  if (begin.site !== undefined && !Object.keys(data.sites).length) await new Promise(ok => bus.on('data', e => e.name === 'sites' && ok()));
+  go(begin);
 
   Object.assign(window.__kindling, {
-    app, ctx, go,
+    app, ctx, go, error: undefined,
     /** True once exact data is on screen, every layer is in, and a few frames have been drawn since. */
-    ready: () => (app.settled || 0) > 4,
+    ready: () => (mine.settled || 0) > 4,
     errors: app.errors
   });
   app.run();
-  const lift = bus.on('loaded', () => { lift(); cover.classList.add('gone'); setTimeout(() => cover.remove(), 900); });
-  if (data.nearest(0)) bus.emit('loaded', {});
-  if (!shot) setInterval(() => {
+  if (data.nearest(clock.t)) first();
+  if (sim) { data.send({ pause: false }); clock.play(); }
+  if (location.hash === '#debug') debug(ctx);
+  if (!shot && !sim) timer = setInterval(() => {
     if (clock.playing || rig.flight || rig.dragging) return;
-    const f = rig.focus, d = 180 / Math.PI, r = (x, k) => +x.toFixed(k);
-    const s = `#frame=${r(clock.t, 2)}&lat=${r(Math.asin(f.z) * d, 6)}&lon=${r(Math.atan2(f.y, f.x) * d, 6)}&height=${+rig.height_km.toPrecision(5)}&heading=${r(rig.heading * d, 1)}`;
-    if (s !== location.hash) history.replaceState(null, '', s);
+    const v = where(mine);
+    if (page) return kept.set(v);
+    const s = '#' + Object.entries(v).map(([k, x]) => `${k}=${x}`).join('&');
+    if (s !== location.hash && location.hash !== '#debug') history.replaceState(null, '', s);
   }, 1500);
+}
+
+function where(a) {
+  const { rig, clock } = a;
+  if (!rig || !clock) return {};
+  const f = rig.focus, d = 180 / Math.PI, r = (x, k) => +x.toFixed(k);
+  return { frame: r(clock.t, 2), lat: r(Math.asin(f.z) * d, 6), lon: r(Math.atan2(f.y, f.x) * d, 6), height: +rig.height_km.toPrecision(5), heading: r(rig.heading * d, 1) };
+}
+const debug = ctx => import('./ui/debug.js').then(m => m.open(ctx), e => console.error('the debug panel did not load', e));
+addEventListener('hashchange', () => { if (location.hash === '#debug' && window.__kindling.ctx) debug(window.__kindling.ctx); });
+
+try {
+  if (!document.createElement('canvas').getContext('webgl2')) throw new Error('This browser has no WebGL 2, which the planet needs.');
+  home = await find();
+  const from = home;
+  if (home === 'sim:') home = PLACES[0];
+  await start(from);
 } catch (e) { fail(e); }

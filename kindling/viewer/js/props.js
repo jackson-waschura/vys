@@ -132,7 +132,7 @@ const MAKE = {
   heap(s) { s.turned([[4.4, -.6], [3, 1.6], [1.1, 3.2], [0, 3.6]], 8, PART.spoil); },
   bush(s) { s.knot(0, .7, 0, 1.15, .95, PART.leaf, 2); },
   // ---- woods and wayside ----
-  broad(s) { s.turned([[.42, -.6], [.26, 3]], 4, PART.trunk); s.knot(0, 5.2, 0, 2.7, 2.6, PART.leaf, 1); s.knot(1.3, 3.9, .8, 1.7, 1.5, PART.leaf, 4); },
+  broad(s) { s.turned([[.42, -.6], [.3, 2]], 3, PART.trunk); s.knot(-.2, 4.7, .1, 2.5, 2.7, PART.leaf, 1); s.knot(1.55, 3.4, .9, 1.75, 1.6, PART.leaf, 4); s.knot(-1.2, 3.2, -1.2, 1.7, 1.5, PART.leaf, 7); },
   conifer(s) { s.turned([[.32, -.6], [.24, 1.7]], 4, PART.trunk); s.turned([[2.1, 1.2], [1.15, 3.7]], 7, PART.leaf); s.turned([[1.65, 3.2], [.7, 5.7]], 7, PART.leaf, 0, 0, .07); s.turned([[1.15, 5.2], [0, 8.6]], 7, PART.leaf); },
   snag(s) { s.beam([0, -.6, 0], [.35, 4.6, .1], .42, PART.trunk); s.beam([.15, 2.4, 0], [1.7, 4.1, .5], .2, PART.trunk); s.beam([.2, 3, 0], [-1.1, 4.7, -.6], .18, PART.trunk); },
   tuft(s) { for (let i = 0; i < 5; i++) { const a = i * 1.2566, c = Math.cos(a), n = Math.sin(a), h = .75 + (i % 3) * .2; s.tri([c * .1 - n * .13, 0, n * .1 + c * .13], [c * .1 + n * .13, 0, n * .1 - c * .13], [c * .5, h, n * .5], PART.leaf, [[0, 0], [0, 0], [0, h]], [[c * .3, .95, n * .3], [c * .3, .95, n * .3], [c * .5, .85, n * .5]]); s.tri([c * .1 + n * .13, 0, n * .1 - c * .13], [c * .1 - n * .13, 0, n * .1 + c * .13], [c * .5, h, n * .5], PART.leaf, [[0, 0], [0, 0], [0, h]], [[c * .3, .95, n * .3], [c * .3, .95, n * .3], [c * .5, .85, n * .5]]); } },

@@ -13,12 +13,15 @@ says for how long.
 """
 import functools
 import dataclasses
+import hashlib
 import inspect
+import json
 import os
 import queue
 import shutil
 import threading
 import time
+import traceback
 from pathlib import Path
 import jax
 import jax.numpy as jnp
@@ -64,15 +67,47 @@ def default_apply(cfg):
     return f
 
 
+def _plain(action):
+    """The action exactly as it will be read back from the log, so that the live run and every replay get the same one."""
+    if not isinstance(action, dict):
+        raise ValueError("an action is a dict such as {'type': 'quake', 'cell': 91}")
+    return json.loads(store.dumps(action))
+
+
 def _act(w, action, apply_fn):
     """Events are cleared first so that only the action's own are left to record; `world.step` clears them anyway."""
     w = w.replace(ev=w.ev.replace(kind=w.ev.kind * 0, n=jnp.int32(0)))
     return own(apply_fn(w, action))
 
 
-def _describers():
+def _source():
+    """Short hash of the simulation's code and learned weights: tells why an old recording no longer replays."""
+    root, h = Path(__file__).parents[1], hashlib.sha256()
+    for d in ("core", "economy", "god", "invent", "lead", "materials", "nature", "people", "planet", "workshop", "world"):
+        for f in sorted((root / d).rglob("*")):
+            if f.suffix in (".py", ".npz"):
+                h.update(f.relative_to(root).as_posix().encode() + f.read_bytes())
+    return h.hexdigest()[:16]
+
+
+def _maker(step, builtin):
+    """What makes the frames from this step on. builtin: kindling.world.step and not a function we were given."""
+    return {"step": step, "source": _source() if builtin else None, "jax": jax.__version__, "platform": jax.default_backend(),
+            "device": str(jax.devices()[0].device_kind)}
+
+
+def _changes(a, b):
+    return [f"{k} was {a.get(k)}, is {b.get(k)}" for k in ("source", "jax", "platform", "device") if a.get(k) != b.get(k)]
+
+
+def _describers(cfg):
     """Words from other packages where they exist; `Book` has plain ones of its own."""
     out = {}
+    try:
+        from ..god import clean, describe
+        out["describe_action"] = lambda a: describe(clean(a, cfg.n_cells))
+    except ImportError:
+        pass
     for name, mod, fn in (("describe", "watcher", "describe_event"), ("describe_design", "workshop", "describe"),
                           ("describe_material", "materials", "describe_material")):
         try:
@@ -106,14 +141,15 @@ class Recorder:
     happens every publish_s seconds at most (0: after every frame)."""
 
     def __init__(self, world, cfg, out_dir, *, step_fn=None, apply_fn=None, seed=None, title=None, planet_text="",
-                 frames_per_chunk=16, ckpt_every=10, ckpt_keep=96, publish_s=2.0, level=6, on_frame=None,
+                 frames_per_chunk=16, ckpt_every=10, ckpt_keep=96, ckpt_gb=8., publish_s=2.0, level=6, on_frame=None,
                  max_events_per_frame=24, describe=True, _from=None):
         self.cfg, self.dir = cfg, Path(out_dir)
         self.step_fn, self.apply_fn = step_fn or default_step(cfg), apply_fn or default_apply(cfg)
         self.engine = engine(self.step_fn, cfg)
         self.ckpt_every, self.ckpt_keep, self.publish_s, self.on_frame = ckpt_every, ckpt_keep, publish_s, on_frame
+        self.ckpt_bytes, self.builtin = ckpt_gb * 1e9, step_fn is None
         self.stalled = 0.
-        self._error = None
+        self._error, self._deaf = None, False
         self._next_publish, self._t0 = 0., time.time()
         (self.dir / "ckpt").mkdir(parents=True, exist_ok=True)
         if _from is None:
@@ -144,7 +180,7 @@ class Recorder:
         self.actions, self.applied = [], 0
         seed = int(w.causes.seed) if seed is None else int(seed)
         self.seed = seed
-        self.book = Book(seed, cfg, cap, **(_describers() if describe else {}))
+        self.book = Book(seed, cfg, cap, **(_describers(cfg) if describe else {}))
         self.chunks = store.ChunkWriter(self.dir, per, level)
         self.digests, self.n_frames, self.frames = [], 0, 0      # published, and launched
         self.manifest = {
@@ -156,12 +192,15 @@ class Recorder:
             "site_fields": SITE_FIELDS, "person_fields": PERSON_FIELDS,
             "names": {"jobs": I.JOBS, "plan": I.PLAN, "events": I.EVENTS, "parts": I.PARTS, "orients": I.ORIENTS,
                       "effects": I.EFFECTS, "temper": I.TEMPERS, "props": I.PROPS, "processes": I.PROCESSES},
-            "mats": [], "summary": {k: [] for k in ("pop", "sites", "machines", "power", "designs")},
+            "mats": [], "summary": {k: [] for k in ("pop", "sites", "machines", "power", "designs", "dropped", "bad")},
             "events": "events.json", "designs": "designs.json", "cast": "cast.json", "sites": "sites.json",
-            "peoples": "peoples.json", "why": None, "bad_numbers": 0, "events_dropped": 0, "branch": None}
-        store.write_atomic(self.dir / "run.json", store.dumps(
-            {"cfg": dataclasses.asdict(cfg), "jax": jax.__version__, "numpy": np.__version__,
-             "platform": jax.default_backend(), "device": str(jax.devices()[0].device_kind)}))
+            "peoples": "peoples.json", "why": "why.json", "bad_numbers": 0, "events_dropped": 0, "branch": None}
+        try:
+            from ..god import KINDS
+            self.manifest["names"]["acts"] = KINDS          # a god_act event carries an index into it as `a`
+        except ImportError:
+            pass
+        store.write_atomic(self.dir / "run.json", store.dumps({"cfg": dataclasses.asdict(cfg), "made_by": [_maker(self.step, self.builtin)]}))
         store.write_atomic(self.dir / "actions.json", b"[]")
         store.write_atomic(self.dir / "why.json", b"{}")
 
@@ -185,9 +224,16 @@ class Recorder:
         self.digests = np.fromfile(self.dir / "digests.u32", "<u4")[:frame + 1].tolist()
         m["summary"] = {k: v[:frame + 1] for k, v in m["summary"].items()}
         m["land"] = [x for x in m["land"] if x["frame"] <= frame]
-        self.book = Book(self.seed, self.cfg, cap, **(_describers() if describe else {}))
+        self.book = Book(self.seed, self.cfg, cap, **(_describers(self.cfg) if describe else {}))
         self.book.load(self.dir, self.step, tail[-1][1], frame, m["mats"])
-        self.book.dropped = m.get("events_dropped", 0)
+        had = lambda k, whole: m["summary"][k][-1] if m["summary"].get(k) else m.get(whole, 0)
+        self.book.dropped, m["bad_numbers"] = had("dropped", "events_dropped"), had("bad", "bad_numbers")
+        run = store.read_json(self.dir / "run.json")
+        now, last = _maker(self.step, self.builtin), run.get("made_by", [{}])[-1]
+        if run.get("made_by") and _changes(last, now):
+            print(f"history: {self.dir} goes on from step {self.step} under other conditions: {'; '.join(_changes(last, now))}")
+            run["made_by"].append(now)
+            store.write_atomic(self.dir / "run.json", store.dumps(run))
         store.write_atomic(self.dir / "actions.json", store.dumps(self.actions))
 
     # --- simulation side ------------------------------------------------------------------------------------------------
@@ -216,7 +262,7 @@ class Recorder:
 
     def schedule(self, step, action):
         """Apply an action when the run reaches `step`, after the frame of that step is taken."""
-        step = int(step)
+        step, action = int(step), _plain(action)
         if step < self.step:
             raise ValueError(f"step {step} is past; use branch() to change history")
         i = len(self.actions)
@@ -226,18 +272,23 @@ class Recorder:
         store.write_atomic(self.dir / "actions.json", store.dumps(self.actions))
 
     def _due(self):
+        refused = None
         while self.applied < len(self.actions) and self.actions[self.applied]["step"] == self.step:
             a = self.actions[self.applied]["action"]
             try:
-                w = _act(self.world, a, self.apply_fn)
-            except Exception:
-                # an action the world refuses must not stay in the log, or no replay could get past it
+                w = _act(self.world, json.loads(json.dumps(a)), self.apply_fn)
+            except Exception as e:
+                # An action the world refuses must not stay in the log, or no replay could get past it. Others due in
+                # the same week still happen.
                 self.actions.pop(self.applied)
                 store.write_atomic(self.dir / "actions.json", store.dumps(self.actions))
-                raise
+                refused = refused or e
+                continue
             self.applied += 1
             self.world, self._eye, notes = self._look(w, self._eye)
-            self._put(self._q, ("notes", notes, 1, True))
+            self._put(self._q, ("notes", notes, 1, a))
+        if refused:
+            raise refused
 
     def _look(self, w, eye):
         eye, o = self.engine.look(w, eye)
@@ -278,14 +329,17 @@ class Recorder:
         if not self._writer.is_alive():
             return
         try:
-            if checkpoint and (self.step - self.step0) % SEASON == 0 and self.n_frames > 1:
+            if checkpoint and (self.step - self.step0) % SEASON == 0:
                 self.checkpoint()
             self.flush()
         finally:
-            self._q.put(None)
-            self._cq.put(None)
-            self._writer.join()
-            self._saver.join()
+            self._stop()
+
+    def _stop(self):
+        self._q.put(None)
+        self._cq.put(None)
+        self._writer.join()
+        self._saver.join()
 
     def __enter__(self):
         return self
@@ -311,9 +365,12 @@ class Recorder:
                 q.task_done()
 
     def _save(self, tree, step, applied):
-        # Named by step. Taken before a frame's own actions or after them, `applied` tells which.
-        store.save_tree(self.dir / "ckpt" / f"{step:09d}.npz", tree, step=step, applied=applied)
-        store.thin(self.dir, self.ckpt_keep)
+        # Named by step; `applied` tells how many god actions went before. The first one taken at a step is never replaced
+        # by one after that step's actions: from the earlier one both can be reached.
+        path = self.dir / "ckpt" / f"{step:09d}.npz"
+        if not path.exists():
+            store.save_tree(path, tree, step=step, applied=applied)
+            store.thin(self.dir, self.ckpt_keep, self.ckpt_bytes)
 
     def _write(self, what, *a):
         if what == "notes":
@@ -341,6 +398,8 @@ class Recorder:
         m["bad_numbers"] += int(x["bad"])
         self.digests.append(int(x["digest"]))
         self.book.frame(f, self.step0, x, rows, cast)
+        m["summary"].setdefault("dropped", [0] * f).append(self.book.dropped)       # both counted from the start
+        m["summary"].setdefault("bad", [0] * f).append(m["bad_numbers"])
         self.n_frames = f + 1
 
     def _publish(self):
@@ -356,7 +415,12 @@ class Recorder:
         # long histories take longer to write out; never spend more than a tenth of the time on it
         self._next_publish = now + (max(self.publish_s, 10 * (now - t)) if self.publish_s else 0)
         if self.on_frame:
-            self.on_frame(self.n_frames)
+            try:
+                self.on_frame(self.n_frames)
+            except Exception:          # whoever listens must not be able to end the recording
+                if not self._deaf:
+                    traceback.print_exc()
+                self._deaf = True
 
 
 def _num(x):
@@ -374,6 +438,7 @@ def _setup(run_dir, step_fn, apply_fn):
 def _rewind(run_dir, step, step_fn, apply_fn, strict, actions_at_step, from_start=False):
     """World, eye and number of actions applied at `step`, rerun from the nearest earlier checkpoint."""
     run_dir, step = Path(run_dir), int(step)
+    builtin = step_fn is None
     cfg, step_fn, apply_fn = _setup(run_dir, step_fn, apply_fn)
     m = store.read_json(run_dir / "manifest.json")
     log = store.read_json(run_dir / "actions.json", [])
@@ -381,13 +446,15 @@ def _rewind(run_dir, step, step_fn, apply_fn, strict, actions_at_step, from_star
     first = sum(a["step"] < step for a in log)
     want = first + sum(a["step"] == step for a in log) * bool(actions_at_step)
     ck = [p for s, p in store.checkpoints(run_dir) if s <= step][:1 if from_start else None]
-    if not ck:
-        raise ValueError(f"no checkpoint at or before step {step} in {run_dir}")
-    (w, eye), meta = store.load_tree(ck[-1])
-    if meta["applied"] > want:          # taken after an action we must not include yet
-        if len(ck) < 2:
-            raise ValueError(f"no checkpoint before the action at step {step}")
-        (w, eye), meta = store.load_tree(ck[-2])
+    for p in reversed(ck):
+        try:
+            (w, eye), meta = store.load_tree(p)
+        except FileNotFoundError:           # a recording still being made has just thinned it out
+            continue
+        if meta["applied"] <= want:         # else it was taken after an action we must not include yet
+            break
+    else:
+        raise ValueError(f"no usable checkpoint at or before step {step} in {run_dir}")
     eng = engine(step_fn, cfg)
     s, done, step0 = meta["step"], meta["applied"], m["step0"]
     w, eye = own((w, eye))
@@ -395,8 +462,10 @@ def _rewind(run_dir, step, step_fn, apply_fn, strict, actions_at_step, from_star
     def check(w, done):
         f, r = divmod(s - step0, SEASON)
         if r == 0 and f < len(prints) and done == sum(a["step"] < s for a in log) and int(eng.digest(w)) != prints[f]:
-            msg = (f"{run_dir}: the rerun differs from the recording by step {s}. The simulation code, JAX version or "
-                   f"device changed since it was recorded ({store.read_json(run_dir / 'run.json')}).")
+            made = [x for x in store.read_json(run_dir / "run.json").get("made_by", []) if x["step"] <= s][-1:]
+            why = _changes(made[0], _maker(s, builtin)) if made else []
+            msg = (f"{run_dir}: the rerun differs from the recording by step {s}. "
+                   + (f"Since it was recorded: {'; '.join(why)}." if why else "Code, JAX version and device look the same."))
             if strict:
                 raise ReplayDiverged(msg)
             print("history: " + msg)
@@ -452,7 +521,10 @@ def _fork(run_dir, frame, new_dir):
             link(x["path"])
     for s, p in store.checkpoints(run_dir):
         if s <= m["step0"] + frame * SEASON:
-            link(f"ckpt/{p.name}")
+            try:
+                link(f"ckpt/{p.name}")
+            except FileNotFoundError:       # thinned out this moment by a recorder at work
+                pass
     for n in ("events.json", "designs.json", "cast.json", "sites.json", "peoples.json", "run.json", "digests.u32"):
         shutil.copy2(run_dir / n, new_dir / n)
     store.write_atomic(new_dir / "why.json", b"{}")
@@ -468,7 +540,7 @@ def _open_at(run_dir, new_dir, frame, extra, step_fn, apply_fn, strict, kw):
     log = store.read_json(run_dir / "actions.json", [])
     if new_dir is not None:
         m = _fork(run_dir, frame, new_dir)
-        m.update(why=None, branch={"of": run_dir.name, "step": extra["step"] if extra else at,
+        m.update(why="why.json", branch={"of": run_dir.name, "step": extra["step"] if extra else at,
                                    "action": extra and extra["action"]})
         log = [a for a in log if a["step"] <= extra["step"]] + ([extra] if extra["action"] is not None else [])
     else:
@@ -487,9 +559,24 @@ def branch(run_dir, step, action, new_dir, *, step_fn=None, apply_fn=None, stric
     if not m["step0"] <= step:
         raise ValueError("cannot branch before the start")
     frame = min((step - m["step0"]) // SEASON, m["n_frames"] - 1)
-    rec = _open_at(run_dir, new_dir, frame, {"step": step, "action": action}, step_fn, apply_fn, strict, recorder_options)
-    rec.run(step - rec.step)
-    rec._due()
+    action = None if action is None else _plain(action)
+    new_dir = Path(new_dir)
+    ours = not new_dir.exists()
+    if not ours and any(new_dir.iterdir()):
+        raise FileExistsError(f"{new_dir} is not empty")
+    rec = None
+    try:
+        rec = _open_at(run_dir, new_dir, frame, {"step": step, "action": action}, step_fn, apply_fn, strict, recorder_options)
+        rec.run(step - rec.step)
+        rec._due()
+    except BaseException:                    # refused action, diverged replay: leave nothing half made behind
+        if rec:
+            rec._stop()
+        for p in new_dir.glob("*") if new_dir.exists() else ():
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
+        if ours and new_dir.exists():
+            new_dir.rmdir()
+        raise
     return rec
 
 

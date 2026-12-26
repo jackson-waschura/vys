@@ -52,11 +52,11 @@ class Backend:
             out[k] = min(max(float(v), LIMITS[k][0]), LIMITS[k][1])
         return out
 
-    def clean(self, action):
+    def clean(self, action, n_cells):
         """(complete action, names of keys that were ignored)"""
         from kindling import god
         ignored = []
-        return god.clean(action, self.cfg.n_cells, ignored), ignored
+        return god.clean(action, n_cells, ignored), ignored
 
     def catalogue(self):
         from kindling import god
@@ -74,8 +74,8 @@ class Backend:
                  "causes": {k: _short(getattr(c, k)[i]) for k in c.__dataclass_fields__ if k != "seed"},
                  "height": [int(x) for x in d["height"][i]]} for i in range(len(d["seed"]))]
 
-    def why(self, run_dir, event_id):
-        """Counterfactual answer for one event."""
+    def why(self, run_dir, event_id, progress=None):
+        """Counterfactual answer for one event. progress(share, text) is called now and then."""
         done = self.json(Path(run_dir) / "why.json") or {}
         if str(event_id) in done:
             return done[str(event_id)]
@@ -87,22 +87,22 @@ class Backend:
         except ImportError:                                             # FALLBACK until `watcher` is there
             return {"text": "Only recorded causes are known; nothing was rerun.", "chain": event.get("causes", []), "trials": 0}
         from kindling import history
-        return _by_name(why, event=event, event_id=event_id, run_dir=run_dir, run=run_dir, path=run_dir, cfg=self.cfg,
+        return _by_name(why, event=event, event_id=event_id, run_dir=run_dir, run=run_dir, path=run_dir, progress=progress,
                         rec=history.Recording(run_dir), recording=history.Recording(run_dir))
 
     def world_at(self, run_dir, step):
         from kindling import history
         return history.replay(run_dir, step)
 
-    def warm(self):
+    def warm(self, cfg):
         """Compile what the first god action needs, while nobody is waiting for it."""
         from kindling import god
-        god.prepare(self.cfg)
+        god.prepare(cfg)
 
     def detail(self, w, run_dir, cell, radius_km):
         from .detail import detail
         d = Path(run_dir)
-        return detail(w, self.cfg, cell, radius_km, designs=self.json(d / "designs.json"), cast=self.json(d / "cast.json"),
+        return detail(w, cell, radius_km, designs=self.json(d / "designs.json"), cast=self.json(d / "cast.json"),
                       sites=self.json(d / "sites.json"))
 
     def json(self, path):
@@ -110,11 +110,12 @@ class Backend:
         try:
             s = path.stat()
             stamp = (s.st_mtime_ns, s.st_size, s.st_ino)
-            if self._json.get(path, (0,))[0] != stamp:
+            known = self._json.get(path)                # several threads read here; hold on to what was found
+            if known is None or known[0] != stamp:
                 if len(self._json) > 12:
                     self._json.clear()
-                self._json[path] = (stamp, json.loads(path.read_bytes()))
-            return self._json[path][1]
+                known = self._json[path] = (stamp, json.loads(path.read_bytes()))
+            return known[1]
         except FileNotFoundError:
             return None
 
@@ -125,6 +126,7 @@ def _by_name(fn, **have):
     if any(p.kind == p.VAR_POSITIONAL for p in ps):
         raise TypeError(f"{fn} does not name its parameters")
     kw = {p.name: have[p.name] for p in ps if p.name in have and p.kind != p.VAR_KEYWORD}
+    kw = {k: v for k, v in kw.items() if v is not None or inspect.signature(fn).parameters[k].default is inspect.Parameter.empty}
     missing = [p.name for p in ps if p.default is p.empty and p.name not in kw and p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL)]
     if missing:
         raise TypeError(f"{fn.__module__}.{fn.__name__} wants {missing}, which the server does not have")

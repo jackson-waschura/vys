@@ -67,12 +67,15 @@ export function decodeLand(buf, C) {
   return { height, plate: buf.slice(C * 2, C * 3), river: buf.slice(C * 3, C * 4) };
 }
 
-export async function load(msg, signal) {
-  const r = await fetch(msg.url, { signal, cache: msg.fresh ? 'no-cache' : 'default' });
+/** msg.url is fetched, unless msg.bytes brings the file along (a planet simulated in this browser).
+ *  `got(n)` hears how many bytes have arrived. */
+export async function load(msg, signal, got) {
+  const r = msg.bytes ? new Response(msg.bytes) : await fetch(msg.url, { signal, cache: msg.fresh ? 'no-cache' : 'default' });
   if (!r.ok) throw new Error(`${r.status} for ${msg.url}`);
-  if (msg.type === 'land') return decodeLand(await inflate(r.body), msg.C);
+  const body = got && !msg.bytes ? counted(r.body, got) : r.body;
+  if (msg.type === 'land') return decodeLand(await inflate(body), msg.C);
   const { F, C, nSite, nPerson, first } = msg;
-  if (!first) return decodeChunk(await inflate(r.body), F, C, nSite, nPerson);
+  if (!first) return decodeChunk(await inflate(body), F, C, nSite, nPerson);
   const enough = (size, at) => {               // first frame only: its fields, then two counted tables
     let o = F * C;
     if (size < o + 2) return false;
@@ -80,9 +83,18 @@ export async function load(msg, signal) {
     if (size < o + 2) return false;
     return size >= o + 2 + (at(o) | at(o + 1) << 8) * nPerson * 4;
   };
-  const d = decodeChunk(await inflate(r.body, enough), F, C, nSite, nPerson, 1);
+  const d = decodeChunk(await inflate(body, enough), F, C, nSite, nPerson, 1);
   d.fields = d.fields.slice(0, F * C);          // drop the tail so the keyframe stays small
   return d;
+}
+
+function counted(stream, got) {
+  const reader = stream.getReader();
+  let n = 0;
+  return new ReadableStream({
+    pull: c => reader.read().then(r => { if (r.done) return c.close(); n += r.value.length; got(n); c.enqueue(r.value); }),
+    cancel: why => reader.cancel(why)
+  });
 }
 
 const inWorker = typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope;
@@ -93,7 +105,7 @@ if (inWorker) {
     const ctl = new AbortController();
     running.set(msg.id, ctl);
     try {
-      const d = await load(msg, ctl.signal);
+      const d = await load(msg, ctl.signal, got => self.postMessage({ id: msg.id, got }));
       const move = msg.type === 'land' ? [d.height.buffer, d.plate.buffer, d.river.buffer]
         : [d.fields.buffer, d.sites.buffer, d.people.buffer];
       self.postMessage({ id: msg.id, ok: d }, move);

@@ -42,6 +42,7 @@ vec3 haze(vec3 c, vec3 rel, vec3 d, float k) {
   vec3 skyC = mix(vec3(.93,.60,.42), mix(vec3(.63,.76,.83), vec3(.80,.79,.74), uAir.w * .5), smoothstep(-.02, .38, nl));
   float rim = pow(1. - ndv, 3.4) * .62 * min(1.3, uAir.x);
   float h = 1. - exp(-dist * 300. / (430. / uAir.x) * smoothstep(400., 8., uEyeH) * (.35 + 1.7 * (1. - ndv)));
+  k = mix(k, 1., smoothstep(.0008, .03, dist));                                                  // what is near keeps its colour
   return mix(c, skyC * day + vec3(.035,.050,.085) * (1. - day), sat(max(rim, h)) * smoothstep(-.22, .12, nl + .05) * k);
 }`;
 
@@ -59,7 +60,7 @@ Town town(float slot) {
   return t;
 }
 // a: peak share, ruin age 0..1, power 0..1, smoke   b: temp C, trend, snow, radius m   c: fed, moist, damage, burnt   d: wind x, z, ash, fade
-float countOf(Town t, float cat) { int c = int(cat + .5); return c < 4 ? t.n0[c] : t.n1[c - 4]; }
+float countOf(Town t, float cat) { int c = int(cat + .1); return c < 4 ? t.n0[c] : t.n1[c - 4]; }
 /** Ground point at x, z metres (already times K) from the anchor, h metres above ground, relative to the eye. */
 vec3 stand(Town t, vec2 xz, float h) {
   vec3 o = (t.X * xz.x + t.Z * xz.y) * M; float c = dot(o, o) * .5, m = max(metresAt(normalize(t.Y + o)), 0.);
@@ -70,6 +71,7 @@ vec2 standing(Town t, float cat, float idx, float seed) {
   float n = countOf(t, cat), alive = sat(n - idx), was = sat(n * t.a.x - idx);
   float hurt = step(fract(seed * 17.3), t.c.z) * alive;
   float ruin = max(was * (1. - alive), hurt);
+  if (fract(cat) > .1) return vec2(alive * (1. - hurt), 0.);
   return vec2(max(alive, was * (1. - t.a.y * .55)), ruin);
 }
 float kept(float lod, float q) { return smoothstep(0., .3, 1.7 * pow(q, -1.6) - lod); }`;
@@ -156,12 +158,12 @@ void main() {
   if (part != 4 && part != 8) {
     float white = smoothstep(.42, .62, vS.w + (fract(seed * 19.) - .5) * .07) * smoothstep(.12, .55, vP.w) * smoothstep(.0, .5, vP.z);
     col = mix(col, vec3(.940,.945,.950), white * (part == 1 ? .93 : .85));
-    col = mix(col, vec3(.36,.40,.30), ruin * (.25 + .45 * vT.w));
+    col = mix(col, vec3(.40,.41,.32) * (.85 + .3 * hash2(floor(vObj.xz * 1.3))), ruin * (.45 + .4 * vT.w));
   }
   col = mix(col, vec3(.13,.11,.11), vT.y * (.45 + .5 * step(fract(seed * 31.), .7)));
   vec3 c = light(col, N, vD, ao);
   c += emit * mix(.10, 1., dark);
-  gl_FragColor = vec4(haze(c, vRel, vD, 1.), 1.);
+  gl_FragColor = vec4(haze(c, vRel, vD, .4), 1.);
 }`;
 
 /** Soft shadow under and beside everything that stands. */
@@ -257,13 +259,13 @@ void main() {
   float size = (.55 + ph * (2.6 + 2.6 * big)) * mix(.75, 1.2, big * .5) * t.q * t.K * M, r = n + aC.x * 20.; mat2 turn = mat2(cos(r), sin(r), -sin(r), cos(r));
   vec2 q = turn * position.xy; vec3 R = vec3(viewMatrix[0].x, viewMatrix[1].x, viewMatrix[2].x), U = vec3(viewMatrix[0].y, viewMatrix[1].y, viewMatrix[2].y);
   vec3 rel = at + (R * q.x + U * q.y) * size;
-  vQ = position.xy; vRel = rel; vD = t.Y; vA = smoothstep(0., .10, ph) * w * w * vis * mix(.36, .62, sat(big - 1.));
+  vQ = position.xy; vRel = rel; vD = t.Y; vA = smoothstep(0., .05, ph) * pow(w, 1.25) * vis * mix(.42, .72, sat(big - 1.));
   vC = mix(vec3(.83,.81,.79), vec3(.36,.33,.34), sat((big - 1.) * .75 + t.d.z * .4));
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
 export const SMOKE_FRAG = `precision highp float; ${GROUND_GLSL.slice(GROUND_GLSL.indexOf('float sat'))}${LIGHT_GLSL}
 in vec2 vQ; in float vA; flat in vec3 vD, vC; in vec3 vRel;
-void main() { float r = length(vQ), a = smoothstep(1., .15, r); a *= a; if (a * vA < .003) discard; vec3 N = normalize(vD * .7 - uRight * .4 + uUp * .3 + (uRight * vQ.x + uUp * vQ.y) * .7); gl_FragColor = vec4(haze(light(vC, N, vD, 1.), vRel, vD, 1.), a * vA); }`;
+void main() { float r = length(vQ), a = smoothstep(1., .0, r); if (a * vA < .004) discard; vec3 N = normalize(vD * .7 - uRight * .4 + uUp * .3 + (uRight * vQ.x + uUp * vQ.y) * .7); gl_FragColor = vec4(haze(light(vC, N, vD, 1.), vRel, vD, 1.), a * vA); }`;
 
 /** Lamplight spilling out of houses after dark. */
 export const GLOW_VERT = `${FIELD_GLSL}${GROUND_GLSL}${SITE_GLSL}${LIGHT_GLSL}
@@ -272,9 +274,9 @@ void main() {
   Town t = town(aA.w); vec2 st = standing(t, aB.z, aB.w, aC.x);
   float fire = step(3.5, aB.z) * step(aB.z, 4.5), dark = 1. - dayAt(t.Y), a = st.x * (1. - st.y) * kept(aC.y, t.q) * dark * max(t.folk.w * step(fract(aC.x * 61.), .8), fire * 1.3);
   if (a <= .01 || t.K <= 0. || aC.w <= 2.) { gl_Position = vec4(2., 2., 2., 1.); return; }
-  float s = (6.5 + 7. * fire + aC.z) * (.92 + .08 * sin(uTime * (2. + aC.x * 3.) + aC.x * 40.));
+  float s = (8.5 + 9. * fire + aC.z) * (.92 + .08 * sin(uTime * (2. + aC.x * 3.) + aC.x * 40.));
   vec2 xz = aA.xy + position.xy * s * 2. * t.q + vec2(sin(aA.z), cos(aA.z)) * 3. * t.q;
-  vec3 rel = stand(t, xz * t.K, .3) * .997; vQ = position.xy * 2.; vC = mix(vec3(1.,.50,.18), vec3(1.,.72,.38), t.a.z * (1. - fire)) * a * .42;
+  vec3 rel = stand(t, xz * t.K, .3) * .997; vQ = position.xy * 2.; vC = mix(vec3(1.,.50,.18), vec3(1.,.72,.38), t.a.z * (1. - fire)) * a * .62;
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
 export const GLOW_FRAG = `precision highp float; in vec2 vQ; in vec3 vC; void main() { float r = sat(1. - length(vQ)); gl_FragColor = vec4(vC * r * r, 1.); }`.replace('in vec2 vQ', 'float sat(float x) { return clamp(x, 0., 1.); } in vec2 vQ');
@@ -282,18 +284,19 @@ export const GLOW_FRAG = `precision highp float; in vec2 vQ; in vec3 vC; void ma
 /** Woods and wayside plants: scattered on a lattice that thins out as you rise. */
 export const TREE_VERT = `${FIELD_GLSL}${GROUND_GLSL}${SITE_GLSL}
 in vec4 aT, aU; in vec4 aPart;     // offset from the window's anchor (unit sphere), seed | nearest town slot or -1, metres to it, stays (0/1), yaw
-uniform vec3 uAt, uFocus; uniform float uScale, uThin, uReach, uWild, uFade; uniform vec2 uTemp, uSnowR;
+uniform vec3 uAt, uFocus; uniform float uScale, uThin, uReach, uWild, uFade, uK; uniform vec2 uTemp, uSnowR;
 #ifdef BAKED
 uniform sampler2DArray uGeo; uniform float uGeoRes;
 #endif
 out vec3 vRel, vN, vD, vCol; out float vY; flat out vec2 vW;
 void main() {
-  vec3 rel0 = uAt + aT.xyz, d = normalize(cameraPosition + rel0); float seed = aT.w, stays = aU.z;
+  vec3 rel0 = uAt + aT.xyz, d = normalize(cameraPosition + rel0); float seed = aT.w, stays = step(0., aU.z);
   vec4 F1 = field(1, d), F0 = field(0, d); float forest = F1.r;
-  float want = uWild > .5 ? .22 + .55 * F0.a * smoothstep(-6., 6., mix(uTemp.x, uTemp.y, F0.r)) - forest * .1 : smoothstep(.02, .85, forest) * 1.05;
+  float want = uWild > .5 ? .22 + .55 * F0.a * smoothstep(-6., 6., mix(uTemp.x, uTemp.y, F0.r)) - forest * .1 : smoothstep(.02, .66, forest) * 1.08;
   float vis = smoothstep(0., .18, want - fract(seed * 7.31)) * (stays > .5 ? 1. : 1. - smoothstep(seed * .65, seed * .65 + .35, uThin));
   float away = length(rel0 - uFocus) / uReach; vis *= smoothstep(1., .72 , away + seed * .12) * uFade;
   if (aU.x > -.5) { Town t = town(aU.x); float edge = (t.b.w + (uWild > .5 ? -10. : 34.) + seed * 40.) * t.K; vis *= smoothstep(edge * .92, edge * 1.08, aU.y); }
+  vis *= smoothstep(uK * .95, uK * 1.25, abs(aU.z));                                    // not in the river
   float m = metresAt(d);
 #ifdef BAKED
   { vec3 fu = faceUV(d); vec2 ab = (fu.xy * (uN + 2.) - 1.) / uN; vec4 g = textureLod(uGeo, vec3((ab * (uGeoRes - 12.) + 6.) / uGeoRes, fu.z), 0.); m = min(m, g.r * 1000.); }
@@ -309,7 +312,7 @@ void main() {
   vec3 rel = rel0 + d * (max(m, 0.) * RELIEF * M) + (X * p.x + d * p.y + Z * p.z) * (s * M);
   float temp = mix(uTemp.x, uTemp.y, F0.r), leaf = step(8.5, aPart.x) * step(aPart.x, 9.5);
   // the globe's own leaf colours, so woods keep their hue on the way down
-  vec3 col = mix(vec3(.325,.430,.315), vec3(.500,.525,.330), fract(seed * 11.));
+  vec3 col = mix(vec3(.345,.465,.315), vec3(.560,.590,.340), fract(seed * 11.)); col *= .9 + .22 * fract(seed * 31.);
 #ifdef CONIFER
   col = mix(vec3(.235,.355,.290), vec3(.33,.42,.30), fract(seed * 11.)); col = mix(col, vec3(.36,.38,.36), smoothstep(-8., -25., temp) * .6);
 #else
@@ -326,7 +329,7 @@ void main() {
 export const TREE_FRAG = `precision highp float; ${GROUND_GLSL.slice(GROUND_GLSL.indexOf('float sat'))}${LIGHT_GLSL}
 in vec3 vRel, vN, vD, vCol; in float vY; flat in vec2 vW; uniform float uTall;
 void main() { vec3 N = normalize(vN); float up = dot(N, vD); vec3 col = mix(vCol, vec3(.940,.945,.950), smoothstep(.42, .62, vW.x + (vW.y - .5) * .08) * smoothstep(.05, .6, up) * .9);
-  col *= .9 + .22 * smoothstep(0., 1., up); gl_FragColor = vec4(haze(light(col, N, vD, mix(.66, 1.05, sat(vY / uTall))), vRel, vD, 1.), 1.); }`;
+  col *= .9 + .22 * smoothstep(0., 1., up); gl_FragColor = vec4(haze(light(col, N, vD, mix(.66, 1.05, sat(vY / uTall))), vRel, vD, .4), 1.); }`;
 export const TREE_SHADE_VERT = TREE_VERT.replace('in vec4 aPart;', 'const vec4 aPart = vec4(0.);').replace('out vec3 vRel, vN, vD, vCol; out float vY; flat out vec2 vW;', `${LIGHT_GLSL} out vec2 vQ; out float vA;`)
   .replace(/float s = uScale[\s\S]*$/, `float s = uScale * vis * (.72 + .5 * fract(seed * 3.7)); vec3 X = normalize(vec3(-d.y, d.x, 1e-6)), Z = cross(X, d), L = lampDir(d);
   vec2 to = -vec2(dot(L, X), dot(L, Z)) / max(dot(L, d), .35), e = normalize(to + 1e-5); vec2 q = vec2(mix(-2.6, 7., position.x + .5), position.y * 5.4);
@@ -346,23 +349,23 @@ uniform float uK, uCell; out vec3 vRel; out vec4 vV; flat out vec3 vD0; out vec3
 void main() {
   float half0 = aS.z, cap = .42 * uCell / (2. * half0 + 260.), k = pow(pow(uK, -4.) + pow(cap, -4.), -.25), wide = half0 * k;
   vec3 d = normalize(position); float m = max(metresAt(d), 0.);
-  vec3 rel = (onSphere() + aAcross * (aS.x * (wide * 1.35 + 1.2 * k) * M) + d * (m * RELIEF * M + .02 * M)) * .9968;
+  vec3 rel = (onSphere() + aAcross * (aS.x * (wide * 1.35 + 1.2 * k) * M) + d * (m * RELIEF * M + .02 * M)); rel *= .9968 - 1.2 * M / max(length(rel), 6. * M);
   vRel = rel; vD = d; vD0 = d; vV = vec4(aS.x * 1.35, aS.y, aS.w, k); vF = field(0, d); vWide = wide;
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
 export const RIVER_FRAG = `precision highp float; ${NOISE_GLSL}${GROUND_GLSL.slice(GROUND_GLSL.indexOf('float sat'))}${LIGHT_GLSL}
 uniform float uTime, uPxM, uShow; in vec3 vRel; in vec4 vV; in vec3 vD; in vec4 vF; in float vWide;
 void main() {
-  float x = abs(vV.x), px = length(vRel) * uPxM / vWide, k = vV.w, s = vV.y * 1000. / k; // metres along, in the town's scale
+  float x = abs(vV.x), px = length(vRel) * uPxM / vWide, k = exp2(floor(log2(max(vV.w, 1.)) + .5)), s = vV.y * 1000. / k;
   float across = vV.x * vWide / k, n = noise(vec3(s * .02, across * .06, 3.)).w, n2 = noise(vec3(s * .11, across * .23, 7.)).w;
   float shore = x + n * .16 + n2 * .05, water = smoothstep(1. + px, 1. - px - .03, shore), bank = smoothstep(1.35, 1.02, shore + n2 * .1);
   float t = uTime * 1.4; float w1 = noise(vec3(s * .045 - t * .10, across * .20, 1.)).w, w2 = noise(vec3(s * .12 - t * .22, across * .55, uTime * .05)).w;
-  vec3 deep = vec3(.250,.420,.470), shoal = vec3(.500,.655,.640), col = mix(shoal, deep, smoothstep(1., .35, shore));
+  vec3 deep = vec3(.290,.470,.505), shoal = vec3(.530,.685,.660), col = mix(shoal, deep, smoothstep(1., .35, shore));
   col += (w1 * .10 + w2 * .08) * smoothstep(3., .3, px * vWide / k); col = mix(col, vec3(.90,.93,.91), smoothstep(.30, .55, w2 + w1 * .5) * .35 * smoothstep(1., .3, px * vWide / k));
   float ice = smoothstep(.30, .62, vF.b + n * .1); vec3 iceC = mix(vec3(.80,.865,.885), vec3(.95,.96,.96), .5 + n2 * .7); iceC *= 1. - .12 * smoothstep(.05, .0, abs(noise(vec3(s * .05, across * .09, 9.)).w));
   col = mix(col, iceC, ice);
   vec3 mud = mix(vec3(.72,.62,.49), vec3(.56,.50,.37), sat(.5 + n2)); mud = mix(mud, vec3(.93,.94,.945), smoothstep(.40, .60, vF.g));
   vec3 c = light(mix(mud, col, water), vD, vD, 1.);
-  vec3 H = normalize(uSunDir + normalize(-vRel)), N = normalize(vD + vec3(w1, w2, -w1) * .10); c += pow(sat(dot(N, H)), 60.) * .5 * water * (1. - ice) * dayAt(vD) * vec3(1.,.93,.8);
+  vec3 H = normalize(uSunDir + normalize(-vRel)), N = normalize(vD + vec3(w1, w2, -w1) * .10); c += pow(sat(dot(N, H)), 60.) * .28 * water * (1. - ice) * dayAt(vD) * vec3(1.,.93,.8);
   gl_FragColor = vec4(haze(c, vRel, vD, 1.), max(water, bank * .75) * uShow * vV.z);
 }`;

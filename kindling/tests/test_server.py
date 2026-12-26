@@ -101,7 +101,7 @@ class FakeBackend:
         seed = json.loads((old / "manifest.json").read_text())["seed"]
         return self._keep(FakeRecorder(d, seed, on_frame, step // 13 + 1, [[step, action]]))
 
-    def clean(self, a):
+    def clean(self, a, n_cells):
         if "type" not in a:
             raise ValueError("unknown action")
         return {k: v for k, v in a.items() if k != "odd"}, [k for k in a if k == "odd"]
@@ -112,7 +112,8 @@ class FakeBackend:
     def drafts(self, key, n):
         return [{"seed": key + i, "text": "x"} for i in range(n)]
 
-    def why(self, run_dir, event):
+    def why(self, run_dir, event, progress):
+        progress(.5, "half way")
         return {"text": "because", "bad": float("nan")}
 
     def world_at(self, run_dir, step):
@@ -124,7 +125,7 @@ class FakeBackend:
     def json(self, p):
         return json.loads(p.read_text()) if p.is_file() else None
 
-    def warm(self):
+    def warm(self, cfg):
         self.warmed += 1
 
 

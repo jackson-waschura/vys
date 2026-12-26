@@ -44,7 +44,17 @@ _A_PERSON = [EV[k] for k in ("leader_rises", "leader_dies", "split", "merge", "r
 _B_PERSON = [EV[k] for k in ("invention", "first_of_kind", "knowhow_lost", "split", "merge", "raid", "conquest")]
 _A_DESIGN = [EV[k] for k in ("invention", "first_of_kind", "machine_built", "machine_burst", "machine_worn_out",
                              "knowhow_lost")]
+_GOD_PERSON = ("strike", "inspire", "move")      # god actions whose god_act carries a person uid in b
 _NEWBORN = [EV["invention"], EV["first_of_kind"]]
+
+
+@functools.lru_cache(maxsize=1)
+def _god_person():
+    try:
+        from ..god.spec import KINDS
+        return [KINDS.index(k) for k in _GOD_PERSON]
+    except ImportError:
+        return [-1]
 
 
 @struct
@@ -150,7 +160,8 @@ def observe(old, w, eye):
     N = K.EVENTS_PER_STEP
     on = jnp.arange(N) < ev.n
     au = jnp.where(on & _isin(ev.kind, _A_PERSON), ev.a, -1)
-    bu = jnp.where(on & _isin(ev.kind, _B_PERSON), ev.b, -1)
+    by_god = (ev.kind == EV["god_act"]) & _isin(ev.a, _god_person())
+    bu = jnp.where(on & (_isin(ev.kind, _B_PERSON) | by_god), ev.b, -1)
     uids = jnp.concatenate([au, bu, jnp.where(has, lib.maker_uid[order], -1)])
     blank = jax.eval_shape(lambda: _who(old, w, uids))
     who, row = jax.lax.cond((uids >= 0).any(), lambda: _who(old, w, uids),
@@ -180,7 +191,7 @@ def quantise(x, lo, hi, log):
 
 def _short(x, bits=9):
     """Round a float to `bits` mantissa bits (9: one part in 1000) so that rows compress."""
-    x = jnp.nan_to_num(x.astype(jnp.float32))
+    x = jnp.clip(jnp.nan_to_num(x.astype(jnp.float32)), -1e30, 1e30)      # rounding up must not reach infinity
     drop = 23 - bits
     u = jax.lax.bitcast_convert_type(x, jnp.uint32)
     return jax.lax.bitcast_convert_type((u + (1 << (drop - 1))) & jnp.uint32(0xFFFFFFFF << drop & 0xFFFFFFFF), jnp.float32)

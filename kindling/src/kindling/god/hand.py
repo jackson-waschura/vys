@@ -2,7 +2,8 @@
 
 Actions are rare, irregular and take arguments of every shape, so they run in numpy rather than under jit: nothing is
 compiled while someone waits for their meteor, and the result cannot depend on the device. Everything random comes from
-(planet key, step, action, how many are alive), so a logged action replays exactly.
+(planet key, step, action, how many are alive, events already told this week), so a logged action replays exactly
+while the same deed done twice in a week rolls new dice.
 """
 import functools
 import zlib
@@ -31,7 +32,7 @@ class Hand:
         self.size_km = float(np.sqrt(self.area.mean()))
         raw = w.key if not jnp.issubdtype(w.key.dtype, jax.dtypes.prng_key) else jax.random.key_data(w.key)
         name = zlib.crc32(repr(sorted((k, v) for k, v in action.items() if k != "design")).encode())
-        seed = [int(x) for x in np.asarray(raw).ravel()] + [self.step, name, int(np.asarray(w.ppl.alive).sum())]
+        seed = [int(x) for x in np.asarray(raw).ravel()] + [self.step, name, int(np.asarray(w.ppl.alive).sum()), int(w.ev.n)]
         self.rng = np.random.Generator(np.random.Philox(np.random.SeedSequence(seed)))
 
     # --- fields ---------------------------------------------------------------------------------------------------------
@@ -79,7 +80,11 @@ class Hand:
     # --- places ---------------------------------------------------------------------------------------------------------
     def km(self, cell):
         """[C] great-circle distance, exact also for near neighbours."""
-        d = np.linalg.norm(self.xyz - self.xyz[cell], axis=1)
+        return self.km_to(cell, slice(None))
+
+    def km_to(self, cell, cells):
+        """km from `cell` to some cells."""
+        d = np.linalg.norm(self.xyz[cells] - self.xyz[cell], axis=-1)
         return 2 * K.RADIUS_KM * np.arcsin(np.clip(d / 2, 0, 1))
 
     def bump(self, cell, radius):
@@ -106,10 +111,12 @@ class Hand:
 
     def nearest_site(self, cell, within=np.inf, but=()):
         """Row of the closest living settlement within that many km, or -1. Ties go to the lower row."""
-        s = np.array([r for r in self.sites() if r not in set(but)], int)
+        s = self.sites()
+        if len(but):
+            s = s[~np.isin(s, but)]
         if not len(s):
             return -1
-        d = self.km(cell)[self["sites.cell"][s]]
+        d = self.km_to(cell, self["sites.cell"][s])
         k = int(np.argmin(d))
         return int(s[k]) if d[k] <= within else -1
 
@@ -170,12 +177,13 @@ class Hand:
         away = (h >= 0) & (~self["ppl.alive"][r] | (self["ppl.site"][r] != np.arange(S)))
         self["sites.head"][away] = -1            # `lead` finds who has the most say now
 
-    def settle(self, rows, cell, within=SITE_REACH, room=True):
+    def settle(self, rows, cell, within=SITE_REACH, but=()):
         """Bring these people to the settlement at `cell`, or have them found one there, with what they can carry.
-        Returns the settlement row, or -1 when there is neither a settlement nor a free row."""
+        Returns the settlement row, or -1 when there is neither a settlement nor a free row. Keeps `sites.pop` right;
+        call count_people() when everyone has arrived, to clear heads who left. but: settlements that take nobody in."""
         rows = np.asarray(rows, int)
         S = self.cfg.max_sites
-        to = self.nearest_site(cell, max(within, .8 * self.size_km), but=np.unique(self["ppl.site"][rows]) if room else ())
+        to = self.nearest_site(cell, max(within, .8 * self.size_km), but=np.union1d(self["ppl.site"][rows], np.asarray(but, int)))
         new = to < 0
         if new:
             free = np.flatnonzero(~self["sites.alive"])
@@ -188,6 +196,7 @@ class Hand:
             if not 0 <= s < S or s == to:
                 continue
             fair, left = stock[s] * min(1., n / max(int(self["sites.pop"][s]), 1)), CARRY_T * n
+            self["sites.pop"][s] -= n
             for m in (K.MEAT, K.GRAIN, *[m for m in range(K.N_MATS) if m not in (K.MEAT, K.GRAIN)]):
                 x = min(float(fair[m]), left)
                 bag[m] += x
@@ -196,10 +205,10 @@ class Hand:
         if new:
             self._found(to, cell, len(rows), bag)
         else:
+            self["sites.pop"][to] += len(rows)
             stock[to] += bag.astype(np.float32)
         np.maximum(stock, 0, out=stock)
         self["ppl.site"][rows] = to
-        self.count_people()
         return to
 
     def _found(self, r, cell, n, bag):
@@ -220,8 +229,9 @@ class Hand:
             self["ppl.skill"][self.cfg.max_people - self.cfg.max_sites + r] = note
         self.tell("site_founded", cell, n / 60, a=self["sites.uid"][r])
 
-    def end_site(self, r):
-        self.tell("site_abandoned", self["sites.cell"][r], self["sites.pop"][r] / (self["sites.pop"][r] + 60), a=self["sites.uid"][r])
+    def end_site(self, r, pop):
+        """pop: how many lived there before it ended."""
+        self.tell("site_abandoned", self["sites.cell"][r], pop / (pop + 60), a=self["sites.uid"][r])
         self["sites.alive"][r] = False
         self["sites.machine"][r], self["sites.count"][r], self["sites.stock"][r] = -1, 0, 0
 

@@ -154,3 +154,9 @@ default first view because they are longer and larger.
 - `world` is written: `create`, `step`, `run`, `founders`. It skips packages whose `init`/`step` do not exist yet.
 - `watcher` has its own agent. `viewer/js/ui/debug.js`, `tools/build_artifact.py` and the `sim:` source in `viewer/js/data.js`
   belong to the phone agent; the `ui` agent only leaves a menu entry that loads `ui/debug.js`.
+
+**Settled between the phone and ui agents.** The phone agent's `ui/debug.js` stands (desk panel id `debug`). `data.js` is the only
+`sim:` source: panels grow a world here with `bus.emit('open', {url:'sim:', seed, causes})` and go back with
+`bus.emit('open', {url:null})`; `main.js` swaps the app, no `location.reload()`. Panels read `data.inBrowser`,
+`data.canWhy` and `data.canDetail`. The phone agent makes that change in `ui/home.js` and `ui/setup.js`; the ui agent
+owns everything else in `ui/`, and must re-read those two files before touching them again.

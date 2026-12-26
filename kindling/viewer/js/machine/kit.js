@@ -132,7 +132,12 @@ export class Kit {
     return this;
   }
   /** Spin a profile [[r, y], ...] about the frame's y axis. Sharp where the profile bends by more than ~35 degrees. */
-  lathe(prof, seg = 16, { a0 = 0, arc = TAU, wob = 0, heat } = {}) {
+  lathe(prof, seg = 16, { a0 = 0, arc = TAU, wob = 0, heat, bore = false } = {}) {
+    // outside is the side away from the axis, whichever way the profile was written
+    let A = 0; const E = prof[prof.length - 1], S = prof[0], loop = [...prof, [0, E[1]], [0, S[1]]];
+    if (!(S[0] === E[0] && S[1] === E[1])) { for (let i = 0; i < loop.length; i++) { const p = loop[i], q = loop[(i + 1) % loop.length]; A += p[0] * q[1] - q[0] * p[1]; } }
+    else for (let i = 0; i + 1 < prof.length; i++) A += prof[i][0] * prof[i + 1][1] - prof[i + 1][0] * prof[i][1];
+    if (!bore && (A < -1e-6 || (Math.abs(A) <= 1e-6 && E[0] > S[0]))) prof = [...prof].reverse();
     const m = seg + 1;
     for (let k = 0; k + 1 < prof.length; k++) {
       const [r0, y0] = prof[k], [r1, y1] = prof[k + 1];
@@ -175,7 +180,7 @@ export class Kit {
     return this;
   }
   /** Round bar along a list of world points. */
-  hose(pts, r, sides = 7, { ends = true, r1 = r } = {}) {
+  hose(pts, r, sides = 7, { ends = true, r1 = r, cap = this.cap2?.[this.mat] } = {}) {
     let N = null; const rings = [], K = pts.length;
     let along = 0;
     this.push(); this.o = [0, 0, 0]; this.X = [1, 0, 0]; this.Y = [0, 1, 0]; this.Z = [0, 0, 1];
@@ -193,10 +198,11 @@ export class Kit {
       rings.push([s, t]);
       if (i) for (let j = 0; j < sides; j++) { const a = rings[i - 1][0] + j, b = s + j; this.quad(a, a + 1, b + 1, b); }
     }
+    if (cap !== undefined) this.mat = cap;                    // sawn ends of a log
     if (ends) for (const [i, sg] of [[0, -1], [K - 1, 1]]) {
-      const t = v3.mul(rings[i][1], sg), c = this.v(...pts[i], ...t), s = this.n, q = i ? r1 : r;
+      const t = v3.mul(rings[i][1], sg), c = this.v(...pts[i], ...t, 0, 0, 0), q = i ? r1 : r, s = this.n;
       const B0 = basis(t);
-      for (let j = 0; j <= sides; j++) { const a = TAU * j / sides, p = v3.add(v3.add(pts[i], B0[0], Math.cos(a) * q), B0[1], Math.sin(a) * q); this.v(...p, ...t); }
+      for (let j = 0; j <= sides; j++) { const a = TAU * j / sides, p = v3.add(v3.add(pts[i], B0[0], Math.cos(a) * q), B0[1], Math.sin(a) * q); this.v(...p, ...t, Math.cos(a) * q, 0, Math.sin(a) * q); }
       const flip = v3.dot(v3.cross(B0[0], B0[1]), t) < 0;
       for (let j = 0; j < sides; j++) flip ? this.tri(c, s + j + 1, s + j) : this.tri(c, s + j, s + j + 1);
     }
@@ -224,7 +230,7 @@ export class Kit {
       this.v(B[0] * taper, H, B[1] * taper, nx * sg / L, sl, nz * sg / L, B[2], H, L); this.v(A[0] * taper, H, A[1] * taper, nx * sg / L, sl, nz * sg / L, A[2], H, 0);
       this.quad(s, s + 1, s + 2, s + 3);
     }
-    if (ri > .001) this.lathe([[ri * taper, H], [ri, -H]], Math.max(10, Math.min(24, n)));
+    if (ri > .001) this.lathe([[ri * taper, H], [ri, -H]], Math.max(10, Math.min(24, n)), { bore: true });
     return this;
   }
   /** Double-sided curved sheet: f(u, v) -> [x, y, z] in the frame, u and v in 0..1. */
@@ -305,3 +311,10 @@ export class Kit {
       idx: n > 65535 ? new Uint32Array(this.idx) : new Uint16Array(this.idx), n, tris: this.idx.length / 3 };
   }
 }
+
+/** Takes the same calls and models nothing. With it `compile` yields how a machine moves without the cost of its shape,
+ *  which build.js has made in a worker. */
+export class Ghost extends Kit {
+  done() { return { n: 0, tris: 0, pos: [] }; }
+}
+for (const m of ['at', 'move', 'turnX', 'turnY', 'turnZ', 'push', 'pop', 'box', 'bar', 'lathe', 'cyl', 'tube', 'torus', 'hose', 'plateau', 'sheet', 'helix', 'lump', 'rivet', 'bakeShade']) Ghost.prototype[m] = function () { return this; };

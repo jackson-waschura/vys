@@ -79,6 +79,14 @@ export const TIERS = [
   { name: 'medium', maxDpr: 1.25, detail: .6, shadows: false, instances: .5 },
   { name: 'high', maxDpr: 1.75, detail: 1, shadows: true, instances: 1 },
   { name: 'ultra', maxDpr: 2, detail: 1.5, shadows: true, instances: 1.5 }];
+/** The same four steps on a phone, where pixels are small and the graphics chip is shared with everything else.
+ *  It starts at the lowest and climbs while frames are quick; 3 is only ever chosen by hand. */
+export const PHONE_TIERS = [
+  { name: 'phone low', maxDpr: 1.25, detail: .35, shadows: false, instances: .25 },
+  { name: 'phone', maxDpr: 1.6, detail: .6, shadows: false, instances: .5 },
+  { name: 'phone high', maxDpr: 2, detail: 1, shadows: false, instances: 1 },
+  { name: 'phone ultra', maxDpr: 2.6, detail: 1.5, shadows: true, instances: 1.5 }];
+export const isPhone = () => matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600;
 const SCALES = [.5, .6, .72, .85, 1];
 const UPLOAD = 2 * (1 << 20);
 
@@ -98,12 +106,16 @@ export class App {
     this.canvas = canvas;
     this.bus = new Bus();
     this.opts = { quality: null, sun: 'auto', hour: 13.5, adaptive: true, ...opts };
+    this.phone = this.opts.phone ??= isPhone();
+    this.tiers = this.phone ? PHONE_TIERS : TIERS;
+    this.ends = new AbortController();               // listeners outside our own elements stop with it
     const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: !!opts.shot });
     r.outputColorSpace = THREE.SRGBColorSpace;
     r.toneMapping = THREE.NoToneMapping;          // the palette is chosen by eye; do not bend it
     r.info.autoReset = false;
-    if (this.opts.quality === null) this.opts.quality = guessQuality(r);
-    this.opts.tier = TIERS[this.opts.quality];
+    r.debug.onShaderError = (gl, program, vs, fs) => this.shaderError(gl, program, vs, fs);
+    if (this.opts.quality === null) this.opts.quality = this.phone ? 0 : guessQuality(r);
+    this.opts.tier = this.tiers[this.opts.quality];
     this.scaleStep = SCALES.length - 1;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#14171c');
@@ -112,11 +124,13 @@ export class App {
     this.layers = [];
     this.ui = makeUI(uiRoot, this);
     this.frames = 0; this.slow = 0; this.errors = [];
+    this.pace = { gap: new Float32Array(240), work: new Float32Array(240), at: 0 };       // ms between frames, ms of our own work
   }
 
   async open(url, opts) {
     const { bus } = this, data = this.data = new Data(bus, this.opts);
-    await data.open(url, opts);
+    await data.open(url, { frame: this.opts.frame, ...opts });
+    if (this.closed) return null;
     const grid = this.grid = new Grid(data.n);
     const clock = this.clock = new Clock(bus);
     clock.live = data.live; clock.step0 = data.step0; clock.stepsPerFrame = data.stepsPerFrame;
@@ -148,7 +162,8 @@ export class App {
     };
     this.wire();
     this.resize();
-    new ResizeObserver(() => this.resize()).observe(this.canvas);
+    this.watch = new ResizeObserver(() => this.resize());
+    this.watch.observe(this.canvas);
     this.pose0();
     const { create } = await import('./fallback.js');
     this.fallback = { name: 'fallback', ...create(this.ctx) };
@@ -175,7 +190,9 @@ export class App {
   }
 
   async loadLayers() {
+    const have = globalThis.KINDLING?.modules;           // a packed page lists what it holds, so nothing is asked for in vain
     const load = async (kind, name) => {
+      if (have && !have.includes(`${kind}/${name}`)) return null;
       const url = new URL(`./${kind}/${name}.js`, import.meta.url).href;
       let mod;
       try { mod = await import(url); } catch (e) {
@@ -186,6 +203,7 @@ export class App {
       }
       try {
         const layer = await mod.create(this.ctx);
+        if (this.closed) { layer?.dispose?.(); return null; }
         return layer && { name, kind, fails: 0, ...bindLayer(layer) };
       } catch (e) { console.error(`${name}: create failed`, e); this.errors.push(`${name}: ${e.message}`); return null; }
     };
@@ -196,6 +214,13 @@ export class App {
       this.layers.push(layer);
       this.layers.sort((a, b) => (a.order ?? -1) - (b.order ?? -1));
       layer.resize?.(this.view.w, this.view.h);
+    };
+    /** Take a layer down, or build it anew. Used by the debug panel. */
+    this.switchLayer = async (name, on) => {
+      const l = this.layers.find(x => x.name === name);
+      if (l) { this.layers.splice(this.layers.indexOf(l), 1); try { l.dispose?.(); } catch (e) { console.warn(`${name}: dispose failed`, e); } }
+      if (on) add(name, await load('layers', name));
+      if (name === 'globe') this.fallback.show(!this.layers.some(x => x.name === 'globe'));
     };
     await Promise.all([...LAYERS.map(n => ['layers', n]), ...PANELS.map(n => ['ui', n])].filter(([, n]) => !skip.includes(n)).map(async ([kind, name]) => {
       const layer = await load(kind, name);
@@ -253,10 +278,24 @@ export class App {
       else if (k === 'Home' || k === 'Digit0') rig.flyTo({ height_km: 1e4, heading: 0, tilt: 0 });
       else if (k === 'KeyN') this.setHour(Math.abs(this.view.hour - 12) < 6 ? 0 : 13.5);
       else if (k === 'KeyH') { const on = document.body.classList.toggle('bare'); bus.emit('hud', !on); }
-    });
+    }, { signal: this.ends.signal });
     this.canvas.addEventListener('pointerdown', () => { this.touched = true; });
     this.canvas.addEventListener('wheel', () => { this.touched = true; }, { passive: true });
-    this.canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.ui.toast('The graphics driver restarted. Reloading.'); setTimeout(() => location.reload(), 1200); });
+    this.canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); if (!this.closed) { this.stop(); bus.emit('contextlost'); } });
+  }
+
+  /** A shader this graphics chip refuses. Everything it said goes to the log; if the globe is hit, the plain one steps in. */
+  shaderError(gl, program, vs, fs) {
+    const say = (sh, what) => {
+      const log = (gl.getShaderInfoLog(sh) || '').trim();
+      if (gl.getShaderParameter(sh, gl.COMPILE_STATUS) || !log) return log && `${what} notes: ${log}`;
+      const lines = (gl.getShaderSource(sh) || '').split('\n'), at = +(/\d+:(\d+)/.exec(log)?.[1] || 0);
+      return `${what} shader does not compile: ${log}\n` + lines.slice(Math.max(0, at - 3), at + 2).map((l, i) => `${Math.max(0, at - 3) + i + 1}: ${l}`).join('\n');
+    };
+    const src = gl.getShaderSource(fs) || '', globe = /\buDyeA\b/.test(src) && /\buGeo\b/.test(src);
+    console.error(`Shader failed${globe ? ' (globe)' : ''}: ${[(gl.getProgramInfoLog(program) || '').trim(), say(vs, 'vertex'), say(fs, 'fragment')].filter(Boolean).join('\n') || 'no reason given'}`);
+    const l = globe && this.layers.find(x => x.name === 'globe');
+    if (l && !l.off) { l.off = true; try { l.dispose?.(); } catch { /* already broken */ } this.fallback.show(true); }
   }
 
   groundAt(x, y) {
@@ -270,8 +309,9 @@ export class App {
     q = Math.min(3, Math.max(0, q));
     if (byHand) this.opts.adaptive = false;
     if (q === this.opts.quality) return;
-    this.opts.quality = q; this.opts.tier = TIERS[q];
+    this.opts.quality = q; this.opts.tier = this.tiers[q];
     this.scaleStep = SCALES.length - 1;
+    this.avg = undefined; this.since = 0; this.ceiling = undefined;
     this.resize();
     this.bus.emit('quality', q);
   }
@@ -297,12 +337,20 @@ export class App {
     if (this.avg > 21) {
       this.since = 0; this.ceiling = this.scaleStep; this.ceilingAt = performance.now();
       if (this.scaleStep > 0) this.scaleStep--;
-      else if (this.opts.quality > 0) { this.setQuality(this.opts.quality - 1, false); return; }
+      else if (this.opts.quality > 0) {
+        this.failedAt = { q: this.opts.quality, until: performance.now() + 60000 * (this.falls = (this.falls || 0) + 1) };
+        this.setQuality(this.opts.quality - 1, false);
+        return;
+      }
       this.resize();
     } else if (this.avg < 17.5 && this.since > 240 && this.scaleStep < SCALES.length - 1) {
       // do not climb back to a level that failed within the last minute
       if (this.scaleStep + 1 >= (this.ceiling ?? 99) && performance.now() - this.ceilingAt < 60000) return;
       this.since = 0; this.scaleStep++; this.resize();
+    } else if (this.phone && this.loaded && this.avg < 17.5 && this.since > 300 && this.opts.quality < 2) {
+      // a phone climbs the quality steps too; one it fell from is not tried again for a minute, then two, then three
+      if (this.failedAt && this.opts.quality + 1 >= this.failedAt.q && performance.now() < this.failedAt.until) return;
+      this.setQuality(this.opts.quality + 1, false);
     }
   }
   since = 0;
@@ -330,7 +378,8 @@ export class App {
   }
 
   frame(now) {
-    const ms = this.lastNow === undefined ? 16.7 : now - this.lastNow;
+    const ms = this.lastNow === undefined ? 16.7 : now - this.lastNow, t0 = performance.now(), P = this.pace;
+    if (this.phone && ms < 10 && !this.opts.shot) return;        // a 120 Hz screen: every other picture, for the battery's sake
     this.lastNow = now;
     const dt = Math.min(.1, Math.max(0, ms / 1000));
     this.adapt(ms);
@@ -368,6 +417,7 @@ export class App {
     this.renderer.info.reset();
     this.renderer.render(this.scene, this.camera);
     this.frames++;
+    P.gap[P.at] = ms; P.work[P.at] = performance.now() - t0; P.at = (P.at + 1) % P.gap.length;
     this.settled = view.exact && this.tex.settled && this.loaded && !rig.flight
       && this.layers.every(l => l.off || !l.ready || l.ready()) ? (this.settled || 0) + 1 : 0;
   }
@@ -386,6 +436,18 @@ export class App {
   run() {
     const loop = now => { this.raf = requestAnimationFrame(loop); this.frame(now); };
     this.raf = requestAnimationFrame(loop);
+  }
+  stop() { cancelAnimationFrame(this.raf); }
+  /** Take everything down, so that another planet can be opened on a fresh canvas. */
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.stop(); this.ends.abort(); this.watch?.disconnect();
+    for (const l of this.layers) { try { l.dispose?.(); } catch (e) { console.warn(`${l.name}: dispose failed`, e); } }
+    this.layers.length = 0;
+    this.rig?.dispose(); this.data?.dispose();
+    this.bus.map.clear();
+    this.renderer.dispose(); this.renderer.forceContextLoss();
   }
 }
 

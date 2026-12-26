@@ -1,4 +1,5 @@
 """The actions. Each takes an opened world (Hand) and a cleaned action, and returns (importance 0..1, subject or -1)."""
+import jax.numpy as jnp
 import numpy as np
 from ..core import config as K
 from ..core.names import J, T
@@ -39,9 +40,13 @@ def _river(H, a):
         raise BadAction("a river cannot end where it starts")
     if to < 0 and not (h <= 0).any():
         raise BadAction("this planet has no sea for a river to reach; give 'to_cell'")
+    if to >= 0 and h[to] >= h[c]:
+        raise BadAction("water does not run uphill, and that place lies higher than the source")
     path, bed = ground.channel(H, c, to, a["amount"])
+    if not path and to >= 0 and h[to] <= 0:         # out at sea: any coast will do
+        path, bed = ground.channel(H, c, -1, a["amount"])
     if not path:
-        raise BadAction("no way was found for that river")
+        raise BadAction("no way over land was found for that river")
     new = h.copy()
     new[path] = bed
     # a funnel round the source, so that the land about it leans towards the channel
@@ -201,9 +206,31 @@ def _habit(H, name, plain):
     """The mineral that forms in this kind of place on this planet."""
     try:
         from .. import planet
-        return int(np.flatnonzero(np.asarray(planet.mineral_habits(H.w)) == planet.HABIT_NAMES.index(name))[0])
+        return int(np.flatnonzero(habits(H.w) == planet.HABIT_NAMES.index(name))[0])
     except (ImportError, AttributeError, IndexError, ValueError):
         return plain                            # FALLBACK: `planet` numbers minerals by habit when it knows no better
+
+
+def habits(w):
+    """planet.mineral_habits(w) as it was when the planet was made. That is a function of the causes, which a god may have
+    changed since (the sea level, the crust's unrest), so ask again with the numbers the seed draws, and believe the
+    answer whose minerals are the ones lying in the ground."""
+    from .. import planet
+    from ..materials import roll_minerals
+    drawn, now, best = planet.causes_from_seed(int(w.causes.seed)), w.causes, (-1, None)
+    real = np.asarray(w.mats.props)[K.N_LIVING:K.N_RAW]
+    for water in (now.water, drawn.water):
+        for unrest in (now.tectonics, drawn.tectonics):
+            c = now.replace(water=jnp.float32(water), tectonics=jnp.float32(unrest))
+            same = int(np.isclose(np.asarray(roll_minerals(w.key, c)[0]), real, rtol=1e-3).all(1).sum())
+            if same > best[0]:
+                best = same, c
+            if same == K.N_MINERAL:
+                break
+        else:
+            continue
+        break
+    return np.asarray(planet.mineral_habits(w.replace(causes=best[1])))
 
 
 def _meteor(H, a):
@@ -220,7 +247,6 @@ def _meteor(H, a):
     hole, thrown, floor = impact.bowl(km, area, H.size_km, radius, depth)
 
     # 1. The sea is struck first: the wave starts as high as the cavity's lip, never higher than the water was deep.
-    drowned = 0
     if sea and water > 5:
         lip_km = impact.transient(rock, v, g, impact.SEA) / 2000
         first = min(water, .14 * lip_km * 1000)
@@ -230,7 +256,7 @@ def _meteor(H, a):
         if depth_on_land.max() > .3:
             hit = H.care(depth_on_land)
             big = float(np.clip(.3 + depth_on_land[hit] / 25, 0, 1))
-            drowned = ground.inundate(H, depth_on_land, sudden=True, salt=True)
+            ground.inundate(H, depth_on_land, sudden=True, salt=True)
             H.tell("flood", hit, big)
 
     # 2. Shock and heat. Forest falls further out than walls; the flash lights whatever is dry.
@@ -261,7 +287,7 @@ def _meteor(H, a):
     ore[:, scar] += show * area * 7. * (.4 + float(H.w.causes.metal))
     H["land.ore"] = np.clip(ore, 0, 1e6)
     ground.new_earth(H, hole + 3 * thrown)
-    rise = ground.reshape(H, h0 - hole + thrown)
+    ground.reshape(H, h0 - hole + thrown)
     # a hole in the land fills with rain later, on its own
     if crushed.any():
         for f in ("life.forest", "life.crop", "life.farm", "road"):
@@ -274,7 +300,6 @@ def _meteor(H, a):
     # 5. The shaking loads every fault around; those near breaking go next week.
     M = impact.magnitude(E)
     H["land.stress"] = np.clip(H["land.stress"] + .5 * np.clip((M - 5) / 3, 0, 1) * np.exp(-km / (20 + 12 * max(M - 5, 0))), 0, 1)
-    del drowned, rise
     size = float(np.clip((np.log10(E) - 16) / 6, .1, 1))
     H.tell("meteor", c, size)
     return .4 + .6 * size, -1
@@ -368,13 +393,13 @@ def _move(H, a):
     if host < 0 and H["sites.alive"].all():
         raise BadAction("this world has no room for another settlement")
     H.settle(rows, to)
+    H.count_people()
     H["ppl.fame"][r] += 1
     return .25 + min(.5, len(rows) / 100), a["uid"]
 
 
 def _gift(H, a, measure):
     from ..core.state import Design
-    import jax.numpy as jnp
     d = {k: np.asarray(a["design"][k], np.int32).reshape(K.DESIGN_SHAPE) for k in ("part", "orient", "mat")}
     alive = H["mats.alive"]
     used = np.unique(d["mat"][d["part"] > 0])

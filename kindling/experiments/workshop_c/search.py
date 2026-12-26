@@ -16,8 +16,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from kindling.core.names import EFFECTS, N_PARTS, PROBES
-from kindling.core.state import Design
+from kindling.core.names import EFFECTS, PROBES
 from . import testbed as tb
 from .physics import NP, evaluate
 from .variation import join, mutate, random_design
@@ -44,7 +43,7 @@ def scores(p, n_blocks):
 
 def begin(key, avail, batch):
     ds = jax.vmap(lambda k: random_design(k, avail, 3))(jax.random.split(key, CELLS))
-    return dict(q=jnp.full(CELLS, -jnp.inf, jnp.float32), design=ds, birth=jnp.zeros(CELLS, jnp.int32))
+    return dict(q=jnp.full(CELLS, -jnp.inf, jnp.float32), design=ds, fresh=jnp.zeros(CELLS, jnp.float32))
 
 
 def make_round(ms, cs, avail, batch):
@@ -54,9 +53,10 @@ def make_round(ms, cs, avail, batch):
         k1, k2, k3, k4, k5 = jax.random.split(key, 5)
         full = arch["q"] > -jnp.inf
         u = jax.random.uniform(k1, (2, batch, CELLS))
+        # Niches that have lately been opened or much improved get more tries.
         # Pick a channel-and-footing first, then a niche, so crowded trades do not take every turn.
         load = jnp.broadcast_to(full.reshape(N_CH, NP, N_FOOT, N_SIZE).sum(1, keepdims=True), (N_CH, NP, N_FOOT, N_SIZE)).ravel()
-        g = -jnp.log(-jnp.log(jnp.clip(u, 1e-7, 1 - 1e-7))) - jnp.log(jnp.maximum(load, 1.))
+        g = -jnp.log(-jnp.log(jnp.clip(u, 1e-7, 1 - 1e-7))) - jnp.log(jnp.maximum(load, 1.)) + jnp.log(.1 + arch["fresh"])
         pick = jnp.argmax(jnp.where(full | ~full.any(), g, -jnp.inf), -1)
         a, b = (jax.tree.map(lambda x: x[pick[i]], arch["design"]) for i in (0, 1))
         mixed = jax.vmap(join)(jax.random.split(k2, batch), a, b)
@@ -76,7 +76,8 @@ def make_round(ms, cs, avail, batch):
         win = (top >= arch["q"]) & (top > -jnp.inf)                                        # ties replace: neutral drift
         better = top > arch["q"]
         sel = lambda n, o: jnp.where(win.reshape((-1,) + (1,) * (o.ndim - 1)), n[i], o)
-        arch = dict(q=jnp.where(win, top, arch["q"]), design=jax.tree.map(sel, kids, arch["design"]), birth=arch["birth"])
+        arch = dict(q=jnp.where(win, top, arch["q"]), design=jax.tree.map(sel, kids, arch["design"]),
+                    fresh=jnp.maximum(arch["fresh"] * .98, (top > arch["q"] + .05).astype(jnp.float32)))
         return arch, (better.sum(), full.sum())
 
     return jax.jit(lambda arch, keys: jax.lax.scan(one, arch, keys))
@@ -140,5 +141,3 @@ if __name__ == "__main__":
     arch, ms, cs, _ = run(float(a[0]) if a else 60., int(a[1]) if len(a) > 1 else 0)
     report(arch, ms, cs, names=tb.NAMES, path=a[2] if len(a) > 2 else None)
     np.savez(a[2] + ".npz", q=arch["q"], part=arch["design"].part, orient=arch["design"].orient, mat=arch["design"].mat) if len(a) > 2 else None
-
-assert N_PARTS == 22 and Design

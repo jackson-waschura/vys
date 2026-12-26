@@ -44,7 +44,6 @@ def sheet(path, panels, cols=3):
 
 def main(path, tier="small", seed="1", *causes):
     import jax
-    import jax.numpy as jnp
     from ..core import events
     from ..core.config import TIERS
     from . import init, step

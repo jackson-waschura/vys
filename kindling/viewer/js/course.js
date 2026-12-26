@@ -3,6 +3,7 @@
 // cart rolls along the very thread the globe has painted. Also route finding, since a recording says which sites
 // trade but not the way the loads take. No allocation in the hot paths.
 import { RADIUS_KM } from './grid.js';
+import { remap } from './shaders/globe-common.js';
 
 /** Towns, trees and carts are drawn larger than life from far away, and at true size below about 700 m.
  *  One shared factor keeps everything in proportion. dist_km: camera distance to the focus. */
@@ -23,7 +24,7 @@ export class Course {
     this.p = new Float64Array(3); this.q = new Float64Array(3);
     this.open = new Float64Array(0);
     const C = grid.C;
-    this.g = new Float32Array(C); this.from = new Int32Array(C); this.seen = new Int32Array(C); this.run = 0;
+    this.g = new Float32Array(C); this.from = new Int32Array(C); this.seen = new Int32Array(C); this.run_ = 0; this.flowMap = [1, 0];
     this.heapK = new Float32Array(4096); this.heapC = new Int32Array(4096); this.size = 0;
   }
 
@@ -94,8 +95,16 @@ export class Course {
       next[i] = to;
       if (from[to] < 0 || river[i] > river[from[to]]) from[to] = i;
     }
+    // cells still to go to the sea, so that ripples run on from one cell into the next
+    const down = new Float32Array(C).fill(-1), way = [];
+    for (let i = 0; i < C; i++) {
+      if (next[i] < 0 || down[i] >= 0) continue;
+      let c = i; way.length = 0;
+      while (next[c] >= 0 && down[c] < 0 && way.length < 4000) { way.push(c); down[c] = 0; c = next[c]; }
+      let d = Math.max(0, down[c]); while (way.length) down[way.pop()] = ++d;
+    }
     this.riverKey = land.key;
-    return this.riverMap = { next, from };
+    return this.riverMap = { next, from, down };
   }
   /** Tangent of the river at cell c (towards the sea), not normalised. */
   riverRun(map, c, out, o) {
@@ -107,11 +116,56 @@ export class Course {
    *  where the globe itself paints the greatest rivers. */
   static halfWidth(size) { const v = Math.max(0, (size - 60) / 195); return 3 + 26 * v + 420 * Math.pow(Math.max(0, v - .5) * 2, 2.2); }
 
+  // ---- roads, as TerrainBake.threads draws them --------------------------------------------------------------------
+  /** The web of roads the globe paints for one recorded frame: {frame, node (C*3, where roads meet in a cell), best
+   *  (C*2, the two cells each is tied to, or -1), v (how much road)}. Two frames are kept; about a millisecond each. */
+  graph(frame, siteCell) {
+    const G = this.graphs ||= [0, 1].map(() => ({ frame: null, used: 0, node: new Float32Array(this.grid.C * 3), best: new Int32Array(this.grid.C * 2), v: new Float32Array(this.grid.C), mark: new Uint8Array(this.grid.C) }));
+    this.tick = (this.tick || 0) + 1;
+    for (const g of G) if (g.frame === frame) { g.used = this.tick; return g; }
+    const g = G[0].used < G[1].used ? G[0] : G[1], { nbr, C, xyz } = this.grid, { node, best, v, mark } = g, near = this.near ||= new Int32Array(8), soft = this.soft ||= new Float32Array(C * 3), size = this.cell, least = .07;
+    g.frame = frame; g.used = this.tick;
+    const road = frame.field('road'), flow = frame.field('flowgoods'), [fs, fo] = this.flowMap;
+    for (let i = 0; i < C; i++) v[i] = Math.min(1, road[i] / 255 * .55 + Math.max(0, (flow[i] ? flow[i] / 255 * fs + fo : 0) - .12) * .75);
+    mark.fill(0); for (let r = 0; r < frame.sites.n; r++) mark[frame.sites.at(r, siteCell)] = 1;
+    for (let i = 0; i < C; i++) {
+      const j = mark[i] ? 0 : size * .62;
+      for (let d = i * 3; d < i * 3 + 3; d++) { const r = Math.sin((d + 1) * 12.9898) * 43758.5453; node[d] = xyz[d] + (r - Math.floor(r) - .5) * j; }
+      best[i * 2] = best[i * 2 + 1] = -1; if (v[i] < least) continue;
+      this.around(i, near); let b1 = -1, b2 = -1, s1 = 0, s2 = 0;
+      for (let q = 0; q < 8; q++) {
+        const m = near[q], s = v[m] * (q < 4 ? 1 : .93); if (m === i || v[m] < least) continue;
+        if (s > s1) { s2 = s1; b2 = b1; s1 = s; b1 = m; } else if (s > s2 && m !== b1) { s2 = s; b2 = m; }
+      }
+      best[i * 2] = b1; best[i * 2 + 1] = b2;
+    }
+    for (let round = 0; round < 2; round++) {
+      for (let i = 0; i < C; i++) if (v[i] >= least && !mark[i]) { const p = best[i * 2], q = best[i * 2 + 1]; for (let d = 0; d < 3; d++) soft[i * 3 + d] = p < 0 || q < 0 ? node[i * 3 + d] : node[i * 3 + d] * .5 + (node[p * 3 + d] + node[q * 3 + d]) * .25; }
+      for (let i = 0; i < C; i++) if (v[i] >= least && !mark[i]) for (let d = i * 3; d < i * 3 + 3; d++) node[d] = soft[d];
+    }
+    return g;
+  }
+  around(i, near) { const { nbr } = this.grid, o = i * 4, a = nbr[o] * 4, b = nbr[o + 1] * 4; near[0] = nbr[o]; near[1] = nbr[o + 1]; near[2] = nbr[o + 2]; near[3] = nbr[o + 3]; near[4] = nbr[a + 2]; near[5] = nbr[a + 3]; near[6] = nbr[b + 2]; near[7] = nbr[b + 3]; }
+  /** The way a road runs through cell c on its way from f to t. */
+  run(g, c, f, t, out, e) {
+    const { node, best } = g; let p = best[c * 2 + 1], q = best[c * 2], s = 0, l = 0, L = 0; if (p < 0) p = c; if (q < 0) q = c;
+    for (let d = 0; d < 3; d++) { const x = node[q * 3 + d] - node[p * 3 + d], y = node[t * 3 + d] - node[f * 3 + d]; out[e + d] = x; s += x * y; l += x * x; L += y * y; }
+    if (Math.abs(s) < .12 * Math.sqrt(l * L) || l === 0) { for (let d = 0; d < 3; d++) out[e + d] = node[t * 3 + d] - node[f * 3 + d]; return; }
+    const k = Math.sign(s) * Math.sqrt(L / l) * 1.15; for (let d = 0; d < 3; d++) out[e + d] *= k;
+  }
+  /** n points of the road between neighbouring cells a and b, from a to b, into out at o. */
+  edge(g, a, b, n, out, o = 0) {
+    const { best, node } = g, tied = (x, y) => best[x * 2] === y || best[x * 2 + 1] === y, lo = Math.min(a, b), hi = Math.max(a, b), i = tied(lo, hi) || !tied(hi, lo) ? lo : hi, m = i === lo ? hi : lo, R = this.ends ||= new Float64Array(6);
+    this.run(g, i, i, m, R, 0); this.run(g, m, i, m, R, 3); this.thread(node, i * 3, node, m * 3, R, 0, R, 3, .2, n, true, out, o);
+    if (i !== a) for (let x = 0, y = n - 1; x < y; x++, y--) for (let d = 0; d < 3; d++) { const s = out[o + x * 3 + d]; out[o + x * 3 + d] = out[o + y * 3 + d]; out[o + y * 3 + d] = s; }
+    return o + n * 3;
+  }
+
   // ---- routes ----------------------------------------------------------------------------------------------------
-  /** Cheapest way over land from cell a to cell b along the four neighbours, favouring roads. Returns the cell list, or null when
-   *  it would need more than `limit` steps of searching. */
-  route(a, b, land, road, limit = 6000) {
-    const { nbr, xyz } = this.grid, { g, from, seen } = this, run = ++this.run, h = land.height, river = land.river, cell = this.cell;
+  /** Cheapest way over land from cell a to cell b, along the painted roads where there are any. Returns the cell list,
+   *  or null when it would need more than `limit` steps of searching. */
+  route(a, b, land, G, limit = 6000) {
+    const { xyz } = this.grid, { g, from, seen } = this, run = ++this.run_, h = land.height, river = land.river, cell = this.cell, near = this.near2 ||= new Int32Array(8), best = G.best;
     const far = c => { const o = c * 3, e = b * 3; return Math.hypot(xyz[o] - xyz[e], xyz[o + 1] - xyz[e + 1], xyz[o + 2] - xyz[e + 2]) / cell * .3; };
     this.size = 0; seen[a] = run; g[a] = 0; from[a] = -1; this.push(far(a), a);
     for (let steps = 0; this.size && steps < limit; steps++) {
@@ -121,10 +175,12 @@ export class Course {
         const out = new Int32Array(n); for (let x = c, i = n - 1; i >= 0; x = from[x]) out[i--] = x;
         return out;
       }
-      for (let q = 0; q < 4; q++) {
-        const m = nbr[c * 4 + q], wet = h[m] <= 0 && m !== b;
-        const climb = Math.abs(Math.max(0, h[m]) - Math.max(0, h[c])) / 420, r = road ? road[m] / 255 : 0;
-        const w = g[c] + (wet ? 3.2 : (1 + climb + (river[m] > 150 ? .5 : 0)) * (1 - .7 * Math.min(1, r * 1.6)));
+      this.around(c, near);
+      for (let q = 0; q < 8; q++) {
+        const m = near[q], tied = best[c * 2] === m || best[c * 2 + 1] === m || best[m * 2] === c || best[m * 2 + 1] === c, wet = h[m] <= 0 && m !== b;
+        if (q > 3 && !tied) continue;
+        const climb = Math.abs(Math.max(0, h[m]) - Math.max(0, h[c])) / 420;
+        const w = g[c] + (tied ? .3 : wet ? 3.2 : 1.1 + climb + (river[m] > 150 ? .5 : 0)) * (q > 3 ? 1.41 : 1);
         if (seen[m] !== run || w < g[m] - 1e-6) { seen[m] = run; g[m] = w; from[m] = c; this.push(w + far(m), m); }
       }
     }
@@ -142,25 +198,32 @@ export class Course {
     K[i] = k; N[i] = c; return top;
   }
 
-  /** Unit vectors, evenly spaced along the way, for a list of cells. {points: Float64Array, n, km}. */
-  way(cells, perCell = 9) {
-    const n = cells.length, N = new Float64Array(n * 3), T = new Float64Array(n * 3);
-    for (let i = 0; i < n; i++) this.node(cells[i], i === 0 || i === n - 1, N, i * 3);
-    for (let i = 0; i < n; i++) for (let d = 0; d < 3; d++) { const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1); T[i * 3 + d] = (N[b * 3 + d] - N[a * 3 + d]) * (b - a === 2 ? .5 : 1); }
-    const raw = new Float64Array(((n - 1) * perCell + 1) * 3); let o = 0;
-    for (let i = 0; i < n - 1; i++) { const last = i === n - 2; o = this.thread(N, i * 3, N, i * 3 + 3, T, i * 3, T, i * 3 + 3, .2, last ? perCell + 1 : perCell, last, raw, o, i === 0, last); }
-    // even spacing, so a load's position is one multiplication away
-    const m = o / 3, s = new Float64Array(m);
+  /** Unit vectors, evenly spaced along the roads through a list of cells. `points` of them for drawing from afar, and
+   *  `fine` (per = 14 to a cell) for what rolls on the road itself. at: where the nodes were, to notice when they move. */
+  way(cells, G, points) {
+    const per = 14, n = cells.length, raw = this.raw && this.raw.length >= n * per * 3 + 3 ? this.raw : this.raw = new Float64Array(n * per * 3 + 300), at = new Float32Array(n * 3); let o = 0;
+    for (let i = 0; i < n; i++) for (let d = 0; d < 3; d++) at[i * 3 + d] = G.node[cells[i] * 3 + d];
+    for (let i = 0; i < n - 1; i++) { this.edge(G, cells[i], cells[i + 1], per + 1, raw, o); o += per * 3; }
+    const m = (n - 1) * per + 1, s = new Float64Array(m);
     for (let i = 1; i < m; i++) s[i] = s[i - 1] + Math.hypot(raw[i * 3] - raw[i * 3 - 3], raw[i * 3 + 1] - raw[i * 3 - 2], raw[i * 3 + 2] - raw[i * 3 - 1]);
-    const out = new Float64Array(m * 3), L = s[m - 1];
-    for (let i = 0, j = 0; i < m; i++) {
-      const want = L * i / (m - 1); while (j < m - 2 && s[j + 1] < want) j++;
-      const f = Math.min(1, Math.max(0, (want - s[j]) / (s[j + 1] - s[j] || 1)));
-      for (let d = 0; d < 3; d++) out[i * 3 + d] = raw[j * 3 + d] + (raw[j * 3 + 3 + d] - raw[j * 3 + d]) * f;
-    }
-    return { points: out, n: m, km: L * RADIUS_KM, cells };
+    const L = s[m - 1], even = M => {
+      const out = new Float64Array(M * 3);
+      for (let i = 0, j = 0; i < M; i++) {
+        const want = L * i / (M - 1); while (j < m - 2 && s[j + 1] < want) j++;
+        const f = Math.min(1, Math.max(0, (want - s[j]) / (s[j + 1] - s[j] || 1)));
+        for (let d = 0; d < 3; d++) out[i * 3 + d] = raw[j * 3 + d] + (raw[j * 3 + 3 + d] - raw[j * 3 + d]) * f;
+      }
+      return out;
+    };
+    return { points: even(points), n: points, fine: even(m), m, km: L * RADIUS_KM, cells, at };
   }
+  /** Have the roads under a way moved since it was made? */
+  moved(way, G) { const c = way.cells, a = way.at, eps = this.cell * .02; for (let i = 0; i < c.length; i++) { const o = c[i] * 3; if (Math.abs(G.node[o] - a[i * 3]) + Math.abs(G.node[o + 1] - a[i * 3 + 1]) + Math.abs(G.node[o + 2] - a[i * 3 + 2]) > eps) return true; } return false; }
 }
 
 /** The one Course both layers use, so routes are found once. */
-export function courses(ctx, noise) { return ctx.app.course ||= new Course(ctx.grid, noise); }
+export function courses(ctx, noise) {
+  if (!ctx.app.course) { ctx.app.course = new Course(ctx.grid, noise); }
+  try { ctx.app.course.flowMap = remap(ctx.data, 'flowgoods'); } catch { /* a recording without goods still has roads */ }
+  return ctx.app.course;
+}

@@ -1,0 +1,236 @@
+import json
+import math
+import random
+import jax, jax.numpy as jnp, numpy as np, pytest
+from kindling import history, watcher
+from kindling.core import config as K, events
+from kindling.core.names import EV, EVENTS
+from kindling.core.state import empty_world
+from kindling.history.book import Book
+from kindling.watcher import ask, links, odds as J, rerun
+from kindling.watcher.chronicle import Chronicle, chronicle
+
+CFG = K.Cfg(8, 64, 8, 8, 8, 4)
+
+
+# --- telling and ranking ----------------------------------------------------------------------------------------------
+
+def book():
+    b = Book(5, CFG, describe=watcher.describe_event)
+    for u in range(4):
+        b.add_site(u, [0, 1, 100, 200][u], 0, .1 * u)
+    b.present = {0, 1, 2, 3}
+    for u in range(10, 20):
+        b.add_person(u, -52 * 30, -1, u % 4, .3, [.6, 0, 0, 0, -.7, 0, 0, 0], 0)
+    return b
+
+
+def say(b, step, *rows):
+    """Feed rows (kind, cell, a, b, mag) of one step through the same calls the recorder makes; returns the new events."""
+    n, col = len(b.events), lambda i: np.array([[EV[r[0]] if i == 0 else r[i] for r in rows]])
+    b.notes({"step": np.array([step]), "n": np.array([len(rows)]), "kind": col(0), "cell": col(1), "a": col(2), "b": col(3), "mag": col(4),
+             "who": {"i": np.full((1, 0, 4), -1)}, "new": {"id": np.full((1, 0), -1)}}, 1)
+    b._publish_events(step // 13 + 1, 0)
+    return b.events[n:]
+
+
+def test_every_kind_has_words_and_a_score():
+    b = book()
+    for k in EVENTS[1:]:
+        for a, c, cell in ((10, 11, 1), (1, 2, 1), (-1, -1, 100), (0, -1, -1)):
+            b.buried.clear()                              # so that a leader may die four times here
+            e, = say(b, 60, (k, cell, a, c, .5))
+            assert e["title"] and e["text"].startswith("Year 2. ") and 0 <= e["score"] <= 1, e
+            assert "None" not in e["text"] and "nan" not in e["text"].lower() and "  " not in e["text"], e
+    assert "describe_event" not in b.warned
+
+
+def test_words_name_who_left_whom():
+    b = book()
+    e, = say(b, 60, ("split", 1, 10, 11, .3))            # lead: a = the top they leave, b = who leaves
+    assert e["title"] == f"{b.person(11)} breaks with {b.person(10)}"
+
+
+def test_first_famine_outranks_the_hundredth():
+    b = book()
+    rng = random.Random(1)
+    first, = say(b, 100, ("famine", 0, 0, -1, .2))
+    for i in range(100):
+        last = say(b, 200 + 60 * i, ("famine", [0, 1, 100][i % 3], i % 3, -1, rng.uniform(.1, .5)))[0]
+    assert first["score"] > 2 * last["score"]
+    worst, = say(b, 6300, ("famine", 0, 0, -1, .9))
+    assert last["score"] < worst["score"]                 # but a record still stands out
+    rare, = say(b, 6310, ("conquest", 0, 10, 11, .4))
+    assert rare["score"] > worst["score"]
+
+
+def test_ranking_uses_only_the_past_and_survives_a_restart():
+    b = book()
+    rng = random.Random(2)
+    rows = [(13 * i, (k := rng.choice(["fire", "famine", "leader_dies", "quake"]), rng.choice([0, 1, 100]),
+                      -1 if k in ("fire", "quake") else i + 100 if k == "leader_dies" else rng.randrange(3), 1 if k == "leader_dies" else -1, rng.random())) for i in range(60)]
+    for s, r in rows[:40]:
+        say(b, s, r)
+    before = json.dumps(b.events)
+    again = book()
+    again.events = [dict(e) for e in b.events]            # as Book.load leaves it
+    for s, r in rows[40:]:
+        assert say(b, s, r)[0]["score"] == say(again, s, r)[0]["score"]
+    assert json.dumps(b.events[:40]) == before
+    assert chronicle(b).kinds["fire"].n == chronicle(again).kinds["fire"].n
+
+
+def test_people_touched_count():
+    c = Chronicle(cfg=CFG)
+    e = {"kind": "famine", "step": 9, "cell": 0, "a": 0, "b": -1, "mag": .3, "site_uid": 0, "design": -1}
+    assert c.score(e, {0: 300, 1: 100}) > c.score(e, {0: 10, 1: 390})
+
+
+# --- causes -----------------------------------------------------------------------------------------------------------
+
+def test_causes_check_place_time_and_subject():
+    b = book()
+    q, near, far = say(b, 50, ("quake", 0, -1, -1, .6), ("quake", 1, 1, -1, .4), ("quake", 200, 3, -1, .4))
+    assert near["causes"] == [q["id"]]                               # though both got their numbers after being told
+    assert links.causes(far, chronicle(b), b) == []                  # the other side of the planet
+    late, = say(b, 51, ("quake", 1, 1, -1, .4))
+    assert late["causes"] == []                                      # last week's quake does not shake this week
+    d, = say(b, 100, ("leader_dies", 0, 10, 0, .8))
+    mine, other = say(b, 100, ("split", 0, 10, 12, .2), ("split", 0, 13, 14, .2))
+    assert mine["causes"] == [d["id"]] and other["causes"] == []
+    dry, = say(b, 200, ("drought", 100, -1, -1, .5))
+    a, z = say(b, 230, ("famine", 100, 2, -1, .3), ("famine", 0, 0, -1, .3))
+    assert a["causes"] == [dry["id"]] and z["causes"] == []
+    assert say(b, 200 + 60, ("famine", 100, 2, -1, .3))[0]["causes"] == []      # the dry spell is too long ago
+    end, stay = say(b, 262, ("site_abandoned", 100, 2, -1, .4), ("site_abandoned", 1, 1, -1, .4))
+    assert a["id"] in end["causes"] and a["id"] not in stay["causes"]
+
+
+def test_machine_chain():
+    b = book()
+    eff = [[0.] * 8 for _ in range(8)]
+    eff[0][4] = 3.
+    b.designs[2] = {"id": 2, "name": "a furnace", "what": "furnace", "text": "", "step": 10, "site_uid": 0, "maker_uid": 10, "parent": [],
+                    "effect": eff, "temp": [900.] * 8, "part": [1], "mat": [4]}
+    b.mats = [{"slot": 17, "src": [4, -1, 0], "name": "x", "text": "A red metal"}]
+    made, built, new, elsewhere = say(b, 20, ("invention", 0, 2, 10, .5), ("machine_built", 0, 2, 0, .7), ("new_material", 0, 17, 0, .5),
+                                      ("new_material", 100, 17, 2, .5))
+    assert built["causes"] == [made["id"]] and new["causes"] == [built["id"]] and elsewhere["causes"] == []
+    say(b, 40, ("machine_worn_out", 0, 2, 0, .2))
+    assert say(b, 60, ("new_material", 0, 17, 0, .5))[0]["causes"] == []        # the furnace is gone
+    gone, = say(b, 70, ("leader_dies", 0, 10, 0, .5))
+    assert set(say(b, 70, ("knowhow_lost", 0, 2, 10, .5))[0]["causes"]) == {gone["id"], made["id"]}
+
+
+def test_events_the_book_leaves_out_are_never_named():
+    b = book()
+    b.cap = 1
+    out = say(b, 50, ("quake", 0, -1, -1, .1), ("site_abandoned", 1, 1, -1, .9), ("quake", 1, 1, -1, .9))
+    assert len(out) == 1 and all(0 <= c < e["id"] for e in b.events for c in e["causes"])
+
+
+# --- judging ----------------------------------------------------------------------------------------------------------
+
+def test_verdicts():
+    v = lambda *a, **k: J.judge(*a, **k)["verdict"]
+    assert v(12, 12, 0, 12) == "needed" and v(1, 12, 11, 12) == "held_back"
+    assert v(12, 12, 11, 12) == "anyway" and v(1, 12, 0, 12) == "luck" and v(6, 12, 4, 12) == "unclear"
+    assert v(1, 1, 0, 1) == "unclear" and v(0, 0, 0, 0) == "unclear"
+    assert v(8, 12, 2, 12) == "needed" and v(8, 12, 2, 12, tests=3) != "needed"
+    assert math.isclose(J.fisher(3, 4, 1, 4), 34 / 70)
+
+
+def test_seldom_fooled():
+    """Both arms alike: how often is a difference claimed?"""
+    rng = np.random.default_rng(0)
+    for rate in (.1, .5, .9):
+        x = rng.binomial(12, rate, (4000, 2))
+        table = {(a, b): J.judge(a, 12, b, 12)["verdict"] in ("needed", "held_back") for a in range(13) for b in range(13)}
+        assert np.mean([table[a, b] for a, b in x.tolist()]) <= .05
+
+
+# --- reruns in a tiny made-up world -------------------------------------------------------------------------------------
+
+class Toy:
+    """Person 3 founds a breakaway in week 45 if alive (planted cause). Hunger strikes site 1 then too, whoever lives, and
+    its head is person 5 (planted non-cause). A fire comes in one history out of ten (luck)."""
+    __name__ = "toy"
+
+    @staticmethod
+    def step(w, cfg, g, key):
+        u = jax.random.uniform(key, (3,))
+        now = w.step == 44
+        live = (w.ppl.alive & (w.ppl.uid == 3)).any()
+        ev = events.emit(w.ev, EV["split"], 0, 0, 3, .5, now & live & (u[0] < .95))
+        ev = events.emit(ev, EV["famine"], 30, 1, -1, .4, now & (u[1] < .95))
+        ev = events.emit(ev, EV["fire"], 60, -1, -1, .5, now & ((u[2] < .1) | (jax.random.key_data(w.key).sum() * 0 + w.causes.seed == 1)
+                                                               & (w.next_uid == 9)))
+        return w.replace(ev=ev, next_uid=jnp.where(now, 10, w.next_uid))
+
+
+SYSTEMS = (Toy(),)
+
+
+def toy_step(w):
+    key = jax.random.fold_in(w.key, w.step)
+    w = w.replace(ev=events.clear(w.ev))
+    return Toy.step(w, CFG, None, jax.random.fold_in(key, 0)).replace(step=w.step + 1)
+
+
+@pytest.fixture(scope="module")
+def recorded(tmp_path_factory):
+    w = empty_world(CFG, jax.random.PRNGKey(4))
+    Q, S = CFG.max_people, CFG.max_sites
+    r, s = jnp.arange(Q), jnp.arange(S)
+    p, t = w.ppl, w.sites
+    on = r < 8
+    w = w.replace(ppl=p.replace(alive=on, uid=jnp.where(on, r, -1), born=jnp.full(Q, -1000), site=jnp.where(on, jnp.minimum(r // 4, 1), -1), health=on * 1.),
+                  sites=t.replace(alive=s < 2, uid=jnp.where(s < 2, s, -1), cell=jnp.where(s < 2, s * 30, -1), pop=(s < 2) * 4,
+                                  head=jnp.where(s == 0, 0, jnp.where(s == 1, 5, -1))), next_uid=jnp.int32(8))
+    d = tmp_path_factory.mktemp("w") / "run"
+    with history.Recorder(w, CFG, d, step_fn=toy_step, publish_s=0, ckpt_every=1) as rec:
+        rec.run(65)
+    return d
+
+
+def ask_toy(recorded, kind, **kw):
+    e = next(e for e in history.Recording(recorded).events if e["kind"] == kind)
+    return e, watcher.why(e, recorded, systems=SYSTEMS, step_fn=toy_step, lead=20, **{"trials": 12, **kw})
+
+
+def test_planted_cause_is_found(recorded):
+    seen = []
+    e, a = ask_toy(recorded, "split", progress=lambda x, t: seen.append(x), max_tries=1)
+    assert a["verdict"] == "needed" and a["without_uid"] == 3 and a["same"] == 0 and a["with_same"] >= 9 and a["trials"] == 12
+    assert seen == sorted(seen) and seen[-1] == 1.
+    saved = history.Recording(recorded).why[e["id"]]
+    assert saved == json.loads(json.dumps(a)) and {"text", "chain", "trials", "same", "without_uid"} <= set(saved)
+    assert e["id"] in saved["chain"] and f"in {a['same']} of 12" in saved["text"]
+
+
+def test_planted_non_cause_is_cleared(recorded):
+    _, a = ask_toy(recorded, "famine")
+    assert a["without_uid"] == 5 and a["verdict"] == "anyway" and "probably have happened anyway" in a["text"]
+
+
+def test_time_budget_and_no_culprit(recorded):
+    _, a = ask_toy(recorded, "famine", trials=5000, budget_s=1.)
+    assert 1 < a["trials"] < 5000 and a["trials"] == a["with_trials"]
+    past = ask._Past(recorded)
+    fire = {"id": 9, "kind": "fire", "step": 45, "cell": 60, "a": -1, "b": -1, "site_uid": -1, "causes": [], "mag": .5, "design": -1, "uid": -1}
+    x = watcher.why(fire, recorded, save=False)
+    assert x["trials"] == 0 and past.events and "9" not in (recorded / "why.json").read_text().split(":")[0]
+
+
+def test_changes_touch_one_thing():
+    w = empty_world(CFG, jax.random.PRNGKey(0))
+    r = jnp.arange(CFG.max_people)
+    w = w.replace(ppl=w.ppl.replace(alive=r < 4, uid=jnp.where(r < 4, r, -1), site=jnp.where(r < 4, 0, -1), know=w.ppl.know.at[:4, 0].set(0b110)),
+                  lib=w.lib.replace(alive=jnp.arange(8) < 3), sites=w.sites.replace(alive=jnp.arange(8) < 1, machine=w.sites.machine.at[0, :2].set(jnp.array([1, 2])),
+                                                                                  count=w.sites.count.at[0, :2].set(3.)))
+    same = jax.tree.map(lambda a, b: bool((a == b).all()), rerun._begin(w, rerun.change()).replace(sites=w.sites), w)
+    assert all(jax.tree.leaves(same))
+    x = rerun._begin(w, rerun.change(kill=2))
+    assert x.ppl.alive[:4].tolist() == [True, True, False, True]
+    x = rerun._begin(w, rerun.change(forget=1))
+    assert int(x.ppl.know[0, 0]) == 0b100 and x.lib.alive[:3].tolist() == [True, False, True] and x.sites.machine[0, :2].tolist() == [-1, 2]

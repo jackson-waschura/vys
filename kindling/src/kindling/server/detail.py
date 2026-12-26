@@ -14,14 +14,14 @@ def _f(x, n=4):
     return float(f"{x:.{n}g}") if math.isfinite(x) else 0.
 
 
-def detail(w, cfg, cell, radius_km, designs=None, cast=None, sites=None):
+def detail(w, cell, radius_km, designs=None, cast=None, sites=None):
     """JSON-ready. Names come from the recording's own files where it has them, else from history.names."""
-    g = make_grid(cfg.n_face)
+    g = make_grid(round((w.land.height.shape[0] / 6) ** .5))        # the run on show may be of another size than new planets
     d = np.linalg.norm(g.xyz.astype(np.float64) - g.xyz[cell], axis=1)
     km = 2 * K.RADIUS_KM * np.arcsin(np.clip(d / 2, 0, 1))
     s, p, lib = jax.device_get((w.sites, w.ppl, dict(step=w.lib.step, maker=w.lib.maker_uid, alive=w.lib.alive)))
     step, seed = int(w.step), int(w.causes.seed)
-    D = cfg.max_designs
+    D = w.lib.alive.shape[0]
     lasting = {(x["id"] % D, x["step"]): (x["id"], x["name"]) for x in designs or []}
     rows = np.flatnonzero(s.alive & (km[np.clip(s.cell, 0, None)] <= max(radius_km, 1.)))
     rows = rows[np.argsort(km[s.cell[rows]], kind="stable")][:64]

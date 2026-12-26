@@ -2,8 +2,7 @@
 flatter a machine with a name it has not earned."""
 import numpy as np
 
-from kindling.core.names import E, P, PARTS, PROBES
-from .parts import BLOCK
+from kindling.core.names import E, P, PARTS
 
 _DO = dict(crush=("crushes", "t a week"), cut=("cuts", "t a week"), lift=("lifts water", "thousand m3-metres a week"),
            warm=("gives off", "kW of warmth"), haul=("pulls with", "kW"), press=("shapes", "t a week"),
@@ -127,7 +126,7 @@ def picture(designs, path, titles=None, cols=3, cell=46):
         ox, oy = (i % cols) * w + 14, (i // cols) * h + h - 24
         p, o = np.asarray(d.part), np.asarray(d.orient)
         s = cell * .5
-        base = lambda x, y, z: (ox + x * cell + (3 - z) * -0 + z * s, oy - y * cell - z * s * .55)
+        base = lambda x, y, z: (ox + x * cell + z * s, oy - y * cell - z * s * .55)
         dr.polygon([base(0, 0, 0), base(6, 0, 0), base(6, 0, 4), base(0, 0, 4)], fill=(206, 222, 228))
         for z in range(3, -1, -1):
             for y in range(5):
@@ -150,5 +149,3 @@ def picture(designs, path, titles=None, cols=3, cell=46):
     img.save(path)
     return path
 
-
-assert len(PROBES) == 8 and BLOCK > 0

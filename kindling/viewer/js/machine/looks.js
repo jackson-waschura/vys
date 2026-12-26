@@ -17,7 +17,7 @@ const lin2s = c => c.map(x => Math.pow(Math.min(1, Math.max(0, x)), 1 / 2.2));
 const WORDS = [[/\bbrick|fired ceramic\b/, 'brick'], [/\bclay|plaster/, 'ceramic'], [/\bglass|clear/, 'glass'], [/\bore\b/, 'stone'], [/\bmetal|iron|wire|bronze|copper|steel/, 'metal'],
   [/\btimber|wood|pulp/, 'wood'], [/\brope|cord/, 'rope'], [/\bcloth|fibre/, 'cloth'], [/\bcoal|black rock|burnable rock/, 'coal'], [/\bmeat|hide|leather/, 'leather'],
   [/\bgrain|meal|dust|powder|ash|salt|sand/, 'grain'], [/\bstone|composite|rock/, 'stone'], [/\bliquid|oil|drink|spirit|acid|tar/, 'water']];
-const HUES = [[/\bred\b/, '#b8653f'], [/golden|yellow/, '#c69a4a'], [/\bpale|white|clear/, '#c9c4b4'], [/\bblack|coal/, '#33302e'], [/\bdark/, '#5a5450'], [/\bgrey/, '#9a8f80'], [/\bbright/, '#b9bcbc'], [/iron/, '#6b6c6e'], [/brick/, '#a5583a']];
+const HUES = [[/\bred\b/, '#b8653f'], [/golden|yellow/, '#c69a4a'], [/\bpale|white|clear/, '#c9c4b4'], [/\bblack|coal/, '#33302e'], [/\bdark/, '#5a5450'], [/\bgrey/, '#9a8f80'], [/\bbright/, '#b9bcbc'], [/iron/, '#6b6c6e'], [/brick/, '#96553c']];
 const PLAIN = { wood: '#a87a4a', metal: '#8d8f92', stone: '#958f84', ceramic: '#b3825a', brick: '#a5583a', glass: '#8fb5a6', cloth: '#d9c8a2', leather: '#80502f', rope: '#bd9d64', coal: '#2c2a2a', grain: '#d3b065', water: '#4d7480' };
 
 function kindOf(slot, text, p) {
@@ -48,8 +48,9 @@ function colourOf(slot, kind, text, p) {
     const cool = wave(9 * dens + 1.3 * hard);
     let c = mix([.42, .36, .27], [.27, .31, .36], cool).map(x => x * (.75 + .5 * wave(5 * melt + 2 * hard)));
     if (/\bore\b/.test(t)) { const h = 2 * Math.PI * wave(2.6 * melt + 2.2 * dens); c = [0, -1.9, -3.4].map(o => .22 + .2 * Math.sin(h + o)); }
+    c = mix(c, [.33, .30, .25], .45);
     if (kind === 'ceramic') c = mix(c, [.40, .24, .12], .75);
-    if (kind === 'brick') c = mix(c, [.40, .125, .055], .8);
+    if (kind === 'brick') c = mix(c, [.33, .125, .07], .8);
     if (kind === 'glass') c = mix([.16, .36, .30], [.20, .32, .44], cool);
     return lin2s(c);
   }
@@ -80,11 +81,13 @@ export function makeLooks(mats) {
   ex('ash', 'grain', '#8b857b', '#6d675e'); ex('plank', 'wood', '#94714a', '#5f452b'); ex('skin', 'skin', '#c68f68', '#93603f'); ex('cloth', 'cloth', '#b98a5a', '#77552f');
   return { data, list };
 }
-/** Folk hue 0..1 as a dye, the same formula as the globe's pigments. */
-export function dye(h, out = [0, 0, 0], strength = .8) {
-  let g = 0;
-  for (let i = 0; i < 3; i++) { out[i] = .56 + .34 * Math.cos(6.2831853 * (h + [0, .36, .68][i])); g += out[i] / 3; }
-  for (let i = 0; i < 3; i++) out[i] = g + (out[i] - g) * strength;
+// the same ring of plant and earth dyes as the globe (shaders/globe-common.js)
+const RING = ['#b8452f', '#d98a3d', '#dcb14c', '#7f9a5a', '#3f8f86', '#3d6d9c', '#5b4f8f', '#a34a78'].map(hex);
+/** Colour of a people from its hue 0..1, as sRGB 0..1. */
+export function dye(h, out = [0, 0, 0]) {
+  h = ((h % 1) + 1) % 1 * 8;
+  const i = Math.floor(h), f = h - i, a = RING[i % 8], b = RING[(i + 1) % 8];
+  for (let k = 0; k < 3; k++) out[k] = a[k] + (b[k] - a[k]) * f;
   return out;
 }
 export const cssColour = c => `rgb(${c.map(x => Math.round(Math.min(1, Math.max(0, x)) * 255)).join(' ')})`;

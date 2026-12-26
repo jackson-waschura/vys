@@ -4,6 +4,120 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Kindling</title>
+<style>
+/* What must look right even when style.css never arrives. */
+html, body { touch-action: pan-x pan-y; }      /* two fingers on a panel must not magnify the whole page */
+#cover .bar { width: min(260px, 60vw); height: 6px; border-radius: 3px; background: #ffffff1c; overflow: hidden; margin-top: 8px; }
+#cover .bar i { display: block; height: 100%; width: 0; background: #b9a27a; transition: width .2s; }
+#cover.failed .bar { display: none; }
+#trouble { position: fixed; inset: auto 0 0 0; z-index: 100; max-height: 78vh; max-height: 78dvh; display: flex; flex-direction: column; gap: 10px; padding: 16px 16px max(16px, env(safe-area-inset-bottom));
+  background: #ece3d2; color: #2b2620; font: 15px/1.45 system-ui, sans-serif; border-radius: 10px 10px 0 0; box-shadow: 0 -8px 30px #0008; }
+#trouble b { font-size: 18px; font-weight: 600; }
+#trouble textarea { flex: 1 1 auto; min-height: 30vh; width: 100%; box-sizing: border-box; font: 13px/1.4 ui-monospace, monospace; background: #f5eee1; color: inherit; border: 1px solid #c6b89e; border-radius: 5px; padding: 8px; }
+#trouble div { display: flex; gap: 10px; }
+#trouble button { flex: 1; min-height: 48px; border: 0; border-radius: 5px; background: #9a3f28; color: #f5eee1; font: inherit; }
+#trouble button + button { background: #d3c5ab; color: #2b2620; }
+</style>
+<script>
+/* Runs before anything else, so that a failure while starting is text on the screen and never a blank page.
+   window.__klog: rows [{level, text, t, n}] of the last 100 errors and warnings (ui/debug.js shows them), fatal(sentence),
+   progress(text, share), up() once a picture is there, copy(text, button). Plain old JavaScript on purpose. */
+(function () {
+  var t0 = Date.now(), rows = [], box = null, waiting = 0, K = window.__klog = { rows: rows, started: false, onadd: null, count: 0 };
+  function words(x) {
+    if (x instanceof Error) return (x.stack && x.stack.indexOf(x.message) >= 0 ? x.stack : x.name + ': ' + x.message + '\n' + (x.stack || ''));
+    if (typeof x === 'object' && x) { try { return JSON.stringify(x).slice(0, 600); } catch (e) { return String(x); } }
+    return String(x);
+  }
+  K.add = function (level, args) {
+    var text = [].map.call(args, words).join(' ').replace(/%c/g, '').slice(0, 4000), last = rows[rows.length - 1];
+    if (level === 'error') K.count++;
+    if (last && last.text === text) { last.n++; last.t = Date.now() - t0; } else rows.push({ level: level, text: text, t: Date.now() - t0, n: 1 });
+    if (rows.length > 100) rows.shift();
+    if (K.onadd) K.onadd();
+    if (box && !K.started) fill();
+  };
+  ['error', 'warn'].forEach(function (k) {
+    var was = console[k];
+    console[k] = function () { try { K.add(k, arguments); } catch (e) { /* never in the way */ } return was.apply(console, arguments); };
+  });
+  function early() { if (!K.started && !waiting) waiting = setTimeout(function () { if (!K.started) K.fatal('Something broke while the page was starting.'); }, 700); }
+  addEventListener('error', function (e) {
+    var el = e.target;
+    if (el && el !== window && el.tagName) { K.add('error', ['Could not load ' + el.tagName.toLowerCase() + ' ' + (el.src || el.href || '')]); if (el.tagName === 'SCRIPT') early(); return; }
+    if (/ResizeObserver loop/.test(e.message)) return;
+    K.add('error', [e.error || (e.message || 'A script failed without saying why') + ' at ' + (e.filename || '?') + ':' + e.lineno]); early();
+  }, true);
+  addEventListener('unhandledrejection', function (e) { K.add('error', ['Unhandled:', e.reason]); early(); });
+  addEventListener('securitypolicyviolation', function (e) { K.add('error', ['The page is not allowed to load ' + e.blockedURI + ' (' + e.effectiveDirective + ')']); });
+  K.short = function () {
+    var g = ''; try { var c = document.createElement('canvas').getContext('webgl2'), x = c && c.getExtension('WEBGL_debug_renderer_info'); g = c ? c.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : c.RENDERER) : 'no WebGL 2'; } catch (e) { g = String(e); }
+    return ['Kindling report, ' + new Date().toISOString(), 'browser: ' + navigator.userAgent, 'graphics: ' + g, 'screen: ' + innerWidth + ' x ' + innerHeight + ', ' + devicePixelRatio + ' pixels per point',
+      'frame: ' + (window.top === window ? 'none' : 'inside another page') + ', origin ' + self.origin, 'build: ' + (window.KINDLING ? KINDLING.build : 'development'), ''].join('\n')
+      + rows.map(function (r) { return '[' + (r.t / 1000).toFixed(1) + ' s] ' + r.level + (r.n > 1 ? ' (' + r.n + ' times)' : '') + ': ' + r.text; }).join('\n');
+  };
+  /* The clipboard may refuse, and inside a frame it often does: then the text is shown, selected, ready for the phone's own Copy. */
+  K.copy = function (text, button, where) {
+    var said = button && button.textContent;
+    function tell(s) { if (button) { button.textContent = s; setTimeout(function () { button.textContent = said; }, 2500); } }
+    function byHand() {
+      var a = where && where.tagName === 'TEXTAREA' ? where : document.createElement('textarea'), ok = false;
+      if (!a.isConnected) { a.readOnly = true; a.className = 'byhand'; a.setAttribute('aria-label', 'The report, to copy by hand'); (where || document.body).appendChild(a); }
+      a.value = text; a.focus({ preventScroll: true }); a.setSelectionRange(0, text.length);
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      tell(ok ? 'Copied' : 'Hold the text to copy');
+      return ok;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text).then(function () { tell('Copied'); return true; }, byHand);
+    return Promise.resolve(byHand());
+  };
+  function fill() { var a = box.querySelector('textarea'); if (document.activeElement !== a) a.value = K.short(); }
+  K.fatal = function (sentence, mild) {
+    if (!document.body) return addEventListener('DOMContentLoaded', function () { K.fatal(sentence, mild); });
+    var cover = document.getElementById('cover');
+    if (cover && !mild) { cover.classList.add('failed'); var p = cover.querySelector('p'); if (p) p.textContent = sentence; }
+    if (!box) {
+      box = document.createElement('div'); box.id = 'trouble'; box.setAttribute('role', 'alert');
+      box.innerHTML = '<b></b><textarea readonly aria-label="Report"></textarea><div><button type="button">Copy report</button><button type="button"></button></div>';
+      var b = box.querySelectorAll('button');
+      b[0].onclick = function () { K.copy(K.full ? K.full() : K.short(), b[0], box.querySelector('textarea')); };
+      b[1].onclick = function () { if (box.mild) { box.remove(); box = null; } else location.reload(); };
+      document.body.appendChild(box);
+    }
+    box.mild = !!mild;
+    box.querySelector('b').textContent = sentence;
+    box.querySelectorAll('button')[1].textContent = mild ? 'Keep waiting' : 'Try again';
+    fill();
+  };
+  K.progress = function (text, share) {
+    var c = document.getElementById('cover'), p = c && c.querySelector('p'), i = c && c.querySelector('.bar i');
+    if (p && !c.classList.contains('failed')) p.textContent = text;
+    if (i) i.style.width = (100 * Math.min(1, share || 0)).toFixed(1) + '%';
+  };
+  K.up = function () { K.started = true; clearTimeout(slow); clearTimeout(waiting); if (box) { box.remove(); box = null; } if (watch) watch.disconnect(); };
+  var slow = setTimeout(function () { if (!K.started && !box) K.fatal('Still starting after 30 seconds.', true); }, 30000), watch = null;
+  /* Bytes of program that have arrived; the packed page knows how many there are. */
+  var code = window.KINDLING && KINDLING.code;
+  if (code && window.PerformanceObserver) {
+    var total = 0, got = 0, seen = {}, here = new URL('.', document.baseURI).href;
+    for (var k in code) total += code[k];
+    watch = new PerformanceObserver(function (l) {
+      l.getEntries().forEach(function (e) { var n = e.name.replace(here, '').split('?')[0]; if (code[n] && !seen[n]) { seen[n] = 1; got += code[n]; } });
+      if (!K.begun && got < total) K.progress('Loading the program, ' + Math.round(got / 1000) + ' of ' + Math.round(total / 1000) + ' KB', got / total);
+    });
+    try { watch.observe({ type: 'resource', buffered: true }); } catch (e) { watch = null; }
+  }
+  /* A frame without an origin of its own may not start a worker from a file directly, but may from a line of text that loads it. */
+  if (self.origin === 'null' && window.Worker) {
+    var Plain = window.Worker;
+    window.Worker = function (url, o) {
+      try { return new Plain(url, o); } catch (e) {
+        return new Plain(URL.createObjectURL(new Blob(['import ' + JSON.stringify(String(url)) + ';'], { type: 'text/javascript' })), o);
+      }
+    };
+  }
+})();
+</script>
 <meta name="theme-color" content="#14171c">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%23b9a27a'/%3E%3Cpath d='M16 6c5 6 6 9 6 12a6 6 0 0 1-12 0c0-3 3-4 6-12z' fill='%23a4452c'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
@@ -23,6 +137,7 @@
   <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="44"/><path d="M60 16a44 44 0 0 1 0 88"/></svg>
   <h1>Kindling</h1>
   <p>Unrolling the planet</p>
+  <div class="bar"><i></i></div>
 </div>
 <script type="module" src="js/main.js"></script>
 </body>

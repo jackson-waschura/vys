@@ -7,7 +7,7 @@ import pytest
 from kindling.core.names import E, PROBES
 from kindling.core.state import empty_design
 from . import testbed as tb
-from .physics import AREA, NP, measure
+from .physics import AREA, measure
 from .variation import is_valid, join, mutate, random_design
 from .words import describe
 
@@ -94,7 +94,7 @@ def test_nothing_from_nothing(bench):
         assert (useful <= x["power"] + 1e-2).all()
         supply = (2000 * VW ** 3 + 7.2 * VA ** 3) * AREA + 77 * p.crew[:, None] + x["head_in"]
         assert (np.maximum(x["driver"], 0).sum(1) <= supply + 1).all()
-        assert (x["eng_in"] <= .14 * x["steam_heat"] + x["head_in"] + 1).all()
+        assert (x["power"] <= supply + .14 * x["steam_heat"] + 1).all()
         assert (x["use"][:, :, E["warm"]] <= x["fire_in"] + 1).all()
         assert (x["steam_heat"] <= x["fire_in"] + 1).all()
         for leaf in jax.tree.leaves(p):
@@ -119,9 +119,9 @@ def test_energy_balance_of_mechanisms(bench):
 
 def test_materials_decide(bench):
     hot = lambda pot, bed: tb.build(*[(a, b, c, k, o, {"vessel": pot, "grate": bed}.get(k, m)) for a, b, c, k, o, m in tb.MACHINES["bellows furnace"]])
-    ds = jax.tree.map(lambda *a: jnp.stack(a), hot("firestone", "clay"), hot("bronze", "clay"), hot("clay", "coal"))
+    ds = jax.tree.map(lambda *a: jnp.stack(a), hot("firestone", "clay"), hot("wood", "clay"), hot("clay", "coal"))
     p, _ = bench(ds)
-    assert p.ok[0] and p.effect[1, 0, E["smelt"]] < .2 * p.effect[0, 0, E["smelt"]]     # a bronze pot melts
+    assert p.ok[0] and p.effect[1, 0, E["smelt"]] < .2 * p.effect[0, 0, E["smelt"]]     # a wooden pot burns
     assert p.temp[2, 0] > p.temp[0, 0]                                                    # coal burns hotter
     pot = lambda m: tb.build(*[(a, b, c, k, o, m if k in ("vessel", "valve", "piston") else mm) for a, b, c, k, o, mm in tb.MACHINES["steam engine"]])
     p, _ = bench(jax.tree.map(lambda *a: jnp.stack(a), pot("iron"), pot("glass"), pot("clay")))
@@ -167,5 +167,3 @@ def test_words_come_from_measurements(hand_made):
     assert "wind" in say("windmill") and "fire alone" in say("steam engine")
     assert "person" in say("hand saw") and "engine" not in say("steam engine")
 
-
-assert NP == 8

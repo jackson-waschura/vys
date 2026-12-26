@@ -36,6 +36,11 @@ def sg(x, at, width):
     return jax.nn.sigmoid((x - at) / width)
 
 
+def brittle(tough, loss):
+    """Metal losing toughness. It stays just tough enough to be known as metal, or it would pass for ore."""
+    return jnp.maximum(tough * (1 - loss), jnp.minimum(tough, .16))
+
+
 class Stuff:
     """Twelve separate scalars that read like a property vector: x[STR], x.at[STR].set(...).
     Keeps the law free of array scatters, which would make it several times slower to compile."""
@@ -130,7 +135,7 @@ def react_full(pa, pb, frac, process, temp, key):
     process  index into names.PROCESSES. temp in C is what the charge reaches (pass about 20 for cold work).
     """
     hot, air, grind, press, align, bugs, blend = [jnp.asarray(DRIVES)[process, i] for i in range(7)]
-    T = jnp.where(hot > .5, jnp.clip(jnp.asarray(temp, jnp.float32), -100., 4000.), 20.)
+    T = jnp.where(hot > .5, jnp.clip(jnp.nan_to_num(jnp.asarray(temp, jnp.float32), nan=20.), -100., 4000.), 20.)
     fa = jnp.clip(jnp.asarray(frac, jnp.float32), 0., 1.)
     fb = 1 - fa
     pa, pb = jnp.where(fa > 1e-3, pa, pb), jnp.where(fb > 1e-3, pb, pa)
@@ -151,7 +156,7 @@ def react_full(pa, pb, frac, process, temp, key):
         fine = 1 - sg(p[STR], 4., .8)                         # powder: more surface, reacts sooner
 
         acid = sg(q[TOX], .55, .05) * (1 - qorg) * (1 - sg(q[MLT], 250., 40.))
-        bite = acid * have(5.)
+        bite = sg(acid * have(5.), .5, .07)
         sludge = p.at[STR].set(.8).at[HRD].set(1.).at[MLT].set(p[MLT] * .8).at[TGH].set(.05).at[TOX].set(
             jnp.clip(p[TOX] + .12, 0, 1)).at[TIT].set(.08).at[D].set(p[D] * .72)
         salt = Stuff([2300., 3., .05, 1.8, 640., NO_FIRE, 0., .08, 0., .22, 0., .2])
@@ -180,7 +185,7 @@ def react_full(pa, pb, frac, process, temp, key):
         lots = soak * sg(dose, .17, .02)
         p3 = p2.at[STR].multiply(1 + 1.7 * some * (1 - p2[STR] / 3000) + .15 * lots)
         p3 = p3.at[HRD].add((2.5 * some + 2.3 * lots) * (1 - p2[HRD] / 10))
-        p3 = p3.at[TGH].multiply(1 - (.12 * some + .7 * lots)).at[MLT].multiply(1 - .05 * some - .2 * lots)
+        p3 = p3.at[TGH].set(brittle(p2[TGH], .12 * some + .7 * lots)).at[MLT].multiply(1 - .05 * some - .2 * lots)
 
         # A fuel beside a hot stone or metal burns off and leaves a little ash.
         spent = org * sg(T, p[IGN] + 130, 35.) * (1 - qorg) * have(6.)
@@ -205,7 +210,12 @@ def react_full(pa, pb, frac, process, temp, key):
     sticky = lambda p, o: (1 - sg(p[FIB], .3, .05)) * (1 - sg(p[FOO], .02, .005)) * jnp.maximum(
         sg(p[TGH], .24, .03) * (1 - sg(p[HRD], 1.55, .12)) * sg(p[HRD], .1, .02), runs(p) * (1 - o))
     sta, stb = sticky(A, oa), sticky(B, ob)
-    held = blend * jnp.maximum(sg(A[FIB], .4, .05) * stb, sg(B[FIB], .4, .05) * sta)
+    #   a fibre binds in what sticks to it, unless it melts itself. Oil only soaks into plant fibre, it sets nothing
+    firm = lambda p: sg(p[MLT], 50., 5.)
+    binds = lambda p, o, st, q: sg(p[FIB], .4, .05) * (1 - runs(p) * (1 - o)) * st * jnp.maximum(firm(q), o)
+    in_b, in_a = binds(A, oa, stb, B), binds(B, ob, sta, A)
+    held = blend * jnp.maximum(in_b, in_a)
+    firm = (in_b * firm(B) + in_a * firm(A) + 1e-6) / (in_b + in_a + 1e-6)
     #   hard grit frozen into a larger share of metal; softer slag just floats off
     gritty = jnp.maximum(xa * rock_b * sg(B[HRD], 6.2, .3) * runs(A) * sg(ma, mb + .06, .01),
                          xb * rock_a * sg(A[HRD], 6.2, .3) * runs(B) * sg(mb, ma + .06, .01))
@@ -247,14 +257,14 @@ def react_full(pa, pb, frac, process, temp, key):
     room = 1 - sg(m[HRD], 7.6, .4)
     m = m.at[STR].multiply(1 + jam * (.35 + 2. * suits - .3 * spoils) * (1 - m[STR] / 3000) * room)
     m = m.at[HRD].add(jam * (.7 + 2.2 * suits + 1.0 * spoils) * (1 - m[HRD] / 10) * room)
-    m = m.at[TGH].multiply(1 - jam * (.12 + .15 * suits + .75 * spoils)).at[CON].set(
+    m = m.at[TGH].set(brittle(m[TGH], jam * (.12 + .15 * suits + .75 * spoils))).at[CON].set(
         jnp.maximum(m[CON] * (1 - .28 * jam), jnp.minimum(m[CON], .58)))
     #   mineral compounds
     m = m.at[HRD].add(rocks * two * fused * spark * 2. * suits * (1 - m[HRD] / 10))
     #   fibres in a matrix
     held = jnp.clip(two * held, 0, 1)
     sfib = jnp.where(A[FIB] > B[FIB], A[STR], B[STR])
-    m = m.at[STR].set(lerp(m[STR], .62 * sfib * (1 - .45 * sg(sfib, 260., 40.)) + 14, held)).at[TGH].add(held * .5 * (1 - m[TGH]))
+    m = m.at[STR].set(lerp(m[STR], .62 * sfib * (1 - .45 * sg(sfib, 260., 40.)) + 14 * firm, held)).at[TGH].add(held * .5 * (1 - m[TGH]))
     m = m.at[TIT].set(lerp(m[TIT], jnp.maximum(A[TIT], B[TIT]), held)).at[FIB].multiply(1 - .55 * held).at[
         CON].set(lerp(m[CON], jnp.minimum(A[CON], B[CON]), held))       # metal wire in stone is not ore
     #   grit in metal
@@ -310,7 +320,7 @@ def react_full(pa, pb, frac, process, temp, key):
     char = raw * sg(T, m[IGN] + 70 + 295 * liquid, 18.)
     coke = m.at[D].set(lerp(620., .75 * m[D] + 200., sg(m[MLT], 1200., 100.))).at[STR].set(lerp(m[STR], 7., .75)).at[TGH].set(.09)
     coke = coke.at[HRD].set(2.).at[MLT].set(3400.).at[IGN].set(jnp.clip(m[IGN] + 90, 330., 640.)).at[
-        ENR].set(29. + .08 * jnp.clip(m[ENR], 0, 48)).at[CON].set(.3).at[FIB].multiply(.12).at[TOX].multiply(
+        ENR].set(jnp.minimum(29. + .08 * m[ENR], 1.9 * m[ENR])).at[CON].set(.3).at[FIB].multiply(.12).at[TOX].multiply(
         .25).at[FOO].set(0.).at[TIT].set(.12)
     ashen = org * sg(T, m[IGN] + 260 + 1750 * (.6 - air), 10.)
     grey = ash_p.at[TOX].set(.1 + .6 * m[TOX]).at[MLT].set(720 + 600 * jnp.clip(m[TOX], 0, .5))
@@ -345,7 +355,7 @@ def react_full(pa, pb, frac, process, temp, key):
         FIB].multiply(1 - .97 * cast * (1 - draw)).at[STR].multiply(1 - .41 * wire * cast * (1 - draw))      # melting undoes drawing
     soft = met * sg(T, .45 * m[MLT], 40.) * (1 - cast) * (1 - pair) * (1 - sg(m[TGH], .5, .04)) * (1 - press)
     m = m.at[TGH].add(soft * .5 * (.6 - m[TGH])).at[STR].multiply(1 - .15 * soft).at[HRD].multiply(1 - .12 * soft)
-    rust = met * sg(air, .45, .03) * sg(T, .6 * m[MLT] + 260, 40.)
+    rust = sg(met * sg(air, .45, .03) * sg(T, .6 * m[MLT] + 260, 40.), .5, .07)
     scaly = m.at[D].multiply(.68).at[STR].set(9.).at[TGH].set(.06).at[HRD].set(lerp(m[HRD], 5., .5)).at[MLT].set(
         jnp.clip(m[MLT] * .8 + 350, 600., 2600.)).at[CON].set(.11).at[TIT].set(.12).at[FIB].multiply(.1)      # scale: too far gone to smelt back
     m = lerp(m, scaly, rust)
@@ -355,6 +365,10 @@ def react_full(pa, pb, frac, process, temp, key):
     m = m.at[TIT].set(lerp(m[TIT], .62 * org * sg(m[FIB], .25, .04) + .34 * (1 - org * sg(m[FIB], .25, .04)), pack))
     m = m.at[D].multiply(1 + .45 * pack * (1 - sg(m[D], 1800., 300.))).at[STR].multiply(1 + .5 * pack).at[TGH].add(.12 * pack * org)
 
+    # Ore only comes from ore. Metal half eaten, half burnt or lost in slag must not smelt into some other metal.
+    had = jnp.maximum(classes(pa)[2], classes(pb)[2])
+    m = m.at[CON].set(lerp(m[CON], jnp.minimum(m[CON], .12), sg(classes(m)[2] - had, .25, .06)))
+
     # --- tidy ---
     burns = m[ENR] > 1.
     m = m.at[ENR].set(jnp.where(burns, m[ENR], 0.)).at[IGN].set(jnp.where(burns, jnp.clip(m[IGN], 60., 900.), NO_FIRE))
@@ -362,7 +376,10 @@ def react_full(pa, pb, frac, process, temp, key):
     m = jnp.clip(jnp.nan_to_num(jnp.stack([jnp.asarray(x, jnp.float32) for x in m.v])), LO, HI)
     out = mass * (1 - .3 * vapour) * (1 - char * (1 - vapour) * (.2 + .5 * sg(pa[FIB] * fa + pb[FIB] * fb, .15, .03))) * (
         1 - .95 * ashen)
-    return m, jnp.clip(out, 0., 1.)
+    # Heat may drive off what does not burn, but what is left never holds more fire than went in.
+    fire_in = fa * pa[ENR] + fb * pb[ENR]
+    out = jnp.minimum(out, jnp.where(m[ENR] > 0, fire_in / jnp.maximum(m[ENR], 1.), 1.))
+    return m, jnp.clip(jnp.nan_to_num(out), 0., 1.)
 
 
 def react(pa, pb, frac, process, temp, key):

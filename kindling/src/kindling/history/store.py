@@ -21,8 +21,15 @@ def write_atomic(path, data):
     os.replace(tmp, path)
 
 
+def _numbers(x):
+    """numpy and JAX values as plain ones, without rounding."""
+    if isinstance(x, (np.generic, np.ndarray, jax.Array)):
+        return np.asarray(x).tolist()
+    raise TypeError(f"{type(x).__name__} cannot go into JSON")
+
+
 def dumps(x) -> bytes:
-    return json.dumps(x, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+    return json.dumps(x, separators=(",", ":"), ensure_ascii=False, allow_nan=False, default=_numbers).encode()
 
 
 def read_json(path, default=None):
@@ -186,11 +193,12 @@ def checkpoints(run_dir):
     return sorted(out)
 
 
-def thin(run_dir, keep):
-    """Drop checkpoints until `keep` are left. Goes for the one whose loss lengthens a rerun least, minding old times
+def thin(run_dir, keep, max_bytes=float("inf")):
+    """Drop checkpoints until at most `keep` are left and they fit in max_bytes (but never fewer than three). Goes for the one whose loss lengthens a rerun least, minding old times
     somewhat less than recent ones; the first and the newest two always stay."""
     ck = checkpoints(run_dir)
-    while len(ck) > max(keep, 3):
+    size = {p: p.stat().st_size for _, p in ck}
+    while len(ck) > 3 and (len(ck) > keep or sum(size[p] for _, p in ck) > max_bytes):
         now = ck[-1][0]
         gap = lambda i: (ck[i + 1][0] - ck[i - 1][0]) / (now - ck[i][0] + (now - ck[0][0]) * .25) ** .5
         i = min(range(1, len(ck) - 2), key=gap)

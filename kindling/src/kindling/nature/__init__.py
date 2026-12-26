@@ -154,7 +154,8 @@ def _climate(w, cfg, t, pace=1.0):
     new = w.replace(sky=sky.replace(temp=temp, rain=rain, snow=b["snow"], ice=jnp.clip(ice, 0, 1), wind=wind, uv=uv, ash=ash),
                     water=wat.replace(flow=flow, speed=speed, moist=jnp.clip(b["moist"], 0, 1), lake=lake),
                     life=lif.replace(forest=forest))
-    return new, dict(suit=suit, V3=V3, over=over, q=q, runoff=b["runoff"], tilt=tilt, land=land, pit=pit, evap=humid_gap, light=light)
+    return new, dict(suit=suit, V3=V3, over=over, q=q, runoff=b["runoff"], tilt=tilt, land=land, pit=pit, evap=humid_gap, light=light,
+                     chill=-push)
 
 
 def _living(w, x, cfg):
@@ -227,7 +228,7 @@ def _hazards(w, w0, x, lost, cfg, key):
     big = broke.any()
     felt = jnp.where(big, care[centre], 0)
     q_mag = jnp.clip((M - 5) / 4, 0, 1)                             # M5 -> 0, M9 -> 1
-    ev = events.emit(ev, EV["quake"], centre, -1, -1, q_mag, big & ((M >= 7.2) | ((M >= 5.6) & (felt > .25))))
+    ev = events.emit(ev, EV["quake"], centre, -1, -1, q_mag, big & ((M >= 7.4) | ((M >= 5.6) & (felt > .25))))
 
     # A great quake under the sea lifts the water above it.
     wave_km = jnp.clip((M - 6.6) * 45, 0, 90)
@@ -262,7 +263,8 @@ def _hazards(w, w0, x, lost, cfg, key):
     # --- fire
     fuel = jnp.maximum(forest, .35 * crop * w.life.farm)
     dry = smooth01(fuel, .15, .6) * smooth01(-w.water.moist, -.26, -.05) * smooth01(w.sky.temp, 8, 30) * (1 - smooth01(w.sky.snow, 0, 5))
-    burnt, flab, start, lit = hazard.fires(k_fire, dry, x["V3"], cfg, 1.1e-5 * (1 + 3 * care))
+    dry = dry * (w.step % 2 == 1)                                   # lightning is dealt every other week, at twice the rate
+    burnt, flab, start, lit = hazard.fires(k_fire, dry, x["V3"], cfg, 2.2e-5 * (1 + 3 * care))
     patch = segsum(jnp.where(burnt, g.area * (.3 + care), 0), jnp.where(burnt, flab, -1), 4, q=1e-2)
     ev = events.emit(ev, jnp.full(4, EV["fire"]), start, -1, -1, jnp.clip(jnp.log10(patch + 1) / 3.6 - .15, 0, 1),
                      lit & (patch > 250) & (jnp.arange(4) == jnp.argmax(patch)))
@@ -287,7 +289,9 @@ def _hazards(w, w0, x, lost, cfg, key):
     d = jnp.argmax(thirst * (parched(t) >= DROUGHT) * (parched(t - 1) < DROUGHT))
     ev = events.emit(ev, EV["drought"], c[d], -1, -1, jnp.clip(.2 + .8 * thirst[d], 0, 1),
                      (thirst[d] > .2) & (parched(t)[d] >= DROUGHT) & (parched(t - 1)[d] < DROUGHT))
-    frost = farmed * lost["killed"][c] * (w.sky.temp[c] < -.5) * (w0.life.crop[c] > .3)
+    # frost is news when a cold snap (W/m2 below the season's normal) takes green crops, not when autumn does
+    snap = air.fine(x["chill"], al)[c] > 17
+    frost = farmed * lost["killed"][c] * (w.sky.temp[c] < -.5) * (w0.life.crop[c] > .3) * snap
     z = jnp.argmax(frost)
     ev = events.emit(ev, EV["freeze"], c[z], -1, -1, jnp.clip(.2 + frost[z], 0, 1), frost[z] > .2)
     # A long winter closing the rivers is told once, at the largest town it reaches, when half of all people are iced in.

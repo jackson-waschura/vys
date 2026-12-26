@@ -8,7 +8,7 @@
 import { seeded } from './course.js';
 
 export const CAT = { home: 0, store: 1, water: 2, wind: 3, fire: 4, crew: 5, field: 6, pit: 7 };
-export const MAX = { home: 420, store: 26, water: 8, wind: 7, fire: 8, crew: 6, field: 120, pit: 3 };
+export const MAX = { home: 420, store: 26, water: 8, wind: 7, fire: 8, crew: 6, field: 260, pit: 3 };
 export const KIND = ['hut', 'gable', 'hip', 'store', 'hall', 'shed', 'mill', 'windmill', 'furnace', 'headframe', 'well', 'stall', 'stack', 'pile', 'boat', 'bridge', 'weir', 'jetty', 'heap', 'bush'];
 /** Ground paint. Same item layout, with size = length and height = width in metres. */
 export const PAINT = { street: 0, yard: 1, field: 2, pit: 3, green: 4 };
@@ -197,7 +197,7 @@ export function layout(uid, arms, river) {
   }
   plots.sort((a, b) => a.d - b.d);
   plots.slice(0, MAX.field).forEach((p, i) => { lay('field', p.x, p.z, p.yaw, p.l, p.w, CAT.field, i, R()); });
-  return { uid, items, paint, far, homes: home, works, pit, half, hearth: { x: px, z: pz }, bank: { x: nx, z: nz }, river };
+  return { uid, items, paint, far, homes: home, works, pit, half, hearth: { x: px, z: pz }, bank: { x: nx, z: nz }, river, arms: mains.map(m => m.pts) };
 }
 
 function line(ax, az, bx, bz, step, R) {

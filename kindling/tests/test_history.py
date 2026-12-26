@@ -1,5 +1,7 @@
+import gzip
 import json
 import shutil
+import struct
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -8,7 +10,8 @@ from kindling.core.config import Cfg
 from kindling.core.names import EVENTS
 from kindling.core.state import Learn, empty_world
 from kindling.history import Recorder, Recording, ReplayDiverged, branch, names, replay, resume, standin, store, verify
-from kindling.history.observe import quantise
+from kindling.history.book import Book
+from kindling.history.observe import SITE_FIELDS, quantise
 
 CFG = Cfg(8, 256, 24, 16, 32, 4)       # 16 design slots, so they get reused
 STEP, APPLY = standin.step_fn(CFG), standin.apply_fn
@@ -209,3 +212,182 @@ def test_checkpoint_files(tmp_path):
         store.thin(tmp_path, 12)
     left = [s for s, _ in store.checkpoints(tmp_path)]
     assert len(left) == 12 and left[0] == 0 and left[-2:] == [3800, 3900] and max(np.diff(left)) <= 900
+
+
+# --- hostile input --------------------------------------------------------------------------------------------------
+
+def chaos(w):
+    """A week in which every table is overwritten with garbage of the right types: NaN, infinities, ids in range but
+    pointing anywhere, tables that are full in one week and empty in another, rows reused by new uids."""
+    t = w.step + 1
+    key = jax.random.fold_in(w.key, t)
+    kind = jax.random.randint(jax.random.fold_in(key, 999), (), 0, 4)       # 0 nobody at all, 1 everything in use
+    out, S, Q, D = [], CFG.max_sites, CFG.max_people, CFG.max_designs
+    top = {"site": S, "cell": CFG.n_cells, "leader": Q, "root": Q, "head": Q, "machine": D, "link": S, "path": CFG.n_cells,
+           "parent": D, "maker": Q, "kind": len(EVENTS), "a": 60, "b": 60, "plate": 40, "down": CFG.n_cells, "part": 22, "mat": 48}
+    leaves, tree = jax.tree_util.tree_flatten_with_path(w)
+    for i, (path, x) in enumerate(leaves):
+        k, name = jax.random.fold_in(key, i), path[-1].name
+        if name in ("key", "step", "next_uid", "next_site_uid", "causes") or path[0].name in ("causes", "learn"):
+            y = x
+        elif x.dtype == bool:
+            y = jnp.where(kind == 0, False, jnp.where(kind == 1, True, jax.random.bernoulli(k, .5, x.shape)))
+        elif name == "uid":
+            y = jnp.arange(x.shape[0]) + (t // 3) * x.shape[0]
+        elif name == "n":
+            y = jax.random.randint(k, (), 0, 17)
+        elif x.dtype == jnp.uint32:
+            y = jax.random.bits(k, x.shape)
+        elif jnp.issubdtype(x.dtype, jnp.integer):
+            y = jax.random.randint(k, x.shape, -1 if name not in ("part", "orient", "mat") else 0, top.get(name, 1000)).astype(x.dtype)
+        else:
+            u = jax.random.uniform(k, x.shape)
+            v = jax.random.normal(k, x.shape) * 10. ** jax.random.randint(jax.random.fold_in(k, 1), x.shape, -6, 12)
+            y = jnp.where(u < .05, jnp.nan, jnp.where(u < .08, jnp.inf, jnp.where(u < .1, -jnp.inf, jnp.where(u < .15, 3e38, v))))
+        out.append(y)
+    return jax.tree_util.tree_unflatten(tree, out).replace(step=t)
+
+
+def strict_json(path):
+    return json.loads(path.read_bytes(), parse_constant=lambda c: pytest.fail(f"{c} in {path.name}"))
+
+
+def test_garbage_in_valid_files_out(tmp_path):
+    w = empty_world(CFG, jax.random.key(8))
+    kw = dict(step_fn=chaos, apply_fn=APPLY)
+    with Recorder(w, CFG, tmp_path / "x", frames_per_chunk=5, ckpt_every=7, title="chaos", describe=False, **kw) as r:
+        r.run(13 * 24)
+    assert verify(tmp_path / "x", **kw) == 25
+    m = strict_json(tmp_path / "x" / "manifest.json")
+    ev, cast, sites, designs = (strict_json(tmp_path / "x" / f"{n}.json") for n in ("events", "cast", "sites", "designs"))
+    assert m["bad_numbers"] > 1000 and m["events_dropped"] > 0 and {len(v) for v in m["summary"].values()} == {25}
+    assert m["summary"]["sites"][0] == 0 and max(m["summary"]["sites"]) == CFG.max_sites and min(m["summary"]["sites"][1:]) == 0
+    ids = {d["id"] for d in designs}
+    assert len(ids) == len(designs)
+    # decoded from the text of the contract alone, not with our own reader
+    C, F, i = 6 * m["n_face"] ** 2, len(m["fields"]), 0
+    for path in m["chunks"]:
+        b, o = gzip.decompress((tmp_path / "x" / path).read_bytes()), 0
+        for _ in range(min(m["frames_per_chunk"], m["n_frames"] - i)):
+            o += F * C
+            for names_ in ("site_fields", "person_fields"):
+                n, W = struct.unpack_from("<H", b, o)[0], len(m[names_])
+                rows = np.frombuffer(b, "<f4", n * W, o + 2).reshape(n, W)
+                o += 2 + 4 * n * W
+                assert np.isfinite(rows).all()
+                if names_ == "site_fields":
+                    assert {str(int(u)) for u in rows[:, 0]} <= sites.keys() and (len(rows) == m["summary"]["sites"][i])
+                    assert {str(int(u)) for u in rows[:, 4:6].ravel() if u >= 0} <= cast.keys()
+                else:
+                    assert n <= 256 and {str(int(u)) for u in rows[:, 0]} <= cast.keys()
+            i += 1
+        assert o == len(b)
+    assert i == 25
+    for e in ev:
+        assert e["site_uid"] < 0 or str(e["site_uid"]) in sites
+        assert e["uid"] < 0 or str(e["uid"]) in cast
+
+
+def rows_of(*sites):
+    """Site rows with (uid, pop, root)."""
+    r = np.zeros((len(sites), len(SITE_FIELDS)), np.float32)
+    r[:, 9:] = -1
+    for k, (u, pop, root) in enumerate(sites):
+        r[k, :6] = u, 10 * u, pop, .2, root, root
+    return r
+
+
+def a_frame(book, f, events, rows, acted=False, new=()):
+    """Feed one week's events by hand and close the frame."""
+    step, n = 13 * f, len(events)
+    o = {"step": np.array([step]), "n": np.array([n]), "new": {"id": np.array([list(new) or [-1]])},
+         "who": {"i": np.full((1, 1, 4), -1), "f": np.zeros((1, 1, 9)), "live": np.zeros((1, 1), bool)}}
+    for j, k in enumerate(("kind", "cell", "a", "b", "mag")):
+        o[k] = np.array([[EVENTS.index(e[0]) if j == 0 else e[j] for e in events] + [0] * (16 - n)])
+    book.designs.update({i: {"id": i, "name": "a thing", "site_uid": 1, "parent": [], "step": step} for i in new})
+    book.notes(o, 1, acted)
+    book.frame(f, 0, {"step": step, "mats": {"alive": np.zeros(48, bool)}, "founded": np.zeros(len(rows), int),
+                      "deaths": np.full((4, 2), -1)}, rows, np.zeros((0, 10), np.float32))
+    return book.events[-len(book.events):]
+
+
+def test_stories_say_who_did_what():
+    b = Book(3, CFG)
+    a_frame(b, 0, [], rows_of((1, 50, 7), (2, 30, 8)))
+    # `lead`: split a = the leader left, b = the one who leaves; merge a = the one joined, b = the one who joins
+    a_frame(b, 1, [("split", 10, 7, 9, .5), ("merge", 20, 7, 8, .5)], rows_of((1, 50, 7), (2, 30, 7)))
+    split, merge = b.events
+    assert split["uid"] == 9 and split["title"] == f"{b.person(9)} breaks away" and b.peoples[7]["name"] in split["text"]
+    assert merge["uid"] == 8 and merge["title"].startswith(b.person(8))
+    assert "Broke away" in b.life(9) if not b.cast[9].get("stub") else b.deeds[9][0][2].startswith("broke away")
+    assert 7 not in b.deeds
+    # causes come first within a week, whatever the order of emission, and nobody dies twice
+    a_frame(b, 2, [("quake", 10, 1, -1, .3), ("leader_dies", 10, 7, 1, .5), ("raid", 10, 8, 7, .9), ("quake", 11, -1, -1, .8)],
+            rows_of((1, 50, 7), (2, 30, 8)))
+    a_frame(b, 3, [("leader_dies", 10, 7, 1, .5)], rows_of((1, 50, 9)))
+    kinds = [e["kind"] for e in b.events[2:]]
+    assert kinds.count("leader_dies") == 1 and kinds.index("raid") < kinds.index("leader_dies")
+    # an act from outside is what its own events come from, also a machine it left behind
+    a_frame(b, 4, [("quake", 10, -1, -1, .3), ("god_act", 10, 8, 9, 1.)], rows_of((1, 50, 9)), {"type": "strike", "uid": 9})
+    act, hit = b.events[-2:]
+    assert (act["kind"], act["uid"], hit["causes"]) == ("god_act", 9, [act["id"]]) and b.person(9) in act["title"]
+    a_frame(b, 5, [("god_act", 10, 16, 5, 1.)], rows_of((1, 50, 9)), {"type": "gift"}, new=[5 + CFG.max_designs])
+    a_frame(b, 6, [("machine_built", 10, 5 + CFG.max_designs, 1, 1.)], rows_of((1, 50, 9)))
+    assert b.events[-1]["causes"] == [b.events[-2]["id"]] and b.events[-2]["design"] == 5 + CFG.max_designs
+    # a place founded and given up between two frames still has an entry
+    a_frame(b, 7, [("site_founded", 77, 6, -1, .2), ("site_abandoned", 77, 6, -1, .2)], rows_of((1, 50, 9)))
+    assert b.sites[6]["cell"] == 77 and b.sites[6]["ended_step"] == 91
+
+
+def test_foreign_words_cannot_spoil_the_files(tmp_path):
+    answers = iter([{"title": np.str_("T"), "score": np.float32(.5), "causes": np.array([0, 99])}, {"score": "high"}, 7,
+                    {"score": np.nan, "causes": [None]}, ("t", "x", np.float64(2))])
+    b = Book(3, CFG, describe=lambda e, book: next(answers))
+    for f in range(5):
+        a_frame(b, f, [("fire", 10, -1, -1, .5)], rows_of((1, 50, 7)))
+    b.write(tmp_path)
+    ev = strict_json(tmp_path / "events.json")
+    assert [e["score"] for e in ev][0::4] == [.5, 1.] and ev[0]["title"] == "T" and all(e["title"] and e["text"] for e in ev)
+    # numbers in order in the file, however many are added at once
+    b.describe = None
+    for f in range(5, 60):
+        a_frame(b, f, [("fire", 10, -1, -1, .5)], rows_of((1, 50, 7)))
+        if f == 28:
+            b.write(tmp_path)
+    b.write(tmp_path)
+    assert [e["id"] for e in strict_json(tmp_path / "events.json")] == list(range(60))
+
+
+def test_awkward_actions(tmp_path):
+    d = tmp_path / "a"
+    r = Recorder(standin.create(CFG, 2, 60), CFG, d, ckpt_every=4, publish_s=0, **KW)
+    mine = {"type": "raise", "cell": np.int64(40), "radius_km": np.float32(150.1), "amount": jnp.float32(700.3)}
+    r.act(mine)
+    r.checkpoint()                                       # must not take the place of the world before the action
+    mine["amount"] = 1.                                  # the caller's own business now
+    r.schedule(20, {"type": "nonsense"})
+    r.schedule(20, RAISE)
+    with pytest.raises(ValueError, match="unknown action"):
+        r.run(30)
+    assert r.step == 20 and r.applied == len(r.actions) == 2      # the good one of the same week still happened
+    for bad in ("quake", {"type": "raise", "amount": float("nan")}):
+        with pytest.raises(ValueError):
+            r.act(bad)
+    r.run(32)
+    w = r.world
+    # branches and replays from a recording that is still being made
+    with pytest.raises(ValueError, match="unknown action"):
+        branch(d, 30, {"type": "nonsense"}, tmp_path / "b", **KW)
+    assert not (tmp_path / "b").exists()
+    r.flush()
+    assert same(replay(d, 52, **KW), w)
+    r.close()
+    assert verify(d, **KW) == 5 and Recording(d).actions[0]["action"]["amount"] == float(np.float32(700.3))
+
+
+def test_checkpoints_fit_their_budget(tmp_path):
+    with Recorder(standin.create(CFG, 2, 60), CFG, tmp_path / "a", ckpt_every=1, ckpt_gb=0, **KW) as r:
+        r.run(13 * 9)
+        kept = r.world
+    left = [s for s, _ in store.checkpoints(tmp_path / "a")]
+    assert left == [0, 104, 117] and same(replay(tmp_path / "a", 117, **KW), kept) and verify(tmp_path / "a", **KW) == 10

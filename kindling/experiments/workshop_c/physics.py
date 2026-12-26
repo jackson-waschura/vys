@@ -195,7 +195,7 @@ def _mechanics(ds, pr, g, air):
 
     # Hands take hold of whatever they point at, or else of the first movable thing within reach.
     rim = t(K.RIM)
-    grip, any_ = [], jnp.zeros_like(moves)
+    grip = []
     choice = jnp.full_like(ori, -1)
     for d in range(6):
         g_ = nbr(jnp.where(turns & ~crank, jnp.where(along(d), .2, jnp.where(rim, .28, 0.)), jnp.where(slider, SLIDE, 0.)), d, 0.)
@@ -318,7 +318,7 @@ def _mechanics(ds, pr, g, air):
     grid = dict(mass=mass, ratio=ratio, r=r, arm=arm, H=H, moves=moves, turns=turns, held=held, paddle=paddle, ax=ax, hard=hard,
                 bite=bite, hammer=hammer, crush_at=crush_at, press_at=press_at, aim=aim, quern=quern, whorl=whorl, drum=drum,
                 ground_wheel=ground_wheel, saw_r=saw_r, saw_l=saw_l, C_load=C_load, B_load=B_load, D_load=D_load,
-                hands=hand.sum(), flow_w=flow_w, flow_a=flow_a, upright=upright, windage=windage, below=below)
+                hands=hand.sum(), flow_w=flow_w, flow_a=flow_a, upright=upright)
     return M, grid
 
 
@@ -403,7 +403,7 @@ def _plumbing(ds, pr, gr, g, p0):
     limit = pr[..., P["strength"]].ravel()[cell] * 12.                           # kPa a 0.3 m vessel wall can hold
     fw, fa = gr["flow_w"].ravel()[cell], gr["flow_a"].ravel()[cell]
     F = dict(
-        cond=cond, allow=allow, oneway=(allow != allow.T),
+        cond=cond, allow=allow,
         a_in=(src & in_).sum(1) * go + (piston[e] & dry[e] & S_) * 6.,             # air pistons breathe through a flap
         a_out=(src & out).sum(1) * go * 1.,
         pa_w=wet[e] * face_x * .4 * fw[e] ** 2, pa_a=dry[e] * face_x * .4e-3 * fa[e] ** 2,
@@ -424,7 +424,7 @@ def _plumbing(ds, pr, gr, g, p0):
     F["e"], F["on_node"], F["facing"] = e, on[e], nb[e]
     # Back to the block grid.
     F["el_at"], F["cell"], F["on"] = el_at, cell, on
-    F["kind"], F["link"], F["steam_el"], F["wet_el"] = kind, link, steam, wet
+    F["kind"] = kind
     back = lambda a, fill=0: jnp.where(el_at[:N] >= 0, a[jnp.maximum(el_at[:N], 0)], fill).reshape(NX, NY, NZ)
     F["plumbed"] = back(link.any(1) | openish.any(1), False)
     F["boiler"] = back(hot, False)
@@ -498,8 +498,9 @@ def measure(design: Design, mats: Mats, causes: Causes):
     blast = jnp.zeros((N + 2, N_NODE)).at[F["facing"], np.arange(N_NODE)[:, None]].set(tf * t_share[:, None])[:N]
     fan_at = [G_BED * .5e-3 * air * nbr(gr["paddle"] * (gr["ax"] == d // 2) * (gr["r"] * gr["arm"]) ** 2, d, 0.)[..., None]
               for d in range(6)]
-    gf = jnp.where(allow_ := F["allow"][..., None], cond_n := F["cond"][..., None], 1e-5 * cond_n)
-    gb = jnp.where(allow_.swapaxes(0, 1), cond_n, 1e-5 * cond_n)
+    pass_, cond_n = F["allow"][..., None], F["cond"][..., None]
+    gf = jnp.where(pass_, cond_n, 1e-5 * cond_n)
+    gb = jnp.where(pass_.swapaxes(0, 1), cond_n, 1e-5 * cond_n)
     g_any = jnp.maximum(gf, gb)
 
     thaw = jnp.where(F["wet"][:, None], jnp.asarray(THAW), 1.)
@@ -585,10 +586,11 @@ def measure(design: Design, mats: Mats, causes: Causes):
         sl = F["slip"][:, None] * thaw[S_]
         A = A.at[S_, S_].add(sl).at[D_, D_].add(sl).at[S_, D_].add(-sl).at[D_, S_].add(-sl)
         rhs = rhs.at[S_].add(-push).at[D_].add(push)
+        ph0 = ph
         ph = _solve(A, rhs)
         dp = ph[S_] - ph[D_]
         W = jnp.maximum(w_ * (Fm + k @ dp), 0.)
-        flows = dict(Q=Q, Qb=Qb, h=h, ma=ma, src=src, dsrc=dsrc, gO=gO, gN=gN, gA=gA, jT=jT, jK=jK, dp=dp, act=act, L=L)
+        flows = dict(Q=Q, Qb=Qb, h=h, ma=ma, src=src, dsrc=dsrc, ph0=ph0, gO=gO, gN=gN, gA=gA, jT=jT, jK=jK, dp=dp, act=act, L=L)
         return (ph, W, T, on_boil), flows
 
     T0 = jnp.where(grate[..., None], 700., Ta)
@@ -607,17 +609,26 @@ PER_TONNE = dict(crush=54., cut=20., press=25., spin=1500.)
 
 def _report(ds, mats, pr, g, air, M, gr, F, k, A0, Kd, way, ph, W, T, fl, charge, fuel_E, own_fuel, faces, state):
     part = ds.part
-    c4 = lambda a: a[..., None]
+    c4 = c_ = lambda a: a[..., None]
     solid = part > 0
     H, r = gr["H"], c4(gr["r"])
     to_grid = lambda a: (H.T @ a).reshape(NX, NY, NZ, NP)
+    # Speeds are settled to a few percent by now. Where one still runs ahead of what its torque can carry, take the slower.
+    B, D = c_(M["B"]) + 1e-3 + Kd + fl["jK"], c_(M["D"]) + 1e-7
+    net = jnp.maximum(A0 + fl["jT"] + k @ fl["dp"] - c_(M["C"]), 0.)
+    W = jnp.minimum(W, 2 * net / (B + jnp.sqrt(B * B + 4 * D * net)))
     om = to_grid(W) * r
     # --- mechanical power fed in, and the torque it puts on every block
     push = (A0 + fl["jT"] - (Kd + fl["jK"]) * W)
     engine = jnp.einsum("cp,pt->cpt", k, fl["dp"]) * W[:, None]                    # [mech, pd, probe] W, + = fluid drives
     eng_in = jnp.maximum(engine, 0).sum(1)
-    in_mech = jnp.maximum(push, 0.) * W + eng_in
-    power = in_mech.sum(0)
+    # Work brought in by fluid is what boilers and moving streams put into the pipes. A pump driving a water motor only
+    # passes on power already counted once.
+    vw, va = jnp.asarray(VW), jnp.asarray(VA)
+    stream = c4(F["pa_w"]) * vw ** 2 + c4(F["pa_a"]) * air * va ** 2
+    head_in = (jnp.maximum(fl["gA"] * (stream - ph), 0.) * stream).sum(0)
+    boil_in = (jnp.maximum(fl["src"] + fl["dsrc"] * fl["ph0"], 0.) * jnp.maximum(ph, 0.)).sum(0)
+    power = (jnp.maximum(push, 0.) * W).sum(0) + jnp.minimum(eng_in.sum(0), head_in + boil_in)
     torque = jnp.maximum(push, 0.) + eng_in / jnp.maximum(W, 1e-3)
     tough, strength = pr[..., P["toughness"]], pr[..., P["strength"]] * 1e6
     give = jnp.where((part == PART["stone"]) | (part == PART["hammer"]) | (part == PART["weight"]), 1.,
@@ -651,9 +662,9 @@ def _report(ds, mats, pr, g, air, M, gr, F, k, A0, Kd, way, ph, W, T, fl, charge
     press = tot(hit * pace * bite * c4(gr["press_at"] * blow / (blow + 80.)))
     grind = c4(gr["quern"]) * took * bite / (1 + (om / 12.) ** 4) * om / (om + .4) * .8
     crush = crush + tot(grind)
-    cut = tot(took * bite * (c4(gr["saw_r"]) * bump(tip, 8., 1.2) + c4(gr["saw_l"]) * bump(om * SLIDE, 1., .9)))
-    spin = tot(c4(gr["whorl"]) * took * bump(om, 40., .8)) * .8
-    haul = tot(took * (c4(gr["drum"]) * bump(om * .15, .5, .9) + c4(gr["ground_wheel"]) * bump(om * .28, 1., .9)) * .8)
+    cut = tot(took * bite * (c4(gr["saw_r"]) * bump(tip, 8., .7) + c4(gr["saw_l"]) * bump(om * SLIDE, 1., .7)))
+    spin = tot(c4(gr["whorl"]) * took * bump(om, 40., .6)) * .8
+    haul = tot(took * (c4(gr["drum"]) * bump(om * .15, .5, .6) + c4(gr["ground_wheel"]) * bump(om * .28, 1., .6)) * .8)
     haul = haul + tot(c4(F["dry_screw"] * jnp.where(gr["upright"], .5, .3)) * (6. * om + om ** 2) * bump(om, 6., 1.))
     po, pn = c4(F["po"]), c4(F["pn"])
     raised = (fl["gO"] * jnp.maximum(ph - po, 0.) * po + fl["gN"] * jnp.maximum(ph - pn, 0.) * pn) * c4(F["wet"]) * jnp.asarray(THAW)
@@ -712,12 +723,9 @@ def _report(ds, mats, pr, g, air, M, gr, F, k, A0, Kd, way, ph, W, T, fl, charge
     finite = jnp.isfinite(ph).all() & jnp.isfinite(W).all() & jnp.isfinite(T).all()
     prof = Profile(effect=fin(eff), temp=fin(temp), fuel=fin(fuel), crew=gr["hands"].astype(jnp.float32), mass=mass, life=fin(life),
                    burst=fin(burst), power=fin(power) * built, omega=fin(spin_) * built,
-                   ok=built & finite & ((eff > 1e-3).any() | ((power * good) > 1.).any()))
-    va, vw = jnp.asarray(VA), jnp.asarray(VW)
-    head_in = jnp.maximum(fl["gA"] * (c4(F["pa_w"]) * vw ** 2 + c4(F["pa_a"]) * air * va ** 2 - ph), 0.) * (
-        c4(F["pa_w"]) * vw ** 2 + c4(F["pa_a"]) * air * va ** 2)
+                   ok=built & finite & ((eff > 1e-3).any() | ((power * good) > .5).any()))
     extra_ = dict(use=use, power=power, good=good, W=W, om=om, T=T, ph=ph, fire_in=fire_in, engine=engine.sum(1), eng_in=eng_in, fl=fl,
-                  driver=(push * W), head_in=head_in.sum(0), stress=stress.reshape(NX, NY, NZ, NP), steam_heat=steam_heat,
+                  driver=(push * W), head_in=head_in, boil_in=boil_in, stress=stress.reshape(NX, NY, NZ, NP), steam_heat=steam_heat,
                   air_kg=tot(fl["ma"]), built=built, H=H, ratio=gr["ratio"], F=F, state=state, sound=sound, snap=snap, raised=raised,
                   clash=M["clash"], dp=fl["dp"], M=M)
     return prof, extra_

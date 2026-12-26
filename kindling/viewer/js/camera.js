@@ -367,7 +367,7 @@ f.multiplyScalar(1 - vers).addScaledVector(c, Math.sin(a)).addScaledVector(k, kd
         if (press?.tool) { this.tool?.cancel?.(); press.tool = false; }
         if (press) press.many = true;
         const [a, b] = [...P.values()];
-        pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), a: Math.atan2(b.y - a.y, b.x - a.x) };
+        pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), a: Math.atan2(b.y - a.y, b.x - a.x), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, mode: this.zoom > .04 ? null : 'pinch' };
         this.grab((a.x + b.x) / 2, (a.y + b.y) / 2);
       }
     });
@@ -378,13 +378,26 @@ f.multiplyScalar(1 - vers).addScaledVector(c, Math.sin(a)).addScaledVector(k, kd
       const dx = x - p.x, dy = y - p.y;
       p.x = x; p.y = y;
       if (P.size === 2 && pinch) {
-        const [a, b] = [...P.values()], d = Math.hypot(a.x - b.x, a.y - b.y), ang = Math.atan2(b.y - a.y, b.x - a.x);
+        const [a, b] = [...P.values()], d = Math.hypot(a.x - b.x, a.y - b.y), ang = Math.atan2(b.y - a.y, b.x - a.x), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        if (!pinch.mode) {             // two fingers together tilt; apart, closer or twisting they pinch. Wait to see which
+          const spread = Math.max(Math.abs(d - pinch.d), Math.abs(Math.atan2(Math.sin(ang - pinch.a), Math.cos(ang - pinch.a))) * d * .5), moved = Math.hypot(mx - pinch.mx, my - pinch.my);
+          if (spread < 12 && moved < 14) return;
+          pinch.mode = spread >= moved ? 'pinch' : 'tilt';
+          pinch.d = Math.max(20, d); pinch.a = ang; pinch.mx = mx; pinch.my = my;
+          this.grab(mx, my);
+          return;
+        }
+        if (pinch.mode === 'tilt') {
+          this.tiltBy((pinch.my - my) * .006); this.heading += (mx - pinch.mx) * .006;
+          pinch.mx = mx; pinch.my = my;
+          return;
+        }
         this.dist = this.goal = clamp(this.dist * pinch.d / Math.max(20, d), this.minDist(), this.maxDist());
         let tw = ang - pinch.a; tw = Math.atan2(Math.sin(tw), Math.cos(tw));
         this.heading -= tw * smooth(0, .12, this.zoom);
         pinch.d = Math.max(20, d); pinch.a = ang;
         this.pose();
-        this.drag((a.x + b.x) / 2, (a.y + b.y) / 2);
+        this.drag(mx, my);
         return;
       }
       if (!press || e.pointerId !== press.id) return;

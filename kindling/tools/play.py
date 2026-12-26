@@ -3,6 +3,7 @@
 
   python tools/play.py --seed 7 --tier small --years 300 --out runs/x
   python tools/play.py --seed 7 --cause tilt=48 --cause sun=1.2 --years 100 --out runs/tilted
+  python tools/play.py --seed 7 --years 100 --out runs/hit --act '40:{"type":"meteor","cell":812,"radius_km":40,"amount":1}'
   python tools/play.py --resume runs/x --years 100
   python tools/play.py --branch runs/x --at-year 120 --action '{"type":"meteor","cell":812,"radius_km":40,"amount":1}' --years 80 --out runs/x-meteor
   python tools/play.py --info runs/x        what happened, best stories first
@@ -14,6 +15,7 @@ Ctrl-C stops cleanly; the recording stays valid and --resume carries on. A runni
 import argparse
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -23,6 +25,10 @@ sys.path.insert(0, str(ROOT / "src"))
 os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", str(ROOT / ".jax_cache"))
 
 YEAR = 52
+
+
+def year(step):
+    return f"year {int(step) // YEAR + 1}"
 
 
 def info(path, n=25):
@@ -55,9 +61,21 @@ def drive(rec, steps, quiet):
     end, start, first, t0, told = rec.step + steps, rec.step, rec.n_frames, time.time(), len(rec.book.events)
     shown = t0
     tty = sys.stdout.isatty()
+    stop = []
+
+    def ask(sig, frame):
+        # Only noted here: an exception in the middle of a season would lose the world that is being handed on.
+        if stop:
+            raise KeyboardInterrupt
+        stop.append(sig)
+        print("\nstopping after this season (once more to drop everything)", flush=True)
+    before = {k: signal.signal(k, ask) for k in (signal.SIGINT, signal.SIGTERM)}
     try:
-        while rec.step < end:
-            rec.run(min(STEPS_PER_SEASON, end - rec.step))
+        while rec.step < end and not stop:
+            try:
+                rec.run(min(STEPS_PER_SEASON, end - rec.step))
+            except ValueError as e:         # a planned action that makes no sense in this world after all
+                print(f"\nleft out in {year(rec.step)}: {e}", file=sys.stderr)
             now = time.time()
             if quiet or now - shown < (1 if tty else 10):
                 continue
@@ -72,10 +90,11 @@ def drive(rec, steps, quiet):
             told = len(rec.book.events)
             print(("\r\033[K" if tty else "") + (news["text"] + "\n" if news and news["score"] > .4 else "") + line,
                   end="" if tty else "\n", flush=True)
-    except KeyboardInterrupt:
-        print("\nstopping")
-    t = time.time()
-    rec.close()
+        t = time.time()
+        rec.close()
+    finally:
+        for k, f in before.items():
+            signal.signal(k, f)
     took = time.time() - t0
     print(f"\n{rec.n_frames} frames in {rec.dir}, {took:.0f} s ({(rec.step - start) / took:.1f} weeks/s with compiling), "
           f"last flush {time.time() - t:.1f} s, waited for disk {rec.stalled:.1f} s")
@@ -88,6 +107,7 @@ def main():
     p.add_argument("--years", type=float, default=100)
     p.add_argument("--out", type=Path)
     p.add_argument("--cause", action="append", default=[], metavar="NAME=VALUE", help="override one of the planet's causes")
+    p.add_argument("--act", action="append", default=[], metavar="YEAR:JSON", help="a god action to apply that many years from the start")
     p.add_argument("--checkpoint-years", type=float, default=2.5)
     p.add_argument("--keep", type=int, default=96, help="how many checkpoints to keep")
     p.add_argument("--quiet", action="store_true")
@@ -118,6 +138,10 @@ def main():
     opts = dict(ckpt_every=max(1, round(a.checkpoint_years * 4)), ckpt_keep=a.keep)
     steps = round(a.years * YEAR)
 
+    try:
+        acts = [(round(float(y) * YEAR), json.loads(j)) for y, j in (x.split(":", 1) for x in a.act)]
+    except ValueError as e:
+        p.error(f"--act wants YEAR:JSON ({e})")
     if a.verify:
         t = time.time()
         print(f"{verify(a.verify, **fns)} frames came out bit for bit the same ({time.time() - t:.0f} s)")
@@ -134,7 +158,10 @@ def main():
             p.error("--out is needed")
         if (a.out / "manifest.json").exists():
             sys.exit(f"{a.out} already holds a recording; choose another directory or use --resume {a.out}")
-        over = {k: float(v) for k, v in (c.split("=", 1) for c in a.cause)}
+        try:
+            over = {k: float(v) for k, v in (c.split("=", 1) for c in a.cause)}
+        except ValueError:
+            p.error("--cause wants NAME=NUMBER")
         text = title = ""
         if a.standin:
             w, title = standin.create(cfg, a.seed), "A stand-in, not a simulated planet"
@@ -144,13 +171,18 @@ def main():
                 create = world.create
             except (ImportError, AttributeError) as e:
                 sys.exit(f"kindling.world is not ready ({e}). --standin records a make-believe world instead.")
-            causes = planet.causes_from_seed(a.seed, **over) if over else None
+            try:
+                causes = planet.causes_from_seed(a.seed, **over) if over else None
+            except (TypeError, KeyError, ValueError) as e:
+                sys.exit(f"these causes will not do: {e}")
             w = create(cfg, a.seed, causes=causes)
             try:
                 text = planet.describe(w.causes)
             except Exception as e:
                 print(f"no description of the planet ({type(e).__name__}: {e})", file=sys.stderr)
         rec = Recorder(w, cfg, a.out, seed=a.seed, title=title or None, planet_text=text, **fns, **opts)
+    for x in acts:
+        rec.schedule(*x)
     print(f"{rec.manifest['title']}: {rec.manifest['planet_text']}")
     drive(rec, steps, a.quiet)
     info(rec.dir, 12)

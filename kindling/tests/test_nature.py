@@ -6,7 +6,7 @@ import pytest
 from kindling import nature
 from kindling.core.config import TIERS
 from kindling.core.grid import make_grid
-from kindling.core.names import E, J
+from kindling.core.names import E, EV, J
 from kindling.nature import air, hazard, life, water
 from kindling.nature.testworld import rough_planet
 
@@ -289,3 +289,13 @@ def test_coarse_and_fine_atmosphere_maps():
         want = g.xyz[:, 0] * g.xyz[:, 2] + g.xyz[:, 1]
         assert abs(np.asarray(air.fine(x, al)) - want).max() < .03
         assert (np.asarray(air.around(jnp.asarray(want), n)) == want[g.nbr]).all()
+
+
+def test_shaking_from_events_fades_with_distance_and_size():
+    w = grown()
+    near = np.argsort(np.linalg.norm(G.xyz - G.xyz[100], axis=1))
+    cells = jnp.asarray([100, near[40], near[600]], jnp.int32)
+    q = lambda mag: np.asarray(nature.shaking(w.replace(ev=nature.events.emit(nature.events.clear(w.ev), EV["quake"], 100, -1, -1, mag, True)), cells))
+    big, small = q(.8), q(.3)
+    assert big[0] > big[1] > big[2] and big[0] > .7 and big[2] < .05 and small[1] < big[1]
+    assert np.asarray(nature.shaking(w.replace(ev=nature.events.clear(w.ev)), cells)).max() == 0

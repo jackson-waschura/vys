@@ -9,6 +9,13 @@
 //   data.land(i)     { height: Int16Array [C] m, plate, river: Uint8Array [C], key, index } or null
 //   data.events, data.designs, data.cast, data.sites, data.why, data.mats   (empty until loaded; bus 'data' {name})
 //   data.eventById / designById: Map
+//
+// Where a planet comes from: open(folder), open(folder, {live: true}) with a server, or open('sim:', {seed, causes}) for
+// one simulated in this browser (viewer/sim). A simulated planet answers data.send(...) and speaks on the bus as 'server'
+// exactly as the live server does (src/kindling/server/app.py), so panels need not know which of the two it is; `data.sim`
+// tells. send({new: {seed, causes}}) while watching a plain recording asks the page to switch to a simulated planet
+// (bus 'open' {url: 'sim:', seed, causes}); bus 'open' {url: null} goes back to the recording the page began with.
+// While files arrive: bus 'progress' {got, need, what}: bytes so far, bytes the first picture needs (0 when not known).
 import { load } from './worker.js';
 
 const MB = 1 << 20;
@@ -62,18 +69,26 @@ export class Data {
     this.cur = 0; this.dir = 1; this.rate = 0;
     this.version = 0;              // grows whenever something new can be drawn
     this.workers = []; this.calls = new Map(); this.nextId = 1; this.turn = 0;
+    this.sizes = opts.sizes || {};
+    this.net = { got: 0, files: new Map() };
+    this.times = [];               // the last loads: {path, ms, bytes}
   }
 
-  async open(url, { live = false } = {}) {
+  async open(url, { live = false, frame = 0, seed, causes } = {}) {
+    if (url === 'sim:') return this.openSim({ seed, causes });
     this.base = url.endsWith('/') ? url : url + '/';
     const m = await this.json('manifest.json').catch(e => { throw new Error(`No recording could be read at ${url} (${e.message}).`); });
     if (!m || m.version !== 1) throw new Error('This is not a Kindling recording (manifest version 1).');
     this.startWorkers();
     this.apply(m);
     this.live = live || m.live === true;
-    const first = this.loadLand(0);
-    this.side();
-    this.focus(0, 1, 0);
+    frame = Math.min(m.n_frames - 1, Math.max(0, frame || 0));
+    const land = this.landIndex(frame), first = this.loadLand(land);
+    this.firstNeeds = [m.land[land].path, m.chunks[Math.floor(frame / this.perChunk)]];
+    // the first picture gets the line to itself: names and stories come right after it
+    const later = () => { off?.(); clearTimeout(slow); if (!this.closed && !this.sided) { this.sided = true; this.side(); } };
+    const off = this.bus?.on('loaded', later), slow = setTimeout(later, off ? 6000 : 0);
+    this.focus(frame, 1, 0);
     await first;
     if (this.live) this.connect();
     return m;
@@ -94,9 +109,24 @@ export class Data {
   value(name, byte) { return this.lut[name][byte]; }
 
   async json(name) {
+    if (this.sim) { const v = await this.sim.ask('file', { name }); if (v === null) throw new Error(`${name}: none`); return v; }
     const r = await fetch(new URL(name, new URL(this.base, globalThis.location?.href)), { cache: 'no-cache' });
     if (!r.ok) throw new Error(`${name}: ${r.status}`);
-    return r.json();
+    const v = await r.json();
+    this.count(name, this.sizes[name] || 0);
+    return v;
+  }
+  /** Bytes of `name` that have arrived. `sizes` (from tools/build_artifact.py) says how many there will be. */
+  count(name, got) {
+    this.net.got += got - (this.net.files.get(name) || 0);
+    this.net.files.set(name, got);
+    if (this.pictured) return;
+    let need = 0, have = 0;
+    for (const n of ['manifest.json', ...(this.firstNeeds || [])]) {
+      const s = n.startsWith('chunk') ? Math.ceil((this.sizes[n] || 0) / 3) : this.sizes[n] || 0;       // only the head of a chunk is read
+      need += s; have += Math.min(s || Infinity, this.net.files.get(n) || 0);
+    }
+    this.bus?.emit('progress', { got: have, need: need > 1 ? need : 0, what: 'planet' });
   }
 
   /** The side files. Each lands on its own; a missing one is noted, not fatal. */
@@ -165,6 +195,7 @@ export class Data {
       const name = (first ? 'k' : 'c') + c;
       if (!w.some(x => x.name === name)) w.push({ name, k: c, first });
     };
+    if (!this.pictured) add(k, true);           // the head of a chunk is enough for a first picture
     add(k);
     // the frame after the last one of this chunk is needed to blend
     if (this.t % this.perChunk > this.perChunk - 1.5) add(k + 1);
@@ -181,7 +212,7 @@ export class Data {
   }
 
   pump() {
-    const limit = this.workers.length > 1 ? 3 : 2;
+    const limit = !this.pictured ? 1 : this.workers.length > 1 ? 3 : 2;
     const wanted = j => j.kind !== 'chunk' || this.want.some(w => w.name === j.name);
     const now = performance.now();
     for (const w of this.want) {
@@ -209,7 +240,7 @@ export class Data {
     const job = { name, kind: 'chunk' };
     this.jobs.set(name, job);
     try {
-      const d = await this.call({ type: 'chunk', url: this.url(path), F: this.manifest.fields.length, C: this.C, first: !!first,
+      const d = await this.call({ type: 'chunk', path, F: this.manifest.fields.length, C: this.C, first: !!first,
         nSite: this.manifest.site_fields.length, nPerson: this.manifest.person_fields.length, fresh: this.live || !!c?.stale }, job);
       if (job.aborted) return;
       this.failed.delete(name);
@@ -227,7 +258,8 @@ export class Data {
         if (!this.keys.has(k)) this.keep(k, frames[0]);
         this.evict();
       }
-      this.stats.loaded++; this.stats.lastMs = performance.now() - t0;
+      this.stats.loaded++; this.stats.lastMs = performance.now() - t0; this.pictured = true;
+      this.note(path + (first ? ' (first frame)' : ''), t0);
       this.version++;
       this.bus?.emit('loaded', { chunk: k, first: !!first });
     } catch (e) {
@@ -283,14 +315,15 @@ export class Data {
   async loadLand(index) {
     const e = this.manifest.land[index], name = 'l' + index;
     if (!e || this.jobs.has(name) || (this.failed.get(name)?.until || 0) > performance.now()) return;
-    const job = { name, kind: 'land' };
+    const job = { name, kind: 'land' }, t0 = performance.now();
     this.jobs.set(name, job);
     try {
-      const d = await this.call({ type: 'land', url: this.url(e.path), C: this.C, fresh: this.live }, job);
+      const d = await this.call({ type: 'land', path: e.path, C: this.C, fresh: this.live }, job);
       if (job.aborted) return;
       d.index = index; d.key = e.path + '#' + this.nextId;
       this.lands.set(index, d);
       this.version++;
+      this.note(e.path, t0);
       this.bus?.emit('land', { index, frame: e.frame });
     } catch (err) {
       if (job.aborted) return;
@@ -312,6 +345,7 @@ export class Data {
         const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
         w.onmessage = ({ data: m }) => {
           const c = this.calls.get(m.id);
+          if (m.got !== undefined) { if (c) this.count(c.path, m.got); return; }
           this.calls.delete(m.id);
           m.ok ? c?.yes(m.ok) : c?.no(new Error(m.error));
         };
@@ -324,11 +358,17 @@ export class Data {
       }
     } catch (e) { console.warn('no decoder worker', e); }
   }
-  call(msg, job) {
+  async call(msg, job) {
+    const path = msg.path;
     msg.id = job.id = this.nextId++;
-    if (!this.workers.length) return load(msg);
+    if (this.sim) {
+      msg.bytes = await this.sim.ask('file', { name: path });
+      if (!msg.bytes) throw new Error('the simulation no longer has it');
+      if (job.aborted) return null;
+    } else msg.url = this.url(path);
+    if (!this.workers.length) return load(msg, undefined, got => this.count(path, got));
     const w = job.w = this.workers[this.turn++ % this.workers.length];
-    return new Promise((yes, no) => { this.calls.set(msg.id, { yes, no, w, msg }); w.postMessage(msg); });
+    return new Promise((yes, no) => { this.calls.set(msg.id, { yes, no, w, msg, path }); w.postMessage(msg); });
   }
   abort(job) {
     job.aborted = true;
@@ -355,30 +395,36 @@ export class Data {
       if (!this.closed) setTimeout(() => this.connect(), this.retry);
     };
   }
-  /** Send a message to the live server. Returns false when watching a file. */
+  /** Send a message to the live server or the simulation in this browser. Returns false when watching a file. */
   send(msg) {
+    if (this.sim) { this.simDo(msg); return true; }
+    if (!this.connected && msg.new && !this.live) {
+      setTimeout(() => { this.bus.emit('server', { new: msg.new, run: 'sim', re: msg.re }); this.bus.emit('open', { url: 'sim:', ...msg.new }); });
+      return true;
+    }
     if (!this.connected) return false;
     this.ws.send(JSON.stringify(msg));
     return true;
   }
   /** A frame was appended. The manifest and side files are refetched at most once a second. A frame number
    *  lower than what we have means history was rewritten (a god act in the past), so later frames are dropped. */
-  grow(frame) {
-    if (frame + 1 < this.frames) this.rewind(frame);
+  grow(frame, fresh = false) {
+    if (frame + 1 < this.frames || fresh) { this.rewind(frame); this.frames = frame + 1; this.bus.emit('grow', { n: this.frames }); }
     this.pendingFrame = frame;
     if (this.refreshing) return;
     this.refreshing = setTimeout(async () => {
       try {
         const m = await this.json('manifest.json');
+        if (this.closed) return;
         const k = Math.floor(this.pendingFrame / this.perChunk), c = this.chunks.get(k);
         this.apply(m);
         if (c && c.frames.length < Math.min(this.perChunk, m.n_frames - k * this.perChunk)) c.stale = true;
         this.replan = true;
         this.bus.emit('grow', { n: m.n_frames });
-        await this.side(['events', 'designs', 'cast', 'sites', 'why']);
+        await this.side(this.sim ? ['events', 'designs', 'cast', 'sites'] : ['events', 'designs', 'cast', 'sites', 'why']);
       } catch (e) { console.info('live refresh failed', e.message); }
       this.refreshing = null;
-    }, 1000);
+    }, this.sim ? 1600 : 1000);
   }
   rewind(frame) {
     for (const j of [...this.jobs.values()]) this.abort(j);       // whatever is on its way belongs to the old history
@@ -391,8 +437,113 @@ export class Data {
     this.version++;
   }
 
+  // ---- a planet simulated in this browser ---------------------------------------------------------------------
+
+  async openSim({ seed = 1, causes = {} }) {
+    const { Sim } = await import('../sim/client.js');
+    this.base = 'sim:'; this.live = this.inBrowser = true; this.canWhy = this.canDetail = false;
+    this.budget = Math.min(this.budget, 128 * MB);            // the simulation keeps its own history beside ours
+    const S = this.simState = { run: 'sim', frame: 0, step: 0, paused: true, speed: 1, pace: 0, busy: 'Starting the simulation', error: null };
+    this.seen = [];
+    this.sim = new Sim(m => this.simNews(m));
+    this.bus?.emit('progress', { got: 0, need: 0, what: 'simulation' });
+    const m = await this.sim.ask('create', { seed, causes: causes || {} });
+    S.busy = null;
+    this.startWorkers();
+    this.apply(m);
+    this.connected = true;
+    const first = this.loadLand(0);
+    this.side(['events', 'designs', 'cast', 'sites']);
+    this.focus(0, 1, 0);
+    await first;
+    // a hidden tab must not go on burning the battery
+    this.onHide = () => {
+      if (document.hidden && !S.paused) { this.napping = true; this.sim.ask('pause').catch(() => {}); }
+      else if (!document.hidden && this.napping) { this.napping = false; this.simRun().catch(() => {}); }
+    };
+    globalThis.document?.addEventListener('visibilitychange', this.onHide);
+    setTimeout(() => { this.bus?.emit('live', { connected: true }); this.simTell(); });
+    return m;
+  }
+  simTell() { this.bus?.emit('server', { status: { ...this.simState } }); }
+  simNews(m) {
+    const S = this.simState;
+    if (this.closed) return;
+    if (m.event === 'loading') this.bus?.emit('progress', { got: m.share, need: 1, what: 'simulation' });
+    else if (m.event === 'frame') {
+      const now = performance.now(), seen = this.seen;
+      S.frame = m.frame; S.step = m.step; S.ms = m.ms;
+      seen.push(now); if (seen.length > 8) seen.shift();
+      S.pace = seen.length > 1 ? +((seen.length - 1) * 1000 / Math.max(1, now - seen[0])).toFixed(2) : 0;
+      this.grow(m.frame);
+      this.bus?.emit('server', { frame: m.frame });
+      if (now - (this.told || 0) > 1000) { this.told = now; this.simTell(); }
+    } else if (m.event === 'rewound') {
+      S.frame = m.frame; this.seen.length = 0;
+      if (this.manifest) this.grow(m.frame, true);
+    } else if (m.event === 'replay') { S.busy = m.share < 1 ? `Going back, ${Math.round(m.share * 100)} %` : null; this.simTell(); }
+    else if (m.event === 'state') {
+      if (m.running || !this.napping) S.paused = !m.running;
+      this.seen.length = 0; S.pace = 0;
+      if (m.reason === 'memory') this.bus?.emit('server', { notice: 'The history has filled the memory set aside for it. Go back to an earlier time or start a new planet.' });
+      this.simTell();
+    } else if (m.event === 'error') {
+      S.error = `The simulation stopped: ${m.message}`; S.busy = null;
+      console.error(S.error);
+      this.bus?.emit('server', { error: S.error }); this.simTell();
+    }
+  }
+  simRun(until) { const x = this.simState.speed; return this.sim.ask('run', { speed: x === null ? 'max' : x * this.stepsPerFrame, until }); }
+  /** What the live server does with the same message; answers go out on the bus as 'server'. */
+  async simDo(msg) {
+    const S = this.simState, say = m => this.bus?.emit('server', msg.re === undefined ? m : { ...m, re: msg.re });
+    const what = ['god', 'speed', 'pause', 'new', 'why', 'detail', 'drafts', 'open'].find(k => k in msg);
+    try {
+      if (what === 'pause') { this.napping = false; await (msg.pause ? this.sim.ask('pause') : this.simRun()); }
+      else if (what === 'speed') { S.speed = msg.speed === null ? null : Math.min(50, Math.max(.05, +msg.speed || 1)); if (!S.paused) await this.simRun(); else this.simTell(); }
+      else if (what === 'god') {
+        const past = msg.at_step !== null && msg.at_step !== undefined && msg.at_step < S.step;
+        const frame = past ? Math.max(0, Math.floor((msg.at_step - this.step0) / this.stepsPerFrame)) : undefined, was = S.paused;
+        if (past) { S.busy = 'Rewriting history'; this.simTell(); }
+        const done = await this.sim.ask('god', { action: msg.god, frame });
+        S.busy = null; S.frame = done.frame; S.step = done.step;
+        say({ god: done.action, at_step: done.step });
+        if (was) await this.sim.ask('run', { speed: 'max', until: done.frame + 1 });      // one season, so that the deed shows
+        else this.simTell();
+      } else if (what === 'new') {
+        const run = !S.paused;
+        S.busy = 'Growing a planet'; S.error = null; this.simTell();
+        const seed = msg.new.seed ?? Math.floor(Math.random() * 1e6), m = await this.sim.ask('create', { seed, causes: msg.new.causes || {} });
+        S.busy = null; S.frame = 0; S.step = m.step0;
+        say({ new: { seed, causes: m.causes }, run: 'sim' });
+        this.simTell();
+        if (run) await this.simRun();
+      } else if (what === 'drafts') {
+        const { key = 0, n = 12 } = msg.drafts || {}, out = [];
+        for (let i = 0; i < Math.min(24, n); i++) {
+          const seed = (Math.imul(key + 1, 7919) + i * 104729 & 0x7fffffff) % 1000000, causes = await this.sim.ask('causes', { seed });
+          out.push({ seed, causes, text: inWords(causes), height: null });
+        }
+        say({ drafts: out });
+      } else throw new Error(what === 'why' ? 'Rerunning history to find causes needs the full simulation, not the small one in this page.'
+        : what === 'detail' ? 'The simulation in this page does not list everyone living in a place.' : 'The simulation in this page cannot do that.');
+    } catch (e) {
+      S.busy = null; this.simTell();
+      say({ error: e.message, about: what });
+    }
+  }
+
+  note(path, t0) {
+    this.times.push({ path, ms: performance.now() - t0, bytes: this.net.files.get(path.split(' ')[0]) || 0 });
+    if (this.times.length > 60) this.times.shift();
+  }
+
   dispose() {
     this.closed = true;
+    clearTimeout(this.refreshing);
+    this.sim?.close();
+    globalThis.document?.removeEventListener('visibilitychange', this.onHide);
+    this.chunks.clear(); this.keys.clear(); this.lands.clear();
     this.ws?.close();
     for (const w of this.workers) w.terminate();
   }
@@ -403,7 +554,21 @@ function lut({ lo, hi, log }) {
   for (let b = 0; b < 256; b++) t[b] = log ? (b ? lo * Math.pow(hi / lo, b / 255) : 0) : lo + (hi - lo) * b / 255;
   return t;
 }
+/** A planet's causes as a sentence, from the numbers alone. */
+function inWords(c) {
+  const say = [];
+  say.push(c.sun < .9 ? 'a dim sun' : c.sun > 1.12 ? 'a fierce sun' : 'a mild sun');
+  say.push(c.tilt > 38 ? 'violent seasons' : c.tilt < 10 ? 'hardly any seasons' : 'steady seasons');
+  if (c.year_scale > 4) say.push(`years ${Math.round(c.year_scale)} times as long as ours`);
+  say.push(c.water > .7 ? 'mostly sea' : c.water < .4 ? 'little water' : 'land and sea in balance');
+  if (c.tectonics > .65) say.push('restless ground'); else if (c.tectonics < .3) say.push('quiet ground');
+  say.push(c.metal > .6 ? 'rich in metal' : c.metal < .3 ? 'poor in metal' : 'some metal');
+  const s = say.join(', ');
+  return s[0].toUpperCase() + s.slice(1) + '.';
+}
 function defaultBudget() {
+  // a phone tab is closed without a word when it takes too much, whatever deviceMemory says
+  if (globalThis.matchMedia?.('(pointer: coarse)').matches) return 160;
   const gb = globalThis.navigator?.deviceMemory || 8;
   return gb >= 8 ? 768 : gb >= 4 ? 384 : 192;
 }

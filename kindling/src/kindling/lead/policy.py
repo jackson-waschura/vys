@@ -59,13 +59,13 @@ def drive(x):
     c = lambda v: jnp.clip(v, 0, 1)
     bare = c(1 - f("food_weeks") / .33)                                # under four weeks in store
     chill = c(1 - f("fuel") / .1) * c(.6 - f("temp"))
-    plenty = c((f("food_weeks") - .42) / .28) * f("fed") * c(2 * f("warm") - 1) * (1 - .7 * c(-f("outlook")))   # 6..19 weeks
+    plenty = c((f("food_weeks") - .33) / .3) * f("fed") * c(2 * f("warm") - 1) * (1 - .7 * c(-f("outlook")))   # 4..14 weeks
     lack = x[:, FI["want_0"]:].max(1)                                  # the machine effect most missed here
     d = jnp.zeros((x.shape[0], K.N_PLAN))
-    put = {"food": 2.2 * c(1 - f("fed")) + .7 * bare - 1.1 * plenty,
+    put = {"food": 2.2 * c(1 - f("fed")) + .7 * bare - 1.4 * plenty,
            "fuel": 1.8 * c(1 - f("warm")) + .7 * chill - .8 * c((f("fuel") - .3) / .3),
-           "build": .8 * c(1 - f("housed")), "mine": .5 * plenty, "make": .5 * plenty + 1.6 * f("machines"),
-           "invent": .4 * plenty + 1.3 * lack * (.35 + .65 * plenty), "trade": .4 * plenty}
+           "build": .8 * c(1 - f("housed")), "mine": .6 * plenty, "make": .7 * plenty + 1.6 * f("machines"),
+           "invent": .7 * plenty + 1.8 * lack * (.35 + .65 * plenty), "trade": .4 * plenty}
     return d.at[:, jnp.array([PL[k] for k in put])].set(jnp.stack(list(put.values()), 1))
 
 

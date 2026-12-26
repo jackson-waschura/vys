@@ -144,7 +144,7 @@ def shaking(w, cells):
     M = 5 + 4 * w.ev.mag                                            # inverse of the event's scaling
     half = jnp.sqrt(10 ** (M - 4) / jnp.pi)                         # radius of the broken patch
     i = jnp.clip((M - 5) / 2.6, .15, 1) * jnp.exp(-jnp.maximum(km - half, 0) / 11)
-    return jnp.where(w.ev.kind == EV["quake"], i, 0).max(-1)
+    return jnp.where((w.ev.kind == EV["quake"]) & (w.ev.a < 0), i, 0).max(-1)
 
 
 def biggest(lab, done, area, C):

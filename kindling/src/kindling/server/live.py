@@ -3,6 +3,7 @@ order it was asked. A second one answers slow questions about the past (counterf
 the files, so the planet keeps turning meanwhile."""
 import collections
 import queue
+import re
 import shutil
 import threading
 import time
@@ -27,6 +28,7 @@ class Live:
         self.backend, self.runs, self.say = backend, Path(runs), say
         self.speed, self.paused, self.until = speed, False, until_frames
         self.rec, self.run_dir, self.busy, self.error = None, None, None, None
+        self.cfg = backend.cfg                              # sizes of the run on show; an opened recording brings its own
         self.frames = 0                                     # published frames of the current run
         self._opts = dict(publish_s=publish_s, ckpt_every=ckpt_every)
         self._q = queue.Queue(PENDING)
@@ -86,7 +88,7 @@ class Live:
 
     # --- the planet's thread ----------------------------------------------------------------------------------------------
     def _main(self):
-        warmed = False
+        warmed = None
         while not self._stop.is_set():
             wait = self._wait()
             try:
@@ -96,9 +98,12 @@ class Live:
                     self._season()
                 continue
             self._do(what, kw, reply)
-            if self.rec and not warmed:
-                warmed = True
-                self._side.submit(self._warm)
+            if self.rec and warmed != self.cfg and not self._stop.is_set():
+                warmed = self.cfg
+                try:
+                    self._side.submit(self._warm, self.cfg)
+                except RuntimeError:                            # shutting down
+                    pass
         if self.rec:
             try:
                 self.rec.close()
@@ -185,7 +190,7 @@ class Live:
         """Make this recording the current one. Viewers are told the last frame they may keep, then the newest one."""
         old, self.rec = self.rec, rec
         rec.flush()
-        self.run_dir, self.frames, self.error = d, rec.n_frames, None
+        self.run_dir, self.frames, self.error, self.cfg = d, rec.n_frames, None, getattr(rec, "cfg", self.backend.cfg)
         self._seen.clear()
         self._next = 0.
         self.say({**news, "run": d.name})
@@ -223,13 +228,14 @@ class Live:
 
     # meddling
     def _do_god(self, reply, action, at_step=None):
-        rec = self._need()
-        a, ignored = self.backend.clean(action)
+        past = at_step is not None and self._is_past(at_step)
+        rec = self.rec if past else self._need()                # a planet that broke down can still be taken back
+        a, ignored = self.backend.clean(action, self.cfg.n_cells)
         note = {"ignored": ignored} if ignored else {}
         if at_step is not None and at_step > rec.step:
             rec.schedule(at_step, a)
             return reply({"god": a, "at_step": at_step, "planned": True, **note})
-        if at_step is None or at_step == rec.step:
+        if not past:
             rec.act(a)
             reply({"god": a, "at_step": rec.step, **note})
             if self.paused:
@@ -237,16 +243,23 @@ class Live:
             return
         step = max(int(at_step), rec.step0)
         self._work("Rewriting history")
-        rec.flush()
-        stem = self.run_dir.name.split("-b")[0]
+        if not self.error:
+            rec.flush()
+        stem = re.sub(r"-b(-\d+)?$", "", self.run_dir.name)
         d = self._free_dir(f"{stem}-b")
+        new = None
         try:
             new = self.backend.branch(self.run_dir, step, a, d, **self._options(d))
+            new.run_frames(1)
         except BaseException:
+            if new:
+                try:
+                    new.close()
+                except Exception:
+                    traceback.print_exc()
             shutil.rmtree(d, ignore_errors=True)                # the planet as it was goes on
             raise
         came_from, fork = self.run_dir.name, (step - rec.step0) // SEASON
-        new.run_frames(1)
         self._take(new, d, fork, {"branch": {"of": came_from, "step": step, "frame": fork}})
         reply({"god": a, "at_step": step, **note})
 
@@ -292,7 +305,7 @@ class Live:
         try:
             if what == "why":
                 event = kw["event"]
-                reply({"why": {**self.backend.why(run_dir, event), "id": event, "run": run_dir.name}})
+                reply({"why": {**self.backend.why(run_dir, event, self._thinking(event)), "id": event, "run": run_dir.name}})
             elif what == "drafts":
                 reply({"drafts": self.backend.drafts(kw["key"], kw["n"])})
             else:
@@ -308,8 +321,18 @@ class Live:
             with self._lock:
                 self._asked -= 1
 
-    def _warm(self):
+    def _thinking(self, event):
+        """For slow answers: how far along, twice a second at most, to everyone."""
+        last = [0.]
+
+        def tell(share, text):
+            if time.monotonic() - last[0] > .5:
+                last[0] = time.monotonic()
+                self.say({"thinking": {"about": "why", "id": event, "share": round(float(share), 3), "text": str(text)[:300]}})
+        return tell
+
+    def _warm(self, cfg):
         try:
-            self.backend.warm()
+            self.backend.warm(cfg)
         except Exception:                                       # the first action will just be slower
             traceback.print_exc()

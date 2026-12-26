@@ -10,7 +10,8 @@ flat out}, {"pause": bool}, {"new": {"seed", "causes"}}, {"open": run name}, {"w
 
 It receives {"frame": n} (a lower n than before means later frames are void), {"status": {...}}, {"new"|"branch"|"opened":
 ..., "run"}, {"god": action as understood, "at_step"}, {"why": {"id", ...}}, {"detail": ...}, {"drafts": [...]},
-{"notice": text} and {"error": text, "about": request}.
+{"notice": text}, {"thinking": {"about": "why", "id", "share": 0..1, "text"}} while reruns are going on (never carries
+"re") and {"error": text, "about": request}.
 """
 import asyncio
 import collections
@@ -68,7 +69,10 @@ class Client:
             await self.more.wait()
             self.more.clear()
             while self.out:
-                await self.ws.send_str(dumps(self.out.popleft()))
+                try:
+                    await self.ws.send_str(dumps(self.out.popleft()))
+                except (ConnectionError, RuntimeError):      # gone without saying goodbye
+                    return
 
     def allowed(self, now):
         """40 messages at once, 20 a second after that."""
@@ -213,7 +217,7 @@ async def socket(request):
             try:
                 if not c.allowed(clock()):
                     raise BadMessage("too many messages at once; slow down")
-                what, kw, tag = parse(msg.data, live.backend.cfg.n_cells)
+                what, kw, tag = parse(msg.data, live.cfg.n_cells)
                 live.ask(what, hub.to(c, tag), **kw)
             except (BadMessage, Busy) as e:
                 hub.to(c, tag)({"error": str(e)})

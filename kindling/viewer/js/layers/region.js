@@ -25,12 +25,13 @@ import * as G from '../shaders/region.js';
 
 const COLS = 10, STEP = 12;
 const TIER = [
-  { towns: 28, items: 5000, trees: 2600, reach: .75, tufts: 700, river: 1 },
-  { towns: 44, items: 9000, trees: 5200, reach: 1, tufts: 1600, river: 1 },
-  { towns: 72, items: 16000, trees: 9000, reach: 1.25, tufts: 3600, river: 1.4 },
-  { towns: 96, items: 26000, trees: 14000, reach: 1.45, tufts: 5200, river: 1.8 }];
+  { towns: 28, items: 5000, trees: 4500, reach: .7, tufts: 700, river: 1 },
+  { towns: 44, items: 9000, trees: 7000, reach: .85, tufts: 1600, river: 1 },
+  { towns: 72, items: 16000, trees: 13000, reach: 1.1, tufts: 3600, river: 1.4 },
+  { towns: 96, items: 26000, trees: 20000, reach: 1.35, tufts: 5200, river: 1.8 }];
 // how far a shape reaches from its middle, how tall it is (for its shadow; negative = stretched along x), and its chimney
 const BODY = { hut: [3, 4.6], gable: [4.1, 5.6], hip: [4.9, 6], store: [3.9, 7.4], hall: [7.4, 11], shed: [3.8, 3.2], mill: [4.6, 6.6], windmill: [3, 11], furnace: [2.6, 9], headframe: [2.4, 9], well: [1.2, 1.9], stall: [1.7, 2], stack: [1.5, 1.9], pile: [1.3, 1], boat: [1.6, 1.2], bridge: [1, -1], weir: [1, -1], jetty: [0, 0], heap: [3.6, 1.9], bush: [1.1, 1.2] };
+const LIGHT = new Set(['stall', 'stack', 'pile', 'boat', 'bush']);          // gone with the people, never a ruin
 const FLUE = { hut: [0, 4.6, 0, .8], gable: [1.75, 6.5, -2.2, .9], hip: [0, 7.2, -4.3, 1], hall: [0, 11, 0, 1], furnace: [0, 9.3, -1, 2], shed: null };
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), mixf = (a, b, t) => a + (b - a) * t;
 const smooth = (a, b, x) => { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
@@ -125,12 +126,13 @@ export function create(ctx) {
     let i = 0;
     for (const [k, x, z, yaw, size, height, cat, index, seed] of p.items) {
       const b = BODY[k], lod = k === 'hall' || k === 'bridge' || k === 'weir' ? 0 : hash(uid, i++, 5) * (cat === CAT.home ? .98 : cat === CAT.store ? .7 : .35);
-      const row = [x, z, yaw, 0, size, height, cat, index, seed, lod, b[0], b[1]];
+      const row = [x, z, yaw, 0, size, height, cat + (LIGHT.has(k) ? .25 : 0), index, seed, lod, b[0], b[1]];
       let list = p.by.get(k); if (!list) p.by.set(k, list = []); list.push(row);
       if (b[1] > 0) p.shade.push(row);
       const f = FLUE[k]; if (f && (k !== 'hut' && k !== 'gable' && k !== 'hip' || hash(uid, i, 9) < .42)) p.smoke.push([...row, ...f]);
     }
     p.ground = p.paint.map(([type, x, z, yaw, len, wid, cat, index, seed]) => [x, z, yaw, 0, len, wid, cat, index, seed, 0, PAINT[type], 0]);
+    p.eaten = Array.from(p.far, r => { let n = 0; for (const g of p.ground) if (g[10] === PAINT.field && Math.hypot(g[0], g[1]) < r + 12) n++; return n; });
     p.ground.sort((a, b) => order(a[10]) - order(b[10]));
     const ms = performance.now() - t0; stats.layoutMs = Math.max(stats.layoutMs * .9, ms);
     plans.set(key, p); if (plans.size > 260) plans.delete(plans.keys().next().value);
@@ -239,7 +241,7 @@ export function create(ctx) {
     w(1, s.X.x, s.X.y, s.X.z, metres); w(2, s.dir.x, s.dir.y, s.dir.z, q);
     const ruinWorks = gone ? .35 : 1;
     w(3, base * cnt, Math.min(MAX.store, base / 12 * (.5 + .5 * fed)) * cnt, Math.min(P.works[2].length, some(works[0])) * ruinWorks, Math.min(P.works[3].length, some(works[1])) * ruinWorks);
-    w(4, Math.min(P.works[4].length, some(works[2])), Math.min(P.works[5].length, some(works[3])), Math.min(MAX.field, pop / 6.5 * (.35 + 1.1 * farm) * (.6 + .4 * fed)), P.pit ? Math.min(3, .75 * Math.pow(ore, .45)) : 0);
+    w(4, Math.min(P.works[4].length, some(works[2])), Math.min(P.works[5].length, some(works[3])), Math.min(MAX.field, (pop / 6.5 + P.eaten[Math.round(Math.min(MAX.home, now))]) * (.35 + 1.1 * farm) * (.6 + .4 * fed)), P.pit ? Math.min(3, .75 * Math.pow(ore, .45)) : 0);
     w(5, rgb[0], rgb[1], rgb[2], warm * (.55 + .45 * fed) * (gone ? 0 : 1));
     w(6, shr, s.ended ? clamp((view.t - s.ended.end) / 240, 0, 1) : 0, wealth, (.25 + .75 * smooth(17, 0, temp)) * warm * (gone ? 0 : 1));
     w(7, temp, trend, byte('snow', c), s.radius); w(8, fed, byte('moist', c), hurt, burnt); w(9, s.wind[0], s.wind[1], byte('ash', c) + byte('dirt', c) * .4, fade * smooth(far * .8, far * .35, dist));
@@ -293,20 +295,21 @@ export function create(ctx) {
     start(level, span) {
       const { f, a, b } = faceCoords(rig.focus.x, rig.focus.y, rig.focus.z), cells = N0 / 2 ** level, i0 = Math.floor((a + 1) / 2 * cells), j0 = Math.floor((b + 1) / 2 * cells), half = Math.ceil(span / (RADIUS_KM * 1000 * Math.PI / 2 / cells));
       const set = this.sets[1 - this.live]; set.level = level; set.at.copy(rig.focus); set.span = span; set.version = dyn; set.t = view.t;
-      this.job = { set, buf: 1 - this.live, f, i0, j0, half, j: -half, level, n: this.kinds.map(() => 0), cells };
+      this.job = { set, buf: 1 - this.live, f, i0, j0, half, j: 0, level, n: this.kinds.map(() => 0), cells };
     }
     /** Look at some more of the lattice; true when a finished set has just been shown. */
     work(budget) {
       const J = this.job; if (!J) return false;
-      const g = grid.n, P = grid.padIndex, p = g + 2, fa = view.a.field('forest'), fb = view.b.field('forest'), at = J.set.at, per = RADIUS_KM * 1000 * Math.PI / 2 / N0;
-      for (; J.j <= J.half && budget > 0; J.j++) for (let i = -J.half; i <= J.half; i++) {
-        if (i * i + J.j * J.j > J.half * J.half) continue;
+      const g = grid.n, P = grid.padIndex, p = g + 2, fa = view.a.field('forest'), fb = view.b.field('forest'), at = J.set.at;
+      for (; J.j <= J.half * 2 && budget > 0; J.j++) for (let i = -J.half; i <= J.half; i++) {
+        const jj = J.j & 1 ? (J.j + 1) >> 1 : -(J.j >> 1);                             // from the middle outwards
+        if (i * i + jj * jj > J.half * J.half) continue;
         budget--;
-        let I = J.i0 + i, Q = J.j0 + J.j, up = J.level + 1;
+        let I = J.i0 + i, Q = J.j0 + jj, up = J.level + 1;
         const pick = hash(I >> 1, (Q >> 1) + J.f * 70001, up), stays = Math.floor(pick * 4) === (I & 1) + (Q & 1) * 2;
         for (let l = J.level; l > 0; l--) { const h = Math.floor(hash(I, Q + J.f * 70001, l) * 4); I = I * 2 + (h & 1); Q = Q * 2 + (h >> 1); }
         const s1 = hash(I, Q + J.f * 70001, 0), s2 = hash(I, Q + J.f * 70001, 101), s3 = hash(I, Q + J.f * 70001, 202);
-        const ga = (I + .1 + s1 * .8) / N0 * 2 - 1, gb = (Q + .1 + s2 * .8) / N0 * 2 - 1;
+        const den = J.level < 0 ? J.cells : N0, ga = (I + .1 + s1 * .8) / den * 2 - 1, gb = (Q + .1 + s2 * .8) / den * 2 - 1;
         if (!this.wild) {                                       // no wood here now or in the next frame: do not even send it
           const u = clamp((ga + 1) * g / 2 + .5, 0, g + .999), w = clamp((gb + 1) * g / 2 + .5, 0, g + .999), iu = Math.min(g, u | 0), iw = Math.min(g, w | 0), o = (J.f * p + iw) * p + iu;
           const c0 = P[o], c1 = P[o + 1], c2 = P[o + p], c3 = P[o + p + 1], most = Math.max(fa[c0], fa[c1], fa[c2], fa[c3], fb[c0], fb[c1], fb[c2], fb[c3]) / 255;
@@ -320,10 +323,10 @@ export function create(ctx) {
         for (const s of slots) if (s.uid >= 0) { const d = Math.hypot(s.dir.x - O[0], s.dir.y - O[1], s.dir.z - O[2]) / M; if (d < md) { md = d; slot = s.slot; } }
         if (md > cellKm * 600) slot = -1;
         const A = this.kinds[k].buf[J.buf].array, o = n * 8;
-        A[o] = O[0] - at.x; A[o + 1] = O[1] - at.y; A[o + 2] = O[2] - at.z; A[o + 3] = s3; A[o + 4] = slot; A[o + 5] = md; A[o + 6] = stays ? 1 : 0; A[o + 7] = s1 * 6.283;
+        A[o] = O[0] - at.x; A[o + 1] = O[1] - at.y; A[o + 2] = O[2] - at.z; A[o + 3] = s3; A[o + 4] = slot; A[o + 5] = md; A[o + 6] = this.wild ? 1e4 : (stays ? 1 : -1) * waterside(O); A[o + 7] = s1 * 6.283;
         J.n[k]++;
       }
-      if (J.j <= J.half) return false;
+      if (J.j <= J.half * 2) return false;
       this.kinds.forEach((k, i) => { const b = k.buf[J.buf]; k.g.instanceCount = k.geo2.instanceCount = J.n[i]; b.clearUpdateRanges(); b.addUpdateRange(0, Math.max(1, J.n[i]) * 8); b.needsUpdate = true; });
       this.bind(J.buf); this.job = null; J.set.n = J.n.reduce((a, b) => a + b, 0);
       return true;
@@ -348,7 +351,7 @@ export function create(ctx) {
     for (const s of [woods, wild]) for (const k of s.kinds) { k.own.uGeo = m.uniforms.uGeo; k.own.uGeoRes = m.uniforms.uGeoRes; for (const x of [k.mesh, k.shade]) if (x) { x.material.uniforms.uGeo = m.uniforms.uGeo; x.material.uniforms.uGeoRes = m.uniforms.uGeoRes; x.material.defines.BAKED = 1; x.material.needsUpdate = true; } }
   }
   function grow(dist) {
-    const fade = smooth(26, 13, dist), k = larger(dist), lv = Math.max(0, Math.log2(k)), level = Math.floor(lv), thin = lv - level, reach = Math.max(950, 1250 * Math.min(k, 1.28 * dist + .7)) * T.reach;
+    const fade = smooth(26, 13, dist), k = larger(dist), lv = Math.max(0, Math.log2(k)), level = Math.floor(lv) + 1, thin = lv + 1 - level, reach = Math.max(950, 1250 * Math.min(k, 1.28 * dist + .7)) * T.reach;
     if (fade > 0) {
       const set = woods.sets[woods.live], moved = set.level > -99 ? set.at.distanceTo(rig.focus) / M : 1e9;
       const job = woods.job, want = set.level !== level || moved > reach * .16 || Math.abs(set.t - view.t) > 3 || set.version !== dyn;
@@ -359,7 +362,7 @@ export function create(ctx) {
     }
     // while a coarser or finer set is still being gathered, the old one shows all it has
     const have = woods.sets[woods.live].level;
-    woods.show(1.45 * k, have === level ? thin : have < level ? 1 : 0, reach, fade);
+    woods.show(1.75 * k, have === level ? thin : have < level ? 1 : 0, reach, fade);
     const close = smooth(.42, .2, dist);
     if (close > 0) {
       const set = wild.sets[wild.live], moved = set.level > -99 ? set.at.distanceTo(rig.focus) / M : 1e9, r = 105 * Math.sqrt(T.reach);
@@ -374,31 +377,49 @@ export function create(ctx) {
   const riverMesh = make(stripGeo, G.RIVER_VERT, G.RIVER_FRAG, 1.4, { ...soft, side: THREE.DoubleSide });
   const MAXV = 24000, rv = { p: new Float32Array(MAXV * 3), lo: new Float32Array(MAXV * 3), ac: new Float32Array(MAXV * 3), s: new Float32Array(MAXV * 4), ix: new Uint16Array(MAXV * 3) };
   stripGeo.setAttribute('position', new THREE.BufferAttribute(rv.p, 3)); stripGeo.setAttribute('aLo', new THREE.BufferAttribute(rv.lo, 3)); stripGeo.setAttribute('aAcross', new THREE.BufferAttribute(rv.ac, 3)); stripGeo.setAttribute('aS', new THREE.BufferAttribute(rv.s, 4)); stripGeo.setIndex(new THREE.BufferAttribute(rv.ix, 1));
-  const per = Math.round(clamp(cellKm * 1000 / 170, 8, 56)), line = new Float64Array((per + 2) * 3), RA = new Float64Array(3), RB = new Float64Array(3);
+  const per = Math.round(clamp(cellKm * 1000 / 170, 8, 56)), PRE = Math.round(per * .3), line = new Float64Array((per + PRE + 2) * 3), RA = new Float64Array(3), RB = new Float64Array(3);
+  // where the rivers near here run, for trees: river points in a hash of 700 m boxes
+  const BOX = 700 * M, HN = 16384, first = new Int32Array(HN).fill(-1), after = new Int32Array(MAXV / 2), hk = (x, y, z) => (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & (HN - 1);
+  /** Distance to the nearest river in units of that river's half width. */
+  function waterside(p) {
+    const x = Math.floor(p[0] / BOX), y = Math.floor(p[1] / BOX), z = Math.floor(p[2] / BOX); let best = 1e4;
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) for (let e = first[hk(x + i, y + j, z + k)]; e >= 0; e = after[e]) {
+      const o = e * 6; let ax = rv.p[o] - p[0], ay = rv.p[o + 1] - p[1], az = rv.p[o + 2] - p[2]; const bx = after2[e * 3], by = after2[e * 3 + 1], bz = after2[e * 3 + 2], l = bx * bx + by * by + bz * bz, t = l > 0 ? clamp(-(ax * bx + ay * by + az * bz) / l, 0, 1) : 0;
+      ax += bx * t; ay += by * t; az += bz * t; const d = Math.sqrt(ax * ax + ay * ay + az * az) / M / (rv.s[e * 8 + 2] * 1.4 + 4); if (d < best) best = d;
+    }
+    return best + 1e-3;
+  }
+  const after2 = new Float32Array(MAXV / 2 * 3);                         // step from each river point to the next
   function rivers() {
+    first.fill(-1);
     const land = view.land, map = course.rivers(land), xyz = grid.xyz, reach = Math.cos(Math.max(40, cellKm * 3) / RADIUS_KM * T.river), f = rig.focus; let nv = 0, ni = 0;
     riverKey = land.key; riverAt.copy(f);
     for (let c = 0; c < grid.C; c++) {
       const to = map.next[c]; if (to < 0 || f.x * xyz[c * 3] + f.y * xyz[c * 3 + 1] + f.z * xyz[c * 3 + 2] < reach) continue;
-      if (nv + (per + 1) * 2 > MAXV) break;
+      if (nv + (per + PRE + 1) * 2 > MAXV) break;
+      const pre = map.from[c] < 0 && born.has(c) ? PRE : 0;
       course.riverRun(map, c, RA, 0); course.riverRun(map, to, RB, 0);
-      course.thread(xyz, c * 3, xyz, to * 3, RA, 0, RB, 0, .5, per + 1, true, line, 0, born.has(c), born.has(to));
+      course.thread(xyz, c * 3, xyz, to * 3, RA, 0, RB, 0, .5, per + 1, true, line, pre * 3, born.has(c), born.has(to));
+      // a town at the head of its river has the spring above it, not in its market place
+      for (let i = 0; i < pre; i++) for (let d = 0; d < 3; d++) line[i * 3 + d] = xyz[c * 3 + d] + RA[d] * (i - pre) / per;
+      const n = pre + per;
       const h0 = Course.halfWidth(land.river[c]), h1 = land.height[to] <= 0 ? h0 * 1.6 + 10 : Course.halfWidth(land.river[to]);
-      for (let i = 0; i <= per; i++) {
-        const t = i / per, x = line[i * 3], y = line[i * 3 + 1], z = line[i * 3 + 2], q = i < per ? i : i - 1;
+      for (let i = 0; i <= n; i++) {
+        const t = (i - pre) / per, x = line[i * 3], y = line[i * 3 + 1], z = line[i * 3 + 2], q = i < n ? i : i - 1;
         let ax = line[q * 3 + 3] - line[q * 3], ay = line[q * 3 + 4] - line[q * 3 + 1], az = line[q * 3 + 5] - line[q * 3 + 2];
-        if (i === 0) { ax = RA[0]; ay = RA[1]; az = RA[2]; } else if (i === per) { ax = RB[0]; ay = RB[1]; az = RB[2]; }
+        if (i === 0) { ax = RA[0]; ay = RA[1]; az = RA[2]; } else if (i === n) { ax = RB[0]; ay = RB[1]; az = RB[2]; }
         let cx = y * az - z * ay, cy = z * ax - x * az, cz = x * ay - y * ax; const l = Math.hypot(cx, cy, cz) || 1; cx /= l; cy /= l; cz /= l;
-        const half = mixf(h0, h1, t), quiet = (born.has(c) ? smooth(0, .12, t) : 1) * (born.has(to) ? smooth(0, .12, 1 - t) : 1) * Math.sin(Math.min(1, t * 8, (1 - t) * 8) * Math.PI / 2);
+        const half = mixf(h0, h1, Math.max(0, t)), quiet = (born.has(c) ? smooth(0, .12, t) : 1) * (born.has(to) ? smooth(0, .12, 1 - t) : 1) * Math.sin(clamp(Math.min(t * 8, (1 - t) * 8), 0, 1) * Math.PI / 2);
         const g = 1 / (M * Math.max(420, half * 26)), w = (course.noise(x * g, y * g, z * g) * 1.2 + course.noise(x * g * 2.3 + 3, y * g * 2.3, z * g * 2.3) * .5) * Math.max(70, half * 3.2) * M * quiet;
         const X0 = x + cx * w, Y0 = y + cy * w, Z0 = z + cz * w;
         // the spring starts as a thread; the mouth fades into the sea
-        const a = land.height[to] <= 0 ? smooth(1, .72, t) : 1, thin = map.from[c] < 0 ? smooth(0, .5, t) * .85 + .15 : 1;
+        const a = land.height[to] <= 0 ? smooth(1, .72, t) : 1, thin = pre ? smooth(-.3, .02, t) * .9 + .1 : map.from[c] < 0 ? smooth(0, .5, t) * .85 + .15 : 1;
         for (const sd of [-1, 1]) {
           const o = nv * 3; rv.p[o] = X0; rv.p[o + 1] = Y0; rv.p[o + 2] = Z0; rv.lo[o] = X0 - rv.p[o]; rv.lo[o + 1] = Y0 - rv.p[o + 1]; rv.lo[o + 2] = Z0 - rv.p[o + 2]; rv.ac[o] = cx; rv.ac[o + 1] = cy; rv.ac[o + 2] = cz;
-          rv.s[nv * 4] = sd; rv.s[nv * 4 + 1] = t * cellKm; rv.s[nv * 4 + 2] = half * thin; rv.s[nv * 4 + 3] = a; nv++;
+          rv.s[nv * 4] = sd; rv.s[nv * 4 + 1] = (t - map.down[c]) * cellKm; rv.s[nv * 4 + 2] = half * thin; rv.s[nv * 4 + 3] = a; nv++;
         }
-        if (i < per) { const e = nv - 2; rv.ix[ni++] = e; rv.ix[ni++] = e + 1; rv.ix[ni++] = e + 3; rv.ix[ni++] = e; rv.ix[ni++] = e + 3; rv.ix[ni++] = e + 2; }
+        { const e = (nv - 2) >> 1, o = e * 6, h = hk(Math.floor(rv.p[o] / BOX), Math.floor(rv.p[o + 1] / BOX), Math.floor(rv.p[o + 2] / BOX)); after[e] = first[h]; first[h] = e; if (i > 0) for (let d = 0; d < 3; d++) after2[e * 3 - 3 + d] = rv.p[o + d] - rv.p[o - 6 + d]; after2[e * 3] = after2[e * 3 + 1] = after2[e * 3 + 2] = 0; }
+        if (i < n) { const e = nv - 2; rv.ix[ni++] = e; rv.ix[ni++] = e + 1; rv.ix[ni++] = e + 3; rv.ix[ni++] = e; rv.ix[ni++] = e + 3; rv.ix[ni++] = e + 2; }
       }
     }
     for (const n of ['position', 'aLo', 'aAcross', 'aS']) { const a = stripGeo.attributes[n]; a.clearUpdateRanges(); a.addUpdateRange(0, nv * a.itemSize); a.needsUpdate = true; }
