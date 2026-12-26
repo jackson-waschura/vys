@@ -3,13 +3,15 @@
 Ints, bools and random bits must match exactly; floats to a few units in the last place (XLA and we use different
 polynomials for exp, sin and the like). Many cases share one module so that the file stays fast.
 """
+import json
 import shutil
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from jax import lax
-from kindling.web import build
+from kindling.history import store
+from kindling.web import build, ir, parity
 
 pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
 
@@ -162,3 +164,93 @@ LOOSE = {"functions": 1.5e-5, "odd_floats": 4e-6}
 @pytest.mark.parametrize("name", CASES)
 def test_matches_jax(name):
     build.compare(CASES[name], *ARGS, rtol=LOOSE.get(name, 3e-6), atol=2e-6)
+
+
+# ---- modules with state, and what cannot be compiled -------------------------------------------------------------------
+
+def test_unknown_operations_are_listed_at_build_time():
+    with pytest.raises(ir.Unsupported) as e:
+        ir.read(lambda x: (jnp.linalg.cholesky(x), jnp.fft.fft(x)), jnp.ones((4, 4)))
+    assert "cholesky" in str(e.value) and "fft" in str(e.value)
+
+
+def test_state_advances_like_jax_and_repeats_bit_for_bit(tmp_path):
+    def step(s):
+        k = jax.random.fold_in(s["key"], s["t"])
+        x = s["x"] + .1 * jnp.roll(s["x"], 1) * jax.random.uniform(k, s["x"].shape)
+        x = jnp.where(x.sum() > 50, x / 2, x)
+        return dict(s, t=s["t"] + 1, x=x, n=s["n"].at[jnp.argsort(x)[:5]].add(1)), x.max()
+    s = dict(key=jax.random.PRNGKey(3), t=jnp.int32(0), x=jnp.linspace(0, 1, 64), n=jnp.zeros(64, jnp.int32))
+    m = build.WebModule()
+    m.state("s", s)
+    m.entry("step", step, reads=["s"], writes=["s"], outs="top")
+    r = m.build(tmp_path / "s.wasm")["regions"]["s"]
+    calls = [dict(set=build.pack(r, s), at=r["start"]), dict(call="step", times=30), dict(get=r["start"], end=r["end"])]
+    (a, b), _ = build.node(tmp_path / "s.wasm", calls * 2)
+    assert a == b
+    f = jax.jit(step)
+    for _ in range(30):
+        s, _ = f(s)
+    got = build.unpack(r, a, s)
+    np.testing.assert_allclose(got["x"], s["x"], rtol=1e-4)
+    np.testing.assert_array_equal(got["n"], s["n"])
+    assert got["t"] == 30
+
+
+# ---- the built simulation in viewer/sim: tools/build_web_sim.py ----------------------------------------------------------
+
+SIM = parity.ROOT / "viewer/sim"
+built = pytest.mark.skipif(not (SIM / "kindling.wasm").exists() or not shutil.which("node"),
+                           reason="viewer/sim/kindling.wasm is not built: run tools/build_web_sim.py")
+HINT = "\nIf the simulation changed since viewer/sim was built, run tools/build_web_sim.py first."
+
+
+@built
+def test_history_repeats_rewinds_and_branches():
+    r = json.loads(parity.node("again", SIM, 4))
+    assert r["frames"] == 6 and r["events"] > 0
+
+
+@pytest.fixture(scope="module")
+def ran(tmp_path_factory):
+    d = tmp_path_factory.mktemp("web")
+    return d, *parity.book(SIM, d, 4, 7, dict(type="eruption", cell=1000))
+
+
+@built
+def test_book_matches_python(ran):
+    _, want, got = ran
+    assert any(e.get("act") for e in want["events"]) and want["cast"] and len(want["designs"]) >= 2
+    for k in want:
+        assert parity.near(want[k], got[k]), k + HINT
+
+
+@built
+def test_recording_files_read_like_a_recording(ran):
+    d = ran[0]
+    m = json.loads((d / "manifest.json").read_text())
+    frames = store.read_chunk(d / m["chunks"][0], m["n_frames"], 6 * m["n_face"] ** 2, len(m["fields"]), len(m["site_fields"]), len(m["person_fields"]))
+    assert len(frames) == 7 and len(m["summary"]["pop"]) == 7
+    assert [int(f[1][:, m["site_fields"].index("pop")].sum()) for f in frames] == m["summary"]["pop"]
+    assert store.read_land(d / m["land"][0]["path"])["height"].max() > 0
+
+
+@built
+def test_god_actions_match_python(ran):
+    d = ran[0]
+    lay = json.loads((SIM / "kindling.json").read_text())
+    w = parity._tree(lay["regions"]["w"], (d / "world.bin").read_bytes())
+    h, s, p = w["land"]["height"], w["sites"], w["ppl"]
+    home = int(s["cell"][np.argmax(s["alive"])])
+    land, sea = np.flatnonzero(h > 0), int(np.argmin(h))
+    far, uids = int(land[len(land) // 3]), [int(u) for u in p["uid"][p["alive"] > 0]]
+    acts = [dict(type="raise", cell=sea, radius_km=100, amount=5000), dict(type="lower", cell=home, amount=6000, radius_km=200),
+            dict(type="flood", cell=home, amount=30), dict(type="river", cell=far), dict(type="fault", cell=home),
+            dict(type="ore", cell=home, mineral=3), dict(type="climate", sea_m=-300, tilt=50), dict(type="climate", water=.8),
+            dict(type="drought", cell=home), dict(type="quake", cell=home, amount=.7), dict(type="eruption", cell=home, amount=.9),
+            dict(type="meteor", cell=home, amount=3000), dict(type="meteor", cell=sea, amount=5000), dict(type="plague", cell=home),
+            dict(type="protect", cell=home), dict(type="strike", cell=home, amount=1, radius_km=60), dict(type="strike", uid=uids[3]),
+            dict(type="inspire", cell=home), dict(type="move", uid=uids[2], to_cell=far, party=12),
+            dict(type="flood", cell=sea), dict(type="raise", cell=1.5), dict(type="nope")]
+    wrong = [(a, x[:5]) for a, x in parity.god(SIM, d, acts) if x]
+    assert not wrong, str(wrong) + HINT

@@ -1,6 +1,6 @@
 """How a leader decides what the hands should do.
 
-plan = softmax(net(state of the settlement, temper) + the leader's own nature + creed + this season's hunch)
+plan = softmax(net(state of the settlement, temper) + bodily need + the leader's own nature + creed + this season's hunch)
 
 - `net` is one small network shared by everyone: common sense, learned.
 - nature is a fixed push from temperament that learning cannot remove, so quirks always have consequences.
@@ -49,6 +49,16 @@ def fresh_net(key):
     return {"wx": .3 * jax.random.normal(k[0], (F, HID)) / F ** .5, "wt": .3 * jax.random.normal(k[1], (K.N_TEMPER, HID)) / 8 ** .5,
             "out": jnp.zeros((HID, K.N_PLAN)), "skip": jnp.zeros((F, K.N_PLAN)).at[0].set(jnp.log(FIXED)),
             "val": jnp.zeros(F)}
+
+
+def drive(x):
+    """[n, N_PLAN] what empty bellies and cold rooms demand of anyone, learned or not."""
+    f = lambda n: x[:, FI[n]]
+    bare = jnp.clip(1 - f("food_weeks") / .33, 0, 1)                   # under four weeks in store
+    chill = jnp.clip(1 - f("fuel") / .1, 0, 1) * jnp.clip(.6 - f("temp"), 0, 1)
+    d = jnp.zeros((x.shape[0], K.N_PLAN))
+    d = d.at[:, PL["food"]].set(2.2 * jnp.clip(1 - f("fed"), 0, 1) + .7 * bare)
+    return d.at[:, PL["fuel"]].set(1.8 * jnp.clip(1 - f("warm"), 0, 1) + .7 * chill)
 
 
 def load_net(key):
@@ -121,7 +131,7 @@ def plans(w, mem, x, seed):
     """[Q, N_PLAN] what each person would order, and their hunch."""
     p = w.ppl
     z = hunch(p.uid, w.step, seed)
-    m = logits(mem["net"], x, p.temper, jnp.clip(p.site, 0)) + p.temper @ NATURE + mem["creed"] + mem["hunch"] * z * mem["learning"]
+    m = logits(mem["net"], x, p.temper, jnp.clip(p.site, 0)) + drive(x)[jnp.clip(p.site, 0)] + p.temper @ NATURE + mem["creed"] + mem["hunch"] * z * mem["learning"]
     plan = jax.nn.softmax(jnp.clip(m, -8, 8), -1)
     return jnp.where(mem["fixed"] > 0, FIXED, plan), z
 

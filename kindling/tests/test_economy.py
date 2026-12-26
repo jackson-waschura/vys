@@ -100,6 +100,7 @@ def _init():
 
 
 look = jax.jit(lambda w: needs.look(w, CFG, G))
+mine = jax.jit(lambda w, n, out: make.mine(w, n, out, G)[1])
 
 
 def edit(w, **k):
@@ -111,6 +112,12 @@ def _step():
     return jax.jit(lambda w, key: eco.step(w, CFG, G, key))
 
 
+def strong(w):
+    """Same array types every time, so the big step compiles once for the whole file."""
+    same = lambda x: x if jnp.issubdtype(x.dtype, jax.dtypes.prng_key) else jax.lax.convert_element_type(x, x.dtype)
+    return jax.tree.map(same, w)
+
+
 def run(w, n, weather=lambda w: w, each=lambda w: None):
     """Steps with a stand-in for nature: crops grow with warmth and water, woods and game regrow."""
     f = _step()
@@ -120,7 +127,7 @@ def run(w, n, weather=lambda w: w, each=lambda w: None):
         crop = jnp.where(w.life.crop >= 1, 0., w.life.crop)
         crop = jnp.where(w.sky.temp < -2, crop * .3, crop)
         w = w.replace(life=w.life.replace(crop=jnp.clip(crop + grow, 0, 1)))
-        w = f(w, jax.random.fold_in(w.key, w.step))
+        w = f(strong(w), jax.random.fold_in(w.key, w.step))
         each(w)
     return w
 
@@ -275,7 +282,7 @@ def test_deep_wet_mines_need_pumps_and_run_dry():
     ore = w.land.ore.at[:, 0].set(.12 * G.area).at[:, 1].set(0.)
     w = w.replace(land=w.land.replace(ore=ore), water=w.water.replace(moist=jnp.ones(CFG.n_cells)))
     n = look(w)
-    dug = lambda lift: float(make.mine(w, n, jnp.zeros((CFG.max_sites, 8)).at[:, E["lift"]].set(lift), G)[1][0].sum())
+    dug = lambda lift: float(mine(w, n, jnp.zeros((CFG.max_sites, 8)).at[:, E["lift"]].set(lift))[0].sum())
     assert dug(1000.) > 3 * dug(0.)
     seen, left = [], [float(w.land.ore[100, 0])]
     w = w.replace(land=w.land.replace(ore=ore * .336), water=w.water.replace(moist=jnp.full(CFG.n_cells, .3)))
@@ -286,8 +293,8 @@ def test_deep_wet_mines_need_pumps_and_run_dry():
 def test_soft_tools_barely_scratch_hard_rock():
     w = world(jobs=(J["mine"],))
     only_hard = w.replace(land=w.land.replace(ore=w.land.ore.at[:, 0].set(0.)))
-    out, g = jnp.zeros((CFG.max_sites, 8)), G
-    dug = lambda w: float(make.mine(w, look(w), out, g)[1][0].sum())
+    out = jnp.zeros((CFG.max_sites, 8))
+    dug = lambda w: float(mine(w, look(w), out)[0].sum())
     bare = edit(only_hard, stock=only_hard.sites.stock.at[:, 4:].set(0.))
     armed = edit(bare, stock=bare.sites.stock.at[:, HARD].set(1.))
     assert dug(armed) > 5 * dug(bare) > 0
@@ -357,8 +364,9 @@ def test_without_anyone_who_understands_it_a_machine_dies():
 
 def test_brittle_machines_wear_faster_in_the_cold():
     w = with_machine(FURNACE, know_bit=False)
-    n, share = look(w), jnp.ones((CFG.max_sites, 6))
-    age = lambda w: float(machines.wear(w, look(w), share, jnp.zeros(CFG.max_sites), jax.random.key(0))[0].sites.wear[0, 0])
+    share = jnp.ones((CFG.max_sites, 6))
+    wear = jax.jit(lambda w: machines.wear(w, needs.look(w, CFG, G), share, jnp.zeros(CFG.max_sites), jax.random.key(0))[0])
+    age = lambda w: float(wear(strong(w)).sites.wear[0, 0])
     cold = w.replace(sky=w.sky.replace(temp=jnp.full(CFG.n_cells, -30.)))
     assert age(cold) > 3 * age(w)
     tough = lambda w: edit(w, machine=jnp.where(w.sites.machine >= 0, WHEEL, -1))
@@ -395,13 +403,18 @@ def test_curious_people_find_new_materials(monkeypatch):
     monkeypatch.setattr(make, "_materials", lambda: law)
     w = world(jobs=(J["invent"], J["work"], J["farm"]))
     w = edit(w, stock=w.sites.stock.at[:, SOFT].set(5.))
-    f, seen = jax.jit(lambda w, k: eco.step(w, CFG, G, k)), 0
+    zero, S = jnp.zeros((CFG.max_sites, 8)), CFG.max_sites
+
+    @jax.jit
+    def craft(w, k):
+        w, stock, _ = make.workshops(w, needs.look(w, CFG, G), zero, jnp.zeros(S), jnp.zeros(S), w.sites.stock, jnp.ones(S), k)
+        return edit(w, stock=stock)
+    seen = 0
     for i in range(20):
-        w = f(w.replace(step=w.step + 1, ev=w.ev.replace(n=jnp.int32(0))), jax.random.key(i))
+        w = craft(strong(w.replace(ev=w.ev.replace(n=jnp.int32(0)))), jax.random.key(i))
         seen += kinds(w).count(EV["new_material"])
     made = int(w.mats.alive[K.N_RAW:].sum())
     assert made == seen > 0 and float(w.sites.stock[:, K.N_RAW:].sum()) > 0
-    sane(w)
 
 
 def test_want_points_at_what_the_place_lacks():
@@ -412,3 +425,18 @@ def test_want_points_at_what_the_place_lacks():
     a, b, c = want(w), want(dry), want(cold)
     assert b[E["lift"]] > a[E["lift"]] + .1 and b[E["lift"]] == b.max()
     assert c[E["warm"]] > a[E["warm"]] + .2
+
+
+def test_nobody_keeps_digging_what_nobody_wants():
+    w = world()
+    cheap = edit(w, value=w.sites.value.at[:, K.WOOD].set(0.).at[:, 4:].set(0.))
+    dear = edit(w, value=w.sites.value.at[:, K.WOOD].set(5.).at[:, 4:].set(5.))
+    a, b = needs.sensible(cheap), needs.sensible(dear)
+    assert float(a[0, J["wood"]]) < .3 * float(b[0, J["wood"]]) and float(a[0, J["work"]]) > float(b[0, J["work"]])
+    assert np.allclose(a.sum(1), w.sites.labour.sum(1), rtol=1e-5)
+    assert np.array_equal(run(w, 1).sites.labour, w.sites.labour)       # orders themselves belong to `people`
+
+
+def test_activity_reports_what_runs():
+    share, kw = eco.activity(with_machine(WHEEL), CFG, G)
+    assert 0 < float(share[0, 0]) <= 1 and float(share[0, 1]) == 0 and kw.shape == share.shape

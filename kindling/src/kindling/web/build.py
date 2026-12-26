@@ -14,7 +14,7 @@ from . import emit, ir
 sys.setrecursionlimit(20000)          # long unrolled chains are read depth first
 HERE = Path(__file__).parent
 FLAGS = ["-O3", "-std=c11", "-msimd128", "-mbulk-memory", "-mnontrapping-fptoint", "-msign-ext", "-fwrapv", "-fno-strict-aliasing",
-         "-fno-math-errno", "-nostdlib", "-Wno-pass-failed", "-Wno-unknown-attributes", "-Wno-parentheses-equality",
+         "-fno-math-errno", "-nostdlib", "-Wno-pass-failed", "-Wno-unknown-attributes", "-Wno-parentheses-equality", "-Wno-tautological-compare",
          "-Wl,--no-entry", "-Wl,-z,stack-size=65536", "-Wl,--gc-sections"]
 
 
@@ -49,6 +49,8 @@ def cc(source, out, flags=(), names=False, tables=None):
                        capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError("clang failed:\n" + r.stderr[:4000])
+    if extra and not names:
+        b.unlink()
     return out
 
 
@@ -92,7 +94,7 @@ class WebModule:
     def state(self, name, tree):
         self.states[name] = self._region(name, tree)
 
-    def entry(self, name, fn, reads=(), writes=(), args=None, outs=None):
+    def entry(self, name, fn, reads=(), writes=(), args=None, outs=None, cold=False):
         """fn(*reads, **args) must return a tuple (*writes, outs) (or the single thing if there is only one)."""
         st = [self.states[r] for r in reads]
         a = self._region(f"{name}.in", args) if args else None
@@ -131,7 +133,7 @@ class WebModule:
             targets += o["locs"]
         for v, s in zip(body.outs, [s for w in writes for s in self.states[w]["specs"]] + (o["specs"] if outs else [])):
             assert (v.shape, v.dtype) == s, f"{name}: a result is {v}, its place is {s}"
-        self.mod.entry(name, body, locs, free, targets)
+        self.mod.entry(name, body, locs, free, targets, cold)
         self.entries[name] = dict(reads=list(reads), writes=list(writes), args=f"{name}.in" if a else None, outs=outs, ops=dict(ir.count(body)))
 
     def build(self, path, flags=(), names=False, meta=None):

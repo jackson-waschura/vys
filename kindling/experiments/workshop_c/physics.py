@@ -14,6 +14,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from kindling.core.det import segsum
 from kindling.core.names import P, PART, PROBES
 from kindling.core.state import Causes, Design, Mats, Profile
 from . import parts as K
@@ -23,12 +24,12 @@ NX, NY, NZ = 6, 5, 4
 N = 120
 NP = len(PROBES)
 N_MECH = 8        # separately driven mechanisms followed per design; further ones stand still
-N_FL = 18         # pipes + valves + plumbed vessels followed; further ones are sealed off
-N_PD = 6          # pistons + screws followed
+N_FL = 14         # pipes + valves + plumbed vessels followed; further ones are sealed off
+N_PD = 4          # pistons + screws followed
 N_EL = N_FL + N_PD
 N_NODE = N_FL + 2 * N_PD
-OUTER = 7
-SWEEPS = 3
+OUTER = 5
+SWEEPS = 2
 SPIN_ITERS = 22
 
 _P = np.array(PROBES, np.float32)
@@ -59,6 +60,33 @@ def nbr(a, d, fill=0):
     if d % 2 == 0:
         return jnp.concatenate([jax.lax.slice_in_dim(a, 1, n, axis=ax), pad], ax)
     return jnp.concatenate([pad, jax.lax.slice_in_dim(a, 0, n - 1, axis=ax)], ax)
+
+
+def around(a, fill=0):
+    """`a` with a one-block margin, so that neighbours are plain slices (much faster inside loops)."""
+    return jnp.pad(a, [(1, 1)] * 3 + [(0, 0)] * (a.ndim - 3), constant_values=fill)
+
+
+def side(ap, d):
+    lo = [1, 1, 1]
+    lo[d // 2] += 1 - 2 * (d % 2)
+    return ap[lo[0]:lo[0] + NX, lo[1]:lo[1] + NY, lo[2]:lo[2] + NZ]
+
+
+def inner(ap, new):
+    return jax.lax.dynamic_update_slice(ap, new, (1,) * 3 + (0,) * (new.ndim - 3))
+
+
+def reach(solid, start, iters=14):
+    """Blocks joined to `start` through solid neighbours."""
+    sol = solid.astype(jnp.float32)
+
+    def go(_, ap):
+        n = side(ap, 0)
+        for d in range(1, 6):
+            n = jnp.maximum(n, side(ap, d))
+        return inner(ap, jnp.maximum(n, ap[1:-1, 1:-1, 1:-1]) * sol)
+    return jax.lax.fori_loop(0, iters, go, around((solid & start) * 1.))[1:-1, 1:-1, 1:-1] > 0
 
 
 # neighbour cell index by direction; N = outside, N+1 = the ground
@@ -193,21 +221,21 @@ def _mechanics(ds, pr, g, air):
     back = {d: inv(fwd[into[d]]) for d in (0, 2, 4)}
     back.update({d + 1: nbr(fwd[into[d]], d + 1, 0.) for d in (0, 2, 4)})
     seed = moves & (paddle | is_("piston") | (h_T > 0))
-    BIG = 10 ** 6
-    label = jnp.where(seed, IDX, BIG)
-    ratio = jnp.where(seed, 1., 0.)
+    BIG = 1000.
+    wall_ = [jnp.where(back[d] != 0, 0., BIG) for d in range(6)]
 
     def spread(_, lr):
-        label, ratio = lr
-        nl, nr = label, ratio
+        lp, rp = lr
+        nl, nr = lp[1:-1, 1:-1, 1:-1], rp[1:-1, 1:-1, 1:-1]
         for d in range(6):
-            cl = jnp.where(back[d] != 0, nbr(label, d, BIG), BIG)
-            better = cl < nl
-            nl = jnp.where(better, cl, nl)
-            nr = jnp.where(better, nbr(ratio, d, 0.) * back[d], nr)
-        return nl, jnp.clip(nr, -3e3, 3e3)
+            cl = side(lp, d) + wall_[d]
+            nr = jnp.where(cl < nl, side(rp, d) * back[d], nr)
+            nl = jnp.minimum(cl, nl)
+        return inner(lp, nl), inner(rp, jnp.clip(nr, -3e3, 3e3))
 
-    label, ratio = jax.lax.fori_loop(0, SPIN_ITERS, spread, (label, ratio))
+    label, ratio = jax.lax.fori_loop(0, SPIN_ITERS, spread, (
+        around(jnp.where(seed, IDX * 1., BIG), BIG), around(jnp.where(seed, 1., 0.))))
+    label, ratio = label[1:-1, 1:-1, 1:-1].astype(jnp.int32), ratio[1:-1, 1:-1, 1:-1]
     clash = jnp.zeros_like(moves)
     for d, (c, loose) in zip((0, 2, 4), joints):
         want, have = c * ratio, nbr(ratio, d, 0.)
@@ -267,10 +295,10 @@ def _mechanics(ds, pr, g, air):
     B_load = whorl * .15 + drum * 15. + ground_wheel * 12. + saw_r * 2.5 + saw_l * 150. * SLIDE ** 2
     D_load = (hammer & ~upright) * mass * (np.pi / 2 * SLIDE) ** 2 / (4 * np.pi)
     C_wt = weight & slider & upright
-    slack = jnp.where(slider, SLIDE, .04) * MU * mass * g * jnp.where(is_("piston"), .2, 1.) + is_("piston") * 1.
+    slack = jnp.where(slider, .5 * SLIDE, .04) * MU * mass * g * jnp.where(is_("piston"), .2, 1.) + is_("piston") * 1.
     windage = paddle * .25 * air * AREA * arm ** 3 + wheel * .002 * air + saw_r * .002
-    # An unheld block has to be steadied by hands and rubs three times as hard.
-    slack = slack * jnp.where(held, 1., 2.)
+    # An unheld block has to be steadied by hands and rubs harder.
+    slack = slack * jnp.where(held, 1., 1.6)
 
     m = lambda a: (a * moves).ravel()
     s_ = ratio
@@ -369,7 +397,7 @@ def _plumbing(ds, pr, gr, g, p0):
     wsum = lambda m_, a: (m_ * a).sum(1) / jnp.maximum(m_.sum(1), 1)
     tight = pr[..., P["tight"]].ravel()[cell]
     gap = (1 - tight) ** 2
-    leak = (vessel * (.02 + 2. * gap) + pipe * (.01 + .3 * gap) + valve * (.01 + .4 * gap) + piston * (.04 + 2.5 * gap)
+    leak = (vessel * (.004 + 1.5 * gap) + pipe * (.002 + .3 * gap) + valve * (.002 + .3 * gap) + piston * (.008 + 1.2 * gap)
             + screw * .02) * med(.15, 1., 1.) * on
     limit = pr[..., P["strength"]].ravel()[cell] * 12.                           # kPa a 0.3 m vessel wall can hold
     fw, fa = gr["flow_w"].ravel()[cell], gr["flow_a"].ravel()[cell]
@@ -392,7 +420,7 @@ def _plumbing(ds, pr, gr, g, p0):
     # Jets: lever arm of the paddle in front of each nozzle, per mechanism.
     H_ext = jnp.concatenate([gr["H"] * (gr["r"] * gr["arm"]).ravel()[None], jnp.zeros((N_MECH, 2))], 1)
     F["jet"] = (H_ext[:, nb[e]] * nozzle[None]).sum(-1) / jnp.maximum(nozzle.sum(-1), 1)[None]
-    F["e"], F["on_node"] = e, on[e]
+    F["e"], F["on_node"], F["facing"] = e, on[e], nb[e]
     F["rho"] = jnp.where(wet, 1000., .6)[e]
     # Back to the block grid.
     F["el_at"], F["cell"], F["on"] = el_at, cell, on
@@ -465,13 +493,15 @@ def measure(design: Design, mats: Mats, causes: Causes):
     el = F["el_at"][:N]
     nodes = lambda a: a[jnp.maximum(el, 0)]                                       # fluid node values back on blocks
     tf = F["tface"]
-    t_share = 1. / jnp.maximum(tf.sum(1), 1)
-    nb_el = jnp.concatenate([el, jnp.array([-1, -1])])[NB]                         # [cell, 6] element next to each cell
-    # node whose tuyere points at the cell: fluid element itself, or the emptying side of a piston
-    nb_node = jnp.where(nb_el >= N_FL, nb_el + N_PD, nb_el)
-    t_hit = jnp.where(nb_node >= 0, tf[jnp.maximum(nb_node, 0), np.arange(6)[None] ^ 1] * t_share[jnp.maximum(nb_node, 0)], 0.)
+    t_share = F["t"] / jnp.maximum(tf.sum(1), 1)
+    # litres/s per kPa from each node into each cell; a node's six faces are six different cells
+    blast = jnp.zeros((N + 2, N_NODE)).at[F["facing"], np.arange(N_NODE)[:, None]].set(tf * t_share[:, None])[:N]
+    fan_at = [G_BED * .5e-3 * air * nbr(gr["paddle"] * (gr["ax"] == d // 2) * (gr["r"] * gr["arm"]) ** 2, d, 0.)[..., None]
+              for d in range(6)]
+    gf = jnp.where(allow_ := F["allow"][..., None], cond_n := F["cond"][..., None], 1e-5 * cond_n)
+    gb = jnp.where(allow_.swapaxes(0, 1), cond_n, 1e-5 * cond_n)
+    g_any = jnp.maximum(gf, gb)
 
-    allow, cond = F["allow"][..., None], F["cond"][..., None]
     thaw = jnp.where(F["wet"][:, None], jnp.asarray(THAW), 1.)
     pa = c_(F["pa_w"]) * vw ** 2 + c_(F["pa_a"]) * air * va ** 2
     dg = np.arange(N_NODE)
@@ -479,30 +509,32 @@ def measure(design: Design, mats: Mats, causes: Causes):
 
     def blown(ph, W):
         """Litres/s of air reaching each fire."""
-        qt = c_(F["t"]) * jnp.maximum(ph, 0.)
-        air_in = (t_hit[..., None] * qt[jnp.maximum(nb_node, 0)]).sum(1).reshape(NX, NY, NZ, NP)
-        om = (gr["H"].T @ W).reshape(NX, NY, NZ, NP) * gr["r"][..., None]
-        head = gr["paddle"][..., None] * .5e-3 * air * (om * gr["arm"][..., None]) ** 2
+        air_in = (blast @ jnp.maximum(ph, 0.)).reshape(NX, NY, NZ, NP)
+        w2 = around((gr["H"].T @ (W * W)).reshape(NX, NY, NZ, NP))
         fan = 0.
         for d in range(6):
-            fan = fan + nbr(jnp.where((gr["ax"] == d // 2)[..., None], head, 0.), d, 0.)
-        return natural + air_in + G_BED * fan
+            fan = fan + side(w2, d) * fan_at[d]
+        return natural + air_in + fan
 
     def heat(T, on_boil, Tsat, q_air):
         ma = gate * air * q_air * 1e-3
         Q = ma * AIR_HEAT * flame
         gas = ma * GAS_CP
         up = jnp.where(above, .45, 0.) * gas
-        gy, gyb = gd[2] + up, gd[3] + nbr(up, 3, 0.)
+        rise = nbr(up, 3, 0.)                                                    # hot smoke washing over the block above a fire
         h = faces * (1.5 + 2.5 * ((T + 273.) / 1000.) ** 3)
-        ga = h + under + gas - up + charge[..., None] * 4.
+        ga = h + under + gas + charge[..., None] * 4.
         gb = jnp.where(on_boil, G_BOIL, 0.)
-        diag = gd[0] + gd[1] + gy + gyb + gd[4] + gd[5] + ga + gb + 1e-3
+        diag = gd[0] + gd[1] + gd[2] + gd[3] + rise + gd[4] + gd[5] + ga + gb + 1e-3
         rhs = Q + ga * Ta + gb * Tsat + 1e-3 * Ta
+        inv = 1. / diag
+        half = [inv * RED, inv * ~RED]
+        rest = [~RED * 1., RED * 1.]
+        Tp = around(T)
         for s in range(2 * SWEEPS):
-            Tn = (rhs + gd[0] * nbr(T, 0) + gd[1] * nbr(T, 1) + gy * nbr(T, 2) + gyb * nbr(T, 3) + gd[4] * nbr(T, 4)
-                  + gd[5] * nbr(T, 5)) / diag
-            T = jnp.where(RED if s % 2 == 0 else ~RED, Tn, T)
+            Tp = inner(Tp, (rhs + gd[0] * side(Tp, 0) + gd[1] * side(Tp, 1) + gd[2] * side(Tp, 2) + (gd[3] + rise) * side(Tp, 3)
+                            + gd[4] * side(Tp, 4) + gd[5] * side(Tp, 5)) * half[s % 2] + Tp[1:-1, 1:-1, 1:-1] * rest[s % 2])
+        T = Tp[1:-1, 1:-1, 1:-1]
         Qb = jnp.where(on_boil, G_BOIL * jnp.maximum(T - Tsat, 0.), 0.)
         return T, Qb, Q, h, ma
 
@@ -520,10 +552,7 @@ def measure(design: Design, mats: Mats, causes: Causes):
         pabs = p0 + jnp.maximum(ph, 0.)
         src, dsrc = vol / pabs, vol / pabs ** 2
         # --- one linear step of pressures and mechanisms together
-        up_ = ph[:, None] - ph[None]
-        both = F["allow"][..., None] & F["allow"].T[..., None]
-        opened = both | first | jnp.where(allow, up_ > 0, up_ < 0)
-        L = cond * jnp.where(opened, 1., 1e-5)
+        L = jnp.where(first, g_any, jnp.where(ph[:, None] > ph[None], gf, gb))
         res = lambda x: jnp.where(x, 1., 1e-5)
         ain, aout = c_(F["a_in"]) * thaw, c_(F["a_out"]) * thaw
         gA = jnp.where((F["a_in"] > 0)[:, None] & (F["a_out"] > 0)[:, None] & (jnp.abs(ain - aout) < 1e-3), ain,
@@ -560,11 +589,11 @@ def measure(design: Design, mats: Mats, causes: Causes):
         flows = dict(Q=Q, Qb=Qb, h=h, ma=ma, src=src, dsrc=dsrc, gO=gO, gN=gN, gA=gA, jT=jT, jK=jK, dp=dp, act=act, L=L)
         return (ph, W, T, on_boil), flows
 
-    T0 = jnp.where(grate[..., None], 700., jnp.where(solid[..., None], 60., Ta))
+    T0 = jnp.where(grate[..., None], 700., Ta)
     W0 = free * jnp.maximum(A0 - C0, 0.) / (B0 + jnp.sqrt(D0 * jnp.maximum(A0 - C0, 0.)))
     state = (jnp.zeros((N_NODE, NP)), W0, T0, jnp.broadcast_to(boiler, T0.shape))
-    state, _ = jax.lax.scan(outer, state, jnp.arange(OUTER - 1))
-    state, fl = outer(state, OUTER - 1)
+    blank = jax.tree.map(lambda a: jnp.zeros(a.shape, a.dtype), jax.eval_shape(outer, state, 0)[1])
+    state, fl = jax.lax.fori_loop(0, OUTER, lambda i, c: outer(c[0], i), (state, blank))
     ph, W, T, _ = state
     return _report(ds, mats, pr, g, air, M, gr, F, k, A0, Kd, way, ph, W, T, fl, charge, fuel_E, own_fuel, faces, state)
 
@@ -631,7 +660,10 @@ def _report(ds, mats, pr, g, air, M, gr, F, k, A0, Kd, way, ph, W, T, fl, charge
     Ta = jnp.asarray(TA)
     grate = c4(part == PART["grate"])
     lost = fl["h"] * jnp.maximum(T - Ta, 0.)
-    warm = tot(jnp.where(grate, .25, 1.) * lost)
+    fire_in = tot(fl["Q"])
+    # The temperature field is nearly but not quite settled; never credit more warmth than the fire gave.
+    spare = jnp.maximum(fire_in - tot(fl["Qb"]), 0.)
+    warm = tot(jnp.where(grate, .25, 1.) * lost) * jnp.minimum(1., spare / jnp.maximum(tot(lost), 1.))
     # Ore can be laid in the open fire, or kept clean in a dry vessel beside it.
     spot = jnp.where(grate, .9 * T, jnp.where(c4(charge), T, -273.)).reshape(N, NP)
     amount = jnp.where(grate, .25, c4(charge * 1.) * 2.4).reshape(N, 1) * sig((spot - 350.) / 50.)
@@ -642,13 +674,7 @@ def _report(ds, mats, pr, g, air, M, gr, F, k, A0, Kd, way, ph, W, T, fl, charge
 
     alive_ok = jnp.all(jnp.where(solid, mats.alive[ds.mat], True))
     # Everything has to hang together and stand on the ground.
-    stand = solid & (Y == 0)
-    for _ in range(14):
-        s = stand
-        for d in range(6):
-            s = s | nbr(stand, d, False)
-        stand = s & solid
-    built = alive_ok & jnp.all(stand == solid) & solid.any()
+    built = alive_ok & jnp.all(reach(solid, jnp.asarray(Y == 0)) == solid) & solid.any()
 
     use = jnp.stack([crush, cut, lift, warm, jnp.zeros(NP), haul, press, spin], -1) * good[:, None] * built   # W
     wk = WEEK / 1e6
@@ -663,7 +689,7 @@ def _report(ds, mats, pr, g, air, M, gr, F, k, A0, Kd, way, ph, W, T, fl, charge
     el_t = tough.ravel()[F["cell"][F["e"]]]
     hot = F["steam"]
     risk = sig((ratio - .85) / .05) * (1.15 - .5 * c4(el_t)) + c4(hot * (1 - el_t) ** 2) * jnp.minimum(ratio, 1.) * .15
-    risk = jnp.clip(risk - .0001 * 0, 0, 1)
+    risk = jnp.clip(risk, 0, 1)
     burst = jnp.clip(jnp.where(c4(F["on_node"]), risk, 0.).max((0, 1)), 0., 1.)
     burst = jnp.where(burst < 1e-6, 0., burst)
     st = jnp.minimum(stress.max(1), 1.5)
@@ -673,7 +699,7 @@ def _report(ds, mats, pr, g, air, M, gr, F, k, A0, Kd, way, ph, W, T, fl, charge
     rate = jnp.where(solid.ravel(), 1 / 2500., 0.) + moving * (1 / 1200. + .03 * st ** 4) + rub + scorch
     rate = rate * jnp.where((gr["moves"] & ~gr["held"]).ravel(), 1.5, 1.)
     life = jnp.clip(1. / jnp.maximum(rate.max() + .1 * rate.sum() + burst, 1e-6), 1., 5000.) * solid.any()
-    mass = jnp.where(solid.ravel()[:, None], (ds.mat.ravel()[:, None] == jnp.arange(mats.alive.shape[0])) * gr["mass"].ravel()[:, None], 0.).sum(0)
+    mass = segsum(gr["mass"].ravel(), jnp.where(solid, ds.mat, -1).ravel(), mats.alive.shape[0], q=1e-3)
 
     best = jnp.argmax(power)
     spin_ = (H.T @ (W * way)[:, best]).reshape(NX, NY, NZ) * gr["ratio"]
@@ -683,7 +709,6 @@ def _report(ds, mats, pr, g, air, M, gr, F, k, A0, Kd, way, ph, W, T, fl, charge
                    burst=fin(burst), power=fin(power) * built, omega=fin(spin_) * built,
                    ok=built & finite & ((eff > 1e-3).any() | ((power * good) > 1.).any()))
     va, vw = jnp.asarray(VA), jnp.asarray(VW)
-    fire_in = tot(fl["Q"])
     head_in = jnp.maximum(fl["gA"] * (c4(F["pa_w"]) * vw ** 2 + c4(F["pa_a"]) * air * va ** 2 - ph), 0.) * (
         c4(F["pa_w"]) * vw ** 2 + c4(F["pa_a"]) * air * va ** 2)
     extra_ = dict(use=use, power=power, good=good, W=W, om=om, T=T, ph=ph, fire_in=fire_in, engine=engine.sum(1), eng_in=eng_in, fl=fl,

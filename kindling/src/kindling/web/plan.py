@@ -272,12 +272,12 @@ class Plan:
             return []
         if op in ("slice", "rev"):
             v = n.ins[0]
-            star = lambda x: ("*", x) if isinstance(x, int) else x
             if op == "slice":
                 same = [a == 0 and s == 1 and v.shape[d] == w.shape[d] for d, (a, s) in enumerate(zip(p["start"], p["step"]))]
             else:
                 same = [d not in p["dims"] for d in range(len(m))]
-            return [(v, [FIXED if w.shape[d] == 1 and v.shape[d] > 1 else x if s else star(x) for d, (x, s) in enumerate(zip(m, same))])]
+            return [(v, [FIXED if w.shape[d] == 1 and v.shape[d] > 1 else x if s else star(_depth(x), op, x, p["start"][d] if op == "slice" else -1, p["step"][d] if op == "slice" else v.shape[d])
+                         for d, (x, s) in enumerate(zip(m, same))])]
         if op == "reshape":
             v = n.ins[0]
             r = [None] * len(v.shape)
@@ -285,27 +285,27 @@ class Plan:
                 real = [d for d in ga if v.shape[d] != 1]
                 src = [m[d] for d in gb if w.shape[d] != 1]
                 if real:
-                    r[real[0]] = src[0] if len(src) == 1 else ("*", max([-1] + [_depth(s) for s in src]))
+                    r[real[0]] = src[0] if len(src) == 1 else star(max([-1] + [_depth(s) for s in src]), w.shape, gb[0], *src)
             return [(v, r)]
         if op == "concat":
             return [(v, [m[d] if d != p["dim"] else (None if v.shape[d] == 1 else FIXED) for d in range(len(m))]) for v in n.ins]
         if op == "gather":
             v, i = n.ins
             batch = [m[d] for d in range(len(m)) if d not in p["offset"]]
-            deep = ("*", max([-1] + [_depth(b) for b in batch]))
+            deep = max([-1] + [_depth(b) for b in batch])
             window = [d for d in range(len(v.shape)) if d not in p["collapsed"] and d not in p["obatch"]]
-            r = [deep if (d in p["map"]) else None for d in range(len(v.shape))]
+            r = [star(deep, i.n, d, *batch) if d in p["map"] else None for d in range(len(v.shape))]
             for d, o in zip(window, p["offset"]):
                 if d not in p["map"]:
                     r[d] = m[o]
                 else:
-                    r[d] = ("*", max(_depth(m[o]), deep[1]))
+                    r[d] = star(max(_depth(m[o]), deep), i.n, d, m[o], *batch)
             for d, k in zip(p["obatch"], p["ibatch"]):
                 r[d] = batch[k]
             return [(v, r), (i, [*batch, None if i.shape[-1] == 1 else FIXED])]
         if op == "dslice":
             v = n.ins[0]
-            return [(v, [("*", _depth(x)) for x in m]), *((s, ()) for s in n.ins[1:])]
+            return [(v, [star(_depth(x), v.n, w.n, x) for x in m]), *((s, ()) for s in n.ins[1:])]
         # elementwise
         out = []
         for v in n.ins:
@@ -315,6 +315,12 @@ class Plan:
 
 
 FIXED = None
+_TAGS = {}
+
+
+def star(depth, *what):
+    """An index that is computed: it moves with loop `depth` at most, and equals another only if `what` does."""
+    return "*", depth, _TAGS.setdefault(what, len(_TAGS))
 
 
 def _depth(x):

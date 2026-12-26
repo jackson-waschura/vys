@@ -109,7 +109,7 @@ def _tweak(key, d3, avail):
     k = jax.random.split(key, 7)
     p, o, m = d3
     i = _any(k[0], p > 0)
-    kind = jax.random.choice(k[1], 7, p=jnp.asarray([.34, .10, .16, .14, .12, .10, .04]))
+    kind = jax.random.choice(k[1], 8, p=jnp.asarray([.30, .10, .15, .13, .11, .09, .04, .08]))
     grown = _grow(k[2], d3, avail)
     gone = _place(d3, i, 0, 0, 0)
     other = _place(d3, i, jax.random.randint(k[3], (), 1, N_PARTS), o[i], m[i])
@@ -121,7 +121,28 @@ def _tweak(key, d3, avail):
     mt = _any(k[5], avail)
     remade = (p, o, jnp.where((m == m[i]) & (p > 0), mt, m))                 # one material swapped for another throughout
     pick = lambda *xs: jnp.stack(xs)[kind]
-    return jax.tree.map(pick, grown, gone, other, turned, stuff, copied, remade)
+    return jax.tree.map(pick, grown, gone, other, turned, stuff, copied, remade, wedge(k[2], d3, i, avail))
+
+
+def wedge(key, d3, i, avail):
+    """Push everything on one side of block i one block further out and put a random part in the gap."""
+    k = jax.random.split(key, 5)
+    ax, sg = jax.random.randint(k[0], (), 0, 3), jnp.where(jax.random.bernoulli(k[1]), 1, -1)
+    xyz, step = jnp.asarray(_XYZ), jnp.asarray([20, 4, 1])[ax] * sg
+    pos = xyz[:, ax] * sg
+    beyond = pos >= pos[i]                                                   # block i itself moves out
+    last = jnp.where(sg > 0, jnp.asarray(SHAPE)[ax] - 1, 0) * sg
+    fits = ~jnp.any((d3[0] > 0) & (pos == last))
+    src = jnp.clip(jnp.arange(N) - step, 0, N - 1)
+    moved = jax.tree.map(lambda a: jnp.where(beyond, jnp.where(pos == pos[i], 0, a[src]), a), d3)
+    # bridge the gap wherever something was cut: straight blocks carry on, the chosen one gets the new part
+    seam = (pos == pos[i]) & (d3[0] > 0) & (d3[0][src] > 0) & (pos > jnp.where(sg > 0, 0, 1 - jnp.asarray(SHAPE)[ax]))
+    fill = jnp.where(jnp.arange(N) == i, jax.random.randint(k[2], (), 1, N_PARTS), 1)      # beams elsewhere
+    along = ax * 2 + (sg < 0)
+    ori = jnp.where(jnp.arange(N) == i, jnp.where(jax.random.uniform(k[3]) < .7, along ^ jax.random.randint(k[4], (), 0, 2), d3[1]), along)
+    put = seam | (jnp.arange(N) == i)
+    moved = (jnp.where(put, fill, moved[0]), jnp.where(put, ori, moved[1]), jnp.where(put, d3[2], moved[2]))
+    return jax.tree.map(lambda a, b: jnp.where(fits, b, a), d3, moved)
 
 
 def slide(d3, key):

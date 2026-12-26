@@ -25,6 +25,7 @@ from .water import smooth01
 _once = jax.lax.optimization_barrier
 SUN_W = 1361.0
 SEA_CAP = 240.0          # W week/m2/K: the top ~35 m of sea
+CRUST_EVERY = 4
 ASH_FADE = 1 / 42.0      # per week, high haze settling out
 WEEK_S = 604800.0
 
@@ -202,11 +203,21 @@ def _hazards(w, w0, x, lost, cfg, key):
     height, soil, stress = w.land.height, w.land.soil, w.land.stress
     forest, game, crop, ash, lake = w.life.forest, w.life.game, w.life.crop, w.sky.ash, w.water.lake
 
-    # --- quakes
-    slip, squeeze = hazard.faults(w, cfg)
-    stress = jnp.clip(stress + hazard.load_rate(slip, w.causes.tectonics), 0, 1)
-    strength = hazard.strength_of(w.causes.seed, C)
-    stress, broke, lab = hazard.slip_all(stress, slip, strength, cfg)
+    # --- quakes and volcanoes. Rock is slow, so it is looked at every CRUST_EVERY weeks, or at once if a god has just
+    # strained it to the limit. Vents are fixed places where plates are pushed together; a slipping fault can uncork one.
+    def move(stress):
+        slip, squeeze = hazard.faults(w, cfg)
+        slip, squeeze = _once((slip, squeeze))
+        s, broke, lab = hazard.slip_all(jnp.clip(stress + CRUST_EVERY * hazard.load_rate(slip, w.causes.tectonics), 0, 1),
+                                        slip, hazard.strength_of(w.causes.seed, C), cfg)
+        vent = (hazard.scramble(jnp.arange(C), w.causes.seed + 313) < g.area / 700) & (slip > .1) & (squeeze > -.2) & (height > -1500)
+        shaken = broke | air.around(broke, n).any(1)
+        odds = jnp.where(vent, w.causes.tectonics * (.4 + squeeze) * CRUST_EVERY / (500.0 * 52) * jnp.where(shaken, 60, 1), 0)
+        odds = odds / jnp.maximum(jax.random.uniform(k_volc, (C,)), 1e-9)
+        v = jnp.argmax(odds).astype(jnp.int32)
+        return s, broke, lab, v, odds[v] > 1
+    due = (w.step % CRUST_EVERY == 0) | (stress.max() >= .999)
+    stress, broke, lab, v, blow = jax.lax.cond(due, move, lambda s: (s, jnp.zeros(C, bool), jnp.full(C, -1, jnp.int32), jnp.int32(0), jnp.bool_(False)), stress)
     centre, km2 = hazard.biggest(lab, broke, g.area, C)
     M = hazard.magnitude(km2)
     big = broke.any()
@@ -224,13 +235,7 @@ def _hazards(w, w0, x, lost, cfg, key):
     hit = jnp.argmax(drowned * (.05 + care))
     ev = events.emit(ev, EV["flood"], hit, -1, -1, jnp.clip(.35 + .6 * drowned[hit], 0, 1), drowned[hit] > .2)
 
-    # --- volcanoes: fixed vents where plates are pushed together; a slipping fault nearby can uncork one
-    vent = (hazard.scramble(jnp.arange(C), w.causes.seed + 313) < g.area / 700) & (slip > .1) & (squeeze > -.2) & (height > -1500)
-    shaken = broke | air.around(broke, n).any(1)
-    u = jax.random.uniform(k_volc, (C,))
-    odds = jnp.where(vent, w.causes.tectonics * (.4 + squeeze) / (500.0 * 52) * jnp.where(shaken, 60, 1), 0) / jnp.maximum(u, 1e-9)
-    v = jnp.argmax(odds)
-    blow = odds[v] > 1
+    # --- eruptions
     # a table fits here: chamber size is not simulated, and real eruption sizes follow this power law
     size = jnp.clip(.05 * jax.random.uniform(k_size, (), minval=.008, maxval=1.0) ** -.62, 0, 1)
 

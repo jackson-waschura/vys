@@ -68,4 +68,5 @@ def fire_needed(props, src):
     both = metal(a) & (metal(jnp.clip(b, 0)) | (b < 0))
     out = metal(jnp.arange(props.shape[0]))
     need = jnp.where(out, jnp.where(both, lo + .4 * (hi - lo), .95 * hi), .6 * hi)
-    return jnp.where(src[:, 2] == PR["heat"], need, 0.)
+    won = out & ~both & (src[:, 2] == PR["press"])            # metal squeezed from ore in a hot press
+    return jnp.where((src[:, 2] == PR["heat"]) | won, need, 0.)

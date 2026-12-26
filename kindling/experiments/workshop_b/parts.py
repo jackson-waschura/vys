@@ -27,7 +27,8 @@ ROT = members("shaft", "wheel", "gear", "pinion", "paddle", "stone", "screw", "d
 TOOTHED = members("gear", "pinion")
 RADIUS = table(gear=.45, pinion=.15, wheel=.5, stone=.4, drum=.15, screw=.25, paddle=.5, shaft=.05, crank=.15)
 RIM_GRIP = members("wheel", "gear", "stone", "drum")       # big enough to be pushed round by the rim
-BEARING = table(shaft=.04, wheel=.04, gear=.08, pinion=.08, paddle=.04, stone=.04, screw=.05, drum=.04, crank=.06)
+BEARING = table(shaft=.04, wheel=.04, gear=.08, pinion=.08, paddle=.04, stone=.04, screw=.05, drum=.04, crank=.06,
+                beam=1., hammer=.3, blade=.5, piston=.05, weight=.3, spring=.3)        # turning: m of bearing radius; sliding: share of weight rubbing
 # Section that carries the load: Nm per MPa for turning parts, N per MPa for pushing parts
 CARRY = table(shaft=100., wheel=160., gear=90., pinion=30., paddle=110., stone=160., screw=80., drum=160., crank=90.,
               beam=1000., hammer=800., blade=60., piston=700., weight=800., spring=300., handle=60.)

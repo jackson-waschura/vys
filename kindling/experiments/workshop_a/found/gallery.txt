@@ -1,0 +1,212 @@
+## smelt over 700 C | still | no hands   (hands 0 W, flow 0 W, steam 0 W)
+  z=1                       z=2                       z=3                    
+4  .   .   .   .   .   .     .   .  Fx5 Bx4  .   .     .   .   .   .   .   . 
+3  .  FX5  .   .   .   .     .  pX4 FX5  .   .   .     .   .  FX5  .   .   . 
+2  .  Fx5  .   .   .   .     .  FX5 BX5  .   .   .     .   .   .   .   .   . 
+1  .   .   .   .   .   .     .   .  vX1  .   .   .     .   .   .   .   .   . 
+0  .   .   .   .   .   .     .   .  pZ6  .   .   .     .   .   .   .   .   . 
+  p pinion, B blade, v valve, F grate; then axis (capital = negative), material slot
+Eleven blocks of a clay that hardens in a fire, 510 kg in all. In a gale it heats 13 t of charge a week and gives 100 kW of warmth. It does far less in still air and still water. Its fire takes 28 t of fuel a week and brings a charge to 920 C. Needs two people. Lasts about 25 years.
+
+## crush | still | no hands   (hands 0 W, flow 0 W, steam 319 W)
+  z=0                       z=1                       z=2                       z=3                    
+4  .   .   .   .   .   .     .   .   .   .  py9  .     .   .   .   .   .   .     .   .   .   .   .   . 
+3  .  Fz8  .   .   .   .     .  vy8  .   .  Cy6  .    PZ6 vy6 -x9  .   .   .     .   .   .   .  Uz9  . 
+2 Wy8  .   .   .   .   .    VY9 VY9 #Z9 Vz9 Fz0  .    FY5  .  Fz9  .  #z0  .     .   .   .   .  Fz6 IY6
+1 MX0 SZ0 GY0 Fza  .   .    Uy7 Vz9  .  VY7  .   .    pz9 VY9 VY9 Pz6  .   .     .   .   .   .   .   . 
+0 IY0 CZ0  .  Fza py6  .    TY7 Fza vz9 Gy7 TZ6  .    CZ0 =Z0 Fza IXa  .   .     .   .  Iz9  .   .   . 
+  = beam, # plate, - shaft, G gear, p pinion, C crank, P paddle, T hammer, S stone, W screw, V vessel, I pipe, v valve, U piston, F grate, M weight; then axis (capital = negative), material slot
+44 blocks of a hard heavy composite that is very strong and holds water and a soft tough metal, 6 t in all. Crushes 1.9 t a week, whatever the weather. In a gale it gives 60 kW of warmth and heats 4.9 t of charge a week. Its fire takes 14 t of fuel a week and brings a charge to 850 C. Up to 450 W turns inside it. Needs two people. Lasts about 3 years.
+
+## crush | fast river | no hands   (hands 0 W, flow 971 W, steam 0 W)
+  z=0                       z=1                       z=2                    
+1  .   .   .   .   .   .     .   .   .   .   .   .     .   .   .   .   .  Mx8
+0  .   .   .   .   .  #Z1    .   .   .   .   .  Pz1    .   .   .   .  #z1 Sz9
+  # plate, P paddle, S stone, M weight; then axis (capital = negative), material slot
+Five blocks of a soft tough metal and a hard heavy composite that is very strong and holds water, 1.6 t in all. In a fast river it spins 220 kg of fibre a week and crushes 3.1 t a week. It stands idle in still air and still water, in a fresh wind and in calm deep frost. Up to 970 W turns inside it. Works almost untended. Lasts about 14 years.
+
+## crush | gale | no hands   (hands 0 W, flow 1196 W, steam 0 W)
+  z=0                       z=1                       z=2                    
+4  .   .   .   .   .  #X1    .   .   .   .   .  Py0    .   .   .   .   .   . 
+3  .   .   .   .   .  #X1    .   .   .   .   .  Py0    .   .   .   .   .   . 
+2  .   .   .   .   .  #X0    .   .   .   .   .  Py1    .   .   .   .   .  Cz0
+1  .   .   .   .  Tx0 #z9    .   .   .   .   .  SY9    .   .   .   .   .   . 
+0  .   .   .   .   .  Cz7    .   .   .   .  Cz0  .     .   .   .   .   .  pz0
+  # plate, p pinion, C crank, P paddle, T hammer, S stone; then axis (capital = negative), material slot
+13 blocks of a hard heavy composite that is very strong and holds water, 1.3 t in all. In a gale it crushes 6.9 t a week and spins 130 kg of fibre a week. It stands idle in still air and still water, in a gentle river and in a fast river. Up to 1.2 kW turns inside it. Works almost untended. Lasts about 12 years.
+
+## cut | still | no hands   (hands 0 W, flow 0 W, steam 213 W)
+  z=0                       z=1                       z=2                       z=3                    
+4  .   .   .   .  -y0 #Z0    .   .  vy6  .  vy0  .     .   .   .   .   .   .     .   .   .   .   .   . 
+3  .   .   .   .  vY5 Vz6    .   .  vy6  .  Vz6 Fz5    .   .  vy6 -Ya  .   .     .   .   .  CYa  .   . 
+2  .  =y4  .   .  -y0 Vy0    .  BY4 VY4 #Z4 Vz4 VY0    .   .   .  Fz5  .   .     .   .   .   .   .   . 
+1  .  MY0 Sz6 GY0 VY4 Fz5    .  Uya Vy4 Uy4 VY0 VY4    .  Pz4 VY4 VY4 Pz6  .     .   .   .  VY0  .   . 
+0  .  IY0 CZ0  .  Fza Vy0    .  WY0  .  Vx4 FYa VZ6    .  CZ0 =Z0 Fza IXa  .    Zx0 VY0  .   .  IXa  . 
+  = beam, # plate, - shaft, G gear, C crank, P paddle, B blade, S stone, W screw, V vessel, I pipe, v valve, U piston, F grate, M weight, Z spring; then axis (capital = negative), material slot
+51 blocks of a hard stone and hard glass that holds water, 3 t in all. Gives 49 kW of warmth and cuts 1 t a week, whatever the weather. In a gale it heats 2.5 t of charge a week and presses 160 kg a week. It does far less in still air and still water. Its fire takes 11 t of fuel a week and brings a charge to 910 C. Up to 240 W turns inside it. Needs two people. Lasts about 15 years.
+
+## cut | fast river | no hands   (hands 0 W, flow 1012 W, steam 0 W)
+  z=0                       z=1                       z=2                       z=3                    
+2  .   .   .   .   .   .     .   .   .  vx0  .   .     .   .   .   .   .   .     .   .   .   .   .   . 
+1  .   .   .  vx6  .   .     .   .   .  Bza  .   .     .   .   .   .   .   .     .   .   .   .   .   . 
+0  .   .   .  PX1 Bx4 Bx4    .  PXa PX0 BX4 Oxa Oxa    .   .   .  BX4  .   .     .   .   .   .  -Z6  . 
+  - shaft, O wheel, P paddle, B blade, v valve; then axis (capital = negative), material slot
+13 blocks of hard glass that holds water, 530 kg in all. In a fast river it cuts 2.9 t a week and pulls with 280 W. It stands idle in still air and still water, in a fresh wind and in calm deep frost. Up to 1 kW turns inside it. Needs one person. Lasts about 13 years.
+
+## cut | gale | no hands   (hands 0 W, flow 913 W, steam 0 W)
+  z=0                       z=1                       z=2                    
+4  .   .   .   .   .  Py1    .   .   .   .   .  Py0    .   .   .   .   .   . 
+3  .   .   .   .   .  #X1    .   .   .   .   .  Py1    .   .   .   .   .   . 
+2  .   .   .   .  Uy0 #X0    .   .   .   .  By0 Py1    .   .   .   .  Uy0  . 
+1  .   .   .   .   .   .     .   .   .   .   .  BY4    .   .   .   .   .  OY0
+0  .   .   .   .   .  Cz0    .   .   .   .  OY6 BY4    .   .   .   .   .   . 
+  # plate, O wheel, C crank, P paddle, B blade, U piston; then axis (capital = negative), material slot
+14 blocks of timber and a burnable rock that burns hot, 290 kg in all. In a gale it cuts 4.8 t a week. It stands idle in still air and still water, in a gentle river and in a fast river. Up to 910 W turns inside it. Works almost untended. Lasts about 14 years.
+
+## lift | still | no hands   (hands 0 W, flow 0 W, steam 0 W)
+  z=2                       z=3                    
+3  .  -y0 vY5 Zz5  .   .     .  vy0  .   .   .   . 
+2  .  #Z0 Vz6 Fz5  .   .     .  Vz6 Fz5  .   .   . 
+1  .   .  Vy0 VY0  .   .     .  Vy6 VY0 Fy5  .   . 
+0  .   .  Fz5 VZ8 Fz5  .     .  Fz5  .  vZ6 pZ1  . 
+  # plate, - shaft, p pinion, V vessel, v valve, F grate, Z spring; then axis (capital = negative), material slot
+20 blocks of a clay that hardens in a fire and a soft tough metal, 1.3 t in all. Gives 37 kW of warmth and heats 2.3 t of charge a week, whatever the weather. In a gale it raises 11,000 m3 of water by a metre each week. It stands idle in calm deep frost. Its fire takes 6.7 t of fuel a week and brings a charge to 530 C. Needs two people. Lasts about 17 years.
+
+## lift | gale | no hands   (hands 0 W, flow 522 W, steam 0 W)
+  z=2                       z=3                    
+3  .   .   .   .   .   .     .   .   .   .  Py1  . 
+2  .   .   .   .  #y1  .     .   .   .   .  Py1  . 
+1  .   .   .   .   .   .     .   .   .   .  CXa  . 
+0  .   .   .   .   .   .     .   .   .   .  WYa  . 
+  # plate, C crank, P paddle, W screw; then axis (capital = negative), material slot
+Five blocks of hard glass that holds water and fibre, 170 kg in all. In a gale it raises 16,000 m3 of water by a metre each week. It stands idle in still air and still water, in a gentle river and in a fast river. Up to 520 W turns inside it. Works almost untended. Lasts about 19 years.
+
+## haul | fast river | no hands   (hands 0 W, flow 893 W, steam 0 W)
+  z=0                       z=1                       z=2                    
+0  .   .   .  #X6  .  UX1    .   .   .  PX1 DX4 DX4    .   .   .  PXa Oxa  . 
+  # plate, O wheel, P paddle, D drum, U piston; then axis (capital = negative), material slot
+Seven blocks of hard glass that holds water and a hard stone, 550 kg in all. In a fast river it pulls with 440 W. It stands idle in still air and still water, in a fresh wind and in calm deep frost. Up to 890 W turns inside it. Needs one person. Lasts about 15 years.
+
+## haul | gale | no hands   (hands 0 W, flow 989 W, steam 0 W)
+  z=0                       z=1                       z=2                       z=3                    
+3  .   .   .   .   .  =z1    .   .   .   .   .  #X1    .   .   .   .   .  Py0    .   .   .   .   .  vx0
+2  .   .   .   .   .   .     .   .   .   .   .  #X1    .   .   .   .   .  Py0    .   .   .   .   .  #Y0
+1  .   .   .   .   .   .     .   .   .   .   .   .     .   .   .   .   .  DY4    .   .   .   .   .   . 
+0  .   .   .   .   .   .     .   .   .   .   .   .     .   .   .   .   .  DY4    .   .   .   .   .   . 
+  = beam, # plate, P paddle, D drum, v valve; then axis (capital = negative), material slot
+Nine blocks of a hard stone and timber, 350 kg in all. In a gale it pulls with 350 W. It stands idle in still air and still water, in a gentle river and in a fast river. Up to 990 W turns inside it. Works almost untended. Lasts about 17 years.
+
+## press | still | no hands   (hands 0 W, flow 0 W, steam 241 W)
+  z=1                       z=2                       z=3                    
+3  .  vy0  .   .   .   .     .   .   .   .   .   .     .   .   .   .   .   . 
+2 #Z0 VY0 Fza  .   .   .     .   .  VY0 VY0  .   .     .  #Z0 Vz0 Fza  .   . 
+1 Uya Vz1 VY0  .   .   .     .   .  VY0  .   .   .     .  Uya VY0 VY0  .   . 
+0 Vz0 Fza VZ8  .   .   .    CZ1  .  Fza  .   .   .     .  Vz0 Fza VZ0  .   . 
+  # plate, C crank, V vessel, v valve, U piston, F grate; then axis (capital = negative), material slot
+24 blocks of hard glass that holds water and a soft tough metal, 1.5 t in all. Gives 30 kW of warmth, presses 2.4 t a week and heats 1.9 t of charge a week, whatever the weather. Its fire takes 5.2 t of fuel a week and brings a charge to 430 C. Up to 240 W turns inside it. Needs two people. Lasts about 18 years.
+
+## spin | gale | no hands   (hands 0 W, flow 320 W, steam 0 W)
+  z=2                       z=3                    
+2  .  #Y1 Sza  .   .   .     .   .  Pz1 Zy5  .   . 
+1  .  IX1  .   .   .   .     .   .   .   .   .   . 
+0 Wy1 =X1  .   .   .   .     .   .   .   .   .   . 
+  = beam, # plate, P paddle, S stone, W screw, I pipe, Z spring; then axis (capital = negative), material slot
+Seven blocks of hard glass that holds water and fibre, 270 kg in all. In a gale it spins 93 kg of fibre a week and crushes 960 kg a week. It stands idle in still air and still water, in a gentle river and in a fast river. Up to 320 W turns inside it. Works almost untended. Lasts about 21 years.
+
+## warm | still | no hands   (hands 0 W, flow 0 W, steam 0 W)
+  z=2                       z=3                    
+4  .   .  Fx5  .   .   .     .   .  Fx5  .   .   . 
+3  .  FX5  .   .   .   .     .   .  FX5  .   .   . 
+2  .  Fx5  .   .   .   .     .  FX5 BX5  .   .   . 
+1  .   .   .   .   .   .     .   .  vX1  .   .   . 
+0  .   .   .   .   .   .     .   .  BZ6  .   .   . 
+  B blade, v valve, F grate; then axis (capital = negative), material slot
+Nine blocks of a clay that hardens in a fire, 460 kg in all. In a gale it heats 15 t of charge a week and gives 100 kW of warmth. It does far less in still air and still water. Its fire takes 29 t of fuel a week and brings a charge to 870 C. Needs two people. Lasts about 27 years.
+
+## smelt | still | no hands   (hands 0 W, flow 0 W, steam 0 W)
+  z=2                       z=3                    
+1  .   .   .   .   .   .     .  FY5  .   .   .   . 
+0  .  FY5  .   .   .   .    Fz5 Vx8 FY5  .   .   . 
+  V vessel, F grate; then axis (capital = negative), material slot
+Five blocks of a soft tough metal and a clay that hardens in a fire, 740 kg in all. Heats 8.2 t of charge a week and gives 27 kW of warmth, whatever the weather. Its fire takes 4.1 t of fuel a week and brings a charge to 570 C. Needs one person. Lasts about 14 years.
+
+## smelt | gale | no hands   (hands 0 W, flow 0 W, steam 0 W)
+  z=2                       z=3                    
+4  .   .   .   .   .   .     .   .  Fx5  .   .   . 
+3  .  FX5  .   .   .   .     .   .  FX5  .   .   . 
+2  .  Fx5  .   .   .   .     .  FX5 BX5  .   .   . 
+1  .   .   .   .   .   .     .   .  vX1  .   .   . 
+0  .   .   .   .   .   .     .   .  BZ6  .   .   . 
+  B blade, v valve, F grate; then axis (capital = negative), material slot
+Eight blocks of a clay that hardens in a fire, 390 kg in all. In a gale it heats 13 t of charge a week and gives 85 kW of warmth. It does far less in still air and still water. Its fire takes 24 t of fuel a week and brings a charge to 870 C. Needs one person. Lasts about 27 years.
+
+## smelt over 700 C | still | with hands   (hands 75 W, flow 0 W, steam 0 W)
+  z=1                       z=2                       z=3                    
+2  .   .   .   .   .   .     .  Fx5  .   .   .   .     .  Uz0  .   .   .   . 
+1  .  FY5  .   .   .   .    FX5 Py0 OY1  .   .   .     .  FX5  .   .   .   . 
+0  .   .   .   .   .   .     .  HX1  .   .   .   .     .   .   .   .   .   . 
+  O wheel, P paddle, H handle, U piston, F grate; then axis (capital = negative), material slot
+Eight blocks of a clay that hardens in a fire and timber, 350 kg in all. Heats 5.6 t of charge a week and gives 48 kW of warmth, whatever the weather. Its fire takes 13 t of fuel a week and brings a charge to 900 C. Up to 75 W turns inside it. Needs two people. Lasts about 26 years.
+
+## crush | still | with hands   (hands 148 W, flow 0 W, steam 0 W)
+  z=3                    
+2  .   .  Hy1  .   .   . 
+1  .   .  Sya =Z1  .   . 
+0  .   .  HX0  .   .   . 
+  = beam, H handle, S stone; then axis (capital = negative), material slot
+Four blocks of hard glass that holds water, 210 kg in all. Crushes 880 kg a week and spins 10 kg of fibre a week, whatever the weather. Up to 150 W turns inside it. Needs two people. Lasts about 25 years.
+
+## cut | still | with hands   (hands 215 W, flow 0 W, steam 0 W)
+  z=1                       z=2                       z=3                    
+0  .  CZ1 ZZ1 ZZ1 CZ1  .     .  BZa BZa BZa BZa  .     .   .  Hz1 HY1 HY1  . 
+  C crank, H handle, B blade, Z spring; then axis (capital = negative), material slot
+Eleven blocks of hard glass that holds water and fibre, 65 kg in all. Cuts 1.3 t a week, whatever the weather. Up to 220 W turns inside it. Needs four people. Lasts about 23 years.
+
+## lift | still | with hands   (hands 146 W, flow 0 W, steam 0 W)
+  z=3                    
+3  .   .   .  Hy0  .   . 
+2  .   .   .  -y1  .   . 
+1  .   .   .  Hz0  .   . 
+0  .   .   .  WY0  .   . 
+  - shaft, H handle, W screw; then axis (capital = negative), material slot
+Four blocks of timber and fibre, 31 kg in all. In still air and still water it raises 6,700 m3 of water by a metre each week. It stands idle in calm deep frost. Up to 150 W turns inside it. Needs two people. Lasts about 17 years.
+
+## haul | still | with hands   (hands 150 W, flow 0 W, steam 0 W)
+  z=1                       z=2                       z=3                    
+0 HZ1  .   .   .   .   .    OZ0  .   .   .   .   .    Hy1  .   .   .   .   . 
+  O wheel, H handle; then axis (capital = negative), material slot
+Three blocks of timber, 40 kg in all. Pulls with 110 W, whatever the weather. Up to 150 W turns inside it. Needs two people. Lasts about 17 years.
+
+## press | still | with hands   (hands 2 W, flow 0 W, steam 243 W)
+  z=0                       z=1                       z=2                       z=3                    
+3  .   .   .   .   .   .     .  vy0  .   .   .   .     .   .   .   .   .   .     .   .   .   .   .   . 
+2  .   .   .   .   .   .    #Z0 VY0 Fza  .   .   .     .   .  VY0 VY0  .   .     .  #Z0 Vz0 Fza  .   . 
+1  .   .   .   .   .   .    Uya Vz1 VY0  .   .   .     .   .  VY0  .   .   .     .  Uya VY0 VY0  .   . 
+0  .  Hz6  .   .   .   .    Vz0 Fza VZ8  .   .   .    CZ1  .  Fza  .   .   .     .  Vz0 Fza VZ0  .   . 
+  # plate, C crank, H handle, V vessel, v valve, U piston, F grate; then axis (capital = negative), material slot
+25 blocks of hard glass that holds water and a soft tough metal, 1.5 t in all. Gives 30 kW of warmth, presses 2.4 t a week and heats 1.9 t of charge a week, whatever the weather. Its fire takes 5.2 t of fuel a week and brings a charge to 430 C. Up to 250 W turns inside it. Needs three people. Lasts about 18 years.
+
+## spin | still | with hands   (hands 296 W, flow 0 W, steam 0 W)
+  z=0                       z=1                       z=2                       z=3                    
+2  .   .   .   .   .   .    #X0  .   .   .   .   .     .   .   .   .   .   .     .   .   .   .   .   . 
+1 HZ1  .   .   .   .   .    SZa  .   .   .   .   .    HX1  .   .   .   .   .     .   .   .   .   .   . 
+0  .   .   .   .   .   .    HZ0  .   .   .   .   .    SZa  .   .   .   .   .    Hx1  .   .   .   .   . 
+  # plate, H handle, S stone; then axis (capital = negative), material slot
+Seven blocks of hard glass that holds water, 430 kg in all. Spins 61 kg of fibre a week and crushes 880 kg a week, whatever the weather. Up to 300 W turns inside it. Needs four people. Lasts about 23 years.
+
+## warm | still | with hands   (hands 75 W, flow 0 W, steam 0 W)
+  z=1                       z=2                       z=3                    
+3  .   .   .   .   .   .     .  Fx5  .   .   .   .     .   .   .   .   .   . 
+2  .   .   .   .   .   .     .  Fx5  .   .   .   .     .   .   .   .   .   . 
+1  .  FY5  .   .   .   .    FX5 Py0 OY1  .   .   .     .  FX5  .   .   .   . 
+0  .   .   .   .   .   .     .  HX1  .   .   .   .     .   .   .   .   .   . 
+  O wheel, P paddle, H handle, F grate; then axis (capital = negative), material slot
+Eight blocks of a clay that hardens in a fire, 420 kg in all. Gives 71 kW of warmth and heats 6.1 t of charge a week, whatever the weather. Its fire takes 18 t of fuel a week and brings a charge to 900 C. Up to 75 W turns inside it. Needs two people. Lasts about 26 years.
+
+## smelt | still | with hands   (hands 4 W, flow 0 W, steam 0 W)
+  z=2                       z=3                    
+2  .   .   .   .   .   .     .   .  Hz5  .   .   . 
+1  .   .   .   .   .   .     .   .  Fz5  .   .   . 
+0  .   .  FY5  .   .   .     .  Fz4 Vx8 FY5  .   . 
+  H handle, V vessel, F grate; then axis (capital = negative), material slot
+Six blocks of a soft tough metal and a clay that hardens in a fire, 780 kg in all. Heats 8.2 t of charge a week and gives 27 kW of warmth, whatever the weather. Its fire takes 4.1 t of fuel a week and brings a charge to 570 C. Up to 3.5 W turns inside it. Needs two people. Lasts about 14 years.

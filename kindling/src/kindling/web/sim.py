@@ -5,8 +5,11 @@ the order of docs/CONTRACTS.md, leaving out the ones not written yet. Everything
 (`history.observe`: notes every week, one quantised frame a season) is compiled from the same source, so a history made in
 a browser has the same form as a recorded one.
 """
+import dataclasses
+import hashlib
 import importlib
 import inspect
+from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -14,7 +17,7 @@ from ..core import config as K
 from ..core import names as I
 from ..core.config import Cfg
 from ..core.grid import make_grid
-from ..core.state import Causes, empty_world
+from ..core.state import empty_design, empty_world
 from . import build
 
 # One planet for a phone: 6144 cells, 2048 people, 96 settlements, 96 machine designs.
@@ -102,31 +105,37 @@ def module(cfg, whole=True):
         w2 = jax.tree.map(lambda a, b: a if jnp.issubdtype(b.dtype, jax.dtypes.prng_key) else jnp.asarray(a, b.dtype), sim["step"](w), w)
         eye, notes = O.observe(w, w2, eye)
         return w2, eye, notes
-    m.entry("causes", lambda seed: planet.causes_from_seed(seed), args=dict(seed=i32), outs="causes")
-    m.entry("create", create, args=dict(seed=i32, causes=_causes()), writes=["w", "eye"])
+    m.entry("causes", lambda seed: planet.causes_from_seed(seed), args=dict(seed=i32), outs="causes", cold=True)
+    m.entry("create", create, args=dict(seed=i32, causes=_causes()), writes=["w", "eye"], cold=True)
     m.entry("step", step, reads=["w", "eye"], writes=["w", "eye"], outs="notes")
     m.entry("look", lambda w, eye: O.observe(w, w, eye), reads=["w", "eye"], writes=["eye"], outs="notes")
     m.entry("frame", lambda w, eye: O.snap(w, eye, area), reads=["w", "eye"], writes=["eye"], outs="frame")
 
     # what god actions (viewer/sim/god.js) ask the simulation's own code to do
     flags = jax.ShapeDtypeStruct((cfg.max_people,), bool)
-    m.entry("kill", lambda w, who: kill(w, who, "accident"), reads=["w"], writes=["w"], args=dict(who=flags))
-    m.entry("reroute", lambda w: w.replace(land=w.land.replace(down=reroute(w.land, g).down)), reads=["w"], writes=["w"])
+    m.entry("kill", lambda w, who: kill(w, who, "accident"), reads=["w"], writes=["w"], args=dict(who=flags), cold=True)
+    m.entry("reroute", lambda w: w.replace(land=w.land.replace(down=reroute(w.land, g).down)), reads=["w"], writes=["w"], cold=True)
 
     def lore(w):
         from ..nature.hazard import strength_of
         return dict(strength=strength_of(w.causes.seed, cfg.n_cells), habits=planet.mineral_habits(w))
-    m.entry("lore", lore, reads=["w"], outs="lore")
+    m.entry("grid", lambda: {k: jnp.asarray(getattr(g, k)) for k in ("xyz", "area", "nbr", "dist")}, outs="grid", cold=True)
+    m.entry("lore", lore, reads=["w"], outs="lore", cold=True)
     workshop = importlib.import_module("kindling.workshop")
     if hasattr(workshop, "evaluate"):
-        d = jax.eval_shape(lambda: jax.tree.map(lambda x: x[0], w_like_design(cfg)))
+        d = jax.eval_shape(empty_design)
         m.entry("measure", lambda w, design: workshop.evaluate(design, w.mats, w.causes), reads=["w"], args=dict(design=d), outs="measured")
     return m, meta(cfg, sim)
 
 
-def w_like_design(cfg):
-    from ..core.state import empty_design
-    return empty_design(1)
+def fingerprint():
+    """Changes whenever the source that goes into the module does."""
+    root = Path(__file__).parent.parent
+    h = hashlib.sha256()
+    for d in ("core", "web", "world", "history", *INITS, "workshop", "god"):
+        for f in sorted((root / d).glob("**/*.py")):
+            h.update(f.relative_to(root).as_posix().encode() + f.read_bytes())
+    return h.hexdigest()[:16]
 
 
 def meta(cfg, sim):
@@ -142,7 +151,7 @@ def meta(cfg, sim):
         for p in a["params"]:
             p["whole"] = isinstance(spec.ACTIONS[a["type"]][1][p["name"]][1], int)
     return dict(
-        cfg=dict(vars(cfg)) if hasattr(cfg, "__dict__") else {}, source=sim["source"], packages=sim["packages"],
+        cfg=dataclasses.asdict(cfg), source=sim["source"], packages=sim["packages"], fingerprint=fingerprint(),
         limits={k: list(v) for k, v in LIMITS.items()}, acts=acts, no_place=sorted(spec.NO_PLACE), cell_optional=sorted(spec.CELL_OPTIONAL),
         names=dict(jobs=I.JOBS, plan=I.PLAN, events=I.EVENTS, parts=I.PARTS, orients=I.ORIENTS, effects=I.EFFECTS, temper=I.TEMPERS,
                    props=I.PROPS, processes=I.PROCESSES),

@@ -31,7 +31,7 @@ def scores(design, prof):
     good = prof.effect[jnp.array(list(ENVS))] / physics.UNIT                       # [weather, effect]
     heat = prof.effect[0, 4] / physics.UNIT[4] * (prof.temp[0] >= jnp.array(BANDS)) * (prof.temp[0] / 1000) ** 3 * 4
     good = jnp.concatenate([good.reshape(-1), heat])
-    cost = 1 + .3 * prof.crew + prof.mass.sum() / 4000 + .01 * (design.part > 0).sum()
+    cost = 1 + .3 * prof.crew + prof.mass.sum() / 4000 + .04 * (design.part > 0).sum()
     s = jnp.log1p(good) * prof.ok * (1 - prof.burst) * prof.life / (prof.life + 40) / cost ** .5
     s = jnp.where(good > .3, s, 0.)
     hands = (design.part == PART["handle"]).any()
@@ -75,11 +75,11 @@ def make_round(mats, causes, avail, batch):
     return jax.jit(one_round)
 
 
-def search(mats, causes, avail, seconds=60, batch=256, seed=0, log=True, rounds=None):
+def search(mats, causes, avail, seconds=60, batch=256, seed=0, log=True, rounds=None, step=None):
     shape = (N_NICHE, ELITES, 6, 5, 4)
     archive = Design(*(jnp.zeros(shape, jnp.int32) for _ in range(3)))
     worth = jnp.zeros((N_NICHE, ELITES))
-    step = make_round(mats, causes, avail, batch)
+    step = step or make_round(mats, causes, avail, batch)
     key = jax.random.key(seed)
     jax.block_until_ready(step(key, archive, worth))                               # compile outside the clock
     t0, n, marks, last = time.time(), 0, [], 0.
@@ -89,7 +89,8 @@ def search(mats, causes, avail, seconds=60, batch=256, seed=0, log=True, rounds=
         if n % 20 == 0 or n < 4:
             w = np.asarray(worth.max(-1))
             marks.append(dict(evals=n * batch, t=round(time.time() - t0, 1), filled=int((w > 0).sum()), total=float(w.sum()),
-                              steam_w=float(saw["steam"]), hottest=float(saw["hot"]), ok=float(saw["ok"])))
+                              fire_work=bool((w[jnp.array([0, 1, 5, 6, 7])] > 0).any()),
+                              hottest=float(saw["hot"]), ok=float(saw["ok"])))
             if log and time.time() - last > 8:
                 last = time.time()
                 print(marks[-1], flush=True)
@@ -102,6 +103,40 @@ def niche_name(i):
     return f"{what} | {who} hands"
 
 
+def gallery(mats, causes, archive, worth, out):
+    """The best machine for each effect in still air, in moving water or wind, with and without hands: picture and words."""
+    from . import bench, draw
+    w = np.asarray(worth[:, 0])
+    wanted, seen, ids = [], set(), []
+    for who in (0, 1):
+        for j in [N_EH - 1 - b for b in range(len(BANDS))] + [e * 8 + k for k in (0, 1, 2, 5, 6, 7, 3, 4) for e in (0, 2, 4)]:
+            wanted.append(who * N_EH + j)
+    hot = {0: False, 1: False}
+    for i in wanted:
+        who, j = divmod(i, N_EH)
+        same = np.asarray(archive.part[i, 0]).tobytes()
+        if w[i] <= 0 or same in seen or (j >= N_EH - len(BANDS) and hot[who]) or (who and (j < N_EH - len(BANDS)) and j >= 8):
+            continue
+        hot[who] |= j >= N_EH - len(BANDS)
+        seen.add(same)
+        ids.append(i)
+    d = jax.tree.map(lambda a: a[jnp.array(ids), 0], archive)
+    prof, info = jax.tree.map(np.asarray, jax.jit(jax.vmap(physics.measure, (0, None, None)))(d, mats, causes))
+    d = jax.tree.map(np.asarray, d)
+    items, text = [], []
+    for n, i in enumerate(ids):
+        one, p = jax.tree.map(lambda a: a[n], d), jax.tree.map(lambda a: a[n], prof)
+        j = i % N_EH
+        env = list(ENVS)[j // 8] if j < 8 * len(ENVS) else 0
+        does = ", ".join(f"{EFFECTS[e]} {p.effect[env, e]:.2g}" for e in np.argsort(-p.effect[env] / physics.UNIT)[:3]
+                         if p.effect[env, e] > physics.UNIT[e])
+        src = f"hands {info['hands_w'][n, env]:.0f} W, flow {info['flow_w'][n, env]:.0f} W, steam {info['steam_w'][n, env]:.0f} W"
+        items.append((one, np.where(info["turns"][n], info["tax"][n], info["sax"][n]), f"{niche_name(i)}\n{does}\n{src}"))
+        text.append(f"## {niche_name(i)}   ({src})\n{bench.ascii_art(one)}\n{designs.describe(one, p, mats)}\n")
+    draw.sheet(items).save(f"{out}/gallery.png")
+    open(f"{out}/gallery.txt", "w").write("\n".join(text))
+
+
 def main():
     from . import bench
     ap = argparse.ArgumentParser()
@@ -109,9 +144,22 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default=None)
     ap.add_argument("--rounds", type=int, default=None)
+    ap.add_argument("--raw", action="store_true")
+    ap.add_argument("--trials", type=int, default=0)
     a = ap.parse_args()
     mats, causes = bench.bench_mats(), bench.earth()
     avail = mats.alive.at[jnp.array([2, 3])].set(False)
+    if a.raw:                                      # only what lies about on the ground: no metals, no glass
+        avail = avail.at[jnp.array([bench.MAT["soft metal"], bench.MAT["hard metal"], bench.MAT["glassy stone"]])].set(False)
+    if a.trials:
+        step = make_round(mats, causes, avail, 256)
+        for s in range(a.trials):
+            *_, w, marks, n = search(mats, causes, avail, seed=100 + s, rounds=a.rounds or 160, log=False, step=step)
+            first = next((m["evals"] for m in marks if m["fire_work"]), None)
+            hot = float(max(m["hottest"] for m in marks))
+            print(f"seed {100 + s}: {n} tried, {marks[-1]['filled']} niches, hottest {hot:.0f} C, "
+                  f"fire first does mechanical work without hands after {first}", flush=True)
+        return
     archive, worth, marks, n = search(mats, causes, avail, a.seconds, seed=a.seed, rounds=a.rounds)
     w = np.asarray(worth[:, 0])
     print(f"{n} machines tried in {marks[-1]['t']} s, {int((w > 0).sum())} of {N_NICHE} niches filled")
@@ -128,6 +176,7 @@ def main():
     if a.out:
         os.makedirs(a.out, exist_ok=True)
         np.savez_compressed(f"{a.out}/archive.npz", part=archive.part, orient=archive.orient, mat=archive.mat, worth=worth)
+        gallery(mats, causes, archive, worth, a.out)
         json.dump(marks, open(f"{a.out}/marks.json", "w"))
     return archive, worth
 

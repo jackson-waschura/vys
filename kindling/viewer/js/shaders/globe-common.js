@@ -1,0 +1,103 @@
+// What the globe, its bakes and the sky share: one tileable noise volume, the dye colours, clouds and air.
+import * as THREE from 'three';
+
+// Plant and earth dyes round the folk ring (hue 0..1), taken from the "Inheritance" study.
+const RING = ['#b8452f', '#d98a3d', '#dcb14c', '#7f9a5a', '#3f8f86', '#3d6d9c', '#5b4f8f', '#a34a78'];
+const RGB = RING.map(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255));
+
+/** Colour of a people from its hue 0..1, as [r, g, b] in 0..1 sRGB. Same numbers as the shader's folkDye(). */
+export function folkColor(h, out = [0, 0, 0]) {
+  h = ((h % 1) + 1) % 1 * 8;
+  const i = Math.floor(h), f = h - i, a = RGB[i % 8], b = RGB[(i + 1) % 8];
+  for (let k = 0; k < 3; k++) out[k] = a[k] + (b[k] - a[k]) * f;
+  return out;
+}
+export const folkCss = h => `rgb(${folkColor(h).map(v => Math.round(v * 255)).join(' ')})`;
+
+export const DYE_GLSL = /* glsl */`
+const vec3 RING[8] = vec3[8](${RGB.map(c => `vec3(${c.map(v => v.toFixed(4))})`).join(',')});
+vec3 folkDye(float h) {
+  h = fract(h) * 8.; int i = int(h);
+  return mix(RING[i & 7], RING[(i + 1) & 7], h - float(i));
+}`;
+
+/** 64^3 texels holding 16 lattice steps of gradient noise: rgb = gradient, a = value, each around .5. */
+function noiseVolume() {
+  const L = 16, S = 4, n = L * S, out = new Uint8Array(n * n * n * 4), g = new Float32Array(L * L * L * 3);
+  let s = 0x9e3779b9;
+  const rnd = () => { s = Math.imul(s ^ (s >>> 15), 0x2c1b3c6d); s = Math.imul(s ^ (s >>> 12), 0x297a2d39); s ^= s >>> 15; return (s >>> 0) / 4294967296; };
+  for (let i = 0; i < L * L * L; i++) {
+    const z = rnd() * 2 - 1, a = rnd() * 6.2831853, r = Math.sqrt(1 - z * z);
+    s = (s + 0x6d2b79f5) | 0;
+    g[i * 3] = r * Math.cos(a); g[i * 3 + 1] = r * Math.sin(a); g[i * 3 + 2] = z;
+  }
+  const v = new Float32Array(n * n * n), at = [0, 1, 2, 3].map(i => (i + .5) / S), fade = at.map(t => t * t * t * (t * (t * 6 - 15) + 10));
+  for (let z = 0, o = 0; z < n; z++) for (let y = 0; y < n; y++) for (let x = 0; x < n; x++, o++) {
+    const X = x >> 2, Y = y >> 2, Z = z >> 2, fx = at[x & 3], fy = at[y & 3], fz = at[z & 3], u = fade[x & 3], w = fade[y & 3], t = fade[z & 3];
+    let sum = 0;
+    for (let c = 0; c < 8; c++) {
+      const i = c & 1, j = c >> 1 & 1, k = c >> 2, q = (((Z + k) & 15) * 256 + ((Y + j) & 15) * 16 + ((X + i) & 15)) * 3;
+      sum += (g[q] * (fx - i) + g[q + 1] * (fy - j) + g[q + 2] * (fz - k)) * (i ? u : 1 - u) * (j ? w : 1 - w) * (k ? t : 1 - t);
+    }
+    v[o] = sum;
+  }
+  const m = n - 1, b = x => Math.max(0, Math.min(255, Math.round(x * 255)));
+  for (let z = 0, o = 0; z < n; z++) for (let y = 0; y < n; y++) for (let x = 0; x < n; x++, o += 4) {
+    const i = (a, b2, c) => v[(c & m) * n * n + (b2 & m) * n + (a & m)];
+    out[o] = b(.5 + (i(x + 1, y, z) - i(x - 1, y, z)) * .5 * S / 4);        // gradient per lattice step, /4
+    out[o + 1] = b(.5 + (i(x, y + 1, z) - i(x, y - 1, z)) * .5 * S / 4);
+    out[o + 2] = b(.5 + (i(x, y, z + 1) - i(x, y, z - 1)) * .5 * S / 4);
+    out[o + 3] = b(.5 + v[o >> 2] * .62);
+  }
+  const t = new THREE.Data3DTexture(out, n, n, n);
+  t.format = THREE.RGBAFormat; t.type = THREE.UnsignedByteType;
+  t.minFilter = t.magFilter = THREE.LinearFilter;
+  t.wrapS = t.wrapT = t.wrapR = THREE.RepeatWrapping;
+  t.generateMipmaps = false; t.unpackAlignment = 4; t.needsUpdate = true;
+  return t;
+}
+
+/** vec4 noise(vec3 p): xyz = gradient (about -1..1), w = value (-1..1). p in lattice steps; repeats every 16. */
+export const NOISE_GLSL = /* glsl */`
+precision highp sampler3D;
+uniform sampler3D uNoise;
+vec4 noise(vec3 p) { return textureLod(uNoise, p * .0625, 0.) * 2. - 1.; }`;
+
+/** Things drawn by one module and read by another. Whoever asks first makes it. */
+export function shared(ctx) {
+  if (ctx.app.cloth) return ctx.app.cloth;
+  const c = ctx.data.manifest.causes || {}, day = Math.min(1.6, Math.max(.35, 24 / (c.day_hours || 24)));
+  // denser air scatters more and thicker; a dim or harsh sun tints it
+  const air = c.air ?? 1.2, sun = c.sun ?? 1, uv = c.uv ?? .1;
+  const u = {
+    uNoise: { value: noiseVolume() },
+    uClouds: { value: null }, uCloudTime: { value: new THREE.Vector4(0, .5, 1, 0) }, uCloudOn: { value: 0 }, uSpin: { value: .35 + .65 * day },
+    uCloudLat: { value: 0 },
+    uSunDir: { value: ctx.view.sun },
+    uAir: { value: new THREE.Vector4(Math.min(1.7, .35 + .55 * air), Math.max(.55, Math.min(1.8, 1.25 - (air - 1.2) * .22)), sun, uv) }
+  };
+  return ctx.app.cloth = { uniforms: u, folkColor, folkCss };
+}
+
+// Clouds: a baked cube of wisps that drifts with the trade winds, let through where the ground below is moist.
+// Two copies of the drift, half a cycle apart, fade into each other so the shear never winds up.
+export const CLOUD_GLSL = /* glsl */`
+uniform sampler2DArray uClouds;
+uniform vec4 uCloudTime;               // drift of copy 1 and 2, weight of copy 1, seconds
+uniform float uCloudOn, uSpin, uCloudLat;
+vec3 drift(vec3 d, float t) {
+  float la = d.z, w = (.55 * cos(la * 5.2) - .28 + .25 * la * la) * uSpin * t, c = cos(w), s = sin(w);
+  return vec3(c * d.x - s * d.y, s * d.x + c * d.y, d.z);
+}
+// moisture (0..1) of the place below d; over the sea a middling value
+float cloudCover(vec3 d, float moist, float sea) {
+  float e = (d.z - uCloudLat) * 4.2, h = (abs(d.z) - .5) * 5., belt = exp(-e * e) * .16 - exp(-h * h) * .07;
+  return mix(moist * .66, .43, sea) + belt;
+}
+vec4 cloudTex(vec3 d) {
+  vec4 a = textureLod(uClouds, faceUV(drift(d, uCloudTime.x)), 0.), b = textureLod(uClouds, faceUV(drift(d, uCloudTime.y)), 0.);
+  return mix(b, a, uCloudTime.z);
+}
+float cloudAmount(vec4 c, float cover) { return smoothstep(.0, .30, c.r - (1.02 - cover)) ; }`;
+
+export { RGB as FOLK_RING };

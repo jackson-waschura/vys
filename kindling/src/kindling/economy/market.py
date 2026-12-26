@@ -32,7 +32,7 @@ def reserve(w):
 
 
 def trade(w, cfg, g):
-    si, S, L = w.sites, cfg.max_sites, K.LINKS
+    si, S = w.sites, cfg.max_sites
     s = jnp.arange(S)[:, None]
     t = jnp.clip(si.link, 0)
     live = (si.link >= 0) & si.alive[:, None] & si.alive[t]

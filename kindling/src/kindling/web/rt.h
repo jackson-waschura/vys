@@ -12,6 +12,7 @@
 #endif
 #define FN static inline __attribute__((always_inline))
 #define SLOW __attribute__((noinline))
+#define COLD __attribute__((noinline, minsize))
 #ifdef __wasm__
 #define fmax_(a, b) __builtin_wasm_max_f32(a, b)
 #define fmin_(a, b) __builtin_wasm_min_f32(a, b)
@@ -216,8 +217,8 @@ FN float pow_(float x, float y) {
   _Bool yinf = __builtin_fabsf(y) == INFINITY;
   v = yinf ? (a == 1.f ? 1.f : (a > 1.f) == (y > 0) ? INFINITY : 0.f) : v;
   _Bool neg = f2b(x) >> 31;
-  v = neg & odd ? -v : v;
-  v = (x < 0) & !isint & !yinf & (a != INFINITY) ? NAN : v;
+  v = (neg & odd) ? -v : v;
+  v = ((x < 0) & !isint & !yinf & (a != INFINITY)) ? NAN : v;
   v = x != x || y != y ? NAN : v;
   return y == 0 || x == 1.f ? 1.f : v;
 }

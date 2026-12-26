@@ -14,6 +14,7 @@ from ..core.struct import struct
 
 WEEK_S = 604800.0
 MS_TO_RAD_WEEK = WEEK_S / 6.371e6
+LEAN = 1.55
 N_WAVES = 28
 N_BANDS = 24
 N_STORMS = 6
@@ -267,29 +268,48 @@ def winds(Ta, decl, causes, al, press):
 
 
 # --- vapour and rain --------------------------------------------------------------------------------------------------
-def vapour(evap, V, T_real, h, wet, Ta, al):
+def vapour(evap, V, T_real, h, wet, Ta, al, sweeps=(14, 14, 16)):
     """Carry vapour (mm) down the wind until it rains out. evap: mm/week entering each column. h: ground height the air
-    must climb. Returns (rain mm/week, humidity 0..1). A few sweeps of the steady balance: entering = leaving."""
+    must climb. Returns (rain mm/week, humidity 0..1). Solves the steady balance, entering = leaving, by a few sweeps on
+    ever finer grids, because vapour crosses half the globe within a week."""
     m = round((h.shape[0] / 6) ** .5)
+    qs = q_sat(T_real)
+    if len(sweeps) > 1 and m % 2 == 0 and m >= 12:
+        half = lambda x: x.reshape(6, m // 2, 2, m // 2, 2).mean((2, 4)).reshape(-1)
+        _, rh = vapour(half(evap), jax.vmap(half, 1, 1)(V), half(T_real), half(h), half(wet), half(Ta), aloft(m // 2), sweeps[:-1])
+        i, w = stencil(m, m // 2)
+        q = (rh[i] * w).sum(-1) * qs
+    else:
+        q = .55 * qs
     s = (V[:, None] + jnp.swapaxes(around(V.T, m), 0, 1).transpose(0, 2, 1)) * .5
     speed = (s * al.chord).sum(-1) * MS_TO_RAD_WEEK                 # rad/week towards neighbour k
-    mix = .05 * al.lap
-    leave = jnp.maximum(speed, 0) * al.out + mix
-    enter = jnp.maximum(-speed, 0) * al.out + mix
-    wring = .85 * (1 - jnp.exp(-jnp.maximum(h[:, None] - around(h, m), 0) / 2200))   # climbing air drops its water
+    climb = around(h, m) - h[:, None]
+    open_ = jnp.exp(-jnp.abs(climb) / 2500)                         # most vapour hugs the ground and is turned aside by a wall
+    mix = .05 * al.lap * open_ ** 1.5
+    leave = jnp.maximum(speed, 0) * al.out * open_ + mix
+    enter = jnp.maximum(-speed, 0) * al.out * open_ + mix
+    wring = .85 * (1 - jnp.exp(jnp.minimum(climb, 0) / 2200))       # climbing air drops its water
     lift = jnp.clip(-(speed * al.out).sum(1) * .30, -.75, 1.5)      # air converging must rise, spreading air sinks
     slope = (al.grad * (around(Ta, m) - Ta[:, None])[:, None, :]).sum(-1)
     lift = lift + .9 * jnp.clip(jnp.sqrt((slope ** 2).sum(-1)) / 45, 0, 1.3)     # warm air rides up over cold at fronts
-    qs = q_sat(T_real)
     out = leave.sum(1)
-    q = .55 * qs
     keep, drop = enter * (1 - wring), enter * wring
+    evap, out, keep, drop, lift, q = jax.lax.optimization_barrier((evap, out, keep, drop, lift, q))
 
     def rate(q):
         rh = jnp.clip(q / qs, 0, 2)
         return (.05 + 1.9 * rh ** 3) * (1 + lift) * wet
-    q = jax.lax.fori_loop(0, 26, lambda _, q: .35 * q + .65 * (evap + (keep * around(q, m)).sum(1)) / (out + rate(q)), q)
-    return rate(q) * q + (drop * around(q, m)).sum(1), jnp.clip(q / qs, 0, 1)
+    rain = lambda q: rate(q) * q + (drop * around(q, m)).sum(1)
+
+    def sweep(_, c):
+        # Second-order relaxation: each sweep also leans on the one before last, which carries news across the grid in
+        # about the square root of the number of plain sweeps.
+        q, old = c
+        new = (evap + (keep * around(q, m)).sum(1)) / (out + rate(q))
+        return jnp.maximum(LEAN * new + (1 - LEAN) * old, 0), q
+    q, old = jax.lax.fori_loop(0, sweeps[-1], sweep, (q, q))
+    q = .5 * (q + old)
+    return rain(q), jnp.clip(q / qs, 0, 1)
 
 
 def storms(key, t, V, Ta, sea, al):

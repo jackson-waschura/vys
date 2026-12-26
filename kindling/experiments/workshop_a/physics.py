@@ -160,7 +160,7 @@ _TIP = np.array([[2., 1., 1.], [3., 1., 1.]], np.float32)
 _FILL = .3            # loads bite fully only once they move at about this share of their proper speed
 
 _BED = .0008          # m3/s of air through a fire bed per sqrt(Pa)
-_FAN = .0022          # m3/s of air into a fire per m/s of wind on it
+_FAN = .0030          # m3/s of air into a fire per m/s of wind on it
 _AIR0 = .0075         # m3/s a fire draws by itself
 _AIRMAX = .08         # m3/s where the bed starts to choke
 _STEAM = 6e-6         # kg/m3 of steam per Pa
@@ -309,7 +309,7 @@ def measure(design: Design, mats: Mats, causes: Causes):
     outlet = piston[:, None] & ~steam[:, None] & ((touch & piston[:, None]) | jet | vjet)
     bellows = outlet.any(-1)
     one_way = (feeds & vair_in[None]).any(-1).astype(jnp.float32) + vjet.any(-1)
-    puff = jnp.where(one_way > 1, .95, jnp.where(one_way > 0, .8, .35))
+    puff = jnp.where(one_way > 1, .95, jnp.where(one_way > 0, .85, .5))
     share = outlet / jnp.maximum(outlet.sum(-1, keepdims=True), 1)
     fan = touch & is_("paddle")[:, None]
 
@@ -435,7 +435,7 @@ def measure(design: Design, mats: Mats, causes: Causes):
         smoke = 1120 * (kg * (excess - .25 * blown / (blown + .02)) + 1.5 * heat / (energy * 1e6 + 1e5)) + 1e-3
         hb = u_boil.sum(-1) * burns
         tb = jnp.maximum(jnp.where(H > 0, tsat[:, :, None], 0.).max(1), 100 * (press0 / 1e5) ** .25)
-        lin = smoke + u_wall + u_lost + u_pot + .35 * u_charge + .6
+        lin = 1.05 * smoke + u_wall + u_lost + u_pot + .35 * u_charge
         const = heat + lin * ta + hb * tb
         k4 = 5.1e-8 * area
         t0 = (ta + 273.) ** 4
@@ -446,7 +446,7 @@ def measure(design: Design, mats: Mats, causes: Causes):
             t = t - f / (lin + hb + 4 * k4 * tk ** 3)
         t = jnp.maximum(t, ta)
         boil = (jnp.maximum(t[:, None] - tsat[:, :, None], 0.) * H).sum(-1) / _LATENT        # kg/s for each piston's room
-        return t, boil, heat, k4 * ((t + 273.) ** 4 - t0), blown
+        return t, boil, heat, k4 * ((t + 273.) ** 4 - t0), blown, smoke
 
     w = jnp.full((K.N_PROBES, N_ACT), -20.)
     p = jnp.zeros((K.N_PROBES, N_ACT))
@@ -466,7 +466,7 @@ def measure(design: Design, mats: Mats, causes: Causes):
         w = settle(jnp.maximum(w - 1.5, -8.), jnp.minimum(w + 1.5, 9.), boil, hold_on, n)
     speed = jnp.where((w > -7.) & alive, jnp.exp2(w), 0.)
     th, tp, ts, tl, p = torques(speed, boil, hold_on)
-    t_fire, _, heat, glow, blown = fire(speed, p)
+    t_fire, _, heat, glow, blown, smoke = fire(speed, p)
 
     # --- power through each train; loads can never take more than arrives after losses
     we = speed * ag
@@ -516,8 +516,10 @@ def measure(design: Design, mats: Mats, causes: Causes):
             ).clip(0) * burns
     charge_dt = .92 * rise
     q_pot = .35 * u_charge * rise * burns                             # into charges standing in pots
-    q_bed = .6 * rise * burns                                         # into lumps lying in the fire itself
-    smelt = ((q_pot + q_bed) / (1000. * charge_dt + 2e5)).sum(-1) * WEEK / 1000
+    q_bed = .05 * smoke * rise * burns                                # into lumps in the fire: more draught, more charge
+    # only charges about as hot as the hottest count towards the temperature the profile reports
+    near = jnp.clip(1.2 - (jnp.where(burns, charge_dt, 0.).max(-1, keepdims=True) - charge_dt) / 150., 0., 1.)
+    smelt = (near * (q_pot + q_bed) / (1000. * charge_dt + 2e5)).sum(-1) * WEEK / 1000
     eff = work * WEEK / 1000 / _PER_KG
     eff = eff.at[:, FX["lift"]].set(work[:, FX["lift"]] * WEEK / (1000 * grav) / 1000)
     eff = eff.at[:, FX["haul"]].set(work[:, FX["haul"]] / 1000)

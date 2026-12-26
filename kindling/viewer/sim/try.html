@@ -1,0 +1,42 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Simulation worker check</title>
+<style>body{font:15px/1.5 system-ui;margin:16px;max-width:46em}pre{white-space:pre-wrap}</style>
+<h1>Simulation worker check</h1>
+<p>Runs the compiled simulation in this browser, times it, goes back, acts, and checks that history repeats.</p>
+<pre id="out">loading</pre>
+<script type="module">
+import { Sim } from './client.js';
+const out = document.getElementById('out'), log = s => { out.textContent += '\n' + s; };
+let ended, frames = 0;
+const sim = new Sim(m => {
+  if (m.event === 'frame') frames++;
+  if (m.event === 'state' && !m.running && m.reason) ended?.(m.reason);
+  if (m.event === 'error') { log('ERROR ' + m.message); ended?.('error'); }
+});
+const until = f => new Promise(r => { ended = r; sim.ask('run', { speed: 'max', until: f }); });
+const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+try {
+  const seed = Number(new URLSearchParams(location.search).get('seed') || 4), target = Number(new URLSearchParams(location.search).get('frames') || 20);
+  let t = performance.now();
+  const m = await sim.ask('create', { seed });
+  log(`${m.title}: ready in ${(performance.now() - t).toFixed(0)} ms; ${m.n_face} cells a side, rules from ${(await sim.ask('load')).packages}`);
+  t = performance.now();
+  await until(target);
+  const ms = (performance.now() - t) / (target * m.steps_per_frame);
+  log(`${target} seasons: ${ms.toFixed(1)} ms a week all in, ${(1000 / ms / 52).toFixed(2)} years a second`);
+  const last = await sim.ask('getFrame', { frame: target }), chunk = await sim.ask('file', { name: 'chunk_00000.bin' });
+  log(`frame ${last.frame}: ${last.sites.length / m.site_fields.length} settlements, ${last.people.length / m.person_fields.length} known people; first chunk ${chunk.length} bytes`);
+  await sim.ask('restore', { frame: 5 });
+  await until(target);
+  log('history repeats after going back: ' + same((await sim.ask('getFrame', { frame: target })).fields, last.fields));
+  const g = await sim.ask('god', { action: { type: 'meteor', cell: 1000, amount: 2000 }, frame: 7 });
+  log(`meteor at frame ${g.frame}, week ${g.step}`);
+  await until(target);
+  log('and is another one after it: ' + !same((await sim.ask('getFrame', { frame: target })).fields, last.fields));
+  log('refused: ' + await sim.ask('god', { action: { type: 'raise', cell: -5 } }).catch(e => `${e.refused} ${e.message}`));
+  const ev = await sim.ask('getTable', { name: 'events' });
+  log(`${ev.length} events; the last: ${ev.at(-1).title}`);
+  log(JSON.stringify(await sim.ask('stats')));
+  log('done');
+} catch (e) { log('FAILED ' + e.message); }
+</script>

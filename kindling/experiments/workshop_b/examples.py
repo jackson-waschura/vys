@@ -43,6 +43,10 @@ def examples():
     e["steam: pot on piston"] = build(boiler + [(2, 1, 1, "piston", "+x", CU), (3, 1, 1, "hammer", "-y", ST)])
     e["steam: inlet valve"] = build(boiler + [(2, 1, 1, "valve", "+x", CU), (3, 1, 1, "piston", "+x", CU), (4, 1, 1, "hammer", "-y", ST)])
     e["steam: both valves"] = build(boiler + [(2, 1, 1, "valve", "+x", CU), (3, 1, 1, "piston", "+x", CU), (4, 1, 1, "hammer", "-y", ST), (3, 2, 1, "valve", "+y", CU)])
+    e["flame: bare"] = build([(1, 0, 1, "grate", "+y", ST), (2, 0, 1, "piston", "+x", CU), (3, 0, 1, "hammer", "-y")])
+    e["flame: valve"] = build([(1, 0, 1, "grate", "+y", ST), (2, 0, 1, "valve", "+x", CU), (3, 0, 1, "piston", "+x", CU), (4, 0, 1, "hammer", "-y")])
+    e["flame: valve, geared by crank"] = build([(1, 1, 1, "grate", "+y", ST), (1, 0, 1, "beam", "+y", ST), (2, 1, 1, "valve", "+x", CU), (3, 1, 1, "piston", "+x", CU), (4, 1, 1, "crank", "+x", FE),
+                    (4, 0, 1, "beam", "+y"), (4, 1, 2, "wheel", "+z", FE), (4, 1, 3, "blade", "+z", FE), (4, 0, 2, "beam", "+y")])
     eng = boiler + [(2, 1, 1, "valve", "+x", CU), (3, 1, 1, "piston", "+x", CU), (4, 1, 1, "crank", "+x", FE), (3, 2, 1, "valve", "+y", CU),
                     (4, 1, 2, "wheel", "+z", FE), (3, 1, 2, "beam", "+x"), (4, 0, 1, "beam", "+y"), (4, 0, 2, "beam", "+y")]
     e["steam engine, winch"] = build(eng + [(4, 1, 3, "drum", "+z")])

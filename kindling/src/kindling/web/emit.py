@@ -943,8 +943,9 @@ class Module:
         return top
 
     # -- bodies ---------------------------------------------------------------------------------------------------------
-    def entry(self, name, body, in_locs, free, targets):
-        out = []
+    def entry(self, name, body, in_locs, free, targets, cold=False):
+        """cold: runs once in a while, so make it small rather than fast."""
+        out, self.cold = [], cold
         self.body(body, in_locs, free, targets, out, name)
         self.entries.append((name, out))
         self.t += 1
@@ -1110,7 +1111,7 @@ class Module:
             return self.known[text] + "();"
         name = f"g{len(self.funcs)}_{re.sub('[^a-zA-Z0-9]+', '_', tag)}_{g.op}"
         src = next((n.src for n in ([g.node] if g.node else [v.node for v in g.store] + g.reduce) if n is not None and n.src), "")
-        self.funcs.append(f"// {g.op} {list(g.shape)} {src}\nstatic SLOW void {name}(void) {{\n{head}{text}\n}}")
+        self.funcs.append(f"// {g.op} {list(g.shape)} {src}\nstatic {"COLD" if self.cold else "SLOW"} void {name}(void) {{\n{head}{text}\n}}")
         self.known[text] = name
         self.stats["functions"] += 1
         return name + "();"

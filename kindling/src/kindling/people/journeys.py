@@ -60,7 +60,7 @@ def comfort(w):
     """People who can live side by side before it grates. More when somebody organises them."""
     st, p = w.sites, w.ppl
     h = jnp.clip(st.head, 0)
-    return 45 + jnp.where((st.head >= 0) & p.alive[h], 1.2 * p.rank[h].clip(0), 0.) + .3 * st.house.clip(0, 400)
+    return 40 + jnp.where((st.head >= 0) & p.alive[h], .45 * p.rank[h].clip(0), 0.) + .15 * st.house.clip(0, 600)
 
 
 def restlessness(w, book):
@@ -75,12 +75,15 @@ def restlessness(w, book):
     yoke = jnp.where(bossed, (1 - p.trust) * (.7 + .5 * p.temper[ld, T["harsh"]] + .3 * p.temper[ld, T["greedy"]]), 0.)
     sick = w.life.plague
     roof = jnp.clip(st.house / jnp.maximum(st.pop, 1), 0, 1)
+    # The bold who count for little in a big place would rather count for something in a small one.
+    big = jnp.clip(jnp.log2(jnp.maximum(st.pop, 1) / 40), 0, 3)[s]
+    ambition = .3 * p.temper[:, T["bold"]].clip(0) * big / (1 + .1 * p.rank.clip(0))
     # Graves, fields, walls and machines hold people to a place more the longer it has stood.
     built = jnp.where(st.machine >= 0, st.count, 0.).sum(1)
-    rooted = .35 * (1 - jnp.exp(-(w.step - st.founded) / (20. * K.STEPS_PER_YEAR))) + .15 * (1 - jnp.exp(-built / 3))
+    rooted = .28 * (1 - jnp.exp(-(w.step - st.founded) / (20. * K.STEPS_PER_YEAR))) + .15 * (1 - jnp.exp(-built / 3))
     pull = rooted[s] + .35 * jnp.where(bossed, p.trust, .5) * (1 + p.temper[:, T["loyal"]]) + .15 * roof[s] \
         + .12 * jnp.log1p(p.rank.clip(0).astype(jnp.float32)) + .3 * jnp.clip((age_years(w) - 45) / 25, 0, 1)
-    push = (1.7 * hunger + .7 * cold + .45 * crowd.clip(0) + .5 * sick)[s] + .6 * yoke \
+    push = (1.7 * hunger + .7 * cold + .6 * crowd.clip(0) + .5 * sick)[s] + .6 * yoke + ambition \
         + .3 * p.temper[:, T["wander"]] + .15 * p.temper[:, T["curious"]]
     return push - pull, crowd
 
@@ -182,7 +185,7 @@ def _depart(w, cfg, g, key, book, lead_row, mum_row, want):
         + 1.5 * ((p.mum == p.uid[boss]) | (p.uid == p.mum[boss]) | ((p.mum == p.mum[boss]) & (p.mum >= 0))) \
         - 1.2 * hue_dist(p.folk, p.folk[boss]) + .25 * p.temper[boss, T["bold"]] + .1 * jnp.log1p(p.fame[boss].clip(0))
     me = jnp.arange(Q) == boss
-    keen = (b >= 0) & (me | (want + tie + .45 * jax.random.gumbel(kj, (Q,)) > .75))
+    keen = (b >= 0) & (me | (want + tie + .45 * jax.random.gumbel(kj, (Q,)) > .55))
     young = a < 15
     m = jnp.clip(mum_row, 0)
     with_mum = (mum_row >= 0) & (p.site[m] == p.site)
@@ -318,7 +321,7 @@ def bands(w, cfg, g, key, book, mum_row, want):
     eager = jnp.where(who >= 0, call[jnp.clip(who, 0)], -9.)
     since = w.step - book[:, G.LEFT]
     rested = (since >= 52) | (since >= 13) & (st.fed < .6)
-    goes = st.alive & rested & (jax.random.uniform(k2, (S,)) < .05 * jnp.clip(eager - 1.15, 0, 1.6)**1.5)
+    goes = st.alive & rested & (jax.random.uniform(k2, (S,)) < .05 * jnp.clip(eager - .8, 0, 1.6)**1.5)
     s = jnp.nonzero(goes, size=B, fill_value=S)[0]
     lead_row = jnp.where(s < S, jnp.append(who, -1)[s], -1)
     none = (jnp.zeros(B, bool), jnp.zeros(B, jnp.int32), jnp.zeros(B, jnp.int32))

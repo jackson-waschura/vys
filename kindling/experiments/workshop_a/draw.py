@@ -43,7 +43,7 @@ def _spokes(n, r, w, h):
 
 
 SHAPES = dict(
-    beam=_prism(.13, 1, 4), plate=_box(.96, .96, .96), shaft=_prism(.07, 1, 8), wheel=_prism(.48, .14, 18) + _prism(.07, 1, 8),
+    beam=_prism(.13, 1, 4), plate=_box(.92, .92, .92), shaft=_prism(.07, 1, 8), wheel=_prism(.48, .14, 18) + _prism(.07, 1, 8),
     gear=_spokes(12, .5, .09, .2) + _prism(.4, .2, 16) + _prism(.07, 1, 8), pinion=_spokes(6, .24, .09, .3) + _prism(.17, .3, 8) + _prism(.07, 1, 8),
     crank=_prism(.07, 1, 8) + _box(.16, .1, .5, (0, .0, .2)) + _prism(.06, .5, 8, .2, 0, .4), paddle=_spokes(6, .5, .05, .7) + _prism(.07, 1, 8),
     handle=_prism(.05, .7, 8) + _prism(.05, .5, 8, .3, .3) + _box(.36, .07, .08, (.15, .1, 0)), hammer=_prism(.06, 1, 6) + _box(.5, .36, .36, (0, .25, 0)),
@@ -61,7 +61,7 @@ def picture(design, tax=None, title="", size=460):
     im = Image.new("RGB", (size, size), (246, 243, 236))
     dr = ImageDraw.Draw(im)
     c30, s30 = np.cos(np.pi / 6), .5
-    proj = lambda p: np.stack([(p[:, 0] - p[:, 2]) * c30 * k + size * .40, (p[:, 0] + p[:, 2]) * s30 * k * .9 - p[:, 1] * k + size * .53], 1)
+    proj = lambda p: np.stack([(p[:, 0] - p[:, 2]) * c30 * k + size * .40, (p[:, 0] + p[:, 2]) * s30 * k * .9 - p[:, 1] * k + size * .56], 1)
     dr.polygon([tuple(q) for q in proj(np.array([[0, 0, 0], [6, 0, 0], [6, 0, 4], [0, 0, 4.]]))], fill=(214, 226, 230), outline=(180, 196, 202))
     for z in (.6, 2, 3.4):          # the river's way
         a, b = proj(np.array([[.3, 0, z], [5.7, 0, z]]))
