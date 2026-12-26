@@ -1,10 +1,11 @@
-"""Planets grown from causes. Public: causes_from_seed, planet_key, init, step, drafts, describe, reroute,
+"""Planets grown from causes. Public: causes_from_seed, planet_key, init, step, drafts, describe, describe_world, reroute,
 accumulate, summarize, geology, mineral_habits, HABIT_NAMES, HABIT_PLACES."""
 import functools
 import jax
 import jax.numpy as jnp
 from . import crust, ore
 from . import ore as _ore
+from ..core.config import Cfg
 from .causes import LIMITS, causes_from_seed
 from .noise import fbm, smooth
 from .ore import HABIT_NAMES, HABIT_PLACES
@@ -23,9 +24,18 @@ def mineral_habits(w):
     return _ore.assign(w.causes, w.key)[0]
 
 
-@functools.partial(jax.jit, static_argnums=1)
+def _size(cfg):
+    """Only the grid matters here, so worlds that differ in people or designs share one compiled function."""
+    return Cfg(n_face=cfg.n_face)
+
+
 def geology(causes, cfg, g, key):
     """How every cell came to be (crust.Geology). `key` is World.key."""
+    return _geology(causes, _size(cfg), g, key)
+
+
+@functools.partial(jax.jit, static_argnums=1)
+def _geology(causes, cfg, g, key):
     return crust.shape(causes, cfg, g, jax.random.fold_in(key, SALT))
 
 
@@ -58,7 +68,7 @@ def _land(causes, cfg, g, key, easy):
 
 def init(w, cfg, g):
     habit, first = _ore.assign(w.causes, w.key)
-    land = _land(w.causes, cfg, g, w.key, habit[first])
+    land = _land(w.causes, _size(cfg), g, w.key, habit[first])
     land["ore"] = land["ore"][:, habit]
     return w.replace(land=w.land.replace(**land))
 
@@ -68,4 +78,4 @@ def step(w, cfg, g, key):
     return w
 
 
-from .drafts import describe, drafts, summarize  # noqa: E402
+from .drafts import describe, describe_world, drafts, summarize  # noqa: E402

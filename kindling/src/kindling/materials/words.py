@@ -14,6 +14,8 @@ def material_kind(props) -> str:
             return "drink" if p[FOO] > .02 else "spirit" if p[IGN] < 130 else "oil" if p[TIT] > .15 else "liquid fuel"
         if p[FOO] > .02:
             return "meal" if p[HRD] < .35 and p[FIB] < .1 else "meat" if p[FIB] >= .1 else "grain"
+        if p[ENR] < 12 and p[D] > 700 and p[TGH] > .25 and .1 < p[FIB] < .6:
+            return "straw-bound clay"
         if p[FIB] > .5:
             return "cord" if p[STR] > 60 else "cloth" if p[TIT] > .3 else "fibre"
         if p[FIB] > .15:
@@ -122,7 +124,7 @@ def describe_material(props) -> str:
         if p[D] < 1500 and kind != "ash" and rock_like and p[CON] < .05 and p[STR] > 3:
             tail.append("keeps heat in")
     head = " ".join([*adj, kind])
-    mass_noun = kind in ("glass", "slag glass", "timber", "tarred cloth", "grain", "meat", "burnable dust", "pulp", "cloth", "fibre", "coal", "cord", "wire",
+    mass_noun = kind in ("glass", "slag glass", "timber", "straw-bound clay", "tarred cloth", "grain", "meat", "burnable dust", "pulp", "cloth", "fibre", "coal", "cord", "wire",
                          "mineral fibre", "ore powder", "ash", "drink", "spirit", "oil", "liquid fuel")
     text = head if mass_noun else ("an " if head[0] in "aeiou" else "a ") + head
     if tail:

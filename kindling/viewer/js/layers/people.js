@@ -192,7 +192,7 @@ export function create(ctx) {
       order.sort(byD); const n = NAMES[ctx.opts.quality]; let used = 0;
       for (let i = 0; i < order.length && used < n; i++) {
         const p = order[i], c = data.cast[p.id], me = p.id === chosen; if (!c || p.far > (me || p.chief ? 160 : 48)) continue;
-        v.set(p.x, p.top + (p.chief ? .25 : 0), p.z).applyMatrix4(W.group.matrix).project(ctx.camera); if (v.z > 1 || Math.abs(v.x) > 1 || Math.abs(v.y) > 1) continue;
+        v.set(p.x, p.top + (p.chief ? 1 : 0), p.z).applyMatrix4(W.group.matrix).project(ctx.camera); if (v.z > 1 || Math.abs(v.x) > 1 || Math.abs(v.y) > 1) continue;
         const x = (v.x * .5 + .5) * view.w, y = (.5 - v.y * .5) * view.h; let clash = false; for (let j = 0; j < used; j++) if (Math.abs(tags[j].x - x) < (tags[j].w + 70) / 2 && Math.abs(tags[j].y - y) < 19) clash = true; if (clash && !me) continue;
         const t = tags[used++]; t.x = x; t.y = y;
         if (t.who !== p.id || t.me !== me) { t.who = p.id; t.me = me; t.e.textContent = c.name; t.w = c.name.length * 8; t.e.style.display = 'block'; t.e.style.fontSize = p.chief || me ? '17px' : '15px'; t.e.style.borderBottom = me ? '2px solid var(--madder,#d8694a)' : p.chief ? '1px solid var(--on-night,#efe7d6)' : 'none'; }

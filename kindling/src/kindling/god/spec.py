@@ -47,7 +47,7 @@ ACTIONS = {
         "gravity": (None, 3., 20., "m/s2"),
         "air": (None, .3, 4., "kg/m3 at sea level"),
         "tectonics": (None, 0., 1., "how fast faults load")}),
-    "drought": ("Take the water out of the ground. Soil needs months of rain to recover.", {
+    "drought": ("Leave the land as a year without rain would: dry ground, failed crops, most of the game dead. Rain mends it slowly.", {
         "radius_km": (80., 3., 500., "extent"),
         "amount": (.9, .05, 1., "share of the soil water, snow and rivers taken")}),
     "quake": ("Load the crust past what it can bear. It gives way next week, and may set off its neighbours.", {

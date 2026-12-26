@@ -9,7 +9,7 @@ from ..core.config import N_MINERAL
 from . import rivers
 from .noise import fbm, smooth
 
-# (short name, where a prospector should look, richest-ground density kt/km2, chance a planet has none, share of
+# (short name, where a prospector should look, density of good ground kt/km2, chance a planet has none, share of
 #  suitable ground that carries any, follows `metal`)
 HABITS = [
     ("bedrock", "bare uplands almost anywhere", 30.0, 0.0, .75, 0.0),
@@ -25,6 +25,8 @@ HABITS = [
     ("star scar", "the rims of impact craters", 7.0, .20, .60, 1.0),
     ("warm red earth", "deeply weathered wet tropics", 14.0, .18, .30, 0.6),
 ]
+RICHEST = 25.0       # times the density above that the luckiest ground can hold
+ENOUGH = 4000.0      # kt of the easiest metal's ore that every planet has somewhere
 HABIT_NAMES = [h[0] for h in HABITS]
 HABIT_PLACES = [h[1] for h in HABITS]
 
@@ -131,7 +133,11 @@ def deposit(geo, causes, cfg, g, key, easy):
     veins = (0.45 * jnp.maximum(suit[:, 0] - 0.4, 0)) ** 1.5 * luck(over[:, easy] + cut[easy] - 1.3)
     rich = suit ** 1.5 * luck(over)
     rich = jnp.where(jnp.arange(N_MINERAL) == easy, jnp.maximum(rich, veins[:, None]), rich)
-    ore = dens * plenty * rich * jnp.asarray(g.area)[:, None]
+    ore = dens * jnp.minimum(plenty * rich, RICHEST) * jnp.asarray(g.area)[:, None]
     # Under a hundredth of the richest ground is not worth calling a deposit.
     ore = jnp.where(ore < 0.01 * dens * jnp.asarray(g.area)[:, None], 0.0, ore)
-    return jnp.clip(ore, 0, 1e6)
+    # Nor may luck and sea leave it all but gone: what is short of a start lies as lodes in the few best upland spots.
+    lode = suit[:, 0] ** .5 * jnp.exp(2.5 * over[:, easy])
+    lode = jnp.where(lode > .05 * lode.max(), lode, 0.0)
+    short = jnp.maximum(ENOUGH - ore[:, easy].sum(), 0.0)
+    return ore.at[:, easy].add(short * lode / jnp.maximum(lode.sum(), 1e-9))

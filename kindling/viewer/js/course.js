@@ -197,9 +197,9 @@ export class Course {
   }
 
   /** Unit vectors, evenly spaced along the roads through a list of cells. `points` of them for drawing from afar, and
-   *  `fine` (per = 14 to a cell) for what rolls on the road itself. at: where the nodes were, to notice when they move. */
+   *  `fine` (20 to a cell) for what rolls on the road itself. at: where the nodes were, to notice when they move. */
   way(cells, G, points) {
-    const per = 14, n = cells.length, raw = this.raw && this.raw.length >= n * per * 3 + 3 ? this.raw : this.raw = new Float64Array(n * per * 3 + 300), at = new Float32Array(n * 3); let o = 0;
+    const per = 20, n = cells.length, raw = this.raw && this.raw.length >= n * per * 3 + 3 ? this.raw : this.raw = new Float64Array(n * per * 3 + 300), at = new Float32Array(n * 3); let o = 0;
     for (let i = 0; i < n; i++) for (let d = 0; d < 3; d++) at[i * 3 + d] = G.node[cells[i] * 3 + d];
     for (let i = 0; i < n - 1; i++) { this.edge(G, cells[i], cells[i + 1], per + 1, raw, o); o += per * 3; }
     const m = (n - 1) * per + 1, s = new Float64Array(m);
@@ -209,7 +209,8 @@ export class Course {
       for (let i = 0, j = 0; i < M; i++) {
         const want = L * i / (M - 1); while (j < m - 2 && s[j + 1] < want) j++;
         const f = Math.min(1, Math.max(0, (want - s[j]) / (s[j + 1] - s[j] || 1)));
-        for (let d = 0; d < 3; d++) out[i * 3 + d] = raw[j * 3 + d] + (raw[j * 3 + 3 + d] - raw[j * 3 + d]) * f;
+        const q = j * 3, a = j > 0 ? q - 3 : q, c = q + 3, e = j < m - 2 ? q + 6 : c;
+        for (let d = 0; d < 3; d++) { const A = raw[a + d], B = raw[q + d], C = raw[c + d], D = raw[e + d]; out[i * 3 + d] = B + .5 * f * (C - A + f * (2 * A - 5 * B + 4 * C - D + f * (3 * (B - C) + D - A))); }
       }
       return out;
     };

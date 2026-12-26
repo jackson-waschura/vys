@@ -275,6 +275,11 @@ def test_working_metal_over_and_over_stops_paying():
         p = jnp.asarray(go(p, [SPIN, HEAT, PRESS][i % 3], [20., 1095., 700.][i % 3])[0])
         best = max(best, float(p[STR]))
     assert best < 1.1 * wire1[STR]
+    for thing in (ORE, FIBRE, jnp.asarray(wire1).at[CON].set(.52)):      # the last is barely a metal
+        pressed = [go(thing, PRESS)[0]]
+        for _ in range(8):
+            pressed.append(go(jnp.asarray(pressed[-1]), PRESS)[0])
+        assert pressed[-1][STR] < 1.15 * pressed[0][STR] and pressed[-1][CON] > .97 * pressed[0][CON]
     oily, _ = go(jnp.asarray(wire1), MIX, 20., b=OIL, frac=.55)
     assert oily == pytest.approx(wire1, rel=.05, abs=.05)      # oil does not glue wire into a solid
 

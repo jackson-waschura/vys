@@ -487,3 +487,11 @@ def test_minerals_keep_their_habits_when_the_sky_changes():
         assert np.array_equal(acts.habits(now), want)
         drifted += not np.array_equal(np.asarray(planet.mineral_habits(now)), want)
     assert drifted                                                          # it would have gone wrong otherwise
+
+
+def test_drought_starves_the_land_and_only_there():
+    w = do(type="drought", cell=AT, amount=1., radius_km=100)
+    far = KM(AT) > 101
+    for a, b in ((w.life.crop, W.life.crop), (w.life.game, W.life.game), (w.water.moist, W.water.moist), (w.water.flow, W.water.flow)):
+        assert float(a[AT]) < .45 * float(b[AT]) and np.array_equal(np.asarray(a)[far], np.asarray(b)[far])
+    assert np.array_equal(np.asarray(w.life.game)[H <= 0], np.asarray(W.life.game)[H <= 0])       # fish do not notice

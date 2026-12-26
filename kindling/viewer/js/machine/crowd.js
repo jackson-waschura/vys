@@ -16,7 +16,7 @@ export class Crowd {
   /** Fixed looks of row i. hue = folk 0..1, seed any number, rank 0..1 deepens the cloth. */
   dress(i, hue, seed, age, bits, size = 1, rich = 0) {
     const { _s, _h, _c, part } = this; complexion(hue, seed, age, _s, _h); dye(hue, _c);
-    const pale = (1 - rich) * (.10 + .34 * (seed * 7.31 % 1)), L = rich ? 1 : .80 + .26 * (seed * 3.77 % 1);
+    const pale = (1 - rich) * (.08 + .62 * (seed * 7.31 % 1) ** 1.6), L = rich ? 1 : .80 + .26 * (seed * 3.77 % 1);
     for (let j = 0; j < 3; j++) _c[j] = Math.min(1, (_c[j] + ([.80, .74, .62][j] - _c[j]) * pale) * L); const grey = (_c[0] + _c[1] + _c[2]) / 3; for (let j = 0; j < 3; j++) _c[j] = _c[j] * .84 + grey * .14;
     part.skin.array.set(_s, i * 3); part.hair.array.set(_h, i * 3); part.cloth.array.set(_c, i * 3);
     part.misc.array[i * 4 + 1] = size; part.misc.array[i * 4 + 3] = bits; this.dirty = true;

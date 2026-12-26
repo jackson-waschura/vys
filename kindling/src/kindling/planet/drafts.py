@@ -135,8 +135,16 @@ def _num(x):
     return _FEW[x] if 0 <= x <= 12 else str(x)
 
 
+def describe_world(w, cfg):
+    """The full sentence about a finished world: what `describe` can say once the map is known. Not for use inside jit."""
+    g = make_grid(cfg.n_face)
+    from . import mineral_habits
+    return describe(jax.device_get(w.causes), jax.device_get(summarize(w.causes, w.land, g)), np.asarray(mineral_habits(w)))
+
+
 def describe(causes, summary=None, habit=None):
-    """One plain sentence: what this world is, and the two or three things that make it hard."""
+    """One plain sentence: what this world is, and the two or three things that make it hard. With causes alone it says
+    nothing about the shape of the land; prefer `describe_world`."""
     c = {k: float(getattr(causes, k)) for k in ("tilt", "ecc", "year_scale", "sun", "uv", "day_hours", "gravity", "air", "water",
                                                "tectonics", "metal")}
     s = {k: np.asarray(v) for k, v in (summary or {}).items()}
@@ -147,7 +155,10 @@ def describe(causes, summary=None, habit=None):
 
     # --- what it looks like ---
     lands, big, islands = int(g("continents", 2)), g("biggest", .6), int(g("islands", 5))
-    if c["water"] > .7 and big < .6:
+    if not s:                                              # only the causes are known, so claim nothing about the map
+        w = c["water"]
+        place = "a sea world" if w > .7 else "a world mostly under water" if w > .55 else "a world half land, half sea" if w > .4 else "a dry world of wide lands"
+    elif c["water"] > .7 and big < .6:
         place = "a sea world of scattered islands"
     elif lands <= 1 or big > .93:
         place = "one great continent ringed by sea" if c["water"] > .4 else "a single vast land with a few small seas"
@@ -156,11 +167,13 @@ def describe(causes, summary=None, habit=None):
     else:
         place = f"{_num(max(2, lands))} separate lands"
     size = "heavy " if c["gravity"] > 13 else "light " if c["gravity"] < 7 else ""
-    place = place if not size else f"a {size.strip()} world of " + place.replace("a sea world of ", "")
+    place = place if not size else f"a {size.strip()} world " + (
+        {"a sea world": "nearly all sea", "a world mostly under water": "mostly under water", "a world half land, half sea": "half land, half sea",
+         "a dry world of wide lands": "of dry wide lands"}[place] if not s else "of " + place.replace("a sea world of ", ""))
 
     # --- what makes it hard, worst first ---
     half = c["year_scale"] / 4                            # calendar years one season lasts
-    how = lambda x: f"about {_num(x)} years" if x >= 1.5 else "more than a year"
+    how = lambda x: f"about {_num(x)} years" if x >= 1.5 else "more than a year" if x > 1.1 else "about a year"
     hard = []
     add = lambda sev, text: hard.append((sev, len(hard), text))
     frozen, scorched = g("frozen", 0.), g("scorched", 0.)
@@ -197,7 +210,7 @@ def describe(causes, summary=None, habit=None):
     if g("shaken", c["tectonics"] * .25) > .13:
         add(.32 + 1.2 * g("shaken", c["tectonics"] * .25), say("the ground breaks along the best harbours and valleys", "quakes keep knocking down whatever is built near the mountains"))
     if g("closed", 0) > .42:
-        add(.25 + .5 * g("closed", 0), "most rivers die in salt basins and never reach the sea")
+        add(.25 + .5 * g("closed", 0), "most rivers die in salt basins and never reach the sea" if g("closed", 0) > .5 else "nearly half the land drains to salt basins, not the sea")
     if g("flat", .3) < .1 and "flat" in s:
         add(.42, "there is hardly any level ground")
     if g("good", .5) < .12:

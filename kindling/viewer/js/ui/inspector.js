@@ -280,7 +280,7 @@ export function create(ctx) {
         const box = drawing.sheet.offsetTop - scroll.scrollTop, seen = box < scroll.clientHeight + 100 && box + H > -40;
         if (seen && (!drawing.drawn || (m.moving && !calm() && now - (drawing.at || 0) > 30))) { drawing.t += Math.min(.1, (now - (drawing.at || now)) / 1000); drawing.at = now; drawing.drawn = true; m.draw(drawing.t); }
       }
-      if (now - at < 350) return;
+      if (now - at < (clock.playing ? 700 : 350)) return;
       at = now;
       const f = w.frame(), key = f ? f.i : -1;
       if (stay !== null && f) { const c = w.personRow(stay, f)?.get('cell') ?? -1; if (c >= 0 && c !== lastCell && !rig.flight && !rig.dragging) { lastCell = c; w.goCell(c, Math.min(rig.height_km, 2)); } }

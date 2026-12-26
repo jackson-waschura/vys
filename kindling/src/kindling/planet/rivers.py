@@ -104,7 +104,8 @@ def reroute(land, g):
     basin = (land.down == self) & fed & (h >= 0) & (h <= h[g.nbr].min(-1))
     # A world with no sea at all still needs somewhere for water to end up.
     base = (h < 0) | basin | (self == jnp.argmin(h))
-    return land.replace(down=steepest(fill(h, base, g, _tilt(n), land.down), base, g))
+    # A quarter of the fall that `init` leaves everywhere, so ground nobody touched keeps the rivers it has.
+    return land.replace(down=steepest(fill(h, base, g, _tilt(n) * 0.25, land.down), base, g))
 
 
 def _tilt(n):

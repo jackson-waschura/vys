@@ -279,6 +279,7 @@ void main() {
       }
       for (let i = marchRows.length - 1; i >= 0; i--) { const x = marchRows[i]; if (view.time - x.seen > 6) { free.push(x.march.row); x.march = null; marchRows.splice(i, 1); } }
     }
+    marks.mesh.material.depthTest = dist < 12;                     // from above, hills must not cut holes in a wide mark
     marks.show(nm); plumes.show(np); marches.show(nr); stats.marks = nm;
   }
 

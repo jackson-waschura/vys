@@ -154,7 +154,8 @@ def test_seldom_fooled():
 
 class Toy:
     """Person 3 founds a breakaway in week 45 if alive (planted cause). Hunger strikes site 1 then too, whoever lives, and
-    its head is person 5 (planted non-cause). A fire comes in one history out of ten (luck)."""
+    its head is person 5 (planted non-cause). Rule over person 0's place falls in week 45 if person 0 is alive, but also in the
+    weeks right after they are taken away: the shock of the removal itself, which must not pass for the event."""
     __name__ = "toy"
 
     @staticmethod
@@ -164,9 +165,9 @@ class Toy:
         live = (w.ppl.alive & (w.ppl.uid == 3)).any()
         ev = events.emit(w.ev, EV["split"], 0, 0, 3, .5, now & live & (u[0] < .95))
         ev = events.emit(ev, EV["famine"], 30, 1, -1, .4, now & (u[1] < .95))
-        ev = events.emit(ev, EV["fire"], 60, -1, -1, .5, now & ((u[2] < .1) | (jax.random.key_data(w.key).sum() * 0 + w.causes.seed == 1)
-                                                               & (w.next_uid == 9)))
-        return w.replace(ev=ev, next_uid=jnp.where(now, 10, w.next_uid))
+        lead = (w.ppl.alive & (w.ppl.uid == 0)).any()
+        ev = events.emit(ev, EV["collapse"], 0, 0, 0, .5, jnp.where(lead, now & (u[2] < .95), w.step < 32))
+        return w.replace(ev=ev)
 
 
 SYSTEMS = (Toy(),)
@@ -214,13 +215,18 @@ def test_planted_non_cause_is_cleared(recorded):
     assert a["without_uid"] == 5 and a["verdict"] == "anyway" and "probably have happened anyway" in a["text"]
 
 
+def test_shock_of_the_removal_is_not_counted(recorded):
+    from kindling.watcher.ask import Try
+    e, a = ask_toy(recorded, "collapse", save=False, only=[Try("person", "without the leader,", 25, {}, {"kill": 0}, uid=0)])
+    assert a["split_step"] == 25 and a["from_step"] >= 32 and a["with_same"] >= 9 and a["same"] == 0
+
+
 def test_time_budget_and_no_culprit(recorded):
     _, a = ask_toy(recorded, "famine", trials=5000, budget_s=1.)
     assert 1 < a["trials"] < 5000 and a["trials"] == a["with_trials"]
-    past = ask._Past(recorded)
     fire = {"id": 9, "kind": "fire", "step": 45, "cell": 60, "a": -1, "b": -1, "site_uid": -1, "causes": [], "mag": .5, "design": -1, "uid": -1}
     x = watcher.why(fire, recorded, save=False)
-    assert x["trials"] == 0 and past.events and "9" not in (recorded / "why.json").read_text().split(":")[0]
+    assert x["trials"] == 0 and x["text"]
 
 
 def test_changes_touch_one_thing():

@@ -221,7 +221,7 @@ def _mechanics(ds, pr, g, air):
     inv = lambda c: jnp.where(c != 0, 1 / jnp.where(c == 0, 1, c), 0.)
     back = {d: inv(fwd[into[d]]) for d in (0, 2, 4)}
     back.update({d + 1: nbr(fwd[into[d]], d + 1, 0.) for d in (0, 2, 4)})
-    seed = moves & (paddle | is_("piston") | (h_T > 0))
+    seed = moves & (paddle | is_("piston") | is_("screw") | (h_T > 0))
     BIG = 1000.
     wall_ = [jnp.where(back[d] != 0, 0., BIG) for d in range(6)]
 

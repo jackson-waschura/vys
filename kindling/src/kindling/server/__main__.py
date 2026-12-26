@@ -65,6 +65,13 @@ def main(argv=None):
             p.error(f"there is no recording {a.resume!r} in {a.runs}")
         import json
         cfg, first = Cfg(**json.loads(run.read_text())["cfg"]), ("open", {"name": a.resume})
+    where = "0.0.0.0" if a.lan else "127.0.0.1"
+    with socket.socket() as probe:                   # before anything is grown
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((where, a.port))
+        except (OSError, OverflowError) as e:
+            p.error(f"port {a.port} cannot be used ({e}); is another planet running? Choose one with --port")
     live = Live(Backend(cfg), a.runs, speed=speed, until_frames=round(a.years * STEPS_PER_YEAR / 13) if a.years else None)
     hosts = ()
     if a.lan:
@@ -74,7 +81,7 @@ def main(argv=None):
         for h in nets or [name]:
             print(f"  http://{h}:{a.port}/")
     print(f"Open http://localhost:{a.port}/   (Ctrl+C ends; recordings are kept in {a.runs})", flush=True)
-    web.run_app(make_app(live, viewer_dir=a.viewer, hosts=hosts, first=first), host="0.0.0.0" if a.lan else "127.0.0.1",
+    web.run_app(make_app(live, viewer_dir=a.viewer, hosts=hosts, first=first), host=where,
                 port=a.port, print=None)
 
 

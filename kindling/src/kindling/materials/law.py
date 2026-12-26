@@ -36,6 +36,12 @@ def sg(x, at, width):
     return jax.nn.sigmoid((x - at) / width)
 
 
+def gate(x, at, width):
+    """Like `sg` for x >= 0, but exactly 0 at x = 0 and below: what does not happen leaves no trace however often repeated."""
+    floor = 1 / (1 + np.exp(at / width))
+    return jnp.maximum(sg(x, at, width) - floor, 0.) / (1 - floor)
+
+
 def brittle(tough, loss):
     """Metal losing toughness. It stays just tough enough to be known as metal, or it would pass for ore."""
     return jnp.maximum(tough * (1 - loss), jnp.minimum(tough, .16))
@@ -168,7 +174,7 @@ def react_full(pa, pb, frac, process, temp, key):
         fine = 1 - sg(p[STR], 4., .8)                         # powder: more surface, reacts sooner
 
         acid = sg(q[TOX], .55, .05) * (1 - qorg) * (1 - sg(q[MLT], 250., 40.))
-        bite = sg(acid * have(5.), .5, .07)
+        bite = gate(acid * have(5.), .5, .07)
         sludge = p.at[STR].set(.8).at[HRD].set(1.).at[MLT].set(p[MLT] * .8).at[TGH].set(.05).at[TOX].set(
             jnp.clip(p[TOX] + .12, 0, 1)).at[TIT].set(.08).at[D].set(p[D] * .72)
         salt = Stuff([2300., 3., .05, 1.8, 640., NO_FIRE, 0., .08, 0., .22, 0., .2])
@@ -236,7 +242,7 @@ def react_full(pa, pb, frac, process, temp, key):
     char2 = sg(T, jnp.maximum(A[IGN], B[IGN]) + 70, 25.)
     stewed = oa * ob * jnp.maximum(jnp.maximum(liquid_a * liquid_b, char2), press * jnp.maximum(sta, stb))
     joined = jnp.clip(jnp.maximum(jnp.maximum(fused, held), jnp.maximum(gritty, stewed)), 0, 1)
-    joined = sg(joined, .5, .07)
+    joined = gate(joined, .5, .07)
     salty = lambda p, n: n * sg(p[MLT], 450., 40.) * (1 - sg(p[MLT], 1000., 30.)) * (1 - sg(p[TOX], .3, .04))
     cure = jnp.clip(6 * (fb * salty(B, nb) * sg(A[FOO], .02, .005) + fa * salty(A, na) * sg(B[FOO], .02, .005)), 0, 1)
 
@@ -330,12 +336,12 @@ def react_full(pa, pb, frac, process, temp, key):
     light = m.at[ENR].set(lerp(m[ENR], 48., .5)).at[IGN].set(95.).at[D].set(800.).at[MLT].set(-90.).at[
         TOX].multiply(.6).at[FOO].multiply(.1).at[HRD].set(0.).at[STR].set(.05)
     raw = org * (1 - sg(m[MLT], 3000., 60.))
-    char = raw * sg(T, m[IGN] + 70 + 295 * liquid, 18.)
+    char = raw * sg(T, m[IGN] + 70 + 295 * liquid, 8.)
     coke = m.at[D].set(lerp(620., .75 * m[D] + 200., sg(m[MLT], 1200., 100.))).at[STR].set(lerp(m[STR], 7., .75)).at[TGH].set(.09)
     coke = coke.at[HRD].set(2.).at[MLT].set(3400.).at[IGN].set(jnp.clip(m[IGN] + 90, 330., 640.)).at[
         ENR].set(jnp.minimum(29. + .08 * m[ENR], 1.9 * m[ENR])).at[CON].set(.3).at[FIB].multiply(.12).at[TOX].multiply(
         .25).at[FOO].set(0.).at[TIT].set(.12)
-    ashen = org * sg(T, m[IGN] + 260 + 1750 * (.6 - air), 10.)
+    ashen = org * sg(T, m[IGN] + 260 + 1750 * (.6 - air), 6.)
     grey = ash_p.at[TOX].set(.1 + .6 * m[TOX]).at[MLT].set(720 + 600 * jnp.clip(m[TOX], 0, .5))
     m = lerp(lerp(lerp(m, light, vapour), coke, char * (1 - vapour)), grey, ashen)
 
@@ -370,19 +376,21 @@ def react_full(pa, pb, frac, process, temp, key):
     was = [p[STR] / worked(p, classes(p)[1]) for p in (pa, pb)]
     limit = worked(m, met) * jnp.maximum(metal_limit(m[HRD]), jnp.maximum(*was))
     m = m.at[STR].set(lerp(m[STR], jnp.minimum(m[STR], limit), met))
-    rust = sg(met * sg(air, .45, .03) * sg(T, .6 * m[MLT] + 260, 40.), .5, .07)
+    rust = gate(met * sg(air, .45, .03) * sg(T, .6 * m[MLT] + 260, 40.), .5, .07)
     scaly = m.at[D].multiply(.68).at[STR].set(9.).at[TGH].set(.06).at[HRD].set(lerp(m[HRD], 5., .5)).at[MLT].set(
         jnp.clip(m[MLT] * .8 + 350, 600., 2600.)).at[CON].set(.11).at[TIT].set(.12).at[FIB].multiply(.1)      # scale: too far gone to smelt back
     m = lerp(m, scaly, rust)
 
-    # pressing: loose things pack
+    # pressing: loose things pack, and gain by how much closer they get, so a packed thing gains nothing more
     pack = press * sg(m[HRD], .02, .01) * (1 - sg(m[TIT], .42, .03)) * (1 - met)
-    m = m.at[TIT].set(lerp(m[TIT], .62 * org * sg(m[FIB], .25, .04) + .34 * (1 - org * sg(m[FIB], .25, .04)), pack))
-    m = m.at[D].multiply(1 + .45 * pack * (1 - sg(m[D], 1800., 300.))).at[STR].multiply(1 + .5 * pack).at[TGH].add(.12 * pack * org)
+    snug = jnp.maximum(m[TIT], lerp(.34, .62, org * sg(m[FIB], .25, .04)))
+    closer = pack * (snug - m[TIT])
+    m = m.at[TIT].add(closer).at[D].multiply(1 + .87 * closer * (1 - sg(m[D], 1800., 300.))).at[
+        STR].multiply(1 + .96 * closer).at[TGH].add(.23 * closer * org)
 
     # Ore only comes from ore. Metal half eaten, half burnt or lost in slag must not smelt into some other metal.
     had = jnp.maximum(classes(pa)[2], classes(pb)[2])
-    m = m.at[CON].set(lerp(m[CON], jnp.minimum(m[CON], .12), sg(classes(m)[2] - had, .25, .06)))
+    m = m.at[CON].set(lerp(m[CON], jnp.minimum(m[CON], .12), gate(classes(m)[2] - had, .25, .06)))
 
     # --- tidy ---
     burns = m[ENR] > 1.

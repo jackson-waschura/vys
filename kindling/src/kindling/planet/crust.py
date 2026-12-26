@@ -62,12 +62,26 @@ def _spread_points(key, n, tries=12):
     return jax.lax.fori_loop(1, n, body, jnp.zeros((n, 3)).at[0].set(cand[0, 0]))
 
 
-def make_plates(key, tect, k_max, k_lo, k_hi) -> Plates:
+def plate_spin(seed, k):
+    """[k,3] how each plate turns, from the planet's seed and the plate's id. `nature.hazard.faults` works out the same
+    numbers for its quakes and vents, so today's shaking follows from the motion that raised the mountains. A test
+    fails if the two drift apart."""
+    def scramble(x, salt):
+        x = x.astype(jnp.uint32) * jnp.uint32(2654435761) + salt.astype(jnp.uint32) * jnp.uint32(40503)
+        x = (x ^ (x >> 15)) * jnp.uint32(2246822519)
+        x = (x ^ (x >> 13)) * jnp.uint32(3266489917)
+        return ((x ^ (x >> 16)) >> 8).astype(jnp.float32) / 16777216.0
+    seed = jnp.asarray(seed, jnp.int32)
+    return jnp.stack([scramble(jnp.arange(k), seed * 3 + 11 + i) * 2 - 1 for i in range(3)], -1)
+
+
+def make_plates(key, tect, k_max, k_lo, k_hi, spin=None) -> Plates:
+    """`spin` None draws the plates' motion here; otherwise it is given."""
     k = jax.random.split(key, 6)
     count = k_lo + (k_hi - k_lo) * jnp.clip(0.55 * tect + 0.45 * jax.random.uniform(k[0]), 0, 1)
     used = jnp.arange(k_max) < jnp.round(count)
     size = jnp.clip(0.13 * jax.random.normal(k[1], (k_max,)), -0.22, 0.30)
-    spin = jax.random.normal(k[2], (k_max, 3)) * 0.62
+    spin = jax.random.normal(k[2], (k_max, 3)) * 0.62 if spin is None else spin
     return Plates(_spread_points(k[3], k_max), jnp.where(used, size, -9.0), spin,
                   jax.random.uniform(k[4], (k_max,)), 0.10 + 0.08 * jax.random.uniform(k[5]))
 
@@ -102,12 +116,32 @@ def _most(terms):
     return jnp.max(terms, -1)
 
 
+WHOLE = 2.0 ** 30
+
+
+def _ranked(x, area):
+    """(order from lowest to highest, share of the surface up to and including each, in units of 1/WHOLE). Whole numbers,
+    because a million small areas added up in float32 drift by several percent."""
+    o = jnp.argsort(x, stable=True)
+    return o, jnp.cumsum(jnp.round(area / area.sum() * WHOLE).astype(jnp.int32)[o])
+
+
+def _in_pieces(f, n, *cols):
+    """f over the cells a piece at a time. Every plate, vent and crater is compared with every cell in there, and on the
+    finest grid holding all of that at once would take gigabytes."""
+    k = 1
+    while n % (2 * k) == 0 and n // (2 * k) >= 64:
+        k *= 2
+    cut = lambda x: x.reshape(6 * k, n * n // k, *x.shape[1:])
+    return jax.tree.map(lambda x: x.reshape(6 * n * n, *x.shape[2:]),
+                        jax.lax.map(lambda c: f(*c), jax.tree.map(cut, cols)))
+
+
 def sea_level(h, area, water):
     """Height with the given share of the surface below it."""
-    o = jnp.argsort(h, stable=True)
-    hs, cum = h[o], jnp.cumsum(area[o])
-    k = jnp.clip(jnp.searchsorted(cum, water * cum[-1]), 1, h.shape[0] - 1)
-    return 0.5 * (hs[k - 1] + hs[k])
+    o, cum = _ranked(h, area)
+    k = jnp.clip(jnp.searchsorted(cum, (water * WHOLE).astype(jnp.int32)), 1, h.shape[0] - 1)
+    return 0.5 * (h[o[k - 1]] + h[o[k]])
 
 
 def settle_sea(h, g, water, tilt, keep, down, rounds=3):
@@ -121,8 +155,8 @@ def settle_sea(h, g, water, tilt, keep, down, rounds=3):
         h = h - sea_level(h, area, water)
         size = rivers.patch_area(h < 0, g)
         sea = (h < 0) & (size > jnp.minimum(SEA_KM2, 0.999 * size.max()))
-        base = sea | keep
         low = jnp.where(sea, h, jnp.maximum(h, 0.5))
+        base = sea | (keep & (low <= low[g.nbr].min(-1)))       # a floor that has found a way down is no basin
         h = jnp.where(sea, h, rivers.fill(low, base, g, tilt, down))
         return h, rivers.steepest(h, base, g)
     return jax.lax.fori_loop(0, rounds, once, (h, down))
@@ -163,34 +197,14 @@ def rough_rain(h, g, R, sweeps):
     return jnp.clip(m * belt * lift, 0, 1)
 
 
-def shape(causes, cfg, g, key) -> Geology:
-    p, area = jnp.asarray(g.xyz), jnp.asarray(g.area)
-    K = lambda n: jax.random.fold_in(key, n)
-    finest = 1.5 * 1.5708 / cfg.n_face
-    specs = [(30 + a, 1.7, 6, .55) for a in range(3)] + [(33 + a, 1.7, 6, .55) for a in range(3)] + [
-        (8, 2.6, 3, .5), (9, 3.0, 3, .5), (11, 1.9, 3, .5), (12, 7.0, 6, .68), (13, 5.0, 5, .6), (15, 6.0, 3, .5),
-        (17, 7.0, 3, .5), (20, 4.0, 4, .5)]
-    f = fields(p, key, specs, finest)
-    warp, warp_old = jnp.stack(f[:3], -1), jnp.stack(f[3:6], -1)
-    n_along, n_fold, n_swell, n_rough, n_sea, n_cone, n_rim, n_soft = f[6:]
-    tect, R = causes.tectonics, 9.8 / causes.gravity
-    vigour = 0.35 + 0.85 * tect          # how tall the belts stand
-
-    # --- plates now, and an older arrangement whose mountains are nearly gone ---
-    pl = make_plates(K(1), tect, PLATES, 6, PLATES)
-    q = p + pl.warp * warp
-    a, x, close, speed = contacts(pl, p, q)
-    old = make_plates(K(3), jnp.float32(.5), OLD_PLATES, 5, OLD_PLATES)
+def _raise(causes, pl, old, p, f, u, K, vigour, finest):
+    """Everything that builds or breaks ground before the first rain, for the cells at p. u is a cell's rank by height
+    above the shore, f the noise fields of `shape`. -> (height, how it came about)"""
+    tect = causes.tectonics
+    warp, warp_old = f[:, :3], f[:, 3:6]
+    n_along, n_fold, n_swell, n_rough, n_sea, n_cone, n_rim, _ = f[:, 6:].T
+    a, x, close, speed = contacts(pl, p, p + pl.warp * warp)
     _, xo, closeo, _ = contacts(old, p, p + 0.14 * warp_old)
-
-    # --- where continents are: rank a smooth field so that the wanted share of ground stands above the sea ---
-    s = _score(pl, q)
-    mix = jax.nn.softmax(s * 14.0, -1)                   # plates carry continents, but coasts need not follow borders
-    lumps = jnp.where(jax.random.uniform(K(5)) < .4, 0.9, 1.25)
-    raw = 1.5 * (mix @ (pl.buoy - 0.5)) * 2 + 0.75 * fbm(p * lumps, K(6), 1.0, 7, 0.56, finest)
-    o = jnp.argsort(raw, stable=True)
-    rank = jnp.zeros_like(raw).at[o].set(jnp.cumsum(area[o]) / area.sum())
-    u = rank - causes.water
     cont = smooth(u, -0.17, -0.05)
     h = _hypsometry(u)
 
@@ -256,19 +270,46 @@ def shape(causes, cfg, g, key) -> Geology:
     h = h + (depth * bowl).sum(-1)
     crater = (hit * smooth(1.35 - z, 0, .3)).max(-1)
 
+    fire = 0.25 + 0.75 * smooth(tect, 0.03, 0.4)          # a dying crust melts little rock
+    return h, (a.astype(jnp.int32), cont, x.min(-1), xo.min(-1), _most(push * _bell(x, .07)), fire * _most(pull * _bell(x, .06)),
+               _most(speed * _bell(x, 0.055)), arc * fire, root, old_root, hot, crater)
+
+
+def shape(causes, cfg, g, key) -> Geology:
+    p, area = jnp.asarray(g.xyz), jnp.asarray(g.area)
+    K = lambda n: jax.random.fold_in(key, n)
+    finest = 1.5 * 1.5708 / cfg.n_face
+    specs = [(30 + a, 1.7, 6, .55) for a in range(3)] + [(33 + a, 1.7, 6, .55) for a in range(3)] + [
+        (8, 2.6, 3, .5), (9, 3.0, 3, .5), (11, 1.9, 3, .5), (12, 7.0, 6, .68), (13, 5.0, 5, .6), (15, 6.0, 3, .5),
+        (17, 7.0, 3, .5), (20, 4.0, 4, .5)]
+    tect, R = causes.tectonics, 9.8 / causes.gravity
+    vigour = 0.35 + 0.85 * tect          # how tall the belts stand
+
+    # --- plates now, and an older arrangement whose mountains are nearly gone ---
+    pl = make_plates(K(1), tect, PLATES, 6, PLATES, plate_spin(causes.seed, PLATES))
+    old = make_plates(K(3), jnp.float32(.5), OLD_PLATES, 5, OLD_PLATES)
+
+    # --- where continents are: rank a smooth field so that the wanted share of ground stands above the sea ---
+    lumps = jnp.where(jax.random.uniform(K(5)) < .4, 0.9, 1.25)
+
+    def lay_out(p):
+        f = jnp.stack(fields(p, key, specs, finest), -1)
+        mix = jax.nn.softmax(_score(pl, p + pl.warp * f[:, :3]) * 14.0, -1)      # plates carry continents, but coasts need
+        return f, 3.0 * (mix @ (pl.buoy - 0.5)) + 0.75 * fbm(p * lumps, K(6), 1.0, 7, 0.56, finest)     # not follow borders
+    f, raw = _in_pieces(lay_out, cfg.n_face, p)
+    o, upto = _ranked(raw, area)
+    u = jnp.zeros_like(raw).at[o].set(upto / WHOLE) - causes.water
+    h, geo = _in_pieces(lambda p, f, u: _raise(causes, pl, old, p, f, u, K, vigour, finest), cfg.n_face, p, f, u)
+    a, cont, x, xo, squeeze, part, grind, arc, root, old_root, hot, crater = geo
+    n_soft = f[:, -1]
+
     # --- rain and rivers ---
     h = h * R
-    core = cont * smooth(x.min(-1), 0.10, 0.28) * smooth(xo.min(-1), 0.03, 0.12) * (1 - hot) * smooth(u, .03, .12)
+    core = cont * smooth(x, 0.10, 0.28) * smooth(xo, 0.03, 0.12) * (1 - hot) * smooth(u, .03, .12)
     h, down, area_up, basin, gravel, wet = _erode(h, causes, g, R, n_soft)
 
-    # Peaks can only stand as high as their own weight allows.
-    h = jnp.where(h > 0, 11000 * R * jnp.tanh(h / (11000 * R)), h)
     slope = (jnp.abs(jnp.maximum(h, 0)[:, None] - jnp.maximum(h, 0)[g.nbr]) / g.dist).max(-1)
-    fire = 0.25 + 0.75 * smooth(tect, 0.03, 0.4)          # a dying crust melts little rock
-    squeeze, part = _most(push * _bell(x, .07)), fire * _most(pull * _bell(x, .06))
-    arc = arc * fire
-    grind = _most(speed * _bell(x, 0.055))
-    return Geology(h, a.astype(jnp.int32), down, area_up, cont, squeeze, part, grind, arc, root, old_root, hot,
+    return Geology(h, a, down, area_up, cont, squeeze, part, grind, arc, root, old_root, hot,
                    crater, core, gravel, basin, wet, slope)
 
 
@@ -326,5 +367,9 @@ def _erode(h, causes, g, R, n_soft):
     h, basin, gravel, down = jax.lax.fori_loop(0, ROUNDS, once, (h, basin, jnp.zeros(n), down))
     dry, down = settle_sea(h, g, causes.water, tilt, pit, down)
     basin = jnp.maximum(basin, smooth(dry - h, 5 * R, 60 * R)) * (dry >= 0)
-    h = dry
+    # Peaks can only stand as high, and trenches gape as deep, as the rock's own weight allows. The lightest worlds stop
+    # short of that because a recording holds heights up to 32 km.
+    most = jnp.minimum(11000 * R, 31000.0)
+    h = most * jnp.tanh(dry / most)
+    down = rivers.steepest(h, down == self, g)
     return h, down, rivers.accumulate(down, area), basin, gravel * (h >= 0), rough_rain(h, g, R, sweeps)

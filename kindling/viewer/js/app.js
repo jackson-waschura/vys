@@ -205,7 +205,10 @@ export class App {
         const layer = await mod.create(this.ctx);
         if (this.closed) { layer?.dispose?.(); return null; }
         return layer && { name, kind, fails: 0, ...bindLayer(layer) };
-      } catch (e) { console.error(`${name}: create failed`, e); this.errors.push(`${name}: ${e.message}`); return null; }
+      } catch (e) {
+        if (this.closed) return null;                          // taken down halfway; its graphics went with it
+        console.error(`${name}: create failed`, e); this.errors.push(`${name}: ${e.message}`); return null;
+      }
     };
     const order = [...LAYERS, ...PANELS], skip = this.opts.without || [];
     const add = (name, layer) => {

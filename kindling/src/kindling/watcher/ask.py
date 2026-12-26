@@ -150,8 +150,20 @@ def candidates(event, run_dir, lead=LEAD):
     return _tries(past, _find(past, event), lead)
 
 
+_SIZED = {"famine", "cold_deaths", "epidemic", "split", "merge", "raid", "conquest", "collapse", "site_abandoned", "quake", "leader_rises"}
+
+
 def sameness(past, event):
-    """(test(rerun event) -> bool, in words). Names are left out of it on purpose: without a person, an event that names
+    """What counts as "it happened again": the same kind of thing at the same place, and where a kind comes in all sizes, at
+    least half as large. Returns (test(rerun event) -> bool, in words)."""
+    test, words = _sameness(past, event)
+    if event["kind"] not in _SIZED:
+        return test, words
+    return lambda e: test(e) and e["mag"] >= .5 * event["mag"], words
+
+
+def _sameness(past, event):
+    """Names are left out of it on purpose: without a person, an event that names
     them could never come back, which would prove nothing."""
     b, k, cell, km = past.book, event["kind"], event["cell"], past.map.km
     kinds = {EV[k]}
@@ -190,7 +202,8 @@ def sameness(past, event):
         return lambda e: e["kind"] in kinds and here(15)(e), f"a settlement within 15 km of {place}"
     if k in ("split", "merge", "raid", "conquest"):
         noun = dict(split="a split", merge="a merger of peoples", raid="a raid", conquest="a conquest")[k]
-        return lambda e: e["kind"] in kinds and here(30)(e), f"{noun} within 30 km of the same place"
+        at = max((v["founded_step"], v["name"]) for v in [*b.sites.values(), {"founded_step": -1, "name": "that place"}] if v.get("cell", cell) == cell)[1]
+        return lambda e: e["kind"] in kinds and here(15)(e), f"{noun} at or near {at}"
     if k == "fire":
         return lambda e: e["kind"] in kinds and here(30)(e), "a wildfire within 30 km of the same place"
     noun = dict(famine="a famine at", cold_deaths="deaths from cold at", epidemic="sickness at", site_abandoned="the end of",
@@ -261,13 +274,17 @@ def why(event, run_dir, *, trials=12, budget_s=75., max_tries=2, lead=LEAD, slac
                                     apply_fn=apply_fn, dice_from=t.dice_from, systems=systems)
         n, k1, k0 = len(r0), sum(r1), sum(r0)
         done.append({"change": t.text.rstrip(","), "kind": t.kind, "cause": t.cause, "without_uid": t.uid, "trials": n, "same": k0,
-                     "with_trials": n, "with_same": k1, "flips": sum(x != y for x, y in zip(r1, r0, strict=True)), "split_step": t.split, "from_step": after, "until_step": until, "seconds": round(sec, 1), "_text": t.text})
+                     "with_trials": n, "with_same": k1, "flips": sum(x != y for x, y in zip(r1, r0, strict=True)),
+                     "split_step": t.split, "from_step": after, "until_step": until, "seconds": round(sec, 1), "_text": t.text})
     if not done:
         return _save(past, event, {**base, "text": _text(event, past.book)}, save)
     for d in done:
         d.update(judge(d["with_same"], d["with_trials"], d["same"], d["trials"], len(done), d["flips"]))
         d["with_range"], d["without_range"] = ([round(x, 2) for x in span(d[a], d[b])] for a, b in (("with_same", "with_trials"), ("same", "trials")))
-        d["text"] = say(d["verdict"], outcome, d.pop("_text").rstrip(","), d["with_same"], d["with_trials"], d["same"], d["trials"], d["p"])
+        late = _years(d["until_step"] - event["step"])
+        size = "at least half as large and " if event["kind"] in _SIZED else ""
+        d["text"] = say(d["verdict"], f"{outcome}, {size}no later than {late} after the real one,", d.pop("_text").rstrip(","),
+                        d["with_same"], d["with_trials"], d["same"], d["trials"], d["p"])
     best = min(done, key=lambda d: (d["verdict"] not in ("needed", "held_back"), d["p"], done.index(d)))
     text = best["text"]
     if len(done) > 1:

@@ -167,7 +167,7 @@ export function create(ctx) {
       if (!yard) kit();
       if (tick++ % 12 === 0 || uid < 0) {
         const r = nearest();
-        if (r < 0) { if (uid >= 0) { clear(); uid = -1; } return; }
+        if (r < 0) { if (uid >= 0 && !view.exact) return; if (uid >= 0) clear(); uid = -1; return; }           // while scrubbing, wait for the frame itself
         const id = view.a.sites.at(r, S.uid);
         if (id !== uid) lay(r); else if (!busy && view.exact && slotKey(r) + view.land?.key !== key) lay(r);
         weather(); for (const m of machines) seat(m);

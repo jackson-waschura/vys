@@ -74,7 +74,7 @@ def test_water_is_raised(hand_made):
     assert p.effect[6, E["lift"]] == 0
 
 
-@pytest.mark.parametrize("name,least", [("steam engine", 50), ("steam hammer", 30), ("one valve engine", 3)])
+@pytest.mark.parametrize("name,least", [("steam engine", 50), ("steam hammer", 30), ("one valve engine", 3), ("steam screw", 4)])
 def test_fire_alone_turns_a_shaft(hand_made, name, least):
     p, x = hand_made[name]
     assert p.crew == 0 and p.fuel[0] > 0

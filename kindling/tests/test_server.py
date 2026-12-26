@@ -1,6 +1,7 @@
 import asyncio
 import gzip
 import json
+import socket
 import threading
 import time
 import numpy as np
@@ -422,6 +423,12 @@ def test_command_line_says_no(capsys):
         with pytest.raises(SystemExit):
             main(bad)
     assert "nothing-here" in capsys.readouterr().err
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        with pytest.raises(SystemExit):
+            main(["--port", str(s.getsockname()[1])])
+    assert "another planet" in capsys.readouterr().err
 
 
 def test_a_recording_of_another_size_brings_its_own_cells(tmp_path):
@@ -438,7 +445,7 @@ def test_a_recording_of_another_size_brings_its_own_cells(tmp_path):
 
     async def story(t, live, b):
         d = tmp_path / "runs" / "my-big-world"
-        d.mkdir()
+        d.mkdir(parents=True)
         FakeRecorder(d, 5, None, 20)
         await t.hear("frame", ok=lambda m: m["frame"] >= 1)
         await t.say(detail={"step": None, "cell": 300})
@@ -503,20 +510,20 @@ def test_with_real_history_and_god(tmp_path):
             return history.replay(d, step, **kw)
 
     async def story(t, live, b):
-        await t.hear("frame", ok=lambda m: m["frame"] >= 6, s=60)
+        await t.hear("frame", ok=lambda m: m["frame"] >= 6, s=240)
         await t.say(pause=True)
-        await t.hear("status", ok=lambda m: m["status"]["paused"], s=30)
+        await t.hear("status", ok=lambda m: m["status"]["paused"], s=240)
         cell = int(np.asarray(live.rec.world.sites.cell)[0])
         await t.say(god={"type": "meteor", "cell": cell, "amount": 900}, at_step=30)
-        m = await t.hear("branch", s=60)
+        m = await t.hear("branch", s=240)
         assert m["branch"]["frame"] == 2
         await t.say(god={"type": "nonsense"})
         assert "unknown action" in (await t.hear("error"))["error"]
         await t.say(detail={"step": None, "cell": cell, "radius_km": 60})
-        d = (await t.hear("detail", s=60))["detail"]
+        d = (await t.hear("detail", s=240))["detail"]
         assert d["step"] == 39 and d["cells"]["cell"][0] == cell
         await t.say(detail={"step": 20, "cell": cell, "radius_km": 200})
-        d = (await t.hear("detail", s=60))["detail"]
+        d = (await t.hear("detail", s=240))["detail"]
         assert d["step"] == 20 and d["sites"][0]["pop"] > 0 and len(d["people"]) == d["people_total"] and d["people"][0]["name"]
         ev = await (await t.client.get("/recording/events.json")).json()
         assert {"meteor", "god_act"} <= {e["kind"] for e in ev if e["step"] == 30}

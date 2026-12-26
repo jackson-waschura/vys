@@ -140,7 +140,9 @@ def _drought(H, a):
     x = a["amount"] * H.bump(a["cell"], a["radius_km"]) ** .5 * H.land()
     for f in ("water.moist", "water.flow", "water.speed", "water.lake", "sky.snow"):
         H[f] = H[f] * (1 - x)
-    H["life.crop"] = H["life.crop"] * (1 - .6 * x)
+    # what a year without rain leaves: failed fields, herds dead at dry waterholes, some trees gone and the rest tinder
+    for f, k in (("life.crop", .9), ("life.game", .6), ("life.forest", .15)):
+        H[f] = H[f] * (1 - k * x)
     H.tell("drought", H.care(x), .3 + .6 * a["amount"])
     return .3 + .5 * a["amount"], -1
 

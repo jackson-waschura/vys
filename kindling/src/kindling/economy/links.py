@@ -38,25 +38,33 @@ def flood(w, cfg, g, n_iter):
     dist = jnp.where(label >= 0, 0., BIG)
     parent = jnp.arange(C, dtype=jnp.int32)
 
-    def it(c, _):
-        dist, label, parent = c
+    def it(c):
+        dist, label, parent, _, i = c
         d = dist[g.nbr] + cost
         k = jnp.argmin(d, 1)
         best = jnp.take_along_axis(d, k[:, None], 1)[:, 0]
         n = jnp.take_along_axis(g.nbr, k[:, None], 1)[:, 0]
         up = best < dist * (1 - 1e-6)
-        return (jnp.where(up, best, dist), jnp.where(up, label[n], label), jnp.where(up, n, parent)), None
+        return jnp.where(up, best, dist), jnp.where(up, label[n], label), jnp.where(up, n, parent), up.any(), i + 1
 
-    (dist, label, parent), _ = jax.lax.scan(it, (dist, label, parent), None, length=n_iter)
+    # crowded worlds are settled in a few dozen rounds, so stop as soon as nothing moves
+    dist, label, parent, _, _ = jax.lax.while_loop(lambda c: c[3] & (c[4] < n_iter), it,
+                                                   (dist, label, parent, jnp.bool_(True), jnp.int32(0)))
     return dist, label, parent, cost
 
 
-def _trace(start, parent, n):
-    """[n+1, ...] cells from start back to its site, repeating the last cell once there."""
-    def it(c, _):
-        return parent[c], c
-    _, cells = jax.lax.scan(it, start, None, length=n + 1)
-    return cells
+def _strides(parent, bits):
+    """[bits, C]: the cell 2^k steps nearer home. Any walk is then a handful of look-ups, however long the path."""
+    def it(p, _):
+        return p[p], p
+    return jax.lax.scan(it, parent, None, length=bits)[1]
+
+
+def _walk(up, start, n):
+    """The cell n steps from start on the way home (home itself if n is more than enough)."""
+    for k in range(up.shape[0]):
+        start = jnp.where((n >> k) & 1 == 1, up[k][start], start)
+    return start
 
 
 def rebuild(w, cfg, g):
@@ -77,12 +85,17 @@ def rebuild(w, cfg, g):
     ca, cb = jnp.concatenate([c, cell, cell]), jnp.concatenate([n, cell, cell])
     cst = jnp.concatenate([dist[c] + dist[n] + cost.reshape(-1), jnp.full(2 * S, .02)])
     ok = (a >= 0) & (b >= 0) & (a != b) & (cst < BIG / 2)
-    a, b = jnp.where(ok, a, S), jnp.where(ok, b, S)
+    # only border edges matter, a small part of all edges: gather them before sorting. S regions on C cells share
+    # at most about 5 sqrt(S C) edges, well inside this room.
+    room = min(a.shape[0], S * 64)
+    few = jnp.nonzero(ok, size=room, fill_value=a.shape[0])[0]
+    pick = lambda x, none: jnp.append(x, jnp.asarray(none, x.dtype))[few]
+    a, b, ca, cb, cst = pick(a, S), pick(b, S), pick(ca, 0), pick(cb, 0), pick(cst, BIG)
     o = jnp.lexsort((cst, b, a))
     a, b, ca, cb, cst = a[o], b[o], ca[o], cb[o], cst[o]
     first = (a < S) & ((a != jnp.roll(a, 1)) | (b != jnp.roll(b, 1)) | (jnp.arange(a.shape[0]) == 0))
     a = jnp.where(first, a, S)
-    o = jnp.lexsort((cst, a))[:min(a.shape[0], S * 64)]
+    o = jnp.lexsort((cst, a))
     a, b, ca, cb, cst = a[o], b[o], ca[o], cb[o], cst[o]
     start = jnp.searchsorted(a, jnp.arange(S), side="left")
     at = jnp.minimum(start[:, None] + jnp.arange(L), a.shape[0] - 1)
@@ -91,20 +104,23 @@ def rebuild(w, cfg, g):
     ca, cb, cst = ca[at], cb[at], cst[at]
 
     # walk both halves home, join them, and keep LINK_PATH evenly spaced cells
-    ta, tb = _trace(ca, parent, n_iter), _trace(cb, parent, n_iter)       # [T,S,L]
-    ends = (ta[-1] == cell[:, None]) & (tb[-1] == cell[jnp.clip(link, 0)])
+    up = _strides(parent, n_iter.bit_length())
+    far = 2 ** n_iter.bit_length() - 1
+    hops = (parent != jnp.arange(C)).astype(jnp.int32)        # how many steps from home each cell is
+    for k in range(up.shape[0]):
+        hops = hops + hops[up[k]]
+    ends = (_walk(up, ca, far) == cell[:, None]) & (_walk(up, cb, far) == cell[jnp.clip(link, 0)])
     link = jnp.where(ends, link, -1)
     good = link >= 0
-    la = (ta != ta[-1:]).sum(0) + 1
-    lb = (tb != tb[-1:]).sum(0) + 1
-    lb = jnp.where(ca == cb, 0, lb)
+    la = hops[ca] + 1
+    lb = jnp.where(ca == cb, 0, hops[cb] + 1)
     tot = la + lb
     k = jnp.arange(K.LINK_PATH)
     idx = jnp.where(tot[..., None] <= K.LINK_PATH, k,
                     jnp.round(k * (tot[..., None] - 1) / (K.LINK_PATH - 1)).astype(jnp.int32))
-    T = ta.shape[0]
-    fa = jnp.take_along_axis(jnp.moveaxis(ta, 0, -1), jnp.clip(la[..., None] - 1 - idx, 0, T - 1), -1)
-    fb = jnp.take_along_axis(jnp.moveaxis(tb, 0, -1), jnp.clip(idx - la[..., None], 0, T - 1), -1)
+    full = lambda x: jnp.broadcast_to(x[..., None], idx.shape)
+    fa = _walk(up, full(ca), jnp.maximum(la[..., None] - 1 - idx, 0))
+    fb = _walk(up, full(cb), jnp.maximum(idx - la[..., None], 0))
     path = jnp.where(idx < la[..., None], fa, fb)
     path = jnp.where(good[..., None] & (idx < tot[..., None]), path, -1)
 
