@@ -125,7 +125,7 @@ def live_and_die(w, key, mum_row, book):
             "infancy": (.13 * jnp.exp(-a / .9) + .012 * jnp.exp(-a / 5)) / YEAR * (2 - h) * jnp.where(orphan, 3., 1.),
             "accident": RISK[jnp.clip(p.job, 0, K.N_JOBS - 1)] / YEAR * (1 + .8 * p.temper[:, T["bold"]])
             * jnp.where(a > 8, 1., .3)}
-    collapse = .45 * jnp.clip(1 - h / .28, 0, 1)**2 + .012 * (1 - h)**4
+    collapse = .45 * jnp.clip(1 - h / .28, 0, 1)**2 + .02 * (1 - h)**4
     names = list(loss)
     worst = jnp.argmax(jnp.stack([loss[n] for n in names]), 0)
     why = jnp.where(total > .004, jnp.array([CA[n] for n in names])[worst], frailty_from(w, book))

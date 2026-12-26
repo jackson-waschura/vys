@@ -102,6 +102,7 @@ export function layout(uid, arms, river) {
     const s = 118 + R() * 20;
     if (half < 40) add('weir', -rx * s, -rz * s, Math.atan2(-nz, nx), half * 2 + 4, 1, 2, 2, R());
   }
+  if (bridge) for (const s of [1, -1]) take(bridge.x + nx * s * (half + 9), bridge.z + nz * s * (half + 9), 9);      // the way on and off stays clear
   const smoky = R() * 2 * PI;
   for (let i = 0; i < 60 && works[4].length < MAX.fire; i++) {
     const a = smoky + (R() - .5) * 1.3, d = 72 + i * 2.6 + R() * 26, x = px + cos(a) * d, z = pz + sin(a) * d;

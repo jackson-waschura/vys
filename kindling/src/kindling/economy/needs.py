@@ -69,12 +69,12 @@ def tools(w):
 
 def sensible(w):
     """[S, jobs] Labour as it is really spent. Fellers beside a mountain of logs and miners digging what nobody
-    wants drift to the workshops: nearly all of them once a week's work is worth nothing."""
+    wants drift to the workshops: nearly all of them once a week's work is worth under a tenth of a week."""
     si, lab = w.sites, w.sites.labour
     ore = w.land.ore[jnp.clip(si.cell, 0)] > 0
     pay_wood = WOOD_T * si.value[:, K.WOOD]
     pay_ore = .5 * MINE_T * (si.value[:, K.N_LIVING:K.N_RAW] * ore).max(1)
-    off = lambda pay: .96 * jnp.clip(1 - pay / .3, 0, 1)
+    off = lambda pay: .97 * jnp.clip((.35 - pay) / .28, 0, 1)
     a, b = lab[:, J["wood"]] * off(pay_wood), lab[:, J["mine"]] * off(pay_ore)
     return lab.at[:, J["wood"]].add(-a).at[:, J["mine"]].add(-b).at[:, J["work"]].add(a + b)
 

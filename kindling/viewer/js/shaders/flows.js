@@ -81,7 +81,7 @@ uniform float uShow; in vec3 vRel, vD; in vec4 vV; flat in vec2 vUse;
 void main() {
   float n = noise(vec3(vV.y * .05, vV.x * .4, vUse.y * 16.)).w, n2 = noise(vec3(vV.y * .31, vV.x * 1.4, 3.)).w, x = abs(vV.x + n * .25);
   float a = smoothstep(1., .62, x + n2 * .15); vec3 col = mix(vec3(.80,.70,.565), vec3(.61,.505,.405), smoothstep(.22, .0, abs(x - .42)) * .75 + n2 * .2);
-  col = mix(col, vec3(.66,.62,.57) * (1. + .15 * n2), smoothstep(.55, .85, vUse.x));                                        // the great roads are paved
+  col = mix(col, vec3(.735,.660,.560) * (1. + .15 * n2), smoothstep(.55, .85, vUse.x));                                        // the great roads are paved
   col = mix(col, vec3(.90,.91,.92), smoothstep(.40, .60, vV.w) * .7);
   float al = a * uShow * vV.z * mix(.55, .95, vUse.x); gl_FragColor = vec4(haze(light(col, vD, vD, 1.), vRel, vD, 1.) * al, al);
 }`;

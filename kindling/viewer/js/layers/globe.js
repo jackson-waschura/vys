@@ -172,7 +172,8 @@ export async function create(ctx) {
     else w.w = ids[1] ? Math.min(1, w.w + step) : 0;
   }
 
-  const offs = [ctx.bus.on('quality', q => build(q))];
+  let grown = false;
+  const offs = [ctx.bus.on('quality', q => build(q)), ctx.bus.on('data', e => { if (e.name === 'sites') grown = true; })];
   ctx.globe = { legend, folkColor: sh.folkColor, folkCss: sh.folkCss, stats,
     land: { uGeo: U.uGeo, uGeoRes: U.uGeoRes, packed: !baker.half },          // the baked heights, for layers that must know where the painted shore is
     /** Time, in recording frames, that the dye on screen shows. */
@@ -185,6 +186,7 @@ export async function create(ctx) {
   const pause = ms => new Promise(ok => setTimeout(ok, ms));
   if (renderer.compileAsync) { mesh.visible = true; await Promise.race([renderer.compileAsync(mesh, camera, scene).catch(() => {}), pause(12000)]); mesh.visible = false; }
   for (let i = 0; i < 200 && !view.land; i++) await pause(30);
+  for (let i = 0; i < 20 && !Object.keys(data.sites).length; i++) await pause(30);        // towns decide where the shore may not cut in
   function newLand(land) {
     terrain.start(land); bakeStart = performance.now();
     let hi = 0; for (let i = 0; i < land.height.length; i++) if (land.height[i] > hi) hi = land.height[i];
@@ -194,7 +196,8 @@ export async function create(ctx) {
   return {
     update(view, dt) {
       const land = view.land;
-      if (land && terrain.key !== land.key) newLand(land);
+      if (land && (terrain.key !== land.key || grown && terrain.outgrown())) newLand(land);
+      if (terrain.done) grown = false;
       if (!terrain.done) { terrain.step(); if (terrain.done) stats.terrainMs = performance.now() - bakeStart; }
       if (view.a && tex.ready) soak(dt);
       overlay(dt);

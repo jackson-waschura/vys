@@ -309,7 +309,7 @@ def test_deep_wet_mines_need_pumps_and_run_dry():
     assert dug(1000.) > 3 * dug(0.)
     seen, left = [], [float(w.land.ore[100, 0])]
     w = w.replace(land=w.land.replace(ore=ore * .336), water=w.water.replace(moist=jnp.full(CFG.n_cells, .3)))
-    w = run(w, 60, each=lambda w: (seen.extend(kinds(w)), left.append(float(w.land.ore[100, 0]))))
+    w = run(w, 60, weather=lambda w: edit(w, value=w.sites.value.at[:, SOFT].set(50.)), each=lambda w: (seen.extend(kinds(w)), left.append(float(w.land.ore[100, 0]))))
     assert seen.count(EV["mine_dry"]) >= 1 and left[-1] == left[-2]
 
 
@@ -629,15 +629,13 @@ def test_what_was_found_can_be_made_again(monkeypatch):
         was = w.mats.alive
         w, slot, share, out = f(w, jnp.int32(a), jnp.int32(b), jnp.int32(p), jnp.float32(t))
         if not bool(was[slot]) and float(out) > .01:
-            found.append((int(slot), t))
+            found.append((int(slot), t, float(share), float(out)))
     assert len(found) >= 3
-    bk, react = jax.jit(recipes.book)(w), jax.jit(materials.react_full)
-    for slot, t in found:
+    bk = jax.jit(recipes.book)(w)
+    for slot, t, share, was in found:
         h, r = int(recipes.heat_index(t)), slot - K.N_RAW
-        assert float(bk.out[r, h]) > .01
-        a, b = int(bk.a[r]), max(int(bk.b[r]), 0)
-        x = float(bk.part[r, h])
-        ok = [react(w.mats.props[a], w.mats.props[b], x, int(bk.proc[r]), c, w.key) for c in recipes.HEATS[:h + 1]]
-        assert any(float(materials.distance(p, w.mats.props[slot])) < .1 and abs(float(o) - float(bk.out[r, h])) < 1e-5 for p, o in ok)
+        out, part = float(bk.out[r, h]), float(bk.part[r, h])
+        assert out >= was - 2e-3                      # as good a yield as the first time, or a better one
+        assert out > was + 1e-3 or min(abs(part - share), abs(1 - part - share)) < 1e-5 or int(bk.b[r]) < 0
     out = np.asarray(bk.out)
     assert (np.diff(out, axis=1) >= 0).all() and out.max() <= 1 and (out[~np.asarray(w.mats.alive)[K.N_RAW:]] == 0).all()

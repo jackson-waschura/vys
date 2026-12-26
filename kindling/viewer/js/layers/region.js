@@ -67,18 +67,18 @@ export function create(ctx) {
   // ---- buffers: one per shape, plus paint, shadows + glow, smoke ---------------------------------------------------
   const attrs = (geo, buf, stride) => { ['aA', 'aB', 'aC', 'aV'].slice(0, stride / 4).forEach((n, i) => geo.setAttribute(n, new THREE.InterleavedBufferAttribute(buf, 4, i * 4))); };
   class Pool {
-    constructor(geo, stride = STEP, cap = 256) { this.geo = geo; this.stride = stride; this.n = 0; this.alloc(cap); }
+    constructor(geo, stride = STEP, cap = 256, far = null) { this.geo = geo; this.far = far; this.stride = stride; this.n = 0; this.alloc(cap); }
     alloc(cap) {
       const old = this.a; this.a = new Float32Array(cap * this.stride); if (old) this.a.set(old.subarray(0, this.n * this.stride));
-      this.buf = new THREE.InstancedInterleavedBuffer(this.a, this.stride).setUsage(THREE.DynamicDrawUsage); attrs(this.geo, this.buf, this.stride);
-      if (old) this.geo.dispose(); this.geo._maxInstanceCount = undefined;
+      this.buf = new THREE.InstancedInterleavedBuffer(this.a, this.stride).setUsage(THREE.DynamicDrawUsage); attrs(this.geo, this.buf, this.stride); if (this.far) attrs(this.far, this.buf, this.stride);
+      if (old) { this.geo.dispose(); this.far?.dispose(); } this.geo._maxInstanceCount = undefined; if (this.far) this.far._maxInstanceCount = undefined;
     }
     room(k) { const need = (this.n + k) * this.stride; if (need > this.a.length) this.alloc(Math.ceil(need / this.stride * 1.6)); }
-    done(mesh) { this.geo.instanceCount = this.n; mesh.visible = this.n > 0; if (this.n) { this.buf.clearUpdateRanges(); this.buf.addUpdateRange(0, this.n * this.stride); this.buf.needsUpdate = true; } }
+    done(mesh) { this.geo.instanceCount = this.n; if (this.far) this.far.instanceCount = this.n; mesh.visible = this.n > 0; if (this.n) { this.buf.clearUpdateRanges(); this.buf.addUpdateRange(0, this.n * this.stride); this.buf.needsUpdate = true; } }
   }
   const solid = new THREE.ShaderMaterial({ uniforms: U, vertexShader: G.BUILD_VERT, fragmentShader: G.BUILD_FRAG, side: THREE.FrontSide });
   const pools = {}, meshes = {};
-  for (const k of KIND) { const g = shape(k); pools[k] = new Pool(g); const m = meshes[k] = new THREE.Mesh(g, solid); m.frustumCulled = false; m.renderOrder = 3; m.visible = false; group.add(m); }
+  for (const k of KIND) { const g = shape(k); pools[k] = new Pool(g, STEP, 256, shape(k, true)); const m = meshes[k] = new THREE.Mesh(g, solid); m.frustumCulled = false; m.renderOrder = 3; m.visible = false; group.add(m); }
   const plane = (w, h) => { const p = new THREE.PlaneGeometry(1, 1, w, h), g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', p.attributes.position); g.setIndex(p.index); g.instanceCount = 0; return g; };
   const paintPool = new Pool(plane(3, 2), STEP, 1024), paintMesh = make(paintPool.geo, G.PAINT_VERT, G.PAINT_FRAG, 1.2, { ...soft, side: THREE.DoubleSide });
   const shadePool = new Pool(plane(1, 1), STEP, 1024), shadeMesh = make(shadePool.geo, G.SHADE_VERT, G.SHADE_FRAG, 1.6, { ...soft, side: THREE.DoubleSide });
@@ -142,7 +142,7 @@ export function create(ctx) {
   const order = t => t === PAINT.field ? 0 : t === PAINT.pit ? 1 : t === PAINT.street ? 2 : 3;
 
   // ---- which towns are on screen --------------------------------------------------------------------------------------------
-  const slots = Array.from({ length: SLOTS }, (_, i) => ({ slot: i, uid: -1, cell: -1, plan: null, seen: 0, near: 0, q: 1, lod: 1, dir: new THREE.Vector3(), X: new THREE.Vector3(), Z: new THREE.Vector3(), r: 1, K: 1, radius: 0, fade: 0, peak: 0, ended: null, wind: [0, 0], hue: [0, 0, 0], hearth: null }));
+  const slots = Array.from({ length: SLOTS }, (_, i) => ({ slot: i, uid: -1, cell: -1, plan: null, seen: 0, near: 0, q: 1, lod: 1, dir: new THREE.Vector3(), X: new THREE.Vector3(), Z: new THREE.Vector3(), r: 1, K: 1, radius: 0, fade: 0, peak: 0, ended: null, wind: [0, 0], hue: [0, 0, 0], hearth: null, room: new Float32Array(8) }));
   const byUid = new Map(), cand = []; let candN = 0, tick = 0, dirty = false, waitingPlans = false;
   const offer = (uid, cell, near, weight, ended) => { const c = cand[candN] ||= {}; c.uid = uid; c.cell = cell; c.near = near; c.rank = near - weight; c.ended = ended; candN++; };
   const far = Math.min(75, 7.2 * cellKm), nearFade = far * .55;
@@ -231,7 +231,7 @@ export function create(ctx) {
       if (e.uid !== s.uid) { const x = grid.xyz, d = (x[e.cell * 3] * s.dir.x + x[e.cell * 3 + 1] * s.dir.y + x[e.cell * 3 + 2] * s.dir.z); if (d < Math.cos(cellKm * 1.6 / RADIUS_KM) || e.uid >= 0) continue; }
       hurt = Math.max(hurt, HARM[e.kind] * (.4 + .6 * e.mag) * Math.exp(-age / 7)); burnt = Math.max(burnt, (BURN[e.kind] || 0) * Math.exp(-age / 9));
     }
-    const cap = (P.coast ? .24 : .42) * cellKm * 1000 / (2 * P.half + 260), Kg = larger(dist), K = Math.pow(Math.pow(Kg, -4) + Math.pow(cap, -4), -.25), q = clamp(Kg / K, 1, 3.2);
+    const cap = (P.coast ? .33 : .42) * cellKm * 1000 / (2 * P.half + 260), Kg = larger(dist), K = Math.pow(Math.pow(Kg, -4) + Math.pow(cap, -4), -.25), q = clamp(Kg / K, 1, 3.2);
     s.fade = Math.min(1, s.fade + dt * 1.6); const fade = s.fade * smooth(far, nearFade, dist);
     s.q = q; s.K = K * fade; s.radius = P.far[Math.min(MAX.home, Math.round(gone ? was * .6 : now))]; s.pop = pop;
     sh.folkColor(one(S.folk), rgb);
@@ -245,6 +245,8 @@ export function create(ctx) {
     w(4, Math.min(P.works[4].length, some(works[2])), Math.min(P.works[5].length, some(works[3])), Math.min(MAX.field, (pop / 6.5 + P.eaten[Math.round(Math.min(MAX.home, now))]) * (.35 + 1.1 * farm) * (.6 + .4 * fed)), P.pit ? Math.min(3, .75 * Math.pow(ore, .45)) : 0);
     w(5, rgb[0], rgb[1], rgb[2], warm * (.55 + .45 * fed) * (gone ? 0 : 1));
     w(6, shr, s.ended ? clamp((view.t - s.ended.end) / 240, 0, 1) : 0, wealth, (.25 + .75 * smooth(17, 0, temp)) * warm * (gone ? 0 : 1));
+    // more of something than was sent to the GPU: send again, with room to spare
+    for (let i = 0; i < 8; i++) if (rows[o + 12 + i] * shr > s.room[i]) { dirty = true; break; }
     w(7, temp, trend, byte('snow', c), s.radius); w(8, fed, byte('moist', c), hurt, burnt); w(9, s.wind[0], s.wind[1], byte('ash', c) + byte('dirt', c) * .4, fade * smooth(far * .8, far * .35, dist));
   }
 
@@ -256,15 +258,16 @@ export function create(ctx) {
     list.length = 0; for (const s of slots) if (s.uid >= 0) list.push(s);
     list.sort((a, b) => a.near - b.near);
     let left = T.items; stats.items = 0;
-    const put = (pool, src, slot, maxLod) => {
+    const put = (pool, src, slot, maxLod, room) => {
       pool.room(src.length); const st = pool.stride; let n = pool.n;
-      for (const r of src) { if (r[9] > maxLod) continue; const o = n++ * st; for (let j = 0; j < st; j++) pool.a[o + j] = r[j]; pool.a[o + 3] = slot; }
+      for (const r of src) { if (r[9] > maxLod || r[7] >= room[r[6] | 0]) continue; const o = n++ * st; for (let j = 0; j < st; j++) pool.a[o + j] = r[j]; pool.a[o + 3] = slot; }
       const k = n - pool.n; pool.n = n; return k;
     };
     for (const s of list) {
       const thin = 1.75 / Math.pow(s.lod, 1.6), budget = left > 900 ? 1 : left > 0 ? .4 : .12, max = Math.min(thin, s.near > view.height_km * 2.2 + 3 ? .5 : 2) * budget;
-      for (const [k, src] of s.plan.by) left -= put(pools[k], src, s.slot, max);
-      put(paintPool, s.plan.ground, s.slot, 9); put(shadePool, s.plan.shade, s.slot, max); put(smokePool, s.plan.smoke, s.slot, max * .8);
+      for (let i = 0, o = s.slot * COLS * 4; i < 8; i++) s.room[i] = rows[o + 12 + i] * rows[o + 24] * 1.3 + 5;
+      for (const [k, src] of s.plan.by) left -= put(pools[k], src, s.slot, max, s.room);
+      put(paintPool, s.plan.ground, s.slot, 9, s.room); put(shadePool, s.plan.shade, s.slot, max, s.room); put(smokePool, s.plan.smoke, s.slot, max * .8, s.room);
     }
     for (const k of KIND) { pools[k].done(meshes[k]); stats.items += pools[k].n; }
     paintPool.done(paintMesh); shadePool.done(shadeMesh); smokePool.done(smokeMesh);
@@ -279,10 +282,10 @@ export function create(ctx) {
     constructor(names, defines, tall, wild) {
       this.wild = wild; this.cap = 0; this.sets = [0, 1].map(() => ({ level: -99, pools: null, at: new THREE.Vector3(), n: 0 }));
       this.kinds = names.map((name, i) => {
-        const g = shape(name), geo2 = plane(1, 1), own = { uAt: { value: new THREE.Vector3() }, uFocus: { value: new THREE.Vector3() }, uScale: { value: 1 }, uThin: { value: 0 }, uReach: { value: 1 }, uWild: { value: wild ? 1 : 0 }, uFade: { value: 0 }, uTall: { value: tall[i] }, uGeo: { value: null }, uGeoRes: { value: 1 } };
+        const g = shape(name), far = wild ? null : shape(name, true), geo2 = plane(1, 1), own = { uAt: { value: new THREE.Vector3() }, uFocus: { value: new THREE.Vector3() }, uScale: { value: 1 }, uThin: { value: 0 }, uReach: { value: 1 }, uWild: { value: wild ? 1 : 0 }, uFade: { value: 0 }, uTall: { value: tall[i] }, uGeo: { value: null }, uGeoRes: { value: 1 } };
         const mesh = make(g, G.TREE_VERT, G.TREE_FRAG, 3, { defines: { ...defines[i] }, side: wild ? THREE.DoubleSide : THREE.FrontSide }, own);
         const shade = wild ? null : make(geo2, G.TREE_SHADE_VERT, G.TREE_SHADE_FRAG, 1.7, { ...soft, defines: { ...defines[i] }, side: THREE.DoubleSide }, own);
-        return { g, geo2, own, mesh, shade, buf: [null, null] };
+        return { g, far, geo2, own, mesh, shade, buf: [null, null] };
       });
       this.live = 0; this.job = null;
     }
@@ -291,7 +294,7 @@ export function create(ctx) {
       for (const k of this.kinds) for (let i = 0; i < 2; i++) k.buf[i] = new THREE.InstancedInterleavedBuffer(new Float32Array(cap * 8), 8).setUsage(THREE.DynamicDrawUsage);
       this.bind(0);
     }
-    bind(i) { this.live = i; for (const k of this.kinds) for (const g of [k.g, k.geo2]) { g.setAttribute('aT', new THREE.InterleavedBufferAttribute(k.buf[i], 4, 0)); g.setAttribute('aU', new THREE.InterleavedBufferAttribute(k.buf[i], 4, 4)); g._maxInstanceCount = undefined; } }
+    bind(i) { this.live = i; for (const k of this.kinds) for (const g of [k.g, k.geo2, k.far]) if (g) { g.setAttribute('aT', new THREE.InterleavedBufferAttribute(k.buf[i], 4, 0)); g.setAttribute('aU', new THREE.InterleavedBufferAttribute(k.buf[i], 4, 4)); g._maxInstanceCount = undefined; } }
     /** Start gathering plants around the focus. span: metres to cover. */
     start(level, span) {
       const { f, a, b } = faceCoords(rig.focus.x, rig.focus.y, rig.focus.z), cells = N0 / 2 ** level, i0 = Math.floor((a + 1) / 2 * cells), j0 = Math.floor((b + 1) / 2 * cells), half = Math.ceil(span / (RADIUS_KM * 1000 * Math.PI / 2 / cells));
@@ -301,7 +304,7 @@ export function create(ctx) {
     /** Look at some more of the lattice; true when a finished set has just been shown. */
     work(budget) {
       const J = this.job; if (!J) return false;
-      const g = grid.n, P = grid.padIndex, p = g + 2, fa = view.a.field('forest'), fb = view.b.field('forest'), at = J.set.at;
+      const g = grid.n, P = grid.padIndex, p = g + 2, fa = view.a.field('forest'), fb = view.b.field('forest'), ma = view.a.field('moist'), at = J.set.at;
       const until = performance.now() + budget;
       for (; J.j <= J.half * 2 && performance.now() < until; J.j++) for (let i = -J.half; i <= J.half; i++) {
         const jj = J.j & 1 ? (J.j + 1) >> 1 : -(J.j >> 1);                             // from the middle outwards
@@ -314,7 +317,8 @@ export function create(ctx) {
         if (!this.wild) {                                       // no wood here now or in the next frame: do not even send it
           const u = clamp((ga + 1) * g / 2 + .5, 0, g + .999), w = clamp((gb + 1) * g / 2 + .5, 0, g + .999), iu = Math.min(g, u | 0), iw = Math.min(g, w | 0), o = (J.f * p + iw) * p + iu;
           const c0 = P[o], c1 = P[o + 1], c2 = P[o + p], c3 = P[o + p + 1], most = Math.max(fa[c0], fa[c1], fa[c2], fa[c3], fb[c0], fb[c1], fb[c2], fb[c3]) / 255;
-          if (most < .04 || most * 1.3 + .12 < (s3 * 7.31) % 1) continue;
+          const hedge = Math.max(ma[c0], ma[c1], ma[c2], ma[c3]) / 255 * .10;             // a few trees stand in hedges wherever it is not dry
+          if (Math.max(most < .04 ? 0 : most * 1.3 + .12, hedge) < (s3 * 7.31) % 1) continue;
         }
         dirs(J.f, ga, gb, O, 0);
         const lat = Math.abs(O[2]), cold = lat * 1.25 + Math.max(0, grid.sample(view.land.height, O[0], O[1], O[2])) / 3800, k = this.kinds.length > 1 && (this.wild ? s1 < .018 : cold + (hash(I >> 5, Q >> 5, 7) - .5) * .5 + (s1 - .5) * .22 > .62) ? 1 : 0;
@@ -328,7 +332,7 @@ export function create(ctx) {
         J.n[k]++;
       }
       if (J.j <= J.half * 2) return false;
-      this.kinds.forEach((k, i) => { const b = k.buf[J.buf]; k.g.instanceCount = k.geo2.instanceCount = J.n[i]; b.clearUpdateRanges(); b.addUpdateRange(0, Math.max(1, J.n[i]) * 8); b.needsUpdate = true; });
+      this.kinds.forEach((k, i) => { const b = k.buf[J.buf]; k.g.instanceCount = k.geo2.instanceCount = J.n[i]; if (k.far) k.far.instanceCount = J.n[i]; b.clearUpdateRanges(); b.addUpdateRange(0, Math.max(1, J.n[i]) * 8); b.needsUpdate = true; });
       this.bind(J.buf); this.job = null; J.set.n = J.n.reduce((a, b) => a + b, 0);
       return true;
     }
@@ -337,6 +341,7 @@ export function create(ctx) {
       for (const k of this.kinds) {
         k.mesh.visible = on && k.g.instanceCount > 0; if (k.shade) k.shade.visible = k.mesh.visible;
         if (!on) continue;
+        if (k.far) k.mesh.geometry = plainTrees ? k.far : k.g;
         const u = k.own; u.uAt.value.set(set.at.x - E.x, set.at.y - E.y, set.at.z - E.z); u.uFocus.value.set(rig.focus.x - E.x, rig.focus.y - E.y, rig.focus.z - E.z);
         u.uScale.value = scale; u.uThin.value = thin; u.uReach.value = reachM * M; u.uFade.value = fade;
       }
@@ -344,7 +349,7 @@ export function create(ctx) {
     }
   }
   const woods = new Scatter(['broad', 'conifer'], [{}, { CONIFER: 1 }], [7, 8]), wild = new Scatter(['tuft', 'rock'], [{}, {}], [.7, .7], true);
-  let dyn = 0, globeMat = null;
+  let dyn = 0, globeMat = null, plainTrees = false, plainTowns = false;
   /** Trees keep out of the sea and lakes as the globe paints them, if its baked heights can be read. */
   function baked() {
     const m = ctx.globe?.land; if (!m || m === globeMat || m.packed) return; globeMat = m;
@@ -411,7 +416,7 @@ export function create(ctx) {
         let ax = line[q * 3 + 3] - line[q * 3], ay = line[q * 3 + 4] - line[q * 3 + 1], az = line[q * 3 + 5] - line[q * 3 + 2];
         if (i === 0) { ax = RA[0]; ay = RA[1]; az = RA[2]; } else if (i === n) { ax = RB[0]; ay = RB[1]; az = RB[2]; }
         let cx = y * az - z * ay, cy = z * ax - x * az, cz = x * ay - y * ax; const l = Math.hypot(cx, cy, cz) || 1; cx /= l; cy /= l; cz /= l;
-        const half = mixf(h0, h1, Math.max(0, t)), quiet = (born.has(c) ? smooth(0, .12, t) : 1) * (born.has(to) ? smooth(0, .12, 1 - t) : 1) * Math.sin(clamp(Math.min(t * 8, (1 - t) * 8), 0, 1) * Math.PI / 2);
+        const half = mixf(h0, h1, Math.max(0, t)), quiet = (born.has(c) ? smooth(0, .12, Math.abs(t)) : 1) * (born.has(to) ? smooth(0, .12, 1 - t) : 1) * Math.sin(clamp(Math.min(Math.abs(t) * 8, (1 - t) * 8), 0, 1) * Math.PI / 2);
         const g = 1 / (M * Math.max(420, half * 26)), w = (course.noise(x * g, y * g, z * g) * 1.2 + course.noise(x * g * 2.3 + 3, y * g * 2.3, z * g * 2.3) * .5) * Math.max(70, half * 3.2) * M * quiet;
         const X0 = x + cx * w, Y0 = y + cy * w, Z0 = z + cz * w;
         // the spring starts as a thread; the mouth fades into the sea
@@ -462,6 +467,8 @@ export function create(ctx) {
       U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km; U.uPxM.value = 2 * Math.tan(rig.fov * Math.PI / 360) / (view.h * view.dpr) / M;
       api.K = U.uK.value = larger(dist);
       const hi = U.uEyeHi.value, lo = U.uEyeLo.value; hi.set(Math.fround(E.x), Math.fround(E.y), Math.fround(E.z)); lo.set(E.x - hi.x, E.y - hi.y, E.z - hi.z);
+      // few-pixel things need few triangles; a little slack so the switch does not flutter
+      plainTrees = dist > (plainTrees ? 2.6 : 3); { const far = dist > (plainTowns ? 13 : 14.5); if (far !== plainTowns) { plainTowns = far; for (const k of KIND) meshes[k].geometry = far ? pools[k].far : pools[k].geo; } }
       choose(dist);
       for (const s of slots) if (s.uid >= 0) {
         state(s, dist, dt);
@@ -472,7 +479,7 @@ export function create(ctx) {
       if (dirty && (ctx.app.opts.shot || ctx.upload.take(400000))) fill();
       if (byUid.size !== hadTowns) { hadTowns = byUid.size; dyn++; }
       grow(dist);
-      U.uShow.value = smooth(15, 7, dist); riverMesh.visible = U.uShow.value > .01;
+      U.uShow.value = smooth(28, 17, dist); riverMesh.visible = U.uShow.value > .01;
       if (riverMesh.visible && (riverKey !== view.land.key || riverAt.distanceTo(rig.focus) * RADIUS_KM > Math.max(9, cellKm * .8)) && (riverKey === null || ctx.upload.take(500000))) rivers();
       smokeMesh.visible = smokeMesh.visible && smokePool.n > 0 && dist < 30; if (dist < 30 && smokePool.n) smokeMesh.visible = true;
       glowMesh.visible = shadePool.n > 0 && view.day < .98;
@@ -494,7 +501,7 @@ export function create(ctx) {
     },
     ready() { return !group.visible || !dirty && !waitingPlans && !woods.job && (tick > 2); },
     dispose() {
-      offs.forEach(f => f()); scene.remove(group); group.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); siteTex.dispose(); if (ctx.region === api) ctx.region = null;
+      offs.forEach(f => f()); scene.remove(group); group.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); for (const k of KIND) { pools[k].geo.dispose(); pools[k].far.dispose(); } for (const k of woods.kinds) { k.g.dispose(); k.far.dispose(); } siteTex.dispose(); if (ctx.region === api) ctx.region = null;
     }
   };
 }

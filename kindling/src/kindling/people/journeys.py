@@ -347,7 +347,7 @@ def bands(w, cfg, g, key, book, mum_row, want):
     B = min(max(4, S // 32), MAX_DEPARTURES)
     k1, k2, k3 = jax.random.split(key, 3)
     a = age_years(w)
-    able = p.alive & (a >= 17) & (a < 60) & (p.health > .45)
+    able = p.alive & (a >= 17) & (a < 60) & (p.health > .25)
     call = want + .45 * p.temper[:, T["bold"]] + .3 * p.temper[:, T["wander"]] + .15 * p.temper[:, T["curious"]] \
         + .12 * jnp.log1p(p.rank.clip(0).astype(jnp.float32)) + .25 * jax.random.gumbel(k1, p.health.shape)
     who = seg_best(call, p.site, S, able)

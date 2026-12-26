@@ -83,7 +83,7 @@ export class Baker {
 // too coarse to hold. Near the middle of a shore cell it returns to the recorded side of the sea level, because that
 // is where towns stand.
 const HEIGHT = /* glsl */`
-uniform sampler2DArray uCoef;          // r = sharpened height (km), g = height range among neighbours (km)
+uniform sampler2DArray uCoef;          // r = sharpened height (km), g = height range among neighbours (km), b = 1 where a town ever stood
 const vec3 KERNEL[12] = vec3[12](vec3(0.,.526,.851),vec3(0.,-.526,.851),vec3(0.,.526,-.851),vec3(0.,-.526,-.851),
   vec3(.526,.851,0.),vec3(-.526,.851,0.),vec3(.526,-.851,0.),vec3(-.526,-.851,0.),
   vec3(.851,0.,.526),vec3(.851,0.,-.526),vec3(-.851,0.,.526),vec3(-.851,0.,-.526));
@@ -137,8 +137,9 @@ float heightKm(vec3 d, float texel) {
   h += plain * (.018 + min(hr.y, .5) * .10);
   // hold recorded land above water and recorded sea below it where the cell's middle is
   vec3 uv = faceUV(d); vec2 c = fract(uv.xy * (uN + 2.)) - .5;
-  float raw = landUV(vec3((floor(uv.xy * (uN + 2.)) + .5) / (uN + 2.), uv.z)).r * .001;
+  vec3 middle = vec3((floor(uv.xy * (uN + 2.)) + .5) / (uN + 2.), uv.z); float raw = landUV(middle).r * .001, town = textureLod(uCoef, middle, 0.).b;
   float mid = smoothstep(.40, .05, length(c) * (1. + w.x * .8 + w.z * .4)) * smoothstep(1.4, .6, abs(raw));
+  mid = max(mid, town * smoothstep(.50, .40, length(c) * (1. + w.x * .55 + w.z * .30 + noise(d * f * 11.).w * .22)));         // room for all of a town, its fields and its roads
   return mix(h, raw > 0. ? max(h, .012 + raw * .25) : min(h, -.012 + raw * .25), mid);
 }`;
 
@@ -260,8 +261,8 @@ export class TerrainBake {
     this.aux = baker.array(res, 6, false, true);
     const type = baker.half ? THREE.HalfFloatType : THREE.UnsignedByteType;
     this.scratch = new THREE.WebGLRenderTarget(res, res, { type, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false });
-    this.coef = new THREE.DataArrayTexture(new Uint16Array(6 * p * p * 2), p, p, 6);
-    Object.assign(this.coef, { format: THREE.RGFormat, type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false, unpackAlignment: 4 });
+    this.coef = new THREE.DataArrayTexture(new Uint16Array(6 * p * p * 4), p, p, 6);
+    Object.assign(this.coef, { format: THREE.RGBAFormat, type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false, unpackAlignment: 4 });
     const u = this.u = { ...ctx.tex.uniforms, uNoise: noise, uCoef: { value: this.coef }, uFace: { value: 0 }, uRes: { value: res }, uHeight: { value: this.scratch.texture }, uMode: { value: 0 } };
     this.mHeight = baker.material(u, HEIGHT_FRAG);
     this.mRelief = baker.material(u, RELIEF_FRAG);
@@ -278,6 +279,18 @@ export class TerrainBake {
   }
   get done() { return this.face >= 6; }
 
+  /** 1 in every cell by the water where a town stands at any time of the recording. */
+  coastTowns(land) {
+    const { grid, data } = this.ctx, nbr = grid.nbr, h = land.height, t = new Float32Array(grid.C);
+    for (const k in data.sites) {
+      const c = data.sites[k].cell; if (!(h[c] > 0)) continue;
+      for (let q = 0; q < 4; q++) { const a = nbr[c * 4 + q], s = q < 2 ? 2 : 0; if (h[a] <= 0 || h[nbr[a * 4 + s]] <= 0 || h[nbr[a * 4 + s + 1]] <= 0) t[c] = 1; }
+    }
+    return t;
+  }
+  /** Has a town appeared on a shore that was drawn without it? */
+  outgrown() { if (!this.towns || !this.done) return false; const t = this.coastTowns(this.land); for (let i = 0; i < t.length; i++) if (t[i] && !this.towns[i]) return true; return false; }
+
   /** Start over for new land. One face is drawn per call to step(). */
   start(land) {
     this.key = land.key; this.face = 0; this.land = land;
@@ -292,8 +305,8 @@ export class TerrainBake {
     const c2 = this.c2 ||= new Float32Array(C);
     for (let i = 0; i < C; i++) { const o = i * 4; c2[i] = c[i] + h[i] * .001 - (c[i] * .56 + .11 * (c[nbr[o]] + c[nbr[o + 1]] + c[nbr[o + 2]] + c[nbr[o + 3]])); }
     c.set(c2);
-    const p = n + 2, tmp = this.tmp ||= new Float32Array(6 * p * p * 2), out = this.coef.image.data;
-    for (let f = 0; f < 6; f++) { grid.padFace(c, f, tmp, f * p * p * 2, 2, 0); grid.padFace(r, f, tmp, f * p * p * 2, 2, 1); }
+    const t = this.towns = this.coastTowns(land), p = n + 2, tmp = this.tmp ||= new Float32Array(6 * p * p * 4), out = this.coef.image.data;
+    for (let f = 0; f < 6; f++) { const o = f * p * p * 4; grid.padFace(c, f, tmp, o, 4, 0); grid.padFace(r, f, tmp, o, 4, 1); grid.padFace(t, f, tmp, o, 4, 2); }
     for (let i = 0; i < tmp.length; i++) out[i] = H(tmp[i]);
     this.coef.needsUpdate = true;
     this.riverLines(land);

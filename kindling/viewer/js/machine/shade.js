@@ -223,6 +223,7 @@ export class Yard {
       const dt = new THREE.DepthTexture(size, size, THREE.UnsignedIntType);
       dt.compareFunction = THREE.LessEqualCompare; dt.minFilter = dt.magFilter = THREE.LinearFilter;
       this.target = new THREE.WebGLRenderTarget(size, size, { depthTexture: dt, stencilBuffer: false, generateMipmaps: false });
+      renderer.initRenderTarget(this.target);                                  // it is sampled before the first shadow is drawn
     }
     this.u = {
       uSun: { value: new THREE.Vector3(.5, .7, .4) }, uSunCol: { value: new THREE.Color(2.2, 2.0, 1.7) }, uSky: { value: new THREE.Color(.45, .55, .7) }, uHaze: { value: new THREE.Color(.8, .8, .75) },

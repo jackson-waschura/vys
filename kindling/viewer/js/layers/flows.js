@@ -176,7 +176,7 @@ void main() {
     r.seen = turn; gate(lo, r.way, 0, 1, r.ga); gate(hi, r.way, (P - 1) * 3, -1, r.gb); return r;
   }
   function ground(dist, dt) {
-    const show = smooth(26, 14, dist), K = U.uK.value; U.uShow.value = show; near.length = 0; let nr = 0, nc = 0;
+    const show = smooth(25, 16, dist), K = U.uK.value; U.uShow.value = show; near.length = 0; let nr = 0, nc = 0;
     if (show > .01 && ctx.opts.trade !== false) {
       const g = web(), f = rig.focus, reach = Math.max(4, dist * 2.6) / RADIUS_KM; turn++;
       if (sitesOf !== view.a) { sitesOf = view.a; siteAt.clear(); const t = view.a.sites; for (let r = 0; r < t.n; r++) { const c = t.at(r, S.cell); if (!siteAt.has(c)) siteAt.set(c, t.at(r, 0)); } }
@@ -324,7 +324,7 @@ void main() {
       if (dirty) fill();
       // from far away only the great routes, near by every one; the number of threads on screen stays about the same
       U.uLeast.value = .10 + 2.6 * Math.pow(dist / 500, 1.5); const gap = view.px * RADIUS_KM * 30; U.uGap.value = gap; U.uOff.value = (U.uOff.value + dt * gap * .85) % 4096;
-      U.uStrength.value = ctx.opts.trade === false ? 0 : smooth(10, 27, dist) * .95; threads.mesh.visible = U.uStrength.value > .01 && threads.mesh.geometry.instanceCount > 0;
+      U.uStrength.value = ctx.opts.trade === false ? 0 : smooth(16, 27, dist) * .95; threads.mesh.visible = U.uStrength.value > .01 && threads.mesh.geometry.instanceCount > 0;
       ground(dist, dt); events(dist); authority(dt);
     },
     pick(ray) {

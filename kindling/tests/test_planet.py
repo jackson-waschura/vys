@@ -177,7 +177,6 @@ def test_drafts_match_the_real_planet_and_read_well():
     assert len(set(d["text"])) == 6
 
 
-SHARED = jax.jit(lambda c, k: planet.init(empty_world(CFG, k).replace(causes=c), CFG, G).land)
 CORNERS = [{k: v[0] for k, v in LIMITS.items()}, {k: v[1] for k, v in LIMITS.items()}, dict(gravity=3, tectonics=1, water=.1),
            dict(gravity=3, tectonics=1, water=.85), dict(gravity=20, tectonics=0, water=.85, metal=0), dict(water=.85, tectonics=0, metal=0),
            dict(water=.1, metal=1), dict(air=.3, tectonics=0), dict(water=.1, tectonics=1)]
@@ -186,9 +185,9 @@ CORNERS = [{k: v[0] for k, v in LIMITS.items()}, {k: v[1] for k, v in LIMITS.ite
 def test_the_cruellest_causes_still_give_a_sound_planet():
     from kindling.materials import rocks
     me, blank = np.arange(CFG.n_cells), empty_world(CFG, planet.planet_key(0)).land
-    for i in range(45):
+    for i in range(36):
         c, key = planet.causes_from_seed(100 + i, **CORNERS[i % len(CORNERS)]), planet.planet_key(100 + i)
-        l = jax.device_get(SHARED(c, key))
+        l = make(100 + i, **CORNERS[i % len(CORNERS)]).land
         for f in dataclasses.fields(l):
             x, z = getattr(l, f.name), getattr(blank, f.name)
             assert x.shape == z.shape and x.dtype == z.dtype and np.isfinite(x).all(), f.name

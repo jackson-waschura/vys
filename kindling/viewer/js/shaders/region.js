@@ -19,8 +19,8 @@ float metresAt(vec3 d) {
 }
 #ifdef BAKED
 uniform sampler2DArray uGeo; uniform float uGeoRes;
-/** The lower of the recorded height and the one the globe paints its coast with: below 0 is water on screen. */
-float shoreAt(vec3 d) { vec3 fu = faceUV(d); vec2 ab = (fu.xy * (uN + 2.) - 1.) / uN; return min(metresAt(d), textureLod(uGeo, vec3((ab * (uGeoRes - 12.) + 6.) / uGeoRes, fu.z), 0.).r * 1000.); }
+/** Height in metres as the globe paints it, ragged coasts included: below 0 is water on screen. */
+float shoreAt(vec3 d) { vec3 fu = faceUV(d); vec2 ab = (fu.xy * (uN + 2.) - 1.) / uN; return textureLod(uGeo, vec3((ab * (uGeoRes - 12.) + 6.) / uGeoRes, fu.z), 0.).r * 1000.; }
 #else
 float shoreAt(vec3 d) { return metresAt(d); }
 #endif
@@ -108,7 +108,7 @@ void main() {
   // going up: walls first, then the roof settles on them
   float g = st.y > .5 ? 1. : vis; p.y *= mix(.08, 1., smoothstep(0., .8, g)); p.xz *= mix(.55, 1., smoothstep(0., .5, vis));
   if (st.y > .5) p *= mix(.4, 1., vis);
-  if (aC.w < 0.) { p.x *= aB.x; } else p.xz *= aB.x;
+  if (aC.w < 0.) { p.x *= aB.x; n = normalize(vec3(n.x / aB.x, n.yz)); } else p.xz *= aB.x;
   p.y *= aB.y;
   float cy = cos(aA.z), sy = sin(aA.z); mat2 yaw = mat2(cy, -sy, sy, cy);
   p.xz = yaw * p.xz; n.xz = yaw * n.xz;
@@ -301,7 +301,7 @@ out vec3 vRel, vN, vD, vCol; out float vY; flat out vec2 vW;
 void main() {
   vec3 rel0 = uAt + aT.xyz, d = normalize(cameraPosition + rel0); float seed = aT.w, stays = step(0., aU.z);
   vec4 F1 = field(1, d), F0 = field(0, d); float forest = F1.r;
-  float want = uWild > .5 ? .22 + .55 * F0.a * smoothstep(-6., 6., mix(uTemp.x, uTemp.y, F0.r)) - forest * .1 : smoothstep(.02, .66, forest) * 1.08;
+  float want = uWild > .5 ? .22 + .55 * F0.a * smoothstep(-6., 6., mix(uTemp.x, uTemp.y, F0.r)) - forest * .1 : max(smoothstep(.02, .66, forest) * 1.08, .18 + .075 * smoothstep(.25, .6, F0.a) - .18 * step(F0.a, .25));
   float vis = smoothstep(0., .18, want - fract(seed * 7.31)) * (stays > .5 ? 1. : 1. - smoothstep(seed * .65, seed * .65 + .35, uThin));
   float away = length(rel0 - uFocus) / uReach; vis *= smoothstep(1., .72 , away + seed * .12) * uFade;
   if (aU.x > -.5) { Town t = town(aU.x); float edge = (t.b.w + (uWild > .5 ? -10. : 34.) + seed * 40.) * t.K; vis *= smoothstep(edge * .92, edge * 1.08, aU.y); }

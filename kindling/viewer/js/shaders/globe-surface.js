@@ -152,10 +152,11 @@ void main() {
   }
 
   // ---- standing on it: grass in clumps, dry patches, bare earth, the odd flower ----
-  float turf = smoothstep(4.5, .5, uEyeH);
+  float turf = smoothstep(13., 2., uEyeH);
   if (turf > 0.) {
     vec3 gd0 = d * ${f(1 / M)}; float mpp = fw * ${f(1 / M)};                                        // metres; metres per pixel
     float g1 = noise(gd0 / 61.).w, g2 = noise(gd0.yzx / 17.).w, g3 = noise(gd0.zxy / 4.7).w * smoothstep(1.6, .5, mpp), g4 = noise(gd0 / 1.3).w * smoothstep(.45, .14, mpp);
+    if (mpp < .07) g4 = g4 * .7 + (noise(gd0.zxy * vec3(4.1, 9.7, 4.1)).w * .55 + noise(gd0 * vec3(13., 6., 13.)).w * .45 * smoothstep(.03, .012, mpp)) * smoothstep(.07, .03, mpp);          // blades
     float lush = sat(smoothstep(.10, .55, moist + g1 * .18 + g2 * .10) * smoothstep(-3., 7., temp)), clump = g3 * .55 + g4 * .55 + g2 * .30;
     vec3 grass = mix(vec3(.735,.655,.445), vec3(.475,.555,.310), lush); grass = mix(grass, vec3(.600,.560,.480), smoothstep(5., -6., temp) * .7);
     grass *= 1. + clump * .42; grass = mix(grass, vec3(.655,.560,.430), smoothstep(.16, .42, g2 * .7 + g1 * .5 - g3 * .3) * .55);
@@ -178,12 +179,13 @@ void main() {
   col = mix(sea, col, ground);
   col = mix(col, vec3(.965,.925,.855), smoothstep(26., 0., h) * ground * .4);                   // hem of sand
   // rivers
-  float river = smoothstep(.08 + .64 * low, .34 + .52 * low, aux.r + fine * .10 * low) * ground;
+  float lowR = smoothstep(60., 16., uEyeH);                                                     // region.js draws the real bed from about 25 km down
+  float river = smoothstep(.08 + .64 * lowR, .34 + .52 * lowR, aux.r + fine * .10 * lowR) * ground;
   col = mix(col, mix(vec3(.400,.560,.580), vec3(.860,.900,.900), smoothstep(.25, .7, F0.b)), river * .80);
 
   // ---- stains: pollution creeps, ash lies ----
   float grime = smoothstep(.05, .75, dirt + (blotch * .10 + blotchF * .10) * smoothstep(0., .15, dirt));
-  col = mix(col, col * vec3(.52,.44,.42) + vec3(.02,.0,.03), grime * .85);
+  col = mix(col, col * mix(vec3(.66,.70,.58), vec3(.52,.44,.42), ground) + vec3(.02,.0,.03) * ground, grime * mix(.7, .85, ground) * mix(.55, 1., smoothstep(1., 30., uEyeH)));
   float soot = smoothstep(.10, .85, ash + blotch * .10 * smoothstep(0., .2, ash));
 
   // ---- the peoples ----
@@ -265,7 +267,7 @@ void main() {
   float over1 = sign(o1.x * o1.y), over2 = sign(o2.x * o2.y);
   float weave = mix(over1 > 0. ? c1.x : c1.y, over2 > 0. ? c2.x : c2.y, smoothstep(.3, .9, wf));
   float cloth = (1. - ice * .8) * smoothstep(.12, .5, ndv);
-  shade *= 1. + weave * .040 * cloth * mix(.6, 1., ground);
+  shade *= 1. + weave * .040 * mix(.25, 1., smoothstep(.3, 12., uEyeH)) * cloth * mix(.6, 1., ground);
 
   shade = mix(shade, .52 + .46 * shade, snow);                                                  // snow fills the folds
   vec3 c = col * shade * lightCol;
@@ -283,7 +285,7 @@ void main() {
   // gold thread where machines give power
   float ply = .5 + .5 * sin((net.g * 9. + fine * .4) * 6.2832);
   float slim = smoothstep(620., 130., uEyeH);                                                   // the cord stays a cord as you come down
-  float gold = smoothstep(mix(.10, .50, slim), mix(.55, .74, slim), net.g + (ply - .5) * .10 * near) * mix(1., .55 + .35 * ply, near) * smoothstep(60., 170., uEyeH) * (1. - over * (id == 5 ? .2 : .85));
+  float gold = smoothstep(mix(.10, .50, slim), mix(.55, .74, slim), net.g + (ply - .5) * .10 * near) * mix(1., .55 + .35 * ply, near) * smoothstep(26., 85., uEyeH) * (1. - over * (id == 5 ? .2 : .85));
   vec3 gd = vec3(.86,.62,.25) * (.40 + .80 * clamp(lit, 0., 1.5)) + vec3(1.,.92,.68) * pow(sat(dot(N, Hv)), 10.) * .75;
   c = mix(c, gd * lightCol, gold * .94);
 

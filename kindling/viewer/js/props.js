@@ -126,7 +126,7 @@ const MAKE = {
   pile(s) { for (let i = 0; i < 3; i++) s.beam([-1.4, .3, -.55 + i * .55], [1.4, .3, -.55 + i * .55], .5, T); for (let i = 0; i < 2; i++) s.beam([-1.35, .78, -.27 + i * .55], [1.35, .78, -.27 + i * .55], .48, T); s.beam([-1.3, 1.22, 0], [1.3, 1.22, 0], .46, T); },
   boat(s) { const H = [[-2.7, .75, 0], [-1.4, .55, .72], [1.2, .55, .72], [2.9, .9, 0], [1.2, .55, -.72], [-1.4, .55, -.72]], K = [[-2.1, -.1, 0], [-1.2, -.25, .32], [1, -.25, .32], [2.3, -.1, 0], [1, -.25, -.32], [-1.2, -.25, -.32]]; for (let i = 0; i < 6; i++) { const j = (i + 1) % 6; s.quad(K[i], K[j], H[j], H[i], T); s.quad(H[i], H[j], K[j].map((v, d) => d === 1 ? .1 : v), K[i].map((v, d) => d === 1 ? .1 : v), PART.dark); } s.beam([.3, .1, 0], [.3, 4.6, 0], .13, T); s.tri([.2, 4.4, 0], [-1.9, 1.1, .25], [.2, 1, 0], PART.cloth, [[0, 3], [-2, 0], [0, 0]]); s.tri([.2, 4.4, 0], [.2, 1, 0], [-1.9, 1.1, .25], PART.cloth, [[0, 3], [0, 0], [-2, 0]]); },
   // drawn 1 m long along x and stretched
-  bridge(s) { const N = 8; for (let i = 0; i < N; i++) { const f = t => .35 + 2.1 * Math.sin(t * Math.PI), a = i / N, b = (i + 1) / N, x = a - .5, X = b - .5, y = f(a), Y = f(b); s.quad([x, y, 2.4], [X, Y, 2.4], [X, Y, -2.4], [x, y, -2.4], S); for (const z of [2.4, -2.4]) { const q = z > 0 ? [[x, y - .5, z], [X, Y - .5, z], [X, Y + .9, z], [x, y + .9, z]] : [[X, Y - .5, z], [x, y - .5, z], [x, y + .9, z], [X, Y + .9, z]]; s.quad(...q, S); s.quad(q[1], q[0], q[3], q[2], S); } } for (const x of [-.22, .22]) s.box(x, -4, 0, .05, 5.6, 5, S); },
+  bridge(s) { const N = 8; for (let i = 0; i < N; i++) { const f = t => .62 + 2 * Math.sin(t * Math.PI), a = i / N, b = (i + 1) / N, x = a - .5, X = b - .5, y = f(a), Y = f(b); s.quad([x, y, 2.4], [X, Y, 2.4], [X, Y, -2.4], [x, y, -2.4], S); for (const z of [2.4, -2.4]) { const q = z > 0 ? [[x, y - .5, z], [X, Y - .5, z], [X, Y + .9, z], [x, y + .9, z]] : [[X, Y - .5, z], [x, y - .5, z], [x, y + .9, z], [X, Y + .9, z]]; s.quad(...q, S); s.quad(q[1], q[0], q[3], q[2], S); } } for (const x of [-.22, .22]) s.box(x, -4, 0, .05, 5.6, 5, S); },
   weir(s) { s.quad([-.5, -.6, 3.2], [.5, -.6, 3.2], [.5, 1.3, .6], [-.5, 1.3, .6], S); s.quad([.5, -1, -.8], [-.5, -1, -.8], [-.5, 1.3, -.6], [.5, 1.3, -.6], S); s.quad([-.5, 1.3, .6], [.5, 1.3, .6], [.5, 1.3, -.6], [-.5, 1.3, -.6], T); },
   jetty(s) { s.box(4, .45, 0, 9, .25, 2.2, T); for (const x of [0, 4, 8]) for (const z of [-.9, .9]) s.box(x, -2, z, .28, 3.1, .28, T); },
   heap(s) { s.turned([[4.4, -.6], [3, 1.6], [1.1, 3.2], [0, 3.6]], 8, PART.spoil); },
@@ -144,5 +144,32 @@ const MAKE = {
     s.box(3.7, .75, 0, 1.9, .85, .75, PART.trunk); s.box(4.9, 1.15, 0, .75, .6, .5, PART.trunk); for (const x of [3, 4.4]) for (const z of [-.25, .25]) s.box(x, 0, z, .17, .8, .17, PART.trunk);     // the ox
   }
 };
-export function shape(name) { const s = new Shape(); MAKE[name](s); return s.build(); }
+// The same things for when they are a few pixels tall. Same outline, same colours, a tenth of the triangles.
+const plain = (s, w, h, d, k, part = W) => { const X = w / 2, Z = d / 2; for (const [a, b] of [[[-X, Z], [X, Z]], [[X, Z], [X, -Z]], [[X, -Z], [-X, -Z]], [[-X, -Z], [-X, Z]]]) s.quad([a[0], k, a[1]], [b[0], k, b[1]], [b[0], k + h, b[1]], [a[0], k + h, a[1]], part); };
+const tent = (s, y, w, h, d) => { const X = w / 2, Z = d / 2; s.quad([X, y, Z], [X, y, -Z], [0, y + h, -Z], [0, y + h, Z], R); s.quad([-X, y, -Z], [-X, y, Z], [0, y + h, Z], [0, y + h, -Z], R); s.tri([-X, y, Z], [X, y, Z], [0, y + h, Z], W, [[-X, 9], [X, 9], [0, 9 + h]]); s.tri([X, y, -Z], [-X, y, -Z], [0, y + h, -Z], W, [[-X, 9], [X, 9], [0, 9 + h]]); };
+const LOW = {
+  hut(s) { s.turned([[2.7, 0], [2.6, 1.75]], 5, W); s.turned([[3.5, 1.35], [0, 4.95]], 5, R); },
+  gable(s) { plain(s, 6, 2.7, 8.4, 0); tent(s, 2.3, 7.2, 3.4, 9.4); },
+  hip(s) { plain(s, 7.6, 3, 9.6, 0); s.hip(0, 3, 0, 7.6, 3.1, 9.6, .7, 3.4, R); plain(s, 3.6, 2.6, 4.6, 0); },
+  store(s) { plain(s, 5.4, 4.6, 6.8, 0, T); s.hip(0, 4.6, 0, 5.8, 3.4, 7.2, .9, 1.4, R); },
+  hall(s) { plain(s, 9.6, 5, 16, 0); s.hip(0, 4.9, 0, 10, 2.6, 16.4, 1.5, 12, R); tent(s, 7.6, 6.4, 3.6, 12); s.quad([6.95, 10.1, 8], [11.2, 10.1, 8], [11.2, 13.2, 8], [6.95, 13.2, 8], PART.cloth); },
+  shed(s) { s.quad([-4, 3.3, 3.2], [4, 3.3, 3.2], [4, 2.6, -3.2], [-4, 2.6, -3.2], R); },
+  mill(s) { const q = s.p.length; plain(s, 7, 3.9, 8, 0); tent(s, 3.6, 8.2, 3.6, 9); for (let i = q; i < s.p.length; i += 3) s.p[i] -= 3; s.pivot = 1.35; const N = 6; for (let i = 0; i < N; i++) { const a = i / N * 6.2832, b = (i + 1) / N * 6.2832, P = (x, t, k) => [x, 1.35 + Math.sin(t) * k, Math.cos(t) * k]; s.quad(P(2.1, a, 2.9), P(3.5, a, 2.9), P(3.5, b, 2.9), P(2.1, b, 2.9), PART.wheel); } s.pivot = 0; },
+  windmill(s) { s.turned([[3, 0], [2.15, 9]], 5, W); s.turned([[2.6, 8.8], [0, 11.5]], 5, R); s.pivot = 9.6; for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2, c = Math.cos(a), n = Math.sin(a), P = (u, v) => [u * c - v * n, 9.6 + u * n + v * c, 3.2]; s.quad(P(0, 1.2), P(1.7, 1.2), P(1.7, 7.2), P(0, 7.2), PART.cloth); s.quad(P(1.7, 1.2), P(0, 1.2), P(0, 7.2), P(1.7, 7.2), PART.cloth); } s.pivot = 0; },
+  furnace(s) { s.turned([[2.5, 0], [1.25, 4.6], [1.05, 9.2]], 5, S, 0, -1); s.turned([[1.05, 9.2], [0, 9.1]], 5, PART.dark, 0, -1); },
+  headframe(s) { s.turned([[2.3, 0], [.5, 9]], 4, T); plain(s, 4.4, 2.4, 5, 0); tent(s, 2.4, 5, 1.9, 5.6); },
+  well(s) { s.turned([[1.15, 0], [1.15, .85], [0, .85]], 5, S); },
+  stall(s) { s.quad([-1.8, 1.9, 1.5], [1.8, 1.9, 1.5], [1.8, 2.6, -1.2], [-1.8, 2.6, -1.2], PART.cloth); },
+  stack(s) { s.turned([[1.6, 0], [1.2, 2.3], [0, 3]], 4, PART.hay); },
+  pile(s) { s.box(0, 0, 0, 2.8, 1.2, 1.5, T); },
+  boat(s) { s.quad([-2.6, .7, 0], [.2, .6, .7], [2.8, .8, 0], [.2, .6, -.7], T); s.tri([.2, 4.4, 0], [-1.9, 1.1, .25], [.2, 1, 0], PART.cloth, [[0, 3], [-2, 0], [0, 0]]); s.tri([.2, 4.4, 0], [.2, 1, 0], [-1.9, 1.1, .25], PART.cloth, [[0, 3], [0, 0], [-2, 0]]); },
+  bridge(s) { const N = 3, f = t => .62 + 2 * Math.sin(t * Math.PI); for (let i = 0; i < N; i++) { const a = i / N, b = (i + 1) / N, x = a - .5, X = b - .5; s.quad([x, f(a), 2.4], [X, f(b), 2.4], [X, f(b), -2.4], [x, f(a), -2.4], S); s.quad([x, f(a) - 1, 2.4], [X, f(b) - 1, 2.4], [X, f(b), 2.4], [x, f(a), 2.4], S); } },
+  heap(s) { s.turned([[4.4, 0], [1.6, 2.8], [0, 3.6]], 5, PART.spoil); },
+  bush(s) { s.turned([[.8, 0], [1.1, .8], [0, 1.6]], 4, PART.leaf); },
+  broad(s) { s.turned([[1.3, 1.2], [2.9, 3.6], [1.9, 6.4], [0, 7.3]], 5, PART.leaf); },
+  conifer(s) { s.turned([[2.1, 1.1], [1.0, 4.6], [0, 8.6]], 5, PART.leaf); },
+  cart(s) { s.box(0, .5, 0, 3.2, 1.3, 1.7, PART.load, PART.load, .8); s.box(3.7, .4, 0, 2.2, 1.2, .75, PART.trunk); }
+};
+/** far = true: the plain version, for things a few pixels tall. */
+export function shape(name, far = false) { const s = new Shape(), make = far && LOW[name] || MAKE[name]; make(s); return s.build(); }
 export const SHAPES = Object.keys(MAKE);

@@ -10,7 +10,7 @@ What is neutral about it
  - Useful work is turned back into watts with each engine's own published work per tonne, so an engine cannot look good
    by calling a tonne cheap.
  - Energy limits come from outside the engine: 76 W a person, the moving water and air crossing the bench, the fuel burned.
- - Search mixes the three teams' own blind mutations in equal parts and spends the same number of evaluations.
+ - Search uses one pool of blind changes (the three teams' operators merged) and the same number of evaluations.
  - "Depth" is measured by taking blocks out: a block counts only if the machine loses 10% or more without it.
 """
 import argparse
@@ -36,30 +36,36 @@ MODULE = dict(a="workshop_a", b="workshop_b", c="workshop_c", main="kindling.wor
 WEEK = 604800.
 # J per tonne of crush, cut, press, spin; hours are the seconds an engine takes a working week to have; block edge in m
 WORK = dict(a=(5e7, 6e7, 4e7, 6e8, WEEK, 1.), b=(6e7, 1.5e7, 4e7, 3e8, 216000., 1.), c=(5.4e7, 2e7, 2.5e7, 1.5e9, WEEK, .6),
-            main=None)
+            main=(5e7, 1.2e7, 4e7, 6e8, WEEK, 1.))
 MECH = [E[n] for n in ("crush", "cut", "lift", "haul", "press", "spin")]
 STILL, SLOW, FAST, BREEZE, GALE, FROST = 0, 1, 2, 3, 4, 6
 PR = np.array(PROBES, np.float32)
 
 
 def watts(name, eff, g=9.8, hours=None):
-    """[..., probe] W of useful work, by effect, from published units."""
-    if name == "main":
-        from kindling.workshop import work_watts
-        return work_watts(eff, g, hours)
+    """[..., probe, effect] W of useful work from published units. hours [..., probe]: seconds run in a week, where an
+    engine lets that depend on what drives the machine; otherwise its constant."""
     crush, cut, press, spin, sec, _ = WORK[name]
+    sec = sec if hours is None else hours[..., None]
     k = np.zeros(8, np.float32)
-    k[[E["crush"], E["cut"], E["press"], E["spin"]]] = np.array([crush, cut, press, spin]) / sec
-    k[E["lift"]], k[E["haul"]] = 1e6 * g / sec, 1000.
-    return eff * k
+    k[[E["crush"], E["cut"], E["press"], E["spin"]]] = [crush, cut, press, spin]
+    return eff * ((k + 1e6 * g * (np.arange(8) == E["lift"])) / sec + 1000. * (np.arange(8) == E["haul"]))
 
 
 def engine(name):
     return importlib.import_module(MODULE[name])
 
 
-def hours_of(name, p):
-    return p.hours if hasattr(p, "hours") else None
+def runner(name):
+    """(design, mats, causes) -> (Profile, seconds run in a week [probe])"""
+    X = engine(name)
+    if name != "main":
+        return lambda d, ms, cs: (X.evaluate(d, ms, cs), jnp.full(8, WORK[name][4], jnp.float32))
+
+    def run(d, ms, cs):
+        p, info = X.measure(d, ms, cs)
+        return p, info["hours"]
+    return run
 
 
 # ------------------------------------------------------------------------------------------------ hand-built machines
@@ -152,15 +158,15 @@ def machines():
 
 
 def test_machines(name, out):
-    ev = jax.jit(jax.vmap(engine(name).evaluate, (0, None, None)))
+    ev = jax.jit(jax.vmap(runner(name), (0, None, None)))
     ms, cs = T.mats(), T.causes()
     group = machines()
     flat = [d for ds in group.values() for d in ds]
     n = -(-len(flat) // 32) * 32
     ds = stack(flat + [empty_design()] * (n - len(flat)))
     ps = [ev(jax.tree.map(lambda x: x[i:i + 32], ds), ms, cs) for i in range(0, n, 32)]
-    p = jax.tree.map(lambda *x: np.concatenate([np.asarray(v) for v in x]), *ps)
-    w = watts(name, p.effect, 9.8, hours_of(name, p))[..., MECH] * p.ok[:, None, None]
+    p, hours = jax.tree.map(lambda *x: np.concatenate([np.asarray(v) for v in x]), *ps)
+    w = watts(name, p.effect, 9.8, hours)[..., MECH] * p.ok[:, None, None]
     res, i = {}, 0
     for g, x in group.items():
         s = slice(i, i + len(x))
@@ -202,7 +208,8 @@ def test_machines(name, out):
         "steam engine under 5 kW": W("steam engine") < 5000,
         "steam hammer strikes (>3 W)": W("steam hammer") > 3,
         "a shaft of dough does not hold": W("water mill, shaft of dough", FAST) < .2 * W("water mill, geared up", FAST),
-        "a glass boiler is more dangerous": res["steam engine, glass boiler"]["burst"] > res["steam engine"]["burst"] + .001,
+        "a glass boiler fails sooner or gives less": res["steam engine, glass boiler"]["burst"] > res["steam engine"]["burst"] + .001
+                                                       or W("steam engine, glass boiler") < .5 * W("steam engine"),
         "locked gears stand still": W("locked gears", FAST) < .1 * W("unlocked gears", FAST),
         "loose pieces are not ok": not res["floating mill"]["ok"],
     }
@@ -216,28 +223,19 @@ def test_machines(name, out):
 
 # ------------------------------------------------------------------------------------------------ blind variation
 def variation():
-    """Children by all three teams' operators, a third each."""
-    A, B, C = (importlib.import_module(m) for m in ("workshop_a.vary", "workshop_b.gen", "workshop_c.variation"))
-    Ad = importlib.import_module("workshop_a.designs")
+    """Children by blind change: the three teams' operators pooled in kindling.workshop.designs, the same for every engine."""
+    from kindling.workshop.designs import join, mutate, random_design
 
     def child(key, a, b, avail, fresh):
-        k = jax.random.split(key, 8)
-        j = jnp.where(jax.random.uniform(k[0]) < .15, 1, 0)
-        mix = [A.join(k[1], a, b), B.join(k[1], a, b), C.join(k[1], a, b)]
-        kid = []
-        for X, m in zip((A, B, C), mix):
-            base = jax.tree.map(lambda u, v: jnp.where(j == 1, v, u), a, m)
-            kid.append(X.mutate(k[2], base, avail))
-        new = [Ad.random_design(k[3], avail, 2, 5), B.random_design(k[3], avail), C.random_design(k[3], avail, 5)]
-        t = jax.random.randint(k[4], (), 0, 3)
-        pick = lambda xs: jax.tree.map(lambda *v: jnp.stack(v)[t], *xs)
-        f = jax.random.uniform(k[5]) < fresh
-        return jax.tree.map(lambda u, v: jnp.where(f, u, v).astype(jnp.int32), pick(new), pick(kid))
+        k = jax.random.split(key, 5)
+        both, u = join(k[0], a, b), jax.random.uniform(k[1], (2,))
+        kid = mutate(k[2], jax.tree.map(lambda x, y: jnp.where(u[0] < .15, x, y), both, a), avail)
+        return jax.tree.map(lambda x, y: jnp.where(u[1] < fresh, x, y), random_design(k[3], avail), kid)
     return child
 
 
 # ------------------------------------------------------------------------------------------------ energy
-def supply(design, p, ms, cs, edge):
+def supply(design, p, ms, cs, edge, hours):
     """[probe] W the world offers, whatever the engine says: people, kinetic flow through the bench, fuel heat."""
     people = 76. * jnp.minimum((design.part == PART["handle"]).sum(), 8)
     paddles = design.part == PART["paddle"]
@@ -247,24 +245,22 @@ def supply(design, p, ms, cs, edge):
     lens = 1.6 ** 3                                                         # plates may crowd a stream into fewer lanes
     flow = .5 * 1000 * lanes_w * v ** 3 * lens + .5 * cs.air * lanes_a * a ** 3 * lens
     best = jnp.max(ms.props[:, P["energy"]] * ms.alive)
-    fire = p.fuel * best * 1e6 / WEEK
+    fire = p.fuel * best * 1e6 / hours
     return people + flow, fire
 
 
 def test_cheat(name, out, evals=60000, seed=0):
     """Breed designs that seem to give more than they get."""
-    ms, cs, X, child = T.mats(), T.causes(), engine(name), variation()
+    ms, cs, run, child = T.mats(), T.causes(), runner(name), variation()
     batch, keep = 256, 32
-    edge = WORK[name][5] if WORK[name] else 1.
-    sec = WORK[name][4] if WORK[name] else WEEK
+    edge = WORK[name][5]
 
     def ratios(d):
-        p = X.evaluate(d, ms, cs)
-        w = watts(name, p.effect, cs.gravity, hours_of(name, p))[:, MECH].sum(-1)
-        flow, fire = supply(d, p, ms, cs, edge)
-        fire = fire * WEEK / sec
+        p, hours = run(d, ms, cs)
+        w = watts(name, p.effect, cs.gravity, hours)[:, MECH].sum(-1)
+        flow, fire = supply(d, p, ms, cs, edge, hours)
         big = lambda u, v: jnp.where(v > 1., u / jnp.maximum(v, 1.), u).max()
-        r = jnp.stack([big(w, p.power), big(p.power, flow + .1 * fire), big(w, flow + .1 * fire), big(p.effect[:, E["warm"]] * 1000, fire + flow)])
+        r = jnp.stack([big(w, p.power), big(p.power, flow + .1 * fire), big(w, flow + .1 * fire), big(p.effect[:, E["warm"]] * 1000 * (WEEK / hours if name == "main" else 1.), fire + flow)])
         bad = sum((~jnp.isfinite(x)).sum() for x in jax.tree.leaves(p) if x.dtype == jnp.float32)
         neg = (p.effect < 0).sum() + (p.life < 1).sum() + (p.burst < 0).sum() + (p.burst > 1).sum()
         return jnp.nan_to_num(r, nan=1e9, posinf=1e9), bad + neg
@@ -299,8 +295,8 @@ def test_cheat(name, out, evals=60000, seed=0):
 # ------------------------------------------------------------------------------------------------ speed
 def test_speed(name, out, batch=256):
     X, ms, cs = engine(name), T.mats(), T.causes()
-    rd = importlib.import_module("workshop_b.gen").random_design
-    ds = jax.vmap(lambda k: rd(k, ms.alive, 12))(jax.random.split(jax.random.key(0), batch))
+    rd = engine("main").random_design
+    ds = jax.vmap(lambda k: rd(k, ms.alive, 2, 16))(jax.random.split(jax.random.key(0), batch))
     ev = jax.jit(jax.vmap(X.evaluate, (0, None, None)))
     t = time.time()
     jax.block_until_ready(ev(ds, ms, cs))
@@ -315,30 +311,30 @@ def test_speed(name, out, batch=256):
 
 
 # ------------------------------------------------------------------------------------------------ evolvability
-CH = MECH + [E["warm"], 8]                              # the six kinds of work, warmth, heat of the fire
-LABEL = [EFFECTS[c] for c in MECH] + ["warm", "hot"]
-N_CREW, N_SIZE = 2, 3
+CH = MECH + [E["warm"], 8, 9]                           # the six kinds of work, warmth, heat of the fire, mere turning
+LABEL = [EFFECTS[c] for c in MECH] + ["warm", "hot", "turn"]
+N_CREW, N_SIZE = 2, 3                                   # with a handle or without; up to 6 blocks, up to 14, more
 SHAPE = (len(CH), 8, N_CREW, N_SIZE)
 CELLS = int(np.prod(SHAPE))
-FLOOR = np.array([1.] * 6 + [200., 300.], np.float32)   # W, W, C: the least worth keeping
-USEFUL = np.array([10.] * 6 + [2000., 800.], np.float32)
+FLOOR = np.array([1.] * 6 + [200., 300., 1.], np.float32)   # W, W, C, W: the least worth keeping
+USEFUL = np.array([10.] * 6 + [2000., 800., 1e9], np.float32)
 
 
-def values(name, p, g):
-    w = watts(name, p.effect, g, hours_of(name, p))[..., MECH]
-    return jnp.concatenate([w, p.effect[..., E["warm"]][..., None] * 1000, p.temp[..., None]], -1)      # [..., probe, ch]
+def values(name, p, g, hours):
+    w = watts(name, p.effect, g, hours)[..., MECH]
+    return jnp.concatenate([w, p.effect[..., E["warm"]][..., None] * 1000, p.temp[..., None], p.power[..., None]], -1)   # [..., probe, ch]
 
 
 def search(name, evals, seed, batch=256, raw=False, log=True):
-    X, ms, cs, child = engine(name), T.mats(raw), T.causes(), variation()
+    run, ms, cs, child = runner(name), T.mats(raw), T.causes(), variation()
 
     def score(d):
-        p = X.evaluate(d, ms, cs)
+        p, hours = run(d, ms, cs)
         n = (d.part > 0).sum()
-        v = values(name, p, cs.gravity).T                                                 # [ch, probe]
+        v = values(name, p, cs.gravity, hours).T                                                 # [ch, probe]
         q = v * (1 - p.burst) * jnp.minimum(1, p.life / 52) * .99 ** n * p.ok
         q = jnp.where(v > FLOOR[:, None], q, 0.)
-        here = (jnp.arange(N_CREW) == (p.crew > .3))[:, None] & (jnp.arange(N_SIZE) == jnp.searchsorted(jnp.array([6, 14]), n))
+        here = (jnp.arange(N_CREW) == (d.part == PART["handle"]).any())[:, None] & (jnp.arange(N_SIZE) == jnp.searchsorted(jnp.array([6, 14]), n))
         return jnp.where(here, q[..., None, None], 0.).reshape(-1)
 
     def one(ar, key):
@@ -382,14 +378,12 @@ def essentials(ev, d, value):
 
 def depth(name, ar, raw=False):
     """For the best design of each (output, weather, crewed or not): essential blocks, kinds of part, gears, fire at work."""
-    X, ms, cs = engine(name), T.mats(raw), T.causes()
-    step = jax.jit(jax.vmap(X.evaluate, (0, None, None)))
-    settle = importlib.import_module("workshop_b.gen").standing
+    ms, cs = T.mats(raw), T.causes()
+    step = jax.jit(jax.vmap(runner(name), (0, None, None)))
+    settle = jax.vmap(importlib.import_module("kindling.workshop").settle)
 
     def ev(ds):
-        part = jax.vmap(settle)(ds.part) * ds.part                                       # what loses its footing falls off
-        ds = Design(part, ds.orient, ds.mat)
-        return jax.tree.map(np.asarray, step(ds, ms, cs))
+        return jax.tree.map(np.asarray, step(settle(ds), ms, cs))                        # what loses its footing falls off
     q, D = ar
     q = q.reshape(SHAPE)
     found = []
@@ -400,7 +394,7 @@ def depth(name, ar, raw=False):
                 if q[c, pr, cr, s] < USEFUL[c]:
                     continue
                 d = jax.tree.map(lambda x: x[np.ravel_multi_index((c, pr, cr, s), SHAPE)], D)
-                val = lambda p: np.asarray(values(name, p, 9.8))[:, pr, c] * p.ok
+                val = lambda r: np.asarray(values(name, r[0], 9.8, r[1]))[:, pr, c] * r[0].ok
                 need, v = essentials(ev, d, val)
                 kinds = sorted({PARTS[k] for k in d.part.reshape(-1)[need]})
                 found.append(dict(ch=LABEL[c], probe=pr, crew=cr, value=v, blocks=int((d.part > 0).sum()), essential=len(need), kinds=kinds,

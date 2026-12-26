@@ -450,7 +450,7 @@ def test_water_keeps_the_timid_from_their_friends():
     was = np.asarray(w.ppl.site)
     feed = lambda w: w.replace(sites=w.sites.replace(fed=(w.sites.alive * 1.).at[s].set(.5), warm=w.sites.alive * 1., link=w.sites.link * 0 - 1))
     def crossed(w):
-        x = weeks(w, 78, feed)
+        x = weeks(w, 104, feed)
         same = np.asarray(x.ppl.alive & (x.ppl.uid == w.ppl.uid)) & (was == s)
         return int((np.asarray(x.ppl.site)[same] == r).sum())
     assert crossed(w) == 0

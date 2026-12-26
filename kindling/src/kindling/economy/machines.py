@@ -28,6 +28,8 @@ def run(w, n):
     temp = jnp.einsum("sp,skp->sk", wt, lib.prof.temp[d]) * on
     fuel = jnp.einsum("sp,skp->sk", wt, lib.prof.fuel[d]) * on * .016              # GJ/week a copy
     eff = eff * (1 - .35 * si.wear)[..., None]
+    # a fire no hotter than an open one melts nothing that a pit in the ground would not
+    eff = eff.at[..., E["smelt"]].multiply(temp > OPEN_FIRE)
     cnt = jnp.where(on, si.count, 0.)
     made = eff * cnt[..., None]
 
@@ -159,7 +161,7 @@ def survey(w, n, hot, G, wt, can):
         eff = jnp.tensordot(wt, pr.effect, (0, 1)) * UNIT                            # [D,E]
         temp, fuel = pr.temp @ wt, pr.fuel @ wt
         # a hotter furnace than the site has opens new metals, not just more of the same
-        heat = jnp.clip((temp - 300) / 900, 0, 1.3) * (1 + jnp.clip((temp - jnp.maximum(hot, OPEN_FIRE)) / 300, 0, 2))
+        heat = (temp > OPEN_FIRE) * jnp.clip((temp - 300) / 900, 0, 1.3) * (1 + jnp.clip((temp - jnp.maximum(hot, OPEN_FIRE)) / 300, 0, 2))
         boost = jnp.where(jnp.arange(K.N_EFFECTS) == E["smelt"], heat[:, None], 1.)
         save = (jnp.minimum(eff, G) * boost).sum(-1)
         # a machine nobody is free to mind is worth little more than its timber
