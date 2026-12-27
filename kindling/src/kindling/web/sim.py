@@ -82,11 +82,14 @@ def _causes():
 def module(cfg, whole=True):
     """(WebModule with every entry point, meta for the layout file)."""
     from .. import planet
+    from ..economy import blend, market, needs, roles  # noqa: F401  their constants must not be made while tracing
     from ..history import observe as O
+    from ..history.ways import ways
+    from ..lead import tree  # noqa: F401
     from ..people import kill
     from ..planet import reroute
     sim = simulation(cfg, whole)
-    g = make_grid(cfg.n_face)
+    g = jax.tree.map(jnp.asarray, make_grid(cfg.n_face))
     area = jnp.asarray(g.area)
     m = build.WebModule()
     i32 = jax.ShapeDtypeStruct((), jnp.int32)
@@ -99,7 +102,7 @@ def module(cfg, whole=True):
     def create(seed, causes):
         w = sim["create"](seed, causes)
         eye = O.new_eye(w, cfg)
-        return w, eye.replace(river_ref=O._river(w.water.flow, w.land.height))
+        return w, eye
 
     def step(w, eye):
         w2 = jax.tree.map(lambda a, b: a if jnp.issubdtype(b.dtype, jax.dtypes.prng_key) else jnp.asarray(a, b.dtype), sim["step"](w), w)
@@ -109,7 +112,11 @@ def module(cfg, whole=True):
     m.entry("create", create, args=dict(seed=i32, causes=_causes()), writes=["w", "eye"], cold=True)
     m.entry("step", step, reads=["w", "eye"], writes=["w", "eye"], outs="notes")
     m.entry("look", lambda w, eye: O.observe(w, w, eye), reads=["w", "eye"], writes=["eye"], outs="notes")
-    m.entry("frame", lambda w, eye: O.snap(w, eye, area), reads=["w", "eye"], writes=["eye"], outs="frame")
+    m.entry("frame", lambda w, eye: O.snap(w, eye, area, ways(w, cfg, g)), reads=["w", "eye"], writes=["eye"], outs="frame")
+    # as history.Recorder does it: the size of the rivers comes from the planet's weather run ahead without people, when the
+    # planet is made (then `bed`) and again when a god changes its climate
+    m.entry("rain", lambda w, eye: eye.replace(runoff=O.climate_runoff(w, cfg)), reads=["w", "eye"], writes=["eye"])
+    m.entry("bed", lambda w, eye: eye.replace(river_ref=O.bed(w, eye.runoff)), reads=["w", "eye"], writes=["eye"], cold=True)
 
     # what god actions (viewer/sim/god.js) ask the simulation's own code to do
     flags = jax.ShapeDtypeStruct((cfg.max_people,), bool)
@@ -133,7 +140,7 @@ def fingerprint():
     root = Path(__file__).parent.parent
     h = hashlib.sha256()
     for d in ("core", "web", "world", "history", *INITS, "workshop", "god"):
-        for f in sorted((root / d).glob("**/*.py")):
+        for f in sorted(f for f in (root / d).glob("**/*") if f.suffix in (".py", ".npz")):
             h.update(f.relative_to(root).as_posix().encode() + f.read_bytes())
     return h.hexdigest()[:16]
 
@@ -146,6 +153,8 @@ def meta(cfg, sim):
     from ..god import spec
     from ..history import book, names, observe as O
     from ..people import graves
+    from ..workshop import words as bench
+    from ..workshop.physics import UNIT
     from ..planet import HABIT_NAMES
     from ..planet.causes import LIMITS
     from ..core.names import EV, J, T
@@ -157,13 +166,14 @@ def meta(cfg, sim):
         cfg=dataclasses.asdict(cfg), source=sim["source"], packages=sim["packages"], fingerprint=BUILT_FROM,
         limits={k: list(v) for k, v in LIMITS.items()}, acts=acts, no_place=sorted(spec.NO_PLACE), cell_optional=sorted(spec.CELL_OPTIONAL),
         names=dict(jobs=I.JOBS, plan=I.PLAN, events=I.EVENTS, parts=I.PARTS, orients=I.ORIENTS, effects=I.EFFECTS, temper=I.TEMPERS,
-                   props=I.PROPS, processes=I.PROCESSES),
+                   props=I.PROPS, processes=I.PROCESSES, acts=spec.KINDS),
         fields=[dict(name=n, lo=lo, hi=hi, log=log) for n, lo, hi, log in O.FIELDS], site_fields=O.SITE_FIELDS,
         person_fields=O.PERSON_FIELDS, steps_per_frame=O.SEASON, steps_per_year=K.STEPS_PER_YEAR, radius_km=K.RADIUS_KM,
         events_per_step=K.EVENTS_PER_STEP, n_mats=K.N_MATS, habits=list(HABIT_NAMES), graves=dict(fresh=np.asarray(graves.FRESH).tolist(), left=int(graves.LEFT)),
+        workshop=dict(does=bench.DOES, where=bench.WHERE, count=bench.COUNT, unit=UNIT.tolist()),
         ev=EV, jobs=J, tempers=T,
-        book=dict(weight=book._WEIGHT, makes=book._MAKES, ordinal=book._ORDINAL, living=book.LIVING,
-                  person_site=sorted(book._PERSON_SITE), roots=sorted(book._ROOTS), design_person=sorted(book._DESIGN_PERSON),
+        book=dict(weight=book._WEIGHT, makes=book._MAKES, made=book._MADE, worth=book.WORTH.tolist(), moves=book._MOVES, within_week=book._WITHIN_WEEK, ordinal=book._ORDINAL, living=book.LIVING,
+                  person_site=sorted(book._PERSON_SITE), roots=sorted(book._ROOTS), actor_b=sorted(book._ACTOR_B), design_person=sorted(book._DESIGN_PERSON),
                   design_site=sorted(book._DESIGN_SITE), site=sorted(book._SITE), nature=sorted(book._NATURE)),
         words=dict(styles=names._STYLES, avoid=names._AVOID, vowels="".join(sorted(names._VOWEL))))
 

@@ -102,7 +102,7 @@ class Hand {
     this.total = a; this.size = Math.sqrt(a / this.C);
     let alive = 0;
     for (const x of this.f('ppl.alive')) alive += x;
-    this.dice = new Philox([...this.f('key'), m.step, crc32(python(action, spec)), alive]);
+    this.dice = new Philox([...this.f('key'), m.step, crc32(python(action, spec)), alive, this.f('ev.n')[0]]);
   }
   f(name) { return this.m.f('w.' + name); }
   /** field[c] = fn(old, c) for every element */
@@ -185,9 +185,11 @@ class Hand {
     for (let r = 0; r < this.Q; r++) if (a[r] && site[r] >= 0 && site[r] < this.S) pop[site[r]]++;
     for (let s = 0; s < this.S; s++) if (head[s] >= 0 && (!a[head[s]] || site[head[s]] !== s)) head[s] = -1;
   }
-  settle(rows, cell, within = SITE_REACH, room = true) {
+  /** Bring these people to the settlement at `cell`, or have them found one there, with what they can carry. Returns its row, or -1.
+   *  Keeps `sites.pop` right; call countPeople() when everyone has arrived. but: settlements that take nobody in. */
+  settle(rows, cell, within = SITE_REACH, but = []) {
     const home = this.f('ppl.site'), S = this.S, M = this.L.n_mats, stock = this.f('sites.stock'), pop = this.f('sites.pop');
-    let to = this.nearestSite(cell, Math.max(within, .8 * this.size), room ? [...new Set(rows.map(r => home[r]))] : []);
+    let to = this.nearestSite(cell, Math.max(within, .8 * this.size), [...new Set([...rows.map(r => home[r]), ...but])]);
     const fresh = to < 0;
     if (fresh) { to = this.f('sites.alive').indexOf(0); if (to < 0) return -1; }
     const bag = new Float64Array(M), from = new Map();
@@ -195,15 +197,15 @@ class Hand {
     const order = [3, 2, ...Array.from({ length: M }, (_, i) => i).filter(i => i !== 2 && i !== 3)];
     for (const [s, n] of [...from].sort((a, b) => a[0] - b[0])) {
       if (!(s >= 0 && s < S) || s === to) continue;
-      const share = Math.min(1, n / Math.max(pop[s], 1)), fair = Array.from({ length: M }, (_, k) => Math.fround(stock[s * M + k] * Math.fround(share)));
+      const share = Math.min(1, n / Math.max(pop[s], 1)), fair = Array.from({ length: M }, (_, k) => stock[s * M + k] * share);
       let left = CARRY_T * n;
-      for (const k of order) { const x = Math.min(fair[k], left); bag[k] += x; stock[s * M + k] -= x; left -= x; }
+      pop[s] -= n;
+      for (const k of order) { const x = Math.min(fair[k], left); bag[k] += x; stock[s * M + k] -= Math.fround(x); left -= x; }
     }
     if (fresh) this.found(to, cell, rows.length, bag);
-    else for (let k = 0; k < M; k++) stock[to * M + k] += Math.fround(bag[k]);
+    else { pop[to] += rows.length; for (let k = 0; k < M; k++) stock[to * M + k] += Math.fround(bag[k]); }
     for (let i = 0; i < stock.length; i++) if (!(stock[i] > 0)) stock[i] = 0;
     for (const r of rows) home[r] = to;
-    this.countPeople();
     return to;
   }
   row(name, r, v) { const f = this.f(name), w = f.length / f.shape[0]; if (typeof v === 'number') f.fill(v, r * w, (r + 1) * w); else f.set(v, r * w); }
@@ -220,8 +222,8 @@ class Hand {
     }
     this.tell('site_founded', cell, n / 60, this.f('sites.uid')[r]);
   }
-  endSite(r) {
-    const pop = this.f('sites.pop')[r];
+  /** pop: how many lived there before it ended. */
+  endSite(r, pop) {
     this.tell('site_abandoned', this.f('sites.cell')[r], pop / (pop + 60), this.f('sites.uid')[r]);
     this.f('sites.alive')[r] = 0;
     this.row('sites.machine', r, -1); this.row('sites.count', r, 0); this.row('sites.stock', r, 0);
@@ -261,6 +263,7 @@ function reshape(H, height, { keepVolume = true, drown = .1 } = {}) {
     ['life.forest', 0, 0], ['life.farm', 0, 0], ['life.crop', 0, 0], ['life.game', .1, .3], ['road', 0, 0]].map(([k, a, b]) => [H.f(k), a, b]);
   for (let c = 0; c < C; c++) {
     h[c] = clip(height[c] - rise, LOW, HIGH);
+    if (h[c] === 0) h[c] = -.01;                                 // no cell exactly at sea level: systems differ on what that is
     temp[c] = clip(temp[c] - lapse * (Math.max(h[c], 0) - Math.max(h0[c], 0)), -110, 95);
     const was = h0[c] > 0, now = h[c] > 0;
     if (was !== now) { for (const [v, a, b] of reset) v[c] = now ? a : b; moved = true; lost ||= was; }
@@ -272,28 +275,40 @@ function reshape(H, height, { keepVolume = true, drown = .1 } = {}) {
 }
 
 function flee(H, drown) {
-  const h = H.f('land.height'), cellOf = H.f('sites.cell'), under = H.sites().filter(r => h[cellOf[r]] <= 0);
+  const h = H.f('land.height'), cellOf = H.f('sites.cell'), all = H.sites(), under = all.filter(r => h[cellOf[r]] <= 0), N = H.nbr;
   if (!under.length) return;
-  const doomed = new Float64Array(H.S);
+  const lived = H.f('sites.pop').slice(), doomed = new Float64Array(H.S), alive = H.f('ppl.alive'), site = H.f('ppl.site');
   for (const r of under) doomed[r] = drown;
   H.kill(H.chance(H.members(doomed)));
+  const at = new Map(under.map(r => [r, []]));
+  for (let q = 0; q < H.Q; q++) if (alive[q]) at.get(site[q])?.push(q);
+  const free = H.dry();
+  for (const s of all) free[cellOf[s]] = 0;
+  // the nearest dry ground, seen from a drowned place, is always on the edge of some dry ground
+  let shore = [];
+  for (let c = 0; c < H.C; c++) if (free[c] && !(free[N[c * 4]] && free[N[c * 4 + 1]] && free[N[c * 4 + 2]] && free[N[c * 4 + 3]])) shore.push(c);
+  const lost = [];
   for (const r of under) {
-    const alive = H.f('ppl.alive'), site = H.f('ppl.site'), who = [], cell = cellOf[r], dry = H.dry();
-    for (let q = 0; q < H.Q; q++) if (alive[q] && site[q] === r) who.push(q);
-    for (const s of H.sites()) dry[cellOf[s]] = 0;
+    const who = at.get(r), cell = cellOf[r];
     if (who.length) {
-      const host = H.nearestSite(cell, ESCAPE_KM, under);
-      if (host >= 0) H.settle(who, cellOf[host]);
-      else if (dry.includes(1)) {
-        const km = H.km(cell);
-        let best = -1;
-        for (let c = 0; c < H.C; c++) if (dry[c] && (best < 0 || km[c] < km[best])) best = c;
-        H.settle(who, best, 0);
+      let to = H.nearestSite(cell, ESCAPE_KM, under);
+      if (to >= 0) to = H.settle(who, cellOf[to]);
+      else {
+        const edge = shore.filter(c => free[c]);
+        if (edge.length) {
+          const km = H.km(cell);
+          let best = edge[0];
+          for (const c of edge) if (km[c] < km[best]) best = c;
+          to = H.settle(who, best, 0, under);
+          free[best] = 0;
+          shore = edge.concat(Array.from(N.subarray(best * 4, best * 4 + 4)).filter(c => free[c]));
+        }
       }
-      if (site[who[0]] === r) { const all = new Uint8Array(H.Q); for (const q of who) all[q] = 1; H.kill(all); }
+      if (to < 0) lost.push(...who);                             // nowhere to go
     }
-    H.endSite(r);
+    H.endSite(r, lived[r]);
   }
+  if (lost.length) { const gone = new Uint8Array(H.Q); for (const q of lost) gone[q] = 1; H.kill(gone); }
   H.countPeople();
 }
 
@@ -304,42 +319,36 @@ function newEarth(H, add) {
   H.set('land.soil', (x, c) => land[c] ? clip(x * (.35 + .65 * keep[c]), 0, 1) : 0);
 }
 
-function seaPath(H, cell) {
-  const land = H.land(), N = H.nbr, D = H.dist, C = H.C;
-  let d = new Float64Array(C).fill(Infinity);
-  d[cell] = 0;
-  for (let k = 0; k < 6 * H.m.cfg.n_face; k++) {
-    const n = new Float64Array(C).fill(Infinity);
-    let done = true;
-    for (let c = 0; c < C; c++) {
-      if (!land[c]) { n[c] = d[c]; for (let q = c * 4; q < c * 4 + 4; q++) n[c] = Math.min(n[c], d[N[q]] + D[q]); }
+/** Let x [C] improve along the grid from the cells `start` until nothing changes. go(from, value, km) -> value on arrival;
+ *  enter(cell, value) -> may it. Smaller is better. */
+function spread(H, x, start, go, enter) {
+  const N = H.nbr, D = H.dist;
+  let edge = start;
+  while (edge.length) {
+    const to = [], val = [];
+    for (const a of edge) for (let q = a * 4; q < a * 4 + 4; q++) {
+      const b = N[q], v = go(a, x[a], D[q]);
+      if (enter(b, v) && v < x[b] - 1e-6) { to.push(b); val.push(v); }
     }
-    n[cell] = 0;
-    for (let c = 0; c < C && done; c++) if (!(n[c] >= d[c] - 1e-6)) done = false;
-    if (done) break;
-    d = n;
+    for (let i = 0; i < to.length; i++) if (val[i] < x[to[i]]) x[to[i]] = val[i];
+    edge = [...new Set(to)].sort((a, b) => a - b);
   }
+  return x;
+}
+
+function seaPath(H, cell) {
+  const land = H.land(), d = new Float64Array(H.C).fill(Infinity);
+  d[cell] = 0;
+  spread(H, d, [cell], (a, x, km) => x + km, b => !land[b]);
   const straight = H.km(cell);
   return d.map((x, c) => x < 1.45 * straight[c] + 2 * H.size ? straight[c] : x / 1.2);
 }
 
 function runUp(H, wave) {
-  const h = H.f('land.height'), land = H.land(), N = H.nbr, D = H.dist, C = H.C;
-  let level = wave.map((x, c) => land[c] ? 0 : 2 * x);
-  for (let k = 0; k < Math.max(3, Math.floor(60 / H.size)); k++) {
-    let done = true;
-    const n = level.slice();
-    for (let c = 0; c < C; c++) {
-      if (!land[c]) continue;
-      let came = -Infinity;
-      for (let q = c * 4; q < c * 4 + 4; q++) came = Math.max(came, level[N[q]] - (land[N[q]] ? 1 : .5) * D[q]);
-      if (came > h[c]) n[c] = Math.max(level[c], came);
-      if (n[c] > level[c] + 1e-9) done = false;
-    }
-    if (done) break;
-    level = n;
-  }
-  return level.map((x, c) => land[c] && x > h[c] && x > 0 ? clip(x - h[c], 0, 60) : 0);
+  const h = H.f('land.height'), land = H.land(), N = H.nbr, x = H.cells(c => land[c] ? 0 : -2 * wave[c]), coast = [];
+  for (let c = 0; c < H.C; c++) if (x[c] < 0 && (land[N[c * 4]] || land[N[c * 4 + 1]] || land[N[c * 4 + 2]] || land[N[c * 4 + 3]])) coast.push(c);
+  spread(H, x, coast, (a, v, km) => v + (land[a] ? 1 : .5) * km, (b, v) => land[b] && -v > h[b]);
+  return x.map((v, c) => land[c] && v < 0 ? clip(-v - h[c], 0, 60) : 0);
 }
 
 function inundate(H, depth, { sudden, salt = false }) {
@@ -382,7 +391,7 @@ class Heap {                                                   // smallest [dist
 }
 
 function channel(H, cell, to, cut) {
-  const h = H.f('land.height'), goal = c => to >= 0 ? c === to : h[c] <= 0;
+  const h = H.f('land.height'), goal = c => c === to || (to < 0 && h[c] <= 0);
   const best = new Map([[cell, 0]]), back = new Map(), heap = new Heap();
   heap.push([0, cell, h[cell]]);
   let end = -1;
@@ -390,7 +399,7 @@ function channel(H, cell, to, cut) {
     const [d, c, low] = heap.pop();
     if (d > best.get(c)) continue;
     if (goal(c) && c !== cell) { end = c; break; }
-    if (h[c] <= 0 && to < 0) continue;
+    if (h[c] <= 0) continue;
     for (let q = c * 4; q < c * 4 + 4; q++) {
       const n = H.nbr[q], nd = d + H.dist[q] * (1 + Math.max(h[n] - low, 0) / 25);
       if (nd < (best.get(n) ?? Infinity)) { best.set(n, nd); back.set(n, c); heap.push([nd, n, Math.min(low, h[n])]); }
@@ -400,9 +409,9 @@ function channel(H, cell, to, cut) {
   const path = [end];
   while (path[path.length - 1] !== cell) path.push(back.get(path[path.length - 1]));
   path.reverse();
-  const n = path.length - 1, foot = Math.max(h[end], 0) + (h[end] <= 0 ? .5 : 0), top = Math.max(h[cell] - cut, foot + .05 * n);
+  const n = path.length - 1, foot = h[end] > 0 ? h[end] : .5, top = Math.max(h[cell] - cut, foot + .05 * n);
   const bed = path.map((c, i) => Math.min(h[c], top + (foot - top) * i / n));
-  bed[n] = h[end] <= 0 ? h[end] : foot;
+  bed[n] = h[end];
   let low = foot;
   for (let i = n - 1; i >= 0; i--) low = bed[i] = Math.max(bed[i], low + .03);
   return [path, bed];
@@ -483,8 +492,10 @@ const ACTS = {
     if (h[c0] <= 0) bad('a river has to start on land');
     if (a.to_cell === c0) bad('a river cannot end where it starts');
     if (a.to_cell < 0 && !h.some(x => x <= 0)) bad("this planet has no sea for a river to reach; give 'to_cell'");
-    const [path, bed] = channel(H, c0, a.to_cell, a.amount);
-    if (!path.length) bad('no way was found for that river');
+    if (a.to_cell >= 0 && h[a.to_cell] >= h[c0]) bad('water does not run uphill, and that place lies higher than the source');
+    let [path, bed] = channel(H, c0, a.to_cell, a.amount);
+    if (!path.length && a.to_cell >= 0 && h[a.to_cell] <= 0) [path, bed] = channel(H, c0, -1, a.amount);      // out at sea: any coast will do
+    if (!path.length) bad('no way over land was found for that river');
     const cut = h.slice(), near = H.bump(c0, Math.max(a.radius_km, 1.3 * H.size)), km = H.km(c0);
     path.forEach((c, i) => { cut[c] = bed[i]; });
     const dip = H.cells(c => h[c] > 0 ? Math.max(bed[0] + .5 + .5 * km[c], h[c] - a.amount * near[c]) : h[c]);
@@ -567,7 +578,7 @@ const ACTS = {
   drought(H, a) {
     const land = H.land(), x = H.bump(a.cell, a.radius_km).map((b, c) => a.amount * Math.sqrt(b) * land[c]);
     for (const k of ['water.moist', 'water.flow', 'water.speed', 'water.lake', 'sky.snow']) H.set(k, (v, c) => v * (1 - x[c]));
-    H.set('life.crop', (v, c) => v * (1 - .6 * x[c]));
+    for (const [k, s] of [['life.crop', .9], ['life.game', .6], ['life.forest', .15]]) H.set(k, (v, c) => v * (1 - s * x[c]));
     H.tell('drought', H.care(x), .3 + .6 * a.amount);
     return [.3 + .5 * a.amount, -1];
   },
@@ -632,7 +643,7 @@ const ACTS = {
     const veil = (1 - Math.exp(-((E / 4.8e20) ** .6))) * (sea ? .5 : 1);
     H.set('sky.ash', (x, c) => clip(Math.max(x, Math.exp(-km[c] / (6 * radius + 20)) * Math.min(1, 3 * veil + .2)) + veil, 0, 1));
     const M = .67 * Math.log10(Math.max(E, 1)) - 5.87;
-    H.set('land.stress', (x, c) => clip(x + .5 * clip((M - 5) / 3, 0, 1) * Math.exp(-km[c] / (20 + 12 * Math.max(M - 5, 0))), 0, 1));
+    H.set('land.stress', (x, c) => clip(x + .2 * clip((M - 5) / 3, 0, 1) * Math.exp(-km[c] / (20 + 12 * Math.max(M - 5, 0))), 0, 1));
     const big = clip((Math.log10(E) - 16) / 6, .1, 1);
     H.tell('meteor', c0, big);
     return [.4 + .6 * big, -1];
@@ -703,14 +714,15 @@ const ACTS = {
     const company = [], tie = new Map();
     for (let q = 0; q < H.Q; q++) {
       if (!P.alive[q] || P.site[q] !== home || q === r) continue;
-      const hue = Math.abs((((P.folk[q] - P.folk[r] + .5) % 1) + 1) % 1 - .5);
+      const f = Math.fround, turn = f(f(P.folk[q] - P.folk[r]) + .5) % 1, hue = Math.abs(f((turn < 0 ? f(turn + 1) : turn) - .5));      // as float32 has it
       const kin = P.mum[q] === a.uid || (P.mum[r] >= 0 && (P.uid[q] === P.mum[r] || P.mum[q] === P.mum[r]));
       company.push(q);
-      tie.set(q, 3 * kin + (1 + P.trust[q]) * (P.leader[q] === r) + .5 * (P.leader[q] === P.leader[r] && P.leader[r] >= 0) - hue);
+      tie.set(q, 3 * kin + f(1 + P.trust[q]) * (P.leader[q] === r) + .5 * (P.leader[q] === P.leader[r] && P.leader[r] >= 0) - hue);
     }
     const rows = [r, ...company.sort((x, y) => tie.get(y) - tie.get(x) || x - y).slice(0, a.party)];
     if (host < 0 && !H.f('sites.alive').includes(0)) bad('this world has no room for another settlement');
     H.settle(rows, to);
+    H.countPeople();
     H.f('ppl.fame')[r]++;
     return [.25 + Math.min(.5, rows.length / 100), a.uid];
   },

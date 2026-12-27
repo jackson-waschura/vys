@@ -60,6 +60,11 @@ if (what === 'dump') {
   fs.writeFileSync(path.join(out, 'book.json'), JSON.stringify({ ...tables, mats: r.book.mats, title: r.book.names.planet() }));
   fs.writeFileSync(path.join(out, 'world.bin'), region('w'));
   for (const name of ['chunk_00000.bin', 'land_00000.bin']) fs.writeFileSync(path.join(out, name), await r.file(name));
+  // the land as it is now, in a file like the others
+  const now = r.peek();
+  r.land.push({ ...now, frame: 99999 });
+  fs.writeFileSync(path.join(out, 'land_last.bin'), await r.file('land_99999.bin'));
+  r.land.pop();
   fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(r.manifest()));
 }
 
@@ -75,6 +80,12 @@ if (what === 'god') {
     fs.writeFileSync(path.join(out, `god${i}.bin`), m.w);
   });
   fs.writeFileSync(path.join(out, 'answers.json'), JSON.stringify(answers));
+}
+
+// the plain words of viewer/sim/words.js for rows of materials, machines and actions
+if (what === 'words') {
+  const { describeMaterial, describeDesign, describeAction } = await import('../viewer/sim/words.js'), [file] = rest, q = JSON.parse(fs.readFileSync(file));
+  console.log(JSON.stringify({ mats: q.mats.map(p => describeMaterial(p, layout.names.props)), designs: q.designs.map(d => describeDesign(d.part, d, layout)), acts: q.acts.map(describeAction) }));
 }
 
 // the same history twice, back in time, and on again

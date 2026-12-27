@@ -1,0 +1,300 @@
+diff -ru -x __pycache__ new/src/kindling/economy/needs.py fix/src/kindling/economy/needs.py
+--- new/src/kindling/economy/needs.py	2026-12-27 00:48:53.032977948 +0000
++++ fix/src/kindling/economy/needs.py	2026-12-27 02:54:18.227064993 +0000
+@@ -8,6 +8,7 @@
+ from ..core.names import E, J, P, T
+ from ..core.struct import struct
+ from ..people import food_need
++from ..people.bodies import COOK_GJ, HEARTH, HEAT_GJ, heat_loss
+ from .. import materials
+ from . import recipes, roles
+ from .util import sat
+@@ -21,14 +22,10 @@
+ MINE_T = .5              # t of ore a miner brings up per week from soft shallow rock
+ LIFT_MAN = .8            # thousand m3-metres of water one person raises per week
+ IRR_LIFT = 80.           # thousand m3-metres per km2 per week: 20 mm raised 4 m, as nature counts it
+-HEAT_GJ = .6048          # GJ in a kW sustained for a week
+ LOAD_T = .05             # t one walker carries
+-HEARTH = .35             # share of a fire's heat that stays in the room
+-COOK_GJ = .08            # GJ per person per week
+ ODD = 40.                # ww a tonne for the first few kg of an unfamiliar stone: a day's work for a pocketful
+ CLOTH_T = .006           # t of clothes and bedding that cover one person well
+ THREAD_T = 1e-4          # t of thread a person a week that keeps all clothes in good order
+-BODY_KW = .1             # warmth a person gives off
+ OPEN_FIRE = 700.         # C, a pit fire anyone can make
+ BLOWN = .01              # t of charge a worker-week puts through a pot of embers blown on through reeds
+ EMBERS = 4.              # t of fuel such a fire eats per tonne of charge
+@@ -133,12 +130,6 @@
+     return lab.at[:, J["farm"]].add(food * reap).at[:, J["forage"]].add(food * (1 - reap)).at[:, J["wood"]].add(gone - food)
+ 
+ 
+-def heat_loss(temp, cloth, housed):
+-    """[S] kW each person needs from a hearth. The colder it is the closer they sit, and every body gives off a tenth of a kilowatt."""
+-    chill = jnp.maximum(14 - 10 * cloth - temp, 0)
+-    return jnp.maximum(chill / (1 + chill / 35) * (.045 * housed + .13 * (1 - housed)) - BODY_KW, 0)
+-
+-
+ def clothes_save(w, cell, housed):
+     """[S] ww a week that a full set of clothes saves one person. Nights and the weeks ahead are colder than this week's
+     mean, so people judge the cold some way below it. Sunburn costs health, and a body mends 7% a week (as in `people`)."""
+diff -ru -x __pycache__ new/src/kindling/economy/roles.py fix/src/kindling/economy/roles.py
+--- new/src/kindling/economy/roles.py	2026-12-27 00:48:53.032923151 +0000
++++ fix/src/kindling/economy/roles.py	2026-12-27 02:54:33.176540579 +0000
+@@ -4,6 +4,7 @@
+ 
+ from ..core import config as K
+ from ..core.names import P, PROCESSES
++from ..people.bodies import fuel_gj  # noqa: F401
+ 
+ PR = {n: i for i, n in enumerate(PROCESSES)}
+ 
+@@ -19,12 +20,6 @@
+     return 1000 * jnp.maximum(props[..., P["food"]], 0) * (1 - .8 * jnp.clip(props[..., P["toxic"]], 0, 1))
+ 
+ 
+-def fuel_gj(props):
+-    """[..., M] GJ from burning a tonne; 0 if it will not catch in an ordinary fire. Food is not fuel."""
+-    e, ig = props[..., P["energy"]], props[..., P["ignite"]]
+-    return jnp.where((ig < 900) & (props[..., P["food"]] < .02), jnp.maximum(e, 0), 0.)
+-
+-
+ def building(props):
+     """[..., M] 0..1 use as wall or beam."""
+     s = jnp.clip(props[..., P["strength"]] / 30, 0, 1)
+diff -ru -x __pycache__ new/src/kindling/people/bodies.py fix/src/kindling/people/bodies.py
+--- new/src/kindling/people/bodies.py	2026-12-27 00:48:53.032330543 +0000
++++ fix/src/kindling/people/bodies.py	2026-12-27 02:54:18.226910303 +0000
+@@ -22,6 +22,29 @@
+ OUTDOORS = jnp.array([_OUT[j] for j in J])
+ 
+ 
++HEAT_GJ = .6048          # GJ in a kW sustained for a week
++HEARTH = .35             # share of a fire's heat that stays in the room
++COOK_GJ = .08            # GJ per person per week
++BODY_KW = .1             # warmth a person gives off
++
++
++def heat_loss(temp, cloth, housed):
++    """[S] kW each person needs from a hearth. The colder it is the closer they sit, and every body gives off a tenth of a kilowatt."""
++    chill = jnp.maximum(14 - 10 * cloth - temp, 0)
++    return jnp.maximum(chill / (1 + chill / 35) * (.045 * housed + .13 * (1 - housed)) - BODY_KW, 0)
++
++
++def fuel_gj(props):
++    """[..., M] GJ from burning a tonne; 0 if it will not catch in an ordinary fire. Food is not fuel."""
++    e, ig = props[..., P["energy"]], props[..., P["ignite"]]
++    return jnp.where((ig < 900) & (props[..., P["food"]] < .02), jnp.maximum(e, 0), 0.)
++
++
++def swelter(temp, housed):
++    """How hard the heat bears on people, 0 up to 33 C, 1 at 45 C in the open. Thick walls keep half of it out; nothing else does."""
++    return jnp.clip((temp - 33) / 12, 0, 20) * (1 - .5 * housed)
++
++
+ def women(uid):
+     """Sex is not stored: it is a fixed property of the uid."""
+     return hash01(uid, 77) < .5
+@@ -94,7 +117,7 @@
+     chill = jnp.clip((12 - temp) / 35, 0, 1.6)
+     bitter = jnp.clip((-20 - temp) / 35, 0, 8)      # no hearth helps those who work outside in this
+     cold = .16 * chill * (1 - st.warm[s]) * (1 - .4 * roof) + .012 * bitter * (1 + bitter) * out
+-    heat = .05 * jnp.clip((temp - 33) / 12, 0, 20) * (1 - .5 * roof)
++    heat = .05 * swelter(temp, roof)
+     shade = 1 - .55 * w.life.forest[c]
+     sun = .042 * w.sky.uv[c] * shade * (out * .8 + .7 * (1 - roof)) * (1 - .65 * clothed(w)[s])
+     foul = .02 * w.life.dirt[c] + .03 * w.sky.ash[c]
+diff -ru -x __pycache__ new/src/kindling/people/journeys.py fix/src/kindling/people/journeys.py
+--- new/src/kindling/people/journeys.py	2026-12-27 00:48:53.032238650 +0000
++++ fix/src/kindling/people/journeys.py	2026-12-27 02:54:18.227380958 +0000
+@@ -7,7 +7,7 @@
+ from ..core.det import segcount, segsum
+ from ..core.names import P, T
+ from . import graves as G
+-from .bodies import age_years, kill
++from .bodies import COOK_GJ, HEARTH, HEAT_GJ, age_years, clothed, fuel_gj, heat_loss, kill, swelter
+ from .seasons import AHEAD, fade, outlook
+ from .tools import hue_dist, hue_mean, locate, seg_best, seg_mean
+ 
+@@ -44,9 +44,10 @@
+     return dict(wild=wild, till=.6 * w.land.soil * moist, wet=wet, cover=cover, harm=harm, land=land, logs=logs, temp=w.sky.temp)
+ 
+ 
+-def at_warmth(q, temp):
+-    """0..1 what ground `q` is worth to live on at a temperature."""
++def at_warmth(q, temp, body=None):
++    """0..1 what ground `q` is worth to live on at a temperature; `body` is what bodies feel, if that is asked apart from what grows."""
+     growing = jnp.exp(-((temp - 19) / 13)**2)
++    temp = temp if body is None else body
+     ease = jnp.exp(-(jnp.maximum(jnp.abs(temp - 17) - 6, 0) / 17)**2)
+     ease = jnp.where(temp < 17, ease + (1 - ease) * q["logs"], ease)
+     food = q["wild"] + q["till"] * (.2 + .8 * growing)
+@@ -60,11 +61,12 @@
+     return jnp.where(q["land"], .6 * v + .4 * v[g.nbr].mean(1), 0.)
+ 
+ 
+-def prospect(q, g, cell, shift):
+-    """[..., 6] livability of cells [...] in the times to come (AHEAD), if it gets `shift` [..., 6] C warmer."""
++def prospect(q, g, cell, shift, felt=None):
++    """[..., 6] livability of cells [...] in the times to come (AHEAD), if it gets `shift` [..., 6] C warmer; `felt`: by how much
++    for bodies, if other than for what grows."""
+     c = jnp.concatenate([cell[..., None], jnp.asarray(g.nbr)[cell]], -1)
+     near = {k: x[c][..., None] for k, x in q.items()}
+-    v = at_warmth(near, near["temp"] + shift[..., None, :])
++    v = at_warmth(near, near["temp"] + shift[..., None, :], None if felt is None else near["temp"] + felt[..., None, :])
+     return jnp.where(q["land"][cell][..., None], .6 * v[..., 0, :] + .4 * v[..., 1:, :].mean(-2), 0.)
+ 
+ 
+@@ -114,16 +116,32 @@
+     return .25 + .75 * jnp.clip((age_years(w) - 16) / 19, 0, 1)
+ 
+ 
++def roofed(st):
++    return jnp.clip(st.house / jnp.maximum(st.pop, 1), 0, 1)
++
++
++def fuel_weeks(w, temp):
++    """[S, n] weeks for which the fuel in store keeps people warm at `temp` [S, n] C, and cooks for them."""
++    st, cloth, roof = w.sites, clothed(w)[:, None], roofed(w.sites)[:, None]
++    each = heat_loss(temp, cloth, roof) * HEAT_GJ / HEARTH + COOK_GJ
++    return (st.stock * fuel_gj(w.mats.props)).sum(1, keepdims=True) / (jnp.maximum(st.pop, 1)[:, None] * each)
++
++
+ def bleak(w, g):
+-    """[S] 0..1: how much worse than this week the times look for which no food is laid in, to those who know the seasons here,
+-    and how far they fall short of a land that feeds its people. Hunger and cold are felt when they come: this is what is seen
+-    coming while there is still something to eat on the road."""
++    """[S] 0..1: how much worse than this week the times look that people are not provided for, to those who know the seasons here,
++    and how far they fall short of a land that feeds its people. Food in store sees them through a lean time, fuel through a cold
++    one, and nothing one can store helps against heat. Hunger and cold are felt when they come: this is what is seen coming while
++    there is still something to eat on the road."""
+     q, c = ground(w, g), jnp.clip(w.sites.cell, 0)
+     shift = outlook(w)
+     soon = prospect(q, g, c, shift)
+-    lean = (prospect(q, g, c, shift * 0) - soon).clip(0) + (BARREN - soon).clip(0)
+-    uncovered = jnp.clip(.5 + (jnp.array(AHEAD) - store_weeks(w)[:, None]) / 26, 0, 1)
+-    return jnp.where(w.sites.alive, (lean * uncovered).mean(-1), 0.)
++    fields = prospect(q, g, c, shift, shift * 0)                      # were only the harvest to change
++    lean = (prospect(q, g, c, shift * 0) - fields).clip(0) + (BARREN - soon).clip(0)
++    harsh = (fields - soon).clip(0)
++    uncovered = lambda weeks: jnp.clip(.5 + (jnp.array(AHEAD) - weeks) / 26, 0, 1)
++    temp = w.sky.temp[c][:, None] + shift
++    bare = jnp.where(temp < 17, uncovered(fuel_weeks(w, temp)), 1.)
++    return jnp.where(w.sites.alive, (lean * uncovered(store_weeks(w)[:, None]) + harsh * bare).mean(-1), 0.)
+ 
+ 
+ def table(fed):
+@@ -141,6 +159,11 @@
+     return 2.5 * jnp.clip(1.1 - .45 * book[:, G.FED] - .65 * w.sites.fed + .6 * dread(w), 0, 1.2)
+ 
+ 
++def scorched(w):
++    """[S] 0..1.5 how hard this week's heat bears on people at home. As cold does, it wears them down where they are."""
++    return jnp.minimum(swelter(w.sky.temp[jnp.clip(w.sites.cell, 0)], roofed(w.sites)), 1.5)
++
++
+ def restlessness(w, book, held, gloom=0.):
+     """[Q] how badly each person wants to be somewhere else; [S] crowding. `held` from `holdings`, `gloom` from `bleak`."""
+     p, st = w.ppl, w.sites
+@@ -158,7 +181,7 @@
+     years = jnp.minimum(age_years(w), ((w.step - st.founded) / K.STEPS_PER_YEAR)[s])
+     pull = .35 * (1 - jnp.exp(-years / 15)) + .35 * held[s] * own_share(w) + .35 * jnp.where(bossed, p.trust, .5) * (1 + p.temper[:, T["loyal"]]) \
+         + .12 * jnp.log1p(p.rank.clip(0).astype(jnp.float32)) + .3 * jnp.clip((age_years(w) - 45) / 25, 0, 1)
+-    push = (hunger_push(w, book) + GLOOM * gloom + .7 * cold + .6 * crowd.clip(0) + .5 * sick)[s] + .6 * yoke + ambition \
++    push = (hunger_push(w, book) + GLOOM * gloom + .7 * (cold + scorched(w)) + .6 * crowd.clip(0) + .5 * sick)[s] + .6 * yoke + ambition \
+         + .3 * p.temper[:, T["wander"]] + .15 * p.temper[:, T["curious"]]
+     return push - pull, crowd
+ 
+@@ -185,7 +208,7 @@
+     wealth = jnp.log1p((st.stock * jnp.clip(st.value, 0, 100)).sum(1) / n)
+     lonely = jnp.clip(1 - st.pop / 16, 0, 1)
+     know = jnp.log1p(seg_mean(jax.lax.population_count(p.know).sum(1).astype(jnp.float32), seg, S, st.pop))
+-    good = table(book[:, G.FED]) + .6 * book[:, G.WARM] - .5 * crowd - w.life.plague - lonely - GLOOM * gloom
++    good = table(book[:, G.FED]) + .6 * (book[:, G.WARM] - scorched(w)) - .5 * crowd - w.life.plague - lonely - GLOOM * gloom
+ 
+     r = jnp.nonzero(grown & (jax.random.uniform(k1, (Q,)) < THINK), size=max(64, Q // 12), fill_value=Q)[0]
+     some, r = r < Q, jnp.minimum(r, Q - 1)
+@@ -342,12 +365,13 @@
+     empty_packs = jnp.clip(1.5 - store_weeks(w)[h0] / 2, 0, 1)
+ 
+     # Joining people who already live somewhere near.
++    hot = scorched(w)
+     xyz = jnp.asarray(g.xyz)
+     gap = jnp.arccos(jnp.clip(xyz[c0] @ xyz[jnp.clip(st.cell, 0)].T, -1, 1)) * K.RADIUS_KM
+     hue = hue_mean(p.folk, p.site, S, p.alive)
+     crowd = jnp.log2(jnp.maximum(st.pop, 1) / comfort(w)).clip(-1, 3)
+     at_hand = st.alive[None] & (jnp.arange(S)[None] != base[:, None]) & (gap < 1.2 * afar[:, None])
+-    welcome = LAST_IN_LINE * held[None] - 1.3 * hue_dist(p.folk[L][:, None], hue[None]) - gap / 70 - w.life.plague[None] - .35 - GLOOM * gloom[None]
++    welcome = LAST_IN_LINE * held[None] - 1.3 * hue_dist(p.folk[L][:, None], hue[None]) - gap / 70 - w.life.plague[None] - .35 - GLOOM * gloom[None] - .7 * hot[None]
+ 
+     # As rows run out, only bigger bands strike out on their own (the only effect of the size limit).
+     used = st.alive.mean()
+@@ -355,7 +379,7 @@
+     stake = held[h0] * own_share(w)[L]
+     here = 3.2 * prospect(look, g, c0, shift).mean(-1) * fed_here - .45 * dens[c0] + lure * ore_lure(w, c0) + stake
+     eats = plenty(st, book)
+-    home = table(eats[h0]) - .55 * crowd[h0] - w.life.plague[h0] - GLOOM * gloom[h0] + stake
++    home = table(eats[h0]) - .55 * crowd[h0] - w.life.plague[h0] - GLOOM * gloom[h0] - .7 * hot[h0] + stake
+ 
+     def weigh(join, whole):
+         """What these people would gain by the best new spot and by the best hosts, and whether either is worth going for."""
+@@ -390,8 +414,8 @@
+         v_old = pick4(v4)
+ 
+         # What a band takes along with it is no reason to prefer the unknown: its hunger, weighed above in what both places
+-        # would put on the table, and its own crowd. Else it moves on every few weeks from one valley to the next just like it.
+-        comes_too = hunger_push(w, book)[h0] + GLOOM * gloom[h0] + .6 * jnp.minimum(crowd[h0], jnp.log2(jnp.maximum(n, 1) / 40)).clip(0, 2)
++        # would put on the table, the heat of the season, and its own crowd. Else it moves on every few weeks from one valley to the next just like it.
++        comes_too = hunger_push(w, book)[h0] + GLOOM * gloom[h0] + .7 * hot[h0] + .6 * jnp.minimum(crowd[h0], jnp.log2(jnp.maximum(n, 1) / 40)).clip(0, 2)
+         found = on & jnp.isfinite(v_new) & (grown >= 4) & ((n >= least) | whole) & (v_new >= v_old) & (v_new > here - 1.5 * (want[L] - comes_too).clip(0))
+         merge = on & jnp.isfinite(v_old) & (v_old > home - (want[L] - comes_too).clip(0)) & (whole | (n >= 3))
+         return dict(whole=whole, n=n, target=pick(cell), found=found, merge=merge, host=pick4(h4).astype(jnp.int32), km=pick(km), sea=pick(sea_km),
+--- new/tests/test_people.py	2026-12-27 00:48:53.017845131 +0000
++++ fix/tests/test_people.py	2026-12-27 02:56:26.068117645 +0000
+@@ -577,14 +577,44 @@
+     """They go by the calendar they lived through. Food laid in for the lean time calms them; a mild year alarms nobody."""
+     winter = [14.] * 2 + [-25.] * 8 + [14.] * 6
+     g, late = start()[1], int(16 * 52 / 16 * 1.6)
+-    gloom = lambda *a, **k: (lambda w, s: float(journeys.bleak(w, g)[s]))(*years_long(*a, **k))
+-    calm, worried, stocked = gloom([14.] * 16, step=late), gloom(winter, step=late), gloom(winter, step=late, stock=150.)
+-    assert worried > calm + .1 and stocked < calm + .4 * (worried - calm)
++    def gloom(*a, logs=0., **k):
++        w, s = years_long(*a, **k)
++        burns = w.mats.props.at[K.WOOD, people.journeys.P["energy"]].set(16.)
++        w = w.replace(mats=w.mats.replace(props=burns), life=w.life.replace(game=w.life.game * .2))        # they live by their fields
++        return float(journeys.bleak(w.replace(sites=w.sites.replace(stock=w.sites.stock.at[s, K.WOOD].set(logs * float(w.sites.pop[s])))), g)[s])
++    calm, worried = gloom([14.] * 16, step=late), gloom(winter, step=late)
++    fed, stocked = gloom(winter, step=late, stock=150.), gloom(winter, step=late, stock=150., logs=20.)
++    assert worried > calm + .1 and stocked < calm + .1 * (worried - calm)
++    assert stocked < fed < worried                                     # a full larder heats no house
+     w, s = years_long(winter, step=late)
+     x = np.asarray(seasons.outlook(w))[s]
+     assert abs(x[0]) < 1 and x[-1] < -25
+ 
+ 
++def test_no_store_helps_against_a_summer_that_kills():
++    """People with years of grain used to sit through summers of 55 C until a quarter of them had died of it."""
++    summer, g = [30.] * 2 + [55.] * 5 + [30.] * 9, start()[1]
++    w, s = years_long(summer, step=int(52 * 1.6), stock=150.)
++    mild, _ = years_long([30.] * 16, step=int(52 * 1.6), stock=150.)
++    assert float(journeys.bleak(w, g)[s]) > float(journeys.bleak(mild, g)[s]) + .05
++    # and when it is there it is felt, less under a roof, and by the body as by the mind
++    hot = lambda t, roof: w.replace(sky=w.sky.replace(temp=w.sky.temp * 0 + t), sites=w.sites.replace(house=w.sites.pop * roof))
++    felt = [float(journeys.scorched(x)[s]) for x in (hot(30., 0.), hot(50., 1.), hot(50., 0.))]
++    assert felt[0] == 0 < felt[1] < felt[2]
++    fresh = jnp.tile(people.graves.FRESH, (CFG.max_sites, 1))
++    urge = lambda w: float(journeys.restlessness(w, fresh, jnp.zeros(CFG.max_sites))[0][w.ppl.alive & (w.ppl.site == s)].mean())
++    assert urge(hot(50., 1.)) > urge(hot(30., 1.)) + .3
++
++
++def test_heat_everywhere_sends_nobody_wandering():
++    """The next valley just like this one is as hot."""
++    w, s, home, c = isles(lived()[0], 1)
++    n = int(w.next_site_uid)
++    for i in range(8):
++        w = weeks(w.replace(sky=w.sky.replace(temp=w.sky.temp * 0 + 42.)), 13, lambda w: w.replace(sites=w.sites.replace(fed=w.sites.alive * 1., warm=w.sites.alive * 1.)))
++    assert int(w.next_site_uid) - n <= 1
++
++
+ def test_a_winter_nobody_remembers_is_seen_as_it_comes():
+     cold = np.array([10., 2., -6.] + [seasons.UNLIVED] * 13)
+     w, s = years_long(cold, step=int(3.5 * 52))

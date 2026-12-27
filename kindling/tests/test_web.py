@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from jax import lax
+from kindling.core.grid import make_grid
 from kindling.history import store
 from kindling.web import build, ir, parity
 
@@ -226,14 +227,47 @@ def test_book_matches_python(ran):
 
 
 @built
+def test_plain_words_match_python(tmp_path):
+    want, got = parity.words(SIM, tmp_path, jax.random.key(3), 160)
+    assert sum("It does nothing" not in x and "It bursts" not in x for x in want["designs"]) > 10 and len(set(want["mats"])) > 30
+    for k in want:
+        assert want[k] == got[k], [(a, b) for a, b in zip(want[k], got[k]) if a != b][:3]
+
+
+@built
 def test_recording_files_read_like_a_recording(ran):
     d = ran[0]
     m = json.loads((d / "manifest.json").read_text())
     frames = store.read_chunk(d / m["chunks"][0], m["n_frames"], 6 * m["n_face"] ** 2, len(m["fields"]), len(m["site_fields"]), len(m["person_fields"]))
     assert len(frames) == 7 and len(m["summary"]["pop"]) == 7
     assert [int(f[1][:, m["site_fields"].index("pop")].sum()) for f in frames] == m["summary"]["pop"]
-    assert store.read_land(d / m["land"][0]["path"])["height"].max() > 0
+    land = store.read_land(d / m["land"][0]["path"])
+    h, C = land["height"] + land["fine"] / 256, 6 * m["n_face"] ** 2
+    assert h.max() > 0 and all(x["steady"] for x in m["land"])
+    # the land file says to 1/256 m, and which way the water goes, what the simulation holds
+    lay = json.loads((SIM / "kindling.json").read_text())
+    w = parity._tree(lay["regions"]["w"], (d / "world.bin").read_bytes())
+    last = store.read_land(d / "land_last.bin")
+    real = w["land"]["height"]
+    assert np.abs(last["height"] + last["fine"] / 256 - real)[real > 1 / 256].max() <= 1 / 512 + 1e-6
+    to = np.where(last["down"] < 4, make_grid(m["n_face"]).nbr[np.arange(C), np.minimum(last["down"], 3)], np.arange(C))
+    assert (to[real > 0] == w["land"]["down"][real > 0]).all() and ((last["river"] > 0) & (real > 0)).any()
 
+
+@built
+def test_rivers_are_sized_as_the_recorder_does(ran):
+    """What the rivers carry in the long run: the planet's weather run ahead without people."""
+    from kindling.core.config import Cfg
+    from kindling.history import observe
+    d = ran[0]
+    lay = json.loads((SIM / "kindling.json").read_text())
+    R, cfg = lay["regions"], Cfg(**lay["cfg"])
+    w = parity.world(SIM, (d / "world.bin").read_bytes())
+    want = np.asarray(jax.jit(lambda w: observe.climate_runoff(w, cfg))(w))
+    (got,), _ = build.node(SIM / "kindling.wasm", [dict(set=(d / "world.bin").read_bytes(), at=R["w"]["start"]), dict(call="rain"), dict(get=R["eye"]["start"], end=R["eye"]["end"])])
+    got = parity._tree(R["eye"], got)["runoff"]
+    # a thousand weeks of weather later the last bits have grown, but not to anything one could see (a river byte is 4.6 %)
+    np.testing.assert_allclose(got, want, rtol=2e-2, atol=1e-3 * want.max())
 
 @built
 def test_god_actions_match_python(ran):
@@ -244,13 +278,17 @@ def test_god_actions_match_python(ran):
     home = int(s["cell"][np.argmax(s["alive"])])
     land, sea = np.flatnonzero(h > 0), int(np.argmin(h))
     far, uids = int(land[len(land) // 3]), [int(u) for u in p["uid"][p["alive"] > 0]]
+    machine = parity.working_design(SIM, (d / "world.bin").read_bytes())
     acts = [dict(type="raise", cell=sea, radius_km=100, amount=5000), dict(type="lower", cell=home, amount=6000, radius_km=200),
             dict(type="flood", cell=home, amount=30), dict(type="river", cell=far), dict(type="fault", cell=home),
             dict(type="ore", cell=home, mineral=3), dict(type="climate", sea_m=-300, tilt=50), dict(type="climate", water=.8),
             dict(type="drought", cell=home), dict(type="quake", cell=home, amount=.7), dict(type="eruption", cell=home, amount=.9),
             dict(type="meteor", cell=home, amount=3000), dict(type="meteor", cell=sea, amount=5000), dict(type="plague", cell=home),
             dict(type="protect", cell=home), dict(type="strike", cell=home, amount=1, radius_km=60), dict(type="strike", uid=uids[3]),
+            dict(type="river", cell=home, to_cell=sea), dict(type="river", cell=far, to_cell=home), dict(type="climate", sea_m=600), dict(type="gift", cell=home, design=machine),
             dict(type="inspire", cell=home), dict(type="move", uid=uids[2], to_cell=far, party=12),
             dict(type="flood", cell=sea), dict(type="raise", cell=1.5), dict(type="nope")]
     wrong = [(a, x[:5]) for a, x in parity.god(SIM, d, acts) if x]
     assert not wrong, str(wrong) + HINT
+    refused = [a["type"] for a, x in zip(acts, json.loads((d / "answers.json").read_text())) if "error" in x]
+    assert "gift" not in refused and refused[-3:] == ["flood", "raise", "nope"]

@@ -106,13 +106,15 @@ def whole(folder, seed=4, weeks=26, whole_world=True):
     import jax.numpy as jnp
     from ..core.config import Cfg
     from ..history import observe as O
+    from ..history.ways import ways
     from .sim import simulation
     from .. import planet
     folder = Path(folder)
     lay = json.loads((folder / "kindling.json").read_text())
     cfg, R = Cfg(**lay["cfg"]), lay["regions"]
     sim = simulation(cfg, whole_world)
-    area = jnp.asarray(make_grid(cfg.n_face).area)
+    g = jax.tree.map(jnp.asarray, make_grid(cfg.n_face))
+    area = jnp.asarray(g.area)
     names = lambda r: [l["name"] for l in R[r]["leaves"]]
     want = lambda r, t: [build.raw(q).astype(l["dtype"]) for q, l in zip(jax.tree.leaves(t), R[r]["leaves"])]
     run = lambda calls: build.node(folder / "kindling.wasm", calls)[0]
@@ -123,13 +125,12 @@ def whole(folder, seed=4, weeks=26, whole_world=True):
     out = run([put("create.in", dict(seed=np.int32(seed), causes=causes)), dict(call="create"), get("w")])
     show("create", diff(names("w"), want("w", w), build.unpack(R["w"], out[0])))
     eye = O.new_eye(w, cfg)
-    eye = eye.replace(river_ref=O._river(w.water.flow, w.land.height))
 
     @jax.jit
     def week(w, eye):
         w2 = jax.tree.map(lambda a, b: jnp.asarray(a, b.dtype), sim["step"](w), w)
         return w2, *O.observe(w, w2, eye)
-    snap = jax.jit(lambda w, eye: O.snap(w, eye, area))
+    snap = jax.jit(lambda w, eye: O.snap(w, eye, area, ways(w, cfg, g)))
     for t in range(weeks):
         w2, eye2, notes = week(w, eye)
         a = run([put("w", w), put("eye", eye), dict(call="step"), get("w"), get("eye"), get("notes")])

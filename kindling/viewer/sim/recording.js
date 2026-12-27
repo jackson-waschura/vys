@@ -26,6 +26,7 @@ export class Recording {
     this.causes = m.causes(seed, given); this.seed = seed;
     m.create(seed, this.causes);
     if (!m.views.has('grid.ready')) { m.x.grid(); m.views.set('grid.ready', new Uint8Array(1)); }
+    m.x.rain(); m.x.bed();                                // the size its rivers have over many years
     m.x.lore();
     this.ms.create = performance.now() - t;
     this.book = new Book(m, seed, { cap: this.cap });
@@ -58,7 +59,7 @@ export class Recording {
     m.x.frame();
     const t1 = performance.now(), i = this.frames, S = f('sites').shape[1], P = f('cast').shape[1];
     this.open.push({ step: m.step, fields: f('fields').slice(), sites: f('sites').slice(0, f('n_sites')[0] * S), people: f('cast').slice(0, f('n_cast')[0] * P) });
-    if (i === 0 || f('land')[0]) this.land.push({ frame: i, height: f('height').slice(), plate: f('plate').slice(), river: f('river').slice() });
+    if (i === 0 || f('land')[0]) this.land.push({ frame: i, height: f('height').slice(), plate: f('plate').slice(), river: f('river').slice(), down: f('down').slice(), fine: f('fine').slice() });
     for (const k of Object.keys(this.summary)) this.summary[k].push(num(f('sum.' + k)[0]));
     this.bad += f('bad')[0];
     this.digests.push(f('digest')[0]);
@@ -141,7 +142,7 @@ export class Recording {
     const ck = this.checkpoints.findLast(c => c.frame <= f);
     m.restore(ck.zipped ? await gunzip(ck.bytes) : ck.bytes);
     for (let i = ck.frame; i < f; i++) {
-      for (const a of this.actions) if (a.step === stepOf(i)) { applyAction(m, a.action); m.x.look(); }
+      for (const a of this.actions) if (a.step === stepOf(i)) { this.apply(a.action); m.x.look(); }
       for (let k = 0; k < this.SEASON; k++) { m.x.step(); if (rest) await rest(); }
       m.x.frame();
       progress?.((i + 1 - ck.frame) / (f - ck.frame));
@@ -168,14 +169,22 @@ export class Recording {
     this.k = 0;
   }
 
+  /** An action, and what it does to the rivers: a new climate fills them differently for good. */
+  apply(action) {
+    const m = this.m, R = m.layout.regions.w.leaves.filter(l => l.name.startsWith('causes.')).map(l => m.f('w.' + l.name)), was = R.map(v => v[0]);
+    const done = applyAction(m, action);
+    if (R.some((v, i) => v[0] !== was[i])) m.x.rain();
+    return done;
+  }
+
   /** Do what a god asks, now. Returns the completed action; throws BadAction with a sentence for the person. */
   act(action) {
     const m = this.m, before = m.save();
     let done;
-    try { done = applyAction(m, action); } catch (e) { m.restore(before); throw e; }
+    try { done = this.apply(action); } catch (e) { m.restore(before); throw e; }
     this.actions.push({ step: m.step, action: done });
     m.x.look();
-    this.book.notes(true);
+    this.book.notes(done);
     return done;
   }
 
@@ -184,7 +193,7 @@ export class Recording {
     const m = this.m, eye = m.eye.slice(), f = k => m.f('frame.' + k);
     m.x.frame();
     const out = { step: m.step, fields: f('fields').slice(), sites: f('sites').slice(0, f('n_sites')[0] * f('sites').shape[1]),
-      people: f('cast').slice(0, f('n_cast')[0] * f('cast').shape[1]), height: f('height').slice(), plate: f('plate').slice(), river: f('river').slice() };
+      people: f('cast').slice(0, f('n_cast')[0] * f('cast').shape[1]), height: f('height').slice(), plate: f('plate').slice(), river: f('river').slice(), down: f('down').slice(), fine: f('fine').slice() };
     m.eye.set(eye);
     return out;
   }
@@ -195,7 +204,7 @@ export class Recording {
     return { version: 1, live: true, title: this.book.names.planet(), seed: this.seed,
       causes: Object.fromEntries(Object.entries(this.causes).map(([k, v]) => [k, num(v)])), planet_text: '', n_face: L.cfg.n_face, radius_km: L.radius_km,
       step0: this.step0, steps_per_frame: this.SEASON, n_frames: this.frames, frames_per_chunk: this.per,
-      chunks: Array.from({ length: n }, (_, i) => `chunk_${pad(i)}.bin`), land: this.land.map(l => ({ frame: l.frame, path: `land_${pad(l.frame)}.bin` })),
+      chunks: Array.from({ length: n }, (_, i) => `chunk_${pad(i)}.bin`), land: this.land.map(l => ({ frame: l.frame, path: `land_${pad(l.frame)}.bin`, steady: true })),
       fields: L.fields, site_fields: L.site_fields, person_fields: L.person_fields, names: L.names, mats: this.book.mats, summary: this.summary,
       events: 'events.json', designs: 'designs.json', cast: 'cast.json', sites: 'sites.json', peoples: 'peoples.json', why: null,
       bad_numbers: this.bad, events_dropped: this.book.dropped, branch: null };
@@ -213,14 +222,14 @@ export class Recording {
     }
     const l = name.startsWith('land_') && this.land.find(l => l.frame === i);
     if (!l) return null;
-    const b = new Uint8Array(this.C * 4);
-    b.set(new Uint8Array(l.height.buffer)); b.set(l.plate, this.C * 2); b.set(l.river, this.C * 3);
+    const C = this.C, b = new Uint8Array(C * 6);
+    b.set(new Uint8Array(l.height.buffer)); b.set(l.plate, C * 2); b.set(l.river, C * 3); b.set(l.down, C * 4); b.set(l.fine, C * 5);
     return gzip(b);
   }
   stats() {
     const size = l => l.reduce((a, c) => a + c.bytes.length, 0);
     return { ms_step: this.ms.step, ms_frame: this.ms.frame, ms_book: this.ms.book, ms_create: this.ms.create, weeks: this.ms.steps,
-      frames: this.frames, step: this.m.step, wasm_MB: this.m.memoryMB, history_MB: (size(this.closed) + this.land.length * this.C * 4) / 1048576,
+      frames: this.frames, step: this.m.step, wasm_MB: this.m.memoryMB, history_MB: (size(this.closed) + this.land.length * this.C * 6) / 1048576,
       checkpoints_MB: size(this.checkpoints) / 1048576, checkpoints: this.checkpoints.length, bad_numbers: this.bad,
       source: this.L.source, packages: this.L.packages, cfg: this.L.cfg };
   }
