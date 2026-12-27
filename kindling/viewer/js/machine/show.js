@@ -52,7 +52,7 @@ export class Show {
   set(design, hue = .06, m = compile(design, this.looks, this.detail)) {
     this.part?.dispose(); this.puffs.clear(); this.yard.u.uOnly.value.fill(0);
     this.design = design; this.m = m;
-    this.part = this.yard.mesh(this.root, this.m.mesh, 1); this.part.misc.array.set([0, 1, 0, 0]); this.part.count(1);
+    this.part = this.yard.mesh(this.root, this.m.mesh, 1); this.part.misc.array.set([0, 1, 1, 0]); this.part.count(1);
     for (const a of [this.part.place, this.part.misc]) a.needsUpdate = true;
     dye(hue, this._d = this._d || [0, 0, 0]); this.yard.u.uDye.value.setRGB(...this._d.map(x => Math.pow(x, 2.2) * .8));
     this.rows = this.m.emitters.map(e => this.puffs.add(e, ...e.at, ...e.dir));
@@ -100,7 +100,7 @@ export class Show {
     b.state(0, this.T, this.fast, .15 + .85 * this.fire, this.frost); this.m.pose(this.T, b.data, b.at(0)); b.send();
     this.crew.forEach((w, i) => { const c = this.crowd, act = hold(w.s, w.q, b.data, b.at(0), this.fast, dt * this.fast, 1, w.a, this._at, w.seed > .5); MOVES[act](c.pose[i], this.time, w.seed * 5, w.a); c.bend(i); c.place(i, ...this._at); });
     this.crowd.send(this.people ? this.crew.length : 0);
-    u.uTime.value = this.time; u.uEye.value.copy(cam.position); u.uSnow.value = this.frost * .85;
+    u.uTime.value = u.uFlow.value = this.time; u.uEye.value.copy(cam.position); u.uSnow.value = this.frost * .85;
     const a = this.yaw - .95; this._s.set(Math.sin(a) * .62, .62, Math.cos(a) * .62).normalize(); Y.daylight(this._s);
     const L = this._L || (this._L = Array.from({ length: 3 }, () => ({}))); let n = 0;
     for (const l of this.m.lights) if (n < 3 && !l.torch) Object.assign(L[n++], { x: l.at[0], y: l.at[1], z: l.at[2], power: l.power * this.fire * 1.6 });

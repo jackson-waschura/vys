@@ -17,7 +17,7 @@ export class Crowd {
     f.setAttribute('aTag', new THREE.BufferAttribute(m.tagF, 4)); f.setIndex(new THREE.BufferAttribute(m.idx, 1));
     for (const k in g.attributes) if (!f.attributes[k]) f.setAttribute(k, g.attributes[k]);
     this.pose = Array.from({ length: most }, () => new Float32Array(POSE));
-    for (let i = 0; i < most; i++) this.part.misc.array.set([i, 1, i * .37 % 1, 0], i * 4);
+    for (let i = 0; i < most; i++) this.part.misc.array.set([i, 1, 1, 0], i * 4);
     this._s = [0, 0, 0]; this._h = [0, 0, 0]; this._c = [0, 0, 0];
   }
   /** Fixed looks of row i. hue = folk 0..1, seed any number, rank 0..1 deepens the cloth. */
@@ -30,6 +30,8 @@ export class Crowd {
   }
   place(i, x, y, z, yaw) { const a = this.part.place.array, o = i * 4; a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = yaw; }
   bits(i, b) { const a = this.part.misc.array, o = i * 4 + 3; if (a[o] !== b) { a[o] = b; this.dirty = true; } }
+  /** How much of row i is there, 0..1. */
+  there(i, t) { const a = this.part.misc.array, o = i * 4 + 2; if (Math.abs(a[o] - t) > .008 || t !== a[o] && (t === 0 || t === 1)) { a[o] = t; this.dirty = true; } }
   bend(i) { bend(this.pose[i], this.bones.data, this.bones.at(i)); }
   /** dist: metres from the eye to the middle of the crowd. */
   send(n, dist = 0) {

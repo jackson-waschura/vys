@@ -373,7 +373,7 @@ between places; boats lying at a jetty are the town's), `trade`, `townmark`; als
   ctx.roads.each(r => {})                    // {way, from: uid, to: uid, key, use: 0..1 (how trodden), show: 0..1 (fades in and out)}: way as source.way gives it
   ctx.roads.of(uid)                          // those of one town, [{way, back: true where the town is at the way's far end, to: uid, use, show}], the busiest first
   ctx.roads.crossings                        // Map id -> crossing (bridge | ford | ferry, as in way.crossings) with .use and .show added: build each once
-  ctx.roads.half(use)                        // half the width of the road in metres, 1.5 .. 3
+  ctx.roads.half(use)                        // half the width of the road in metres, 2.1 .. 3
   ```
   Whoever wants roads takes them from here and asks `source.way` for no others, or there will be roads that nobody uses.
 - *I need* from **region**: the bridges, with their ramps, and the ferry landings, from `ctx.roads.crossings` (settled with region; so neither town nor I draw them); no country roads of its own; its
@@ -454,9 +454,9 @@ and people `route`. I add one small job `town` to `land/worker.js` and `land/ind
 ## Near: machines, their crews and the people in the streets (`layers/machines.js`, `layers/people.js`, `machine/`)
 
 I draw, and answer the probe for: `machine`, `person`. A machine is as big as the workshop has it (a block is one metre, so up to 6 x 4 m and 5 m high), a person 1.6 to 1.75 m.
-- **No far version is needed from anybody.** The real machines of the town nearest to the focus are drawn from where they are some 3 px large (about 2.2 km) downwards, and people from about 1.6 px;
+- **No far version is needed from anybody.** The real machines of the town nearest to the focus are drawn from where five metres are 2.6 px, whole from 4.4 px, and people from 1.5 px tall, whole from 2.6 px;
   they come in dissolving pixel by pixel over a factor of 1.5 in distance, at the place and size they keep. Please draw no stand-in for the machine itself: the sheds, mills and furnaces beside it are yours.
-- **Where**: `region.yard(uid, design, copy)`, which is a place of the town's plan (`works[cat]`). I ask for a circle of 8 m (`r`) with nothing in it: no paint thicker than a tint, no house, tree, bush or street.
+- **Where**: the places `works[cat]` of the town's plan (`source.town`; without it a stand-in of my own, `Site.yard`). I ask for a circle of 8 m (`r`) with nothing in it: no paint thicker than a tint, no house, tree, bush or street.
 - **Water machines stand in a dock**: a cutting in the bank, open to the river, so that the river itself runs under their wheels (these reach to the bottom of the frame, .3 m below the water). The
   machine stands on a boarded floor kept dry by planks, 3 to 4 m below the grass. The ground's mesh need not know: machines, docks and people are drawn *before* the ground (`renderOrder` -3), then an unseen lid
   over the dock (-2) that writes only depth, so that the ground behind it fails the depth test there (`Lid` in `machine/shade.js`). For this to work:
@@ -465,7 +465,8 @@ I draw, and answer the probe for: `machine`, `person`. A machine is as big as th
   - *town*: `works[2]`: I take the nearest stretch of bank and put the dock there: 9 m along the river to each side and 11 m back from the water's edge must be free of houses, streets, trees, boats and jetties. The place itself
     10 m from the edge, please, and the mill house (region's, with no wheel of its own if you can) beside the dock, not between it and the river. At least 20 m from bridges, at most 200 m from the seat.
   - *region, town*: which machine is a water machine: `import { sortOf } from './machine/compile.js'` (no three.js) -> 'water' | 'wind' | 'fire' | 'crew'. The old `kindOf` in region.js called many a water mill 'crew' and put it on dry land with a stream of its
-    own, as in the owner's picture; please make `kindOf = sortOf`, so that sheds and machines agree. Place `copy` of a sort is `works[cat][copy]`, counted over the town's designs in the order of their ids.
+    own, as in the owner's picture; please make `kindOf = sortOf`, so that sheds and machines agree. The nth machine of a sort has `works[cat][n]`, counted first over the first copy of each design in the order of their ids, then over the second copies (`wanted()` in `layers/machines.js`).
+    Only a `works[2]` with `level` gets a dock; if none has, I look for a bank myself, and a town without any keeps the machine dry on land, its wheel still.
 - `ctx.workshop` (null when no yard is up): `{uid, group, site, height(x, z), local(dir, out), machines [{design, m, x, y, z, yaw, r, dock}], eye, focus, dist, px}`: a frame in metres round the town's seat, x along `plan.X`, z along `plan.Z`, y up in drawn metres (`machine/site.js`).
 - `ctx.crew.where(personId, out)` -> unit vector of a named person now, or null.
 - **What I use of others**: `plan.walk`/`route` and `Cleared` (town), `region.town(uid).counts` (who may live in a house that stands), `surface.metres(p)` (globe: what is drawn, close up), `land.water` and `along` (land),

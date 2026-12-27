@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { N_LOOKS } from './looks.js';
 import { tagFloats } from './kit.js';
+import { rows } from './pit.js';
 
 /** Rows of rigid motions. Row layout: texel 0 = state (4 floats), then 3 texels per body. */
 export class Bones {
@@ -27,7 +28,7 @@ precision highp float; precision highp sampler2D;
 uniform sampler2D uBones;
 in vec4 aNrm, aTag; in vec3 aPat;
 in vec4 iPlace;                 // x y z in the yard, heading
-in vec4 iMisc;                  // row, scale, seed, bits (people) or dimming (machines)
+in vec4 iMisc;                  // row, scale, how much of it is there (0..1, dissolving point by point), bits (people)
 vec4 gState;
 void skin(out vec3 P, out vec3 N) {
   int row = int(iMisc.x + .5), b = 1 + int(aTag.y + .5) * 3;
@@ -43,6 +44,12 @@ void skin(out vec3 P, out vec3 N) {
   int bit = int(aTag.w + .5); if (bit > 0 && ((int(iMisc.w + .5) >> bit) & 1) == 0) P = vec3(0., -1e3, 0.);
 #endif
 }`;
+
+const DISSOLVE = `/** Leave out points in an even pattern until a share t of them is left. */
+void dissolve(float t) { if (t < .999) { ivec2 q = ivec2(gl_FragCoord.xy) & 7; int x = q.x ^ q.y, m = ((x & 1) << 5) | ((q.y & 1) << 4) | ((x & 2) << 2) | ((q.y & 2) << 1) | ((x & 4) >> 1) | ((q.y & 4) >> 2); if ((float(m) + .5) / 64. >= t) discard; } }
+`;
+/** Machines, docks and people are drawn before the ground (0), and the lids of docks in between: see Lid. */
+export const FIRST = -3, LID = -2;
 
 /** Lighting shared by the machine, people and ground shaders. Works in yard space. */
 export const LIGHT = /* glsl */`
@@ -86,7 +93,7 @@ vec3 diffuseLight(vec3 P, vec3 N, float ao, float sh, float wrap) {
   }
   return L;
 }
-vec3 finish(vec3 c) { c = max(c, 0.); vec3 x = max(c - .72, 0.); c = min(c, .72) + .28 * (1. - exp(-x / .28)); return c; }
+${DISSOLVE}vec3 finish(vec3 c) { c = max(c, 0.); vec3 x = max(c - .72, 0.); c = min(c, .72) + .28 * (1. - exp(-x / .28)); return c; }
 `;
 
 const VERT = `${SKIN_VERT}
@@ -94,7 +101,7 @@ uniform sampler2D uLooks;
 #ifdef PEOPLE
 in vec3 iCloth, iSkin, iHair;
 #endif
-out vec3 vP, vN, vPat, vN0; out vec4 vCol, vCol2, vState; out vec3 vTag;
+out vec3 vP, vN, vPat, vN0; out vec4 vCol, vCol2, vState; out vec3 vTag; flat out float vThere;
 void main() {
   vec3 P, N; skin(P, N);
   vP = P; vN = N; vPat = aPat; vN0 = aNrm.xyz;
@@ -105,15 +112,16 @@ void main() {
   if (m == 63) { vCol.rgb = iCloth; vCol2.rgb = iCloth * .6; } else if (m == 62) { vCol.rgb = iSkin; vCol2.rgb = iSkin * vec3(.8, .6, .55); } else if (m == 60) { vCol.rgb = iHair; vCol2.rgb = iHair * .7; }
 #endif
   vCol.rgb *= vCol.rgb * (.305306011 * vCol.rgb + .682171111) + .012522878; vCol2.rgb *= vCol2.rgb * (.305306011 * vCol2.rgb + .682171111) + .012522878;
-  vState = gState; vTag = vec3(aTag.z, aNrm.w, aTag.w);
+  vThere = iMisc.z; vState = gState; vTag = vec3(aTag.z, aNrm.w, aTag.w);
   gl_Position = projectionMatrix * modelViewMatrix * vec4(P, 1.);
 }`;
 
 const FRAG = `${LIGHT}
 in vec3 vP, vN, vPat, vN0; in vec4 vCol, vCol2, vState; in vec3 vTag;
-uniform vec3 uDye; uniform float uSnow, uGlow; uniform int uOnly[5];
+flat in float vThere; uniform vec3 uDye; uniform float uSnow, uGlow, uWhite, uFlow; uniform int uOnly[5];
 out vec4 outColor;
 void main() {
+  dissolve(vThere); if (uWhite > .5) { outColor = vec4(1.); return; }
   vec3 N = normalize(vN), V = normalize(uEye - vP), p = vPat, c = vCol.rgb, c2 = vCol2.rgb;
   float heat = vTag.x, ao = vTag.y, rough = vCol2.a, metal = 0., spec = .04, sh = 1., wrap = .15, alphaIce = 0.;
   int kind = int(vCol.a * 255. + .5);
@@ -167,7 +175,7 @@ void main() {
     float b = noise(p * 13. + vec3(0., uTime * .25, 0.)), fl = heat * vState.z * smoothstep(.18, .8, b * .75 + .45 * noise(p * 3. + uTime * .6));
     c = mix(c, vec3(.05), .4); glow += (vec3(1.9, .34, .045) * fl + vec3(1.2, .85, .30) * smoothstep(.55, 1., fl) * 1.3); heat = 0.;
   } else if (kind == 10) {                                             // water, or ice
-    float sp = heat * 6., frost = vState.w, t = uTime * sp * (1. - frost); vec2 q = vec2(p.x, p.y - t);
+    float sp = heat * 6., frost = vState.w, t = uFlow * sp * (1. - frost); vec2 q = vec2(p.x, p.y - t);
     if (sp < .4) q = p.xz + vec2(sin(uTime * .4) * .05, uTime * .12);
     float a = noise(vec3(q.x * 5., q.y * 2.2, uTime * .35)), b = noise(vec3(q.x * 15., q.y * 5., uTime * .8 + 4.));
     float foam = smoothstep(.62, .9, a * .6 + b * .45 + .10 * sp - .08) * smoothstep(.3, 1.6, sp);
@@ -209,7 +217,7 @@ void main() {
 
 const DEPTH_VERT = `${SKIN_VERT}
 uniform mat4 uShadowMat;
-void main() { vec3 P, N; skin(P, N); gl_Position = uShadowMat * vec4(P, 1.); }`;
+void main() { vec3 P, N; skin(P, N); if (iMisc.z < .5) P.y = -1e4; gl_Position = uShadowMat * vec4(P, 1.); }`;
 const DEPTH_FRAG = 'precision mediump float; out vec4 o; void main() { o = vec4(1.); }';
 
 /** The yard: shared uniforms, shadow map and materials. */
@@ -230,7 +238,7 @@ export class Yard {
       uSun: { value: new THREE.Vector3(.5, .7, .4) }, uSunCol: { value: new THREE.Color(2.2, 2.0, 1.7) }, uSky: { value: new THREE.Color(.45, .55, .7) }, uHaze: { value: new THREE.Color(.8, .8, .75) },
       uGround: { value: new THREE.Color(.3, .25, .18) }, uEye: { value: new THREE.Vector3(0, 2, 8) }, uFire: { value: Array.from({ length: lamps }, () => new THREE.Vector4(0, -99, 0, 0)) },
       uFireCol: { value: new THREE.Color(2.9, 1.22, .36) }, uShadow: { value: this.target?.depthTexture || null }, uShadowMat: { value: new THREE.Matrix4() }, uShadowOn: { value: shadow ? 1 : 0 }, uTime: { value: 0 },
-      uLooks: { value: lt }, uDye: { value: new THREE.Color(.5, .2, .12) }, uSnow: { value: 0 }, uOnly: { value: new Int32Array(5) }, uGlow: { value: 1 }
+      uLooks: { value: lt }, uDye: { value: new THREE.Color(.5, .2, .12) }, uSnow: { value: 0 }, uOnly: { value: new Int32Array(5) }, uGlow: { value: 1 }, uWhite: { value: 0 }, uFlow: { value: 0 }
     };
     this.shadowScene = new THREE.Scene(); this.shadowScene.matrixWorldAutoUpdate = false;
     this.shadowCam = new THREE.Camera();
@@ -256,7 +264,7 @@ export class Yard {
     const out = { geo: g, place: dyn('iPlace', 4), misc: dyn('iMisc', 4), cap: inst, tris: m.tris };
     if (colours) { out.cloth = dyn('iCloth', 3); out.skin = dyn('iSkin', 3); out.hair = dyn('iHair', 3); }
     g.instanceCount = 0;
-    const mesh = out.mesh = new THREE.Mesh(g, mat); mesh.frustumCulled = false; parent.add(mesh);
+    const mesh = out.mesh = new THREE.Mesh(g, mat); mesh.frustumCulled = false; mesh.renderOrder = FIRST; parent.add(mesh);
     if (this.size) { const s = out.shade = new THREE.Mesh(g, depth); s.frustumCulled = false; s.matrixAutoUpdate = false; this.shadowScene.add(s); }
     out.bytes = m.pos.byteLength + m.pat.byteLength + m.nrm.byteLength + m.tagF.byteLength + m.idx.byteLength;
     out.count = n => { g.instanceCount = n; mesh.visible = n > 0; if (out.shade) out.shade.visible = n > 0; };
@@ -302,3 +310,25 @@ export class Yard {
   dispose() { this.target?.dispose(); this.target?.depthTexture?.dispose(); this.looksTex.dispose(); this.bones.tex.dispose(); this.machineMat.dispose(); this.machineDepth.dispose(); }
 }
 const smooth = (a, b, x) => { x = Math.min(1, Math.max(0, (x - a) / (b - a))); return x * x * (3 - 2 * x); };
+
+/** The lid of a dock. What stands in the dock is drawn before the ground; then this lid, unseen, which sets the depth of everything below it to
+ *  its own; then comes the ground, and stops at the lid. So one looks into the hole, a hill in front still hides it, and the ground's own mesh knows nothing. */
+export class Lid {
+  /** d: the dock; ground(x, z) in its machine's frame; at(x, y, z) -> the frame of `parent`. */
+  constructor(yard, parent, d, ground, at) {
+    const R = rows(d), m = 10, pos = [], up = [], ix = [], put = (x, y, q, l) => { pos.push(...at(x, y, q * d.s)); up.push(l); return up.length - 1; };
+    const grid = R.map(r => Array.from({ length: m + 1 }, (_, j) => { const x = r[0] + (r[1] - r[0]) * j / m; return [x, r[2], Math.max(ground(x, r[2] * d.s), d.level + d.grade * x)]; })), top = grid.map(r => r.map(([x, q, y]) => put(x, y, q, 1)));
+    for (let i = 0; i + 1 < top.length; i++) for (let j = 0; j < m; j++) ix.push(top[i][j], top[i][j + 1], top[i + 1][j + 1], top[i][j], top[i + 1][j + 1], top[i + 1][j]);
+    const n = grid.length - 1, rim = []; for (let j = 0; j < m; j++) rim.push([0, j]); for (let i = 0; i < n; i++) rim.push([i, m]); for (let j = m; j > 0; j--) rim.push([n, j]); for (let i = n; i > 0; i--) rim.push([i, 0]);
+    const low = rim.map(([i, j]) => { const [x, q, y] = grid[i][j]; return put(x, y - .3, q, 0); }); rim.forEach(([i, j], k) => { const l = (k + 1) % rim.length, a = top[i][j], b = top[rim[l][0]][rim[l][1]]; ix.push(a, b, low[l], a, low[l], low[k]); });
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('aUp', new THREE.Float32BufferAttribute(up, 1)); g.setIndex(ix);
+    this.u = { uThere: { value: 1 }, uEye: yard.u.uEye };
+    this.mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, defines: { LAMPS: yard.lamps }, uniforms: this.u, colorWrite: false, side: THREE.DoubleSide,
+      // the farther away, the more the ground as drawn may differ from the ground as it is
+      vertexShader: 'in float aUp; uniform vec3 uEye; void main() { vec3 p = position; p.y += aUp * (.12 + .0008 * distance(uEye, p)); gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.); }',
+      fragmentShader: `precision highp float; ${DISSOLVE} uniform float uThere; out vec4 o; void main() { dissolve(uThere); o = vec4(0.); }` }));
+    this.mesh.frustumCulled = false; this.mesh.renderOrder = LID; parent.add(this.mesh);
+  }
+  there(t) { this.u.uThere.value = t; this.mesh.visible = t > 0; }
+  dispose() { this.mesh.parent?.remove(this.mesh); this.mesh.geometry.dispose(); this.mesh.material.dispose(); }
+}

@@ -1,7 +1,8 @@
-// Small marks on the planet: a stitched ring round what is chosen, a pulse with a title where something just happened.
+// Words and small marks on the planet: the names of towns, a stitched ring round what is chosen, a pulse where something just happened.
+// The spots of ink beside the names are drawn by layers/flows.js, which also says where on the screen every town is (ctx.flows.towns).
 import * as THREE from 'three';
 import { h, world, desk } from './kit.js';
-import { M } from '../grid.js';
+import { M, groundRadius } from '../grid.js';
 
 export function create(ctx) {
   const { bus, rig, grid, data, camera, view } = ctx, w = world(ctx), D = desk(ctx), v = new THREE.Vector3(), d = new THREE.Vector3(), e = new THREE.Vector3();
@@ -30,10 +31,8 @@ export function create(ctx) {
   const put = p => {
     let show = p.on;
     if (show) {
-      // a town by a river has its hearth a little off the middle of its cell
-      const t = p.uid >= 0 && !p.self ? ctx.region?.town(p.uid) : null; e.copy(p.dir);
-      if (t?.plan && t.K > 0) e.copy(t.dir).addScaledVector(t.X, t.plan.hearth.x * t.K * M).addScaledVector(t.Z, t.plan.hearth.z * t.K * M).normalize();
-      d.copy(e).multiplyScalar(ctx.surface.radius(e));
+      const n = p.uid >= 0 && !p.self ? ctx.roads?.seat.get(p.uid) : undefined, seat = n === undefined ? null : ctx.land?.now?.seat(n); e.copy(p.dir);
+      if (seat) { e.set(seat.dir[0], seat.dir[1], seat.dir[2]); d.copy(e).multiplyScalar(groundRadius(seat.up)); } else d.copy(e).multiplyScalar(ctx.surface.radius(e));
       show = e.dot(rig.eye) > 1.0005;                                         // this side of the horizon
       if (show) {
         v.copy(d).project(camera);
@@ -43,6 +42,37 @@ export function create(ctx) {
     }
     if (p.el.hidden === show) p.el.hidden = !show;
   };
+  // ---- names ----------------------------------------------------------------------------------------------------------------------
+  // The great towns first; a name goes beside its spot where there is room, stays on that side while it can, and never lies on another
+  // name, on a spot, or under a panel. It keeps off the houses as they come to be seen, and goes when one is among them.
+  const tags = new Map(), boxes = [], hard = [], list = [], SIDES = [[1, 0], [-1, 0], [0, -1], [0, 1]]; let laidAt = 0, panelsAt = -1e9, still = !!ctx.app.opts.shot;
+  const tagOf = q => { let t = tags.get(q.uid); if (!t) { const el = h('div.name', w.site(q.uid)); root.append(el); tags.set(q.uid, t = { q, el, w: 0, h: 0, side: 0, on: false, great: -1, gone: 0 }); } return t; };
+  /** From the spot to the middle of the near edge of its name, in pixels. */
+  const offOf = q => Math.max(q.r + 5, 75 * q.px + 9);
+  const boxOf = (t, side, out) => { const q = t.q, [sx, sy] = SIDES[side], o = offOf(q); out[0] = q.x + sx * o - (sx < 0 ? t.w : sx ? 0 : t.w / 2); out[1] = q.y + sy * o - (sy < 0 ? t.h : sy ? 0 : t.h / 2); out[2] = out[0] + t.w; out[3] = out[1] + t.h; return out; };
+  const hits = (a, b, room) => a[0] < b[2] + room && a[2] > b[0] - room && a[1] < b[3] + room && a[3] > b[1] - room;
+  function panels(now) {
+    if (now - panelsAt < 900) return; panelsAt = now; hard.length = 0;
+    const add = el => { if (el === root || el.classList?.contains('toasts')) return; const r = el.getBoundingClientRect(); if (!r.width || !r.height) return; if (r.width > view.w * .9 && r.height > view.h * .6 || getComputedStyle(el).pointerEvents === 'none' && el.children.length > 0 && el.dataset.slot) { for (const k of el.children) add(k); return; } hard.push([r.left, r.top, r.right, r.bottom]); };
+    for (const el of ctx.ui.root.children) add(el);
+  }
+  function names(now) {
+    const F = ctx.flows, all = F?.towns; if (!all) return; const near = 300, show = ctx.opts.marks !== false && ctx.opts.names !== false;
+    if (now - laidAt > (still ? 0 : 160)) {
+      laidAt = now; panels(now); list.length = 0; boxes.length = 0; const sel = chosen?.kind === 'site' ? chosen.id : -1, km = rig.dist * 300, most = Math.round((D.mode === 'wide' ? 26 : 13) * (km > 900 ? .6 : 1));
+      if (show) for (const q of all) { if (!q.seen || q.pop < 4 && q.uid !== sel || q.x < 4 || q.y < 4 || q.x > view.w - 4 || q.y > view.h - 4 || near * q.px > (tags.get(q.uid)?.on ? 300 : 270)) continue; list.push(q); if (q.show > .3) boxes.push([q.x - q.r - 1, q.y - q.r - 1, q.x + q.r + 1, q.y + q.r + 1, q.uid]); }
+      const rank = q => (q.uid === sel ? 1e9 : 0) + q.pop * (!still && tags.get(q.uid)?.on ? 1.4 : 1); list.sort((a, b) => rank(b) - rank(a) || a.uid - b.uid); for (const t of tags.values()) t.want = false; let n = 0;
+      for (const q of list) {
+        if (n >= most) break; const t = tagOf(q); t.q = q; const great = q.pop > 260 ? 2 : q.pop > 70 ? 1 : 0; if (t.great !== great) { t.great = great; t.el.dataset.great = great; t.w = 0; } if (!t.w) { t.w = t.el.offsetWidth; t.h = t.el.offsetHeight; if (!t.w) continue; }
+        let ok = -1; const box = [0, 0, 0, 0, -1]; for (let k = 0; k < 4 && ok < 0; k++) { const side = still ? k : (t.side + k) % 4; boxOf(t, side, box); if (box[0] < 6 || box[1] < 6 || box[2] > view.w - 6 || box[3] > view.h - 6) continue; let free = true; for (const b of hard) if (hits(box, b, 4)) { free = false; break; } if (free) for (const b of boxes) if (b[4] !== q.uid && hits(box, b, 3)) { free = false; break; } if (free) ok = side; }
+        if (ok < 0) continue; if (ok !== t.side && t.on && !still) { t.want = false; t.turn = ok; continue; } t.side = ok; t.want = true; n++; boxes.push(box);                       // to change sides it goes out first
+      }
+      for (const [uid, t] of tags) { if (t.want !== t.on) { t.on = t.want; t.el.classList.toggle('on', t.on); if (t.on && t.turn !== undefined) t.turn = undefined; t.gone = now; } else if (!t.on && t.turn !== undefined && now - t.gone > 260) { t.side = t.turn; t.turn = undefined; } if (!t.on && now - t.gone > 20000) { t.el.remove(); tags.delete(uid); } }
+      ring.label.hidden = !!tags.get(ring.uid)?.on;
+    }
+    for (const t of tags.values()) { if (!t.on && now - t.gone > 400) continue; const b = boxOf(t, t.side, spot); t.el.style.transform = `translate(${b[0].toFixed(1)}px, ${b[1].toFixed(1)}px)`; }
+  }
+  const spot = [0, 0, 0, 0];
   return {
     update() {
       const now = performance.now();
@@ -50,7 +80,7 @@ export function create(ctx) {
       if (now - at > 400) { at = now; if (chosen?.kind === 'person' || chosen?.kind === 'people') refresh(); }
       // the person themselves, when they can be seen
       const self = chosen?.kind === 'person' && rig.dist < 1500 * M && ctx.crew?.where?.(chosen.id, ring.dir); ring.self = !!self; if (self) ring.label.textContent = '';                    // the crowd already shows the name ring.el.classList.toggle('small', !!self);
-      put(ring);
+      put(ring); names(now);
       for (const b of beats) { if (b.on && now > b.until) b.on = false; put(b); }
     },
     dispose() { offs.forEach(f => f()); root.remove(); }

@@ -1054,7 +1054,7 @@ export function* compiling(design, looks, detail = 1, k = new Kit(), net = readT
     k.pop(); return y;
   }
   { const ring = stations.filter(s => s.kind === 'capstan'); if (net.water && ring.length) { const c = ring[0].centre, r = ring[0].r + .45; if (c[2] + r > net.water.z0 && c[2] - r < net.water.z1 && c[0] + r > net.water.xs) { const y = bridge(c[0], c[2], r); for (const s of ring) s.y = y; } } }
-  for (const s of stations) if (s.kind === 'crank' || s.kind === 'push') placeCrew(s);
+  for (const s of stations) if (s.kind === 'crank' || s.kind === 'push') placeCrew(s); else if (s.kind === 'stoke' && inRace(s.at[0], s.at[2])) s.at = [s.at[0], bridge(s.at[0], s.at[2], .4), s.at[2]];
   function placeCrew(s) {
     const c = s.cell, h = s.centre[1]; let foot, face;
     if (s.kind === 'crank') {

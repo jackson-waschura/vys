@@ -1,10 +1,16 @@
 // Where a machine's crew stands and what their hands hold. Used by the yard (layers/people.js) and the workbench.
 // Everything here is in the machine's own metres.
 
-/** A free place to stand at a station: [x, z, facing x, facing z]. */
-export function beside(m, s) {
+/** A free place to stand at a station: [x, z, facing x, facing z]. d: the dock the machine stands in (pit.js), whose boards one keeps to; null when none is dry. */
+export function beside(m, s, d = null) {
   if (s.kind === 'stoke' || s.kind === 'crank' || s.kind === 'push') return [s.at[0], s.at[2], s.face[0], s.face[2]];
   if (s.kind === 'capstan') return [s.centre[0], s.centre[2], 0, 1];
+  if (d) {
+    let best = null, bd = 0; for (let i = 0; i < 32; i++) {
+      const a = i * Math.PI / 8, r = i < 16 ? s.reach : s.reach * .6 + .3, x = s.at[0] + Math.sin(a) * r, z = s.at[2] + Math.cos(a) * r, q = z * d.s; if (x < d.xs + .35 || x > d.xe - .35 || !(q > .35 - d.back && q < d.qa - .22 || d.dry && q > d.qb + .22 && q < d.front - .3)) continue;
+      let f = 1 - (i > 15) * .1; for (const b of m.blocks) if (b.y < 2) f = Math.min(f, Math.max(Math.abs(b.at[0] - x), Math.abs(b.at[2] - z)) - .55); if (f > bd) { bd = f; best = [x, z, -Math.sin(a), -Math.cos(a)]; }
+    } return best;
+  }
   let best = null, bd = -1e9; const mx = (m.core.lo[0] + m.core.hi[0]) / 2, mz = (m.core.lo[2] + m.core.hi[2]) / 2, w = m.water;
   for (let i = 0; i < 16; i++) {
     const a = i * Math.PI / 8, x = s.at[0] + Math.sin(a) * s.reach, z = s.at[2] + Math.cos(a) * s.reach; let d = Math.min(.8, (Math.hypot(x - mx, z - mz) - Math.hypot(s.at[0] - mx, s.at[2] - mz)) * .3);
@@ -21,7 +27,7 @@ export const need = s => s.kind === 'crank' || s.kind === 'push' ? 0 : s.kind ==
  *  a: numbers for MOVES (a[0] is the stride, kept between calls); k: 1 / size of the figure.
  *  out: [x, y, z, facing angle]. Returns the name of the move. */
 export function hold(s, q, D, o, fast, dt, k, a, out, pours) {
-  let act = s.kind, y = s.at?.[1] || 0, X = q[0], Z = q[1], yaw = Math.atan2(q[2], q[3]);
+  let act = s.kind, y = act === 'tend' ? 0 : s.at?.[1] || 0, X = q[0], Z = q[1], yaw = Math.atan2(q[2], q[3]);
   if (act === 'crank' || act === 'push' || act === 'capstan') {
     let gx, gy, gz; o += s.body.k * 12;
     if (act === 'crank') { gx = s.centre[0] + s.u[0] * s.r; gy = s.centre[1] + s.u[1] * s.r; gz = s.centre[2] + s.u[2] * s.r; }

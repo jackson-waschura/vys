@@ -22,17 +22,17 @@ export class Ground {
     this.g = this.canvas.getContext('2d');
     this.tex = new THREE.CanvasTexture(this.canvas); this.tex.flipY = false; this.tex.premultiplyAlpha = true; this.tex.colorSpace = THREE.NoColorSpace; this.tex.anisotropy = 4;
     this.mat = new THREE.ShaderMaterial({
-      glslVersion: THREE.GLSL3, defines: { LAMPS: yard.lamps }, uniforms: { ...yard.u, uSkin: { value: this.tex } }, transparent: true, depthWrite: true,
+      glslVersion: THREE.GLSL3, defines: { LAMPS: yard.lamps }, uniforms: { ...yard.u, uSkin: { value: this.tex }, uThere: { value: 1 } }, transparent: true, depthWrite: true,
       polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
       vertexShader: 'precision highp float; out vec3 vP, vN; out vec2 vS; void main() { vP = position; vN = normal; vS = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
       fragmentShader: `${LIGHT}
-        in vec3 vP, vN; in vec2 vS; uniform sampler2D uSkin; uniform float uSnow; out vec4 o;
+        in vec3 vP, vN; in vec2 vS; uniform sampler2D uSkin; uniform float uSnow, uThere; out vec4 o;
         void main() {
           vec4 t = texture(uSkin, vS); if (t.a < .01) discard;
           vec3 c = t.rgb / t.a; c = c * (c * (c * .305306011 + .682171111) + .012522878);
           float fw = length(fwidth(vP.xz)), fine = clamp(1.4 - fw * 14., 0., 1.);
           vec2 p = vP.xz; float a = noise(vec3(p * .9, 1.)), b = noise(vec3(p * 5.3, 2.)), d = noise(vec3(p * 27., 3.));
-          float edge = smoothstep(.05, .95, t.a + (a * .5 + b * .35 + d * .25 * fine - .55) * (1. - t.a) * 1.1) * .94;
+          float edge = smoothstep(.05, .95, t.a + (a * .5 + b * .35 + d * .25 * fine - .55) * (1. - t.a) * 1.1) * .94 * uThere;
           c *= .80 + .24 * a + .16 * b + .16 * (d - .5) * fine;
           float peb = smoothstep(.79, .84, noise(vec3(p * 31., 7.))) * fine; c = mix(c, vec3(.19, .17, .145), peb * .6);
           vec3 N = normalize(vN + vec3(noise(vec3(p * 9., 4.)) - .5, 0., noise(vec3(p * 9., 9.)) - .5) * .5 * fine + vec3(b - .5, 0., a - .5) * .15);
@@ -57,6 +57,8 @@ export class Ground {
   }
   /** Show the first `k` tiles only. */
   count(k) { this.geo.setDrawRange(0, k * this.n * this.n * 6); this.mesh.visible = k > 0; }
+  /** How much of it all is there, 0..1. */
+  fade(t) { this.mat.uniforms.uThere.value = t; }
   // ---- painting, in metres from the middle of a tile --------------------------------------------------------------
   begin(t = 0) {
     const { g, px, size, cols } = this, x = t % cols * px, y = Math.floor(t / cols) * px;

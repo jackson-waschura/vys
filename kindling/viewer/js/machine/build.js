@@ -3,6 +3,7 @@
 import { compile, compiling } from './compile.js';
 import { readTrain } from './train.js';
 import { Ghost } from './kit.js';
+import { dock, over } from './pit.js';
 
 let worker, seq = 0; const waiting = new Map();
 function start() {
@@ -22,16 +23,24 @@ export function figures() {
     return (await import('./build-worker.js')).figures();
   })();
 }
-/** Promise of the same thing `compile` returns. rest: awaited between two portions of work on the page. */
-export async function build(design, looks, detail = 1, rest = null) {
+/** Promise of the same thing `compile` returns; site as there. rest: awaited between two portions of work on the page. */
+export async function build(design, looks, detail = 1, rest = null, site = 'show') {
   if (start()) {
     try {
-      const got = await new Promise((ok, no) => { const id = ++seq; waiting.set(id, { ok, no }); worker.postMessage({ id, design: { ...design, text: '' }, kinds: looks.list.map(l => ({ kind: l?.kind })), detail }); });
+      const got = await new Promise((ok, no) => { const id = ++seq; waiting.set(id, { ok, no }); worker.postMessage({ id, design: { ...design, text: '' }, kinds: looks.list.map(l => ({ kind: l?.kind })), detail, site }); });
       await rest?.(); const net = readTrain(design); await rest?.();
-      const steps = compiling(design, looks, detail, new Ghost(), net); let light;
+      const steps = compiling(design, looks, detail, new Ghost(), net, site); let light;
       for (let until = performance.now() + 4; ;) { const r = steps.next(); if (r.done) { light = r.value; break; } if (rest && performance.now() > until) { await rest(); until = performance.now() + 4; } }
       return { ...light, mesh: got.mesh, lo: got.lo, hi: got.hi };
     } catch (e) { if (worker) throw e; }
   }
-  return compile(design, looks, detail);
+  return compile(design, looks, detail, undefined, undefined, site);
+}
+/** The mesh of a dock (pit.js), its corners worked out in the worker. ground(x, z): in the machine's frame. */
+export async function digging(d, ground, detail = 1, rest = null) {
+  const plain = { ...d, m: null }, N = 61, W = d.xe - d.xs + 2 * d.flare + 1, x0 = d.xs - d.flare - .5, L = d.out + d.back + 1, q0 = -d.back - .5, g = new Float32Array(N * N);
+  for (let i = 0; i < N; i++) { for (let j = 0; j < N; j++) g[i * N + j] = ground(x0 + W * j / (N - 1), (q0 + L * i / (N - 1)) * d.s); if (i % 4 === 3) await rest?.(); }
+  const grid = { N, x0, q0, W, L, g };
+  if (start()) try { return (await new Promise((ok, no) => { const id = ++seq; waiting.set(id, { ok, no }); worker.postMessage({ id, dock: plain, grid, detail }); })).mesh; } catch (e) { if (worker) throw e; }
+  return dock(plain, over(plain, grid), detail);
 }

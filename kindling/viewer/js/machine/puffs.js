@@ -4,6 +4,7 @@
 // it is from a clock. Emitters tied to a hammer or a piston are handed the time since the last blow instead, so
 // sparks fly when the iron is struck and at no other moment.
 import * as THREE from 'three';
+import { FIRST } from './shade.js';
 
 //             id  how many  life s  (order matters to the shader)
 const KINDS = { smoke: [0, 16, 5.2], steam: [1, 13, 2.3], fire: [2, 13, .95], embers: [3, 9, 1.9], sparks: [4, 20, .55], splash: [5, 26, .75], flour: [6, 14, 2.4], chips: [7, 13, .85], chipsStone: [8, 12, .6], dust: [9, 7, 2.2], wind: [10, 9, 2.6], fly: [11, 1, 9] };
@@ -93,6 +94,8 @@ export class Puffs {
     this.mat = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, defines: { LAMPS: yard.lamps }, uniforms: this.u, vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendEquation: THREE.AddEquation });
     this.mesh = new THREE.Mesh(g, this.mat); this.mesh.frustumCulled = false; this.mesh.renderOrder = 20; parent.add(this.mesh);
+    // once more before the ground is drawn, for what flies about down in a dock
+    this.low = new THREE.Mesh(g, this.mat.clone()); this.low.material.uniforms = this.u; this.low.material.transparent = false; this.low.frustumCulled = false; this.low.renderOrder = FIRST + .5; this.low.visible = false; parent.add(this.low);
     this.clear();
   }
   clear() { this.n = 0; this.rows = []; this.geo.instanceCount = 0; this.mesh.visible = false; }
@@ -112,7 +115,7 @@ export class Puffs {
   /** Clock in seconds, strength 0..1, struck = clock is the time since a blow. */
   set(row, clock, strength, struck = 0) { const o = row * W * 4 + 8; this.data[o] = clock; this.data[o + 2] = strength; this.data[o + 3] = struck; }
   send() { this.tex.needsUpdate = true; }
-  dispose() { this.mesh.parent?.remove(this.mesh); this.geo.dispose(); this.mat.dispose(); this.tex.dispose(); }
+  dispose() { this.mesh.parent?.remove(this.mesh, this.low); this.low.material.dispose(); this.geo.dispose(); this.mat.dispose(); this.tex.dispose(); }
 }
 
 /** How hard an emitter works. fast: share of best speed 0..1, fire 0..1, frost 0..1. */
