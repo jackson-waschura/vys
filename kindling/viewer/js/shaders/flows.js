@@ -16,11 +16,11 @@ const FLAT = 'uniform float uFlat;', white = s => s.replace(/}\s*$/, '  if (uFla
  *  half width in metres; what is thinner than a pixel and a half is drawn that wide, facing the eye, and `body` may pale it. */
 const lineVert = (out, body) => `#define M ${M.toExponential(9)}
 ${SMALL}${LIGHT_GLSL}${DYE_GLSL}
-in vec4 aA, aB, aC, aD, aQ, aR, aS, aT;       // points before, at, after and beyond: place, metres along (below 0: no such point) | what is known at the two ends: Q, Q, R, R
+in vec4 aA, aB, aC, aD, aQ, aR, aS, aT;       // points before, at, after and beyond: place, metres along (-1: no such point, -.5: not drawn to, but the line goes on there) | what is known at the two ends: Q, Q, R, R
 uniform vec3 uRef, uEye; uniform float uPx, uNear, uFarther; out vec2 vQ; out vec3 vRel, vD; out float vS, vFace; ${out}
 void main() {
   if (aB.w < 0. || aC.w < 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
-  bool far = position.x > .5; vec3 o = far ? aC.xyz : aB.xyz, t = normalize(aC.xyz - aB.xyz), t0 = !far && aA.w >= 0. ? normalize(aB.xyz - aA.xyz) : t, t1 = far && aD.w >= 0. ? normalize(aD.xyz - aC.xyz) : t;
+  bool far = position.x > .5; vec3 o = far ? aC.xyz : aB.xyz, t = normalize(aC.xyz - aB.xyz), t0 = !far && aA.w > -.9 ? normalize(aB.xyz - aA.xyz) : t, t1 = far && aD.w > -.9 ? normalize(aD.xyz - aC.xyz) : t;
   vec3 along = normalize(t0 + t1 + t * 1e-3), rel = o + uRef, d = normalize(uEye + rel); float dist = length(rel), px = uPx * dist, miter = 1. / max(dot(along, t), .6), side = position.y; vec3 V = -rel / dist;
   vec4 Q = far ? aR : aQ, R = far ? aT : aS; vS = far ? aC.w : aB.w; vD = d; vFace = smoothstep(.015, .09, dot(d, V)); float half_ = 0., lean = 0.;
   ${body}
@@ -34,10 +34,10 @@ void main() {
 const COVER = 'float strip(vec2 q) { return sat(q.y - abs(q.x)); }';
 
 /** Trodden earth: the roads between towns, from orbit a hair, from the ground two ruts. */
-export const ROAD_VERT = lineVert('out vec4 vR; out float vHalf;', `half_ = Q.x; lean = side < 0. ? R.x : R.y; vR = vec4(Q.yzw, R.z); vHalf = half_;
+export const ROAD_VERT = lineVert('out vec4 vR; out float vHalf, vHome;', `half_ = Q.x; vHome = R.w; lean = side < 0. ? R.x : R.y; vR = vec4(Q.yzw, R.z); vHalf = half_;
   float thin = half_ * M / (.75 * px); vR.x *= pow(min(1., thin), .42) * vFace * mix(1., 1. - Q.w, smoothstep(.8, 1.8, thin));      // too thin to see: paler, not wider. A bridge is built by region.js as soon as it can be seen`);
 export const ROAD_FRAG = white(`precision highp float; ${NOISE_GLSL}${SMALL}${LIGHT_GLSL}${COVER}${FLAT}
-in vec2 vQ; in vec3 vRel, vD; in vec4 vR; in float vS, vFace, vHalf;       // vR: strength, how trodden, deck, snow
+in vec2 vQ; in vec3 vRel, vD; uniform float uOpen; in vec4 vR; in float vS, vFace, vHalf, vHome;       // vR: strength, how trodden, deck, snow | metres to the town it begins at
 void main() {
   float near = smoothstep(2.5, 9., vQ.y), x = vQ.x / max(vQ.y - .5, .5), m = x * vHalf, fm = fwidth(m), fine = near * smoothstep(1.3, .4, fwidth(vS)), n = noise(vec3(vS * .11, m * .45, 3.)).w, n2 = noise(vec3(vS * .73, m * 1.3, 9.)).w, y = abs(m + n * .35 * fine);
   float edge = mix(strip(vQ), smoothstep(vHalf + .1 + fm * .5, vHalf - .75 - fm * .5, y + n2 * .35 * fine), near);
@@ -46,7 +46,8 @@ void main() {
   float shoulder = near * smoothstep(vHalf - .95, vHalf - .25, y); col = mix(col, vec3(.50,.42,.29), .45 * shoulder);
   float rut = smoothstep(.42, .10, abs(y - 1.2)) , grass = smoothstep(.55, .1, y) * (1. - vR.y);
   col *= 1. - near * (.17 * rut * smoothstep(1.6, .5, fm) - .05 * n2 * fine); col = mix(col, vec3(.53,.52,.36), near * grass * smoothstep(1.6, .5, fm) * (.45 + .3 * n2 * fine)); col = mix(col, vec3(.90,.91,.92), smoothstep(.40, .60, vR.w) * .7);
-  float a = edge * vR.x * mix(1., .93, near); gl_FragColor = vec4(haze(light(col, vD, vD, 1.), vRel, vD, 1.), 1.) * a;
+  float a = edge * vR.x * mix(1., .93, near) * (1. - uOpen * smoothstep(36., 12., vHome));             // close by, it runs out into the square of the town
+  gl_FragColor = vec4(haze(light(col, vD, vD, 1.), vRel, vD, 1.), 1.) * a;
 }`);
 
 /** Trade, drawn on the map: a fine line of ink in the dyes of the two towns, exactly on the road that the loads take. */

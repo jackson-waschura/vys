@@ -148,7 +148,7 @@ void main() {
   else col = mix(vec3(.72,.55,.33), vFolk, step(.5, fract(seed * 41.)) * .7);
   if (part != 4 && part != 8) {
     float white = smoothstep(.42, .62, vS.w + (fract(seed * 19.) - .5) * .07) * smoothstep(.12, .55, vP.w) * smoothstep(.0, .5, vP.z);
-    col = mix(col, vec3(.940,.945,.950), white * (part == 1 ? .93 : .85));
+    col = mix(col, vec3(.940,.945,.950), white * (part == 1 ? .78 : .85));
     col = mix(col, vec3(.40,.41,.32) * (.85 + .3 * hash2(floor(vObj.xz * 1.3))), ruin * (.45 + .4 * vT.w));
   }
   col = mix(col, vec3(.13,.11,.11), vT.y * (.45 + .5 * step(fract(seed * 31.), .7)));
@@ -183,8 +183,8 @@ in vec4 aA, aB, aC;           // x z yaw slot | length width category index | se
 out vec2 vQ; flat out vec3 vFolk; flat out vec4 vI, vB, vC; flat out vec2 vSize; flat out float vPx;
 void main() {
   Town t = town(aA.w); float type = aC.z, n = countOf(t, aB.z), alive = sat(n - aB.w), was = sat(n * t.a.x - aB.w);
-  float vis = max(alive, was * (1. - t.a.y)) * t.show * (1. - sat(t.n0.x - aC.y)); if (uOnly > -.5 && abs(uOnly - aC.w) > .1) vis = 0.;
-  vec2 size = aB.xy; if (type > 4.5) { size = vec2(t.b.w * 2.5 + 40.); vis = t.worn * t.show; }
+  float vis = max(alive, was * (1. - t.a.y)) * t.show * (1. - sat(t.n0.x - aC.y));
+  vec2 size = aB.xy; if (type > 4.5) { size = vec2(t.b.w * 2.5 + 40.); vis = t.worn * t.show; } if (uOnly > -.5 && abs(uOnly - aC.w) > .1) vis = 0.;
   if (vis <= .003) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float cy = cos(aA.z), sy = sin(aA.z); vec2 q = position.xy * (size + uTexel * 2.);
   vQ = q; vSize = size; vPx = max(uTexel, uFine); vFolk = t.folk.rgb; vI = vec4(aC.x, type, vis, was * (1. - alive)); vB = t.b; vC = vec4(t.c.xy, t.d.z, t.c.w);
@@ -227,7 +227,7 @@ void main() {
     // ground that many feet have worn: the town's own tint from far off
     vec2 w = vec2(noise(vec3(q * .011, seed * 9.)).w, noise(vec3(q * .031, seed * 5.)).w); float r = length(q / h) + w.x * .34 + w.y * .16; a = smoothstep(1., .25, r) * mix(.44, .74, smoothstep(1.2, 6., px)) * (1. + n2 * .3 * smoothstep(3., 1., px)); col = mix(EARTH, vFolk, .10) * (.97 + w.y * .10);
   } else { a = smoothstep(0., 4., edge) * .5; col = vec3(.55,.62,.38); }
-  float white = smoothstep(.40, .60, vB.z + n * .07 + n2 * .03); if (type == 1) white *= .7; if (type == 5) white *= .8;
+  float white = smoothstep(.40, .60, vB.z + n * .07 + n2 * .03); if (type == 1) white *= .5; if (type == 5) white *= .42;                       // trodden snow is no longer white: so a town is found in winter too
   col = mix(col, vec3(.935,.940,.945), white * .92);
   col = mix(col, vec3(.42,.46,.32), vI.w * .55); col = mix(col, vec3(.16,.13,.13), vC.w * .4);
   a *= vI.z; if (a < .004) discard; lay(col, a);
@@ -275,7 +275,7 @@ void main() {
   float px = vI.w, seed = vI.x, a; int roof = int(vI.y + .5); vec2 e = vSize - abs(vQ), N = vec2(sign(vQ.x), 0.); vec3 col = roofOf(seed, vB.x, vFolk);        // roof: 0 ridge along z, 1 hipped, 2 round, 3 stone, 4 hay, 5 spoil, 6 wood
   if (roof == 2 || roof == 3 || roof == 4 || roof == 5) { a = smoothstep(-px * .5, px * .5, vSize.x - length(vQ)); N = normalize(vQ + 1e-4); } else { a = sat(e.x / px + .5) * sat(e.y / px + .5); if (roof == 1 && e.y < e.x) N = vec2(0., sign(vQ.y)); }
   if (roof == 3) col = vec3(.60,.56,.53); else if (roof == 4) col = vec3(.84,.69,.38); else if (roof == 5) col = vec3(.48,.43,.41); else if (roof == 6) col = vec3(.49,.38,.29);
-  col *= .93 + .36 * dot(N, vLamp); col = mix(col, SNOW, smoothstep(.42, .62, vB.y + (fract(seed * 19.) - .5) * .07) * .9);
+  col *= .93 + .36 * dot(N, vLamp); col = mix(col, SNOW, smoothstep(.42, .62, vB.y + (fract(seed * 19.) - .5) * .07) * .70);
   col = mix(col, vec3(.40,.41,.32), vB.z * .6); col = mix(col, vec3(.13,.11,.11), vB.w * (.45 + .5 * step(fract(seed * 31.), .7))); lay(col, a * vI.z);
 }`;
 export const SHADE_VERT = `${CLOTH}${FLAT_ATTR}
@@ -327,6 +327,8 @@ void main() {
 export const GLOW_FRAG = `precision highp float; in vec2 vQ; in vec3 vC; void main() { float r = clamp(1. - length(vQ), 0., 1.); gl_FragColor = vec4(vC * r * r, 1.); }`;
 
 // ---- woods and wayside plants ----------------------------------------------------------------------------------------------
+/** (How much farther the last sight of a tree is than the first full one) squared. */
+export const SPREAD = 2.8;
 /** The parts that a tree standing and a tree painted share: whether it is there, how large and of what colour. */
 const TREE_SHARED = /* glsl */`
 uniform vec2 uTemp; uniform vec3 uEye; uniform float uTime, uNow; uniform vec4 uThin;            // uThin: metres from the eye up to which every tree is shown, where the last ones fade; where standing trees begin to dissolve, and have
@@ -336,14 +338,14 @@ vec3 leafOf(float seed, float needle, vec4 F0, vec4 F1) {
   else { col = mix(col, mix(vec3(.76,.50,.24), vec3(.70,.36,.22), fract(seed * 17.)), smoothstep(11., 5., temp) * smoothstep(-6., 2., temp) * .85); col = mix(col, vec3(.440,.405,.370), smoothstep(1., -8., temp) * .85); }
   col = mix(col, vec3(.22,.19,.18), smoothstep(.35, .8, F1.a) * .6); return mix(col, vec3(.50,.43,.33), smoothstep(.3, .8, F1.b) * .5);
 }
-/** Where this tree goes over from standing to painted: each at its own distance, so that no belt of half dissolved ones is seen. */
-float lies(float seed) { return mix(uThin.z, uThin.w * .88, seed); }
+/** Where this tree goes over from standing to painted: each at its own distance, so that no belt of half dissolved ones is seen, and, seen from above, before it begins to fade: paint fades softly, a standing thing only in dots. steep: how much from above, 1 straight down. */
+float lies(float seed, float rank, float steep) { return min(mix(uThin.z, uThin.w * .88, seed), uThin.x * .95 / sqrt(max(rank, .01)) * mix(1.8, 1., smoothstep(.70, .94, steep))); }
 /** Trees grow up over the years in which the forest passes the least they need. */
 float grown(float least, float forest) { return smoothstep(0., .035, forest - least); }
 /** A square of trees that has just been worked out comes in softly. */
 float come(float born) { return smoothstep(0., .9, uNow - born); }
-/** Farther out only the first of the list are shown; each fades by itself. */
-float shown(float rank, float d) { float s = min(1., uThin.x * uThin.x / (d * d)); return smoothstep(0., .22 * s + .02, s * 1.24 + .02 - rank) * (1. - smoothstep(uThin.y * .62, uThin.y, d)); }`;
+/** Farther out only the first of the list are shown. Each fades by itself, over two thirds as far again as it is seen in full. */
+float shown(float rank, float d) { float s = uThin.x * uThin.x * ${SPREAD} / (d * d * max(rank, .001)); return smoothstep(1., ${SPREAD}, s) * (1. - smoothstep(uThin.y * .62, uThin.y, d)); }`;
 const TREE_ATTR = 'in vec4 aT, aU;       // offset from the anchor (unit sphere), metres above the sea | size 0..1, least forest, rank 0..1 (- 2: a needle tree), when it was first drawn\n';
 /** Height of a tree in metres from its size 0..1. */
 const TALL = `float tallOf(float size, float needle) { float s = size * size * (3. - 2. * size); return needle > .5 ? mix(7., 20., s) : mix(6., 16.5, s); }`;
@@ -354,7 +356,7 @@ void main() {
   vec3 rel0 = uAt + aT.xyz, d = normalize(uEye + rel0); float seed = fract(aU.x * 7.13 + aU.y * 3.7), away = length(rel0 + d * (aT.w * RELIEF * M)) / M, needle = step(aU.z, -.5), rank = aU.z + 2. * needle;
   vec4 F1 = field(1, d), F0 = field(0, d); float vis, s, temp = mix(uTemp.x, uTemp.y, F0.r);
   if (uWild > .5) { vFade = 1. - smoothstep(.72, 1., length(rel0 + d * (aT.w * RELIEF * M) - uWildAt.xyz) / uWildAt.w); vis = step(aU.y, .25 + .55 * F0.a * smoothstep(-6., 6., temp)) * smoothstep(0., .4, vFade); s = .55 + .75 * aU.x; vFade = step(.01, vis); s *= vis; }
-  else { vis = grown(aU.y, F1.r); vFade = shown(rank, away) * come(aU.w); { float e = lies(fract(seed * 7.7)); vFade *= 1. - smoothstep(e, e * 1.05, away); } s = tallOf(aU.x, needle) / uTall * mix(.35, 1., vis); }
+  else { vis = grown(aU.y, F1.r); vFade = shown(rank, away) * come(aU.w); { float e = lies(fract(seed * 7.7), aU.z + 2. * needle, -dot(rel0 + d * (aT.w * RELIEF * M), d) / (away * M)); vFade *= 1. - smoothstep(e, e * 1.05, away); } s = tallOf(aU.x, needle) / uTall * mix(.35, 1., vis); }
   if (vis <= .01 || vFade <= 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float yaw = seed * 6.2832, c = cos(yaw), n = sin(yaw), leaf = step(8.5, aPart.x) * step(aPart.x, 9.5); vec3 p = position; float wide = mix(.86, 1.16, fract(seed * 5.3)); p.xz *= wide;
   p.xz += vec2(sin(uTime * 1.1 + seed * 40.), cos(uTime * .9 + seed * 30.)) * p.y * p.y * .0032;
@@ -381,7 +383,7 @@ void main() {
   vec3 rel0 = uAt + aT.xyz, d = normalize(uEye + rel0); vec4 F1 = field(1, d), F0 = field(0, d); float seed = fract(aU.x * 7.13 + aU.y * 3.7), away = length(rel0 + d * (aT.w * RELIEF * M)) / M, needle = step(aU.z, -.5), vis = grown(aU.y, F1.r), a = shown(aU.z + 2. * needle, away) * come(aU.w);
   if (uOnly > -.5 && abs(uOnly - 3.) > .1) vis = 0.;
 #ifdef CROWN
-  { float e = lies(fract(seed * 7.7)); a *= smoothstep(e * .86, e * 1.04, away); }
+  { float e = lies(fract(seed * 7.7), aU.z + 2. * needle, -dot(rel0 + d * (aT.w * RELIEF * M), d) / (away * M)); a *= smoothstep(e * .86, e * 1.04, away); }
 #else
   if (uOnly > -.5) vis = 0.;
 #endif

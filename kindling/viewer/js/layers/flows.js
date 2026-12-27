@@ -14,7 +14,7 @@
 // ctx.opts.authority   falsy | true | uid of a person or of a tree's root: arcs from towns to their leader's town
 // ctx.opts.trade === false hides trade;  ctx.opts.marks === false hides event marks and town marks
 // ctx.roads            the roads there are: see ways.js, "for everybody"
-// ctx.flows            {stats, authority(uid|true|null), routeOf(uidA, uidB) -> way | null, towns: [{uid, dir, pop, x, y, px, r, show, seen}]}
+// ctx.flows            {stats, authority(uid|true|null), routeOf(uidA, uidB) -> way | null, towns: [{uid, dir, pop, x, y, px, r, face, show, seen}]}
 import * as THREE from 'three';
 import { M, RADIUS_KM, groundRadius } from '../grid.js';
 import { shared } from '../shaders/globe-common.js';
@@ -59,7 +59,7 @@ export function create(ctx) {
   const group = new THREE.Group(); group.name = 'flows'; scene.add(group);
   const U = {
     ...sh.uniforms, uRight: { value: rig.right }, uUp: { value: rig.up }, uBack: { value: rig.back }, uEye: { value: new THREE.Vector3() }, uRef: { value: new THREE.Vector3() }, uPx: { value: .001 }, uPxM: { value: 1 }, uTime: { value: 0 }, uEyeH: { value: 900 },
-    uNear: { value: .1 }, uFarther: { value: .002 }, uTrade: { value: 1 }, uLamps: { value: 0 }, uDark: { value: 0 }, uFlat: { value: 0 }
+    uNear: { value: .1 }, uFarther: { value: .002 }, uTrade: { value: 1 }, uLamps: { value: 0 }, uDark: { value: 0 }, uFlat: { value: 0 }, uOpen: { value: 0 }
   };
   const stats = { pairs: 0, ways: 0, queue: 0, roads: 0, points: 0, carts: 0, loads: 0, marks: 0, arcs: 0, linesMs: 0 };
   const over = { transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor }, ink = { ...over, depthTest: false };
@@ -77,7 +77,7 @@ export function create(ctx) {
     const o = { mesh: m, a: null, n: 0, buf: null, room(k) {
       if (o.a && (o.n + k) * STEP <= o.a.length) return; const old = o.a; o.a = new Float32Array(Math.ceil(Math.max(512, (o.n + k) * 1.6)) * STEP); if (old) o.a.set(old.subarray(0, o.n * STEP)); if (o.buf) g.dispose();
       o.buf = new THREE.InstancedInterleavedBuffer(o.a, STEP).setUsage(THREE.DynamicDrawUsage); ['aA', 'aB', 'aC', 'aD'].forEach((n, i) => g.setAttribute(n, new THREE.InterleavedBufferAttribute(o.buf, 4, i * STEP))); [['aQ', 4 + STEP], ['aR', 4 + 2 * STEP], ['aS', 8 + STEP], ['aT', 8 + 2 * STEP]].forEach(([n, at]) => g.setAttribute(n, new THREE.InterleavedBufferAttribute(o.buf, 4, at))); g._maxInstanceCount = undefined;
-    }, stop() { o.room(1); o.a.fill(0, o.n * STEP, o.n * STEP + STEP); o.a[o.n * STEP + 3] = -1; o.n++; }, done() { const k = o.n - 3; m.visible = k > 0; g.instanceCount = Math.max(0, k); if (k > 0) { o.buf.clearUpdateRanges(); o.buf.addUpdateRange(0, o.n * STEP); o.buf.needsUpdate = true; } } }; o.room(1); return o;
+    }, stop(p) { o.room(1); const j = o.n * STEP; o.a.fill(0, j, j + STEP); o.a[j + 3] = -1; if (p) { for (let d = 0; d < 3; d++) o.a[j + d] = p[d] - ref[d]; o.a[j + 3] = -.5; } o.n++; }, done() { const k = o.n - 3; m.visible = k > 0; g.instanceCount = Math.max(0, k); if (k > 0) { o.buf.clearUpdateRanges(); o.buf.addUpdateRange(0, o.n * STEP); o.buf.needsUpdate = true; } } }; o.room(1); return o;
   }
   const strip = n => { const g = new THREE.BufferGeometry(), p = [], ix = []; for (let i = 0; i <= n; i++) p.push(i / n, -1, 0, i / n, 1, 0); for (let i = 0; i < n; i++) { const a = i * 2; ix.push(a, a + 1, a + 3, a, a + 3, a + 2); } g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setIndex(ix); return g; };
   const plane = new THREE.PlaneGeometry(1, 1);
@@ -118,13 +118,13 @@ export function create(ctx) {
   /** Put a line into a buffer, leaving out what is beyond the horizon and points nobody would miss. fill(a, o, i): what else is known at point i. */
   function put(buf, l, fill, close) {
     const eye = Math.sqrt(E.x * E.x + E.y * E.y + E.z * E.z), m = l.mid, off = span3(m[0] - E.x, m[1] - E.y, m[2] - E.z), pixel = view.px / rig.dist / M * .33; if ((m[0] * E.x + m[1] * E.y + m[2] * E.z) / eye < 1 / eye - .012 - l.r) return 0;
-    const ix = l.points(Math.max(0, off - l.r) * pixel), p = l.p, worth = l.worth; buf.room(ix.length + 2); let run = false; const from = buf.n;
+    const ix = l.points(Math.max(0, off - l.r) * pixel), p = l.p, worth = l.worth; buf.room(ix.length + 2); let run = false, last = -1; const from = buf.n, near = close && off - l.r < 700 * M;
     for (let k = 0; k < ix.length; k++) {
       const i = ix[k], x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2], d = span3(x - E.x, y - E.y, z - E.z); if (worth[i] < d * pixel) continue;
       if ((x * E.x + y * E.y + z * E.z) / eye < 1 / eye - .012) { if (run) { buf.stop(); run = false; } continue; }
-      if (!run) { buf.stop(); run = true; } buf.room(2); const a = buf.a, o = buf.n * STEP; a[o] = x - ref[0]; a[o + 1] = y - ref[1]; a[o + 2] = z - ref[2]; a[o + 3] = l.s[i]; a[o + 8] = a[o + 9] = 0; fill(a, o, i); if (close && d < 700 * M && source.now) lean(l, i, o, a); buf.n++;
+      if (!run) { buf.stop(near && !i ? l.pre : null); run = true; } buf.room(2); const a = buf.a, o = buf.n * STEP; a[o] = x - ref[0]; a[o + 1] = y - ref[1]; a[o + 2] = z - ref[2]; a[o + 3] = l.s[i]; a[o + 8] = a[o + 9] = 0; fill(a, o, i); if (close && d < 700 * M && source.now) lean(l, i, o, a); buf.n++; last = i;
     }
-    if (run) buf.stop(); return buf.n - from;
+    if (run) buf.stop(near && last === l.n - 1 ? l.post : null); return buf.n - from;
   }
   function lay(dist) {
     const t0 = performance.now(); ref[0] = E.x; ref[1] = E.y; ref[2] = E.z; laidDist = rig.dist; laidT = view.t; laidMix = view.mix; growing = false; spare = shot ? 1e9 : 60; roads.n = trade.n = 0; let nr = 0, nw = 0; const snow = view.a.field('snow');
@@ -132,8 +132,8 @@ export function create(ctx) {
     if (every) for (const q of ways.pieces.values()) {
       const l = q.line, deck = l.bridge ? 1 : 0,          // a bridge is built by region.js; a ford is a road like any other, only paler where the water runs over it
         half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true; const s = snow && dist < 60 ? snow[grid.locate(l.mid[0], l.mid[1], l.mid[2])] / 255 : 0;
-      const h = q.home, D = l.dir, open = h ? smooth(1.3, .6, dist) : 0;                 // close by, a road runs out into the square of the town
-      if (put(roads, l, (a, o, i) => { a[o + 4] = half; a[o + 5] = l.kind[i] === SEA ? 0 : (l.kind[i] && !deck ? strength * .5 : strength) * (open ? 1 - open * smooth(36, 12, span3(D[i * 3] - h[0], D[i * 3 + 1] - h[1], D[i * 3 + 2] - h[2]) / M) : 1); a[o + 6] = q.use; a[o + 7] = l.kind[i] ? deck : 0; a[o + 10] = s; a[o + 11] = 0; }, dist < 1.5)) nr++;
+      const h = q.home;                                  // 0 at the start, 1 at the end, -1 nowhere: at which end there is a town. Metres along run evenly between points, so any few of them will do
+      if (put(roads, l, (a, o, i) => { a[o + 4] = half; a[o + 5] = l.kind[i] === SEA ? 0 : (l.kind[i] && !deck ? strength * .5 : strength); a[o + 6] = q.use; a[o + 7] = l.kind[i] ? deck : 0; a[o + 10] = s; a[o + 11] = h < 0 ? 1e5 : h ? q.len - l.s[i] : l.s[i]; }, dist < 1.5)) nr++;
     }
     if (every && U.uTrade.value > .01) for (const p of ways.list) {
       const l = p.line, w = p.go + p.back; if (!l || !w) continue; const strength = ways.tread(w) * p.alive; if (strength < .01) continue; const use = ways.use(w), ha = hueOf(p.from), hb = hueOf(p.to), L = p.way.length;
@@ -192,7 +192,7 @@ export function create(ctx) {
   function census() {
     if (townsA !== view.a || townsB !== view.b || townsLand !== placesOf) {
       townsA = view.a; townsB = view.b; townsLand = placesOf; townsMix = -1; towns.length = 0; round++;
-      for (let k = 0; k < 2; k++) { const t = (k ? view.b : view.a).sites; for (let r = 0; r < t.n; r++) { const uid = t.at(r, 0), pop = t.at(r, S.pop); let q = known.get(uid); if (!q) known.set(uid, q = { uid, dir: new THREE.Vector3(), a: 0, b: 0, pop: 0, up: 0, x: 0, y: 0, px: 0, r: 0, show: 0, seen: false, hue: 0, stamp: 0 }); if (q.stamp !== round) { q.stamp = round; q.a = q.b = 0; q.hue = t.at(r, S.folk); const p = placeOf(uid, t.at(r, S.cell)); if (!p) continue; q.dir.set(p.x, p.y, p.z); q.up = p.up; towns.push(q); } if (k) q.b = pop; else q.a = pop; } }
+      for (let k = 0; k < 2; k++) { const t = (k ? view.b : view.a).sites; for (let r = 0; r < t.n; r++) { const uid = t.at(r, 0), pop = t.at(r, S.pop); let q = known.get(uid); if (!q) known.set(uid, q = { uid, dir: new THREE.Vector3(), a: 0, b: 0, pop: 0, up: 0, x: 0, y: 0, px: 0, r: 0, face: 0, show: 0, seen: false, hue: 0, stamp: 0 }); if (q.stamp !== round) { q.stamp = round; q.a = q.b = 0; q.hue = t.at(r, S.folk); const p = placeOf(uid, t.at(r, S.cell)); if (!p) continue; q.dir.set(p.x, p.y, p.z); q.up = p.up; towns.push(q); } if (k) q.b = pop; else q.a = pop; } }
     }
     if (townsMix !== view.mix) { townsMix = view.mix; for (const q of towns) q.pop = q.a + (q.b - q.a) * view.mix; towns.sort((x, y) => x.pop - y.pop || y.uid - x.uid); }        // the great ones are drawn last
   }
@@ -201,6 +201,7 @@ export function create(ctx) {
     for (const q of towns) {
       const r = groundRadius(q.up), d = q.dir, x = d.x * r - E.x, y = d.y * r - E.y, z = d.z * r - E.z, far = span3(x, y, z), deep = -(x * rig.back.x + y * rig.back.y + z * rig.back.z); q.seen = deep > 0 && d.x * E.x + d.y * E.y + d.z * E.z > 1.0003; if (!q.seen || n >= spots.max) { q.show = 0; continue; }
       q.x = (x * rig.right.x + y * rig.right.y + z * rig.right.z) / (deep * tan) * H + W + rig.shift.x; q.y = H - (x * rig.up.x + y * rig.up.y + z * rig.up.z) / (deep * tan) * H + rig.shift.y; q.px = M / (far * view.px / rig.dist);        // pixels to a metre there
+      q.face = -(d.x * x + d.y * y + d.z * z) / far;                    // seen edge-on, along the ground, there is no spot and no name
       q.r = markOf(q.pop) * small; q.show = on ? smooth(.5, 6, q.pop) * smooth(34, 14, TOWN * q.px) : 0; const lamp = U.uLamps.value; if (q.show < .01 && lamp < .01) continue;
       const o = n++ * 12; a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = q.r; a[o + 4] = d.x; a[o + 5] = d.y; a[o + 6] = d.z; a[o + 7] = smooth(180, 420, q.pop); sh.folkColor(q.hue, rgb); a[o + 8] = rgb[0]; a[o + 9] = rgb[1]; a[o + 10] = rgb[2]; a[o + 11] = q.show;
     }
@@ -317,7 +318,7 @@ export function create(ctx) {
     update(vw, dt) {
       if (view.land) source.set(view.land); group.visible = !!(view.a && view.land); if (!group.visible) return; if (only !== null) mask(null);
       const dist = rig.dist * RADIUS_KM; U.uEye.value.copy(E); U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km; U.uPx.value = view.px / rig.dist; U.uPxM.value = view.px / rig.dist / view.dpr / M; U.uDark.value = 1 - view.day;
-      U.uTrade.value = smooth(9, 30, dist); U.uFarther.value = .002 + .006 * smooth(6, 60, dist); snowNow = dist < 14 ? view.a.field('snow')[grid.locate(rig.focus.x, rig.focus.y, rig.focus.z)] / 255 : 0; U.uLamps.value = smooth(45, 160, dist);
+      U.uTrade.value = smooth(9, 30, dist); U.uFarther.value = .002 + .006 * smooth(6, 60, dist); snowNow = dist < 14 ? view.a.field('snow')[grid.locate(rig.focus.x, rig.focus.y, rig.focus.z)] / 255 : 0; U.uLamps.value = smooth(45, 160, dist); U.uOpen.value = smooth(1.3, .6, dist);
       const wasLand = ways.land; ways.tell(view, dt);
       if (shot || view.time - asked > .3 || view.time < asked) { asked = view.time; look.x = rig.focus.x; look.y = rig.focus.y; look.z = rig.focus.z; look.dist = Math.max(rig.dist, 4 / RADIUS_KM); look.eye = E; ways.ask(look); }
       for (const p of ways.list) if (p.way && p.alive < 1) { p.alive = Math.min(1, p.alive + dt / .8); growing = true; }
@@ -328,7 +329,7 @@ export function create(ctx) {
     },
     pick(ray) {
       let best = null, bd = ray.radius; for (const x of live) { const d = span3(x.px - ray.x, x.py - ray.y); if (d < bd) { bd = d; best = x; } }
-      const hit = best ? { kind: 'event', id: best.e.id, distance: bd + 3 } : null; let town = null, td = ray.radius; for (const q of towns) { if (!q.seen || q.show < .3) continue; const d = Math.max(0, span3(q.x - ray.x, q.y - ray.y) - q.r); if (d < td) { td = d; town = q; } }
+      const hit = best ? { kind: 'event', id: best.e.id, distance: bd + 3 } : null; let town = null, td = ray.radius; for (const q of towns) { if (!q.seen || q.show < .3 || q.face < .09) continue; const d = Math.max(0, span3(q.x - ray.x, q.y - ray.y) - q.r); if (d < td) { td = d; town = q; } }
       return town && (!hit || td < hit.distance) ? { kind: 'site', id: town.uid, distance: td } : hit;
     },
     ready() { return !group.visible || source.settled && !ways.missing && !growing; },

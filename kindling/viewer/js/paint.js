@@ -58,9 +58,9 @@ vec4 painted(vec3 rel) {
     const { rig, renderer, opts } = this.ctx, size = Math.min(SIZE[opts.quality][l.i], renderer.capabilities.maxTextureSize);
     if (!l.rt || l.rt.width !== size) { l.rt?.dispose(); l.rt = new THREE.WebGLRenderTarget(size, size, { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, anisotropy: Math.min(l.i ? 8 : 4, renderer.capabilities.getMaxAnisotropy()) }); l.half = 0; }
     const f = rig.focus, texel = 2 * half / size, w = f.dot(l.y);
-    if (l.half === half && w > .9) { const gx = Math.round(f.dot(l.x) / w / texel) * texel, gz = Math.round(f.dot(l.z) / w / texel) * texel; l.y.addScaledVector(l.x, gx).addScaledVector(l.z, gz).normalize(); } else l.y.copy(f).normalize();
-    // the axes are carried along; the first time any two will do
-    if (!(l.x.lengthSq() > .5) || Math.abs(l.x.dot(l.y)) > .7) l.x.set(Math.abs(l.y.z) < .9 ? 0 : 1, 0, Math.abs(l.y.z) < .9 ? 1 : 0); l.x.addScaledVector(l.y, -l.x.dot(l.y)).normalize(); l.z.crossVectors(l.x, l.y);
+    if (l.half === half && w > .9) { const gx = Math.round(f.dot(l.x) / w / texel) * texel, gz = Math.round(f.dot(l.z) / w / texel) * texel; l.y.addScaledVector(l.x, gx).addScaledVector(l.z, gz).normalize(); } else l.y.copy(f).normalize(), l.x.set(0, 0, 0);
+    // the axes are carried along while the picture moves; a fresh one takes the same whichever way one came
+    if (!(l.x.lengthSq() > .5)) l.x.set(Math.abs(l.y.z) < .9 ? 0 : 1, 0, Math.abs(l.y.z) < .9 ? 1 : 0); l.x.addScaledVector(l.y, -l.x.dot(l.y)).normalize(); l.z.crossVectors(l.x, l.y);
     l.half = half; l.up = Math.max(0, this.ctx.surface.metres(l.y)); this.draw(l);
   }
   draw(l) {

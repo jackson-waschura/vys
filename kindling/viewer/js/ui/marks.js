@@ -60,7 +60,7 @@ export function create(ctx) {
     const F = ctx.flows, all = F?.towns; if (!all) return; const near = 300, show = ctx.opts.marks !== false && ctx.opts.names !== false;
     if (now - laidAt > (still ? 0 : 160)) {
       laidAt = now; panels(now); list.length = 0; boxes.length = 0; const sel = chosen?.kind === 'site' ? chosen.id : -1, km = rig.dist * 300, most = Math.round((D.mode === 'wide' ? 26 : 13) * (km > 900 ? .6 : 1));
-      if (show) for (const q of all) { if (!q.seen || q.pop < 4 && q.uid !== sel || q.x < 4 || q.y < 4 || q.x > view.w - 4 || q.y > view.h - 4 || near * q.px > (tags.get(q.uid)?.on ? 300 : 270)) continue; list.push(q); if (q.show > .3) boxes.push([q.x - q.r - 1, q.y - q.r - 1, q.x + q.r + 1, q.y + q.r + 1, q.uid]); }
+      if (show) for (const q of all) { if (!q.seen || q.face < (tags.get(q.uid)?.on ? .07 : .1) || q.pop < 4 && q.uid !== sel || q.x < 4 || q.y < 4 || q.x > view.w - 4 || q.y > view.h - 4 || near * q.px > (tags.get(q.uid)?.on ? 300 : 270)) continue; list.push(q); if (q.show > .3) boxes.push([q.x - q.r - 1, q.y - q.r - 1, q.x + q.r + 1, q.y + q.r + 1, q.uid]); }
       const rank = q => (q.uid === sel ? 1e9 : 0) + q.pop * (!still && tags.get(q.uid)?.on ? 1.4 : 1); list.sort((a, b) => rank(b) - rank(a) || a.uid - b.uid); for (const t of tags.values()) t.want = false; let n = 0;
       for (const q of list) {
         if (n >= most) break; const t = tagOf(q); t.q = q; const great = q.pop > 260 ? 2 : q.pop > 70 ? 1 : 0; if (t.great !== great) { t.great = great; t.el.dataset.great = great; t.w = 0; } if (!t.w) { t.w = t.el.offsetWidth; t.h = t.el.offsetHeight; if (!t.w) continue; }
@@ -79,7 +79,8 @@ export function create(ctx) {
       if (ring.self && !ctx.crew?.where?.(chosen?.id, ring.dir)) at = 0;
       if (now - at > 400) { at = now; if (chosen?.kind === 'person' || chosen?.kind === 'people') refresh(); }
       // the person themselves, when they can be seen
-      const self = chosen?.kind === 'person' && rig.dist < 1500 * M && ctx.crew?.where?.(chosen.id, ring.dir); ring.self = !!self; if (self) ring.label.textContent = '';                    // the crowd already shows the name ring.el.classList.toggle('small', !!self);
+      const self = chosen?.kind === 'person' && rig.dist < 1500 * M && ctx.crew?.where?.(chosen.id, ring.dir); ring.self = !!self; if (self) ring.label.textContent = '';                    // the crowd already shows the name
+      ring.el.classList.toggle('small', !!self);
       put(ring); names(now);
       for (const b of beats) { if (b.on && now > b.until) b.on = false; put(b); }
     },
