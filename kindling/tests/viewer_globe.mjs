@@ -30,7 +30,7 @@ try {
       o.calm[height] = await settle(height, at); hidden.forEach(c => c.visible = false); r.setClearColor(0xff00ff, 1); r.setRenderTarget(null); r.clear(); r.render(ctx.scene, ctx.camera); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
       let n = 0; for (let y = H * .3 | 0; y < H * .7; y++) for (let x = W * .3 | 0; x < W * .7; x++) { const p = (y * W + x) * 4; if (px[p] > 200 && px[p + 1] < 60 && px[p + 2] > 200) n++; } o.holes[height] = n; hidden.forEach(c => c.visible = true); o.patches[height] = ctx.globe.stats.patches; o.rivers[height] = S.segs;
       // 3. the ground as told is the ground of the land, to what can be made out from there; rivers lie on it
-      const e = ctx.rig.eye, l = Math.hypot(e.x, e.y, e.z), told = ctx.globe.up(e.x / l, e.y / l, e.z / l), true_ = Math.max(0, ctx.surface.metres({ x: e.x / l, y: e.y / l, z: e.z / l })); (o.told ||= []).push([height, Math.round(told), Math.round(true_)]); o.off = Math.max(o.off, Math.abs(told - true_) / (30 + height * 3));
+      const e = ctx.rig.focus, l = Math.hypot(e.x, e.y, e.z), told = ctx.globe.up(e.x / l, e.y / l, e.z / l), true_ = Math.max(0, ctx.surface.metres({ x: e.x / l, y: e.y / l, z: e.z / l })); (o.told ||= []).push([height, Math.round(told), Math.round(true_)]); o.off = Math.max(o.off, Math.abs(told - true_) / (30 + height * 3));
     }
     // 4. overlays and quality changes at run time
     for (const v of ['heat', 'water', 'goods', 'folk', 'power', ['heat', 'goods'], null]) { ctx.opts.overlay = v; L.update(view, .016); r.render(ctx.scene, ctx.camera); }

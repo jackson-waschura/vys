@@ -36,7 +36,7 @@ def test_ground_comes_and_has_no_holes(result):
 
 
 def test_the_ground_told_is_the_ground_drawn(result):
-    assert result["off"] < 1
+    assert result["off"] < 1, result["told"]                # [height of the eye in km, metres told, metres in the land]
 
 
 def test_squares_stay_few(result):
