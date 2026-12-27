@@ -9,16 +9,21 @@ import { M, RELIEF, FACES, faceCoords } from '../grid.js';
 import { shoreOf, M as LAST } from '../land/rivers.js';
 
 export const N = 32, G = N + 1, BASE = 2, DEEPEST = 15;           // cells along a square; the coarsest level; the finest
-export const INFO = 6, PTS = 512, PT = 3;                        // texels: of a row about a drawn square; points in a layer of the table of rivers; of a point
+export const INFO = 6, PTS = 512, PT = 4;                        // texels: of a row about a drawn square; points in a layer of the table of rivers; of a point
 const m = N + 3, H = THREE.DataUtils.toHalfFloat, QUARTER = Math.PI / 4, EARLY = 128;
 const span3 = (x, y, z) => Math.sqrt(x * x + y * y + z * z), clamp = (x, a, b) => x < a ? a : x > b ? b : x;
+/** Two numbers in one that the chip keeps exactly: which side of the shore a point is on and how many points off it (+ in the water, up to 2), and the logarithm of the water's depth. */
+export const wetPack = (off, depth) => Math.round(Math.min(9, depth) * 400) * 4096 + (off > 0 ? Math.max(2047, Math.round((off + 2) * 1023)) : Math.min(2045, Math.round((off + 2) * 1023)));
+const wetOff = p => p % 4096 / 1023 - 2, wetDeep = p => Math.floor(p / 4096) / 400;
+const HALF = 1.30;                                               // half the angle across a square, times 2^level: 1.11 in the middle of a face, but near a corner of the cube a square is a lozenge
+const TOWN = 14;                                                 // metres: a river with a town on it is put on the map as early as one this wide from its middle to its bank
 const keyOf = (f, l, i, j) => ((f * 16 + l) * 32768 + i) * 32768 + j;
 /** Metres between the points of a square of a level: what the land calls its scale. */
 export const spacing = level => Math.PI / 2 / 2 ** level / N / M;
 
 export class Squares {
-  constructor(source, { slots = 512, rows = 900, points = 128 } = {}) {
-    this.source = source; this.map = new Map(); this.slots = slots; this.rows = rows; this.tick = 0; this.version = 0; this.come = []; this.wanted = new Map(); this.easing = new Set(); this.fresh = 0;
+  constructor(source, { slots = 512, rows = 900, points = 128, towns = () => [] } = {}) {
+    this.source = source; this.towns = towns; this.map = new Map(); this.slots = slots; this.rows = rows; this.tick = 0; this.version = 0; this.come = []; this.wanted = new Map(); this.easing = new Set(); this.fresh = 0;
     this.P = new Float32Array(slots * G * G * 4); this.A = new Uint16Array(slots * G * G * 4); this.free = Array.from({ length: slots }, (_, i) => slots - 1 - i);
     this.pos = this.array(this.P, G, G, slots, THREE.FloatType); this.att = this.array(this.A, G, G, slots, THREE.HalfFloatType);
     // rivers: runs of points in one long table
@@ -41,7 +46,12 @@ export class Squares {
       this.put({ face: q.face, level: BASE, i, j, h, coast, rgba, lo, hi, scale: spacing(BASE), rivers: null }, true);
     }
   }
-  changed(changed) { for (const t of this.map.values()) if (this.source.touched(changed, t)) { t.stale = true; if (t.level === BASE) this.want(t.face, BASE, t.i, t.j, 1); } if (!this.based) { this.based = true; for (let f = 0; f < 6; f++) for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) this.want(f, BASE, i, j, 1); } }
+  changed(changed) {
+    // what has come but not been taken in yet is of the land before: away with it, where that looked different, and asked for again
+    this.come = this.come.filter(e => { if (!this.source.touched(changed, e.q)) return true; this.wanted.delete(e.k); if (e.keep) this.want(e.q.face, BASE, e.q.i, e.q.j, 1); return false; });
+    for (const t of this.map.values()) if (this.source.touched(changed, t)) { t.stale = true; if (t.level === BASE) this.want(t.face, BASE, t.i, t.j, 1); }
+    if (!this.based) { this.based = true; for (let f = 0; f < 6; f++) for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) this.want(f, BASE, i, j, 1); }
+  }
 
   // ---- fetching ------------------------------------------------------------------------------------------------------
   want(f, l, i, j, urgency) {
@@ -65,7 +75,7 @@ export class Squares {
   put(q, bare = false) {
     const key = keyOf(q.face, q.level, q.i, q.j); let t = this.map.get(key); const first = !t;
     const up = q.level > BASE ? this.map.get(keyOf(q.face, q.level - 1, q.i >> 1, q.j >> 1)) : null; if (q.level > BASE && !up) return false;       // its coarser square has gone meanwhile: it will be asked for again
-    if (first) { const slot = this.slot(); if (slot < 0) return false; t = { key, face: q.face, level: q.level, i: q.i, j: q.j, slot, used: this.tick, drawn: -9, born: null, c: new Float64Array(3), kids: [null, null, null, null], up: null, q: (q.i & 1) + 2 * (q.j & 1), at: -1, n: 0, segs: null, wetAt: 0 }; this.map.set(key, t); }
+    if (first) { const slot = this.slot(); if (slot < 0) return false; t = { key, face: q.face, level: q.level, i: q.i, j: q.j, slot, used: this.tick, drawn: -9, born: null, c: new Float64Array(3), kids: [null, null, null, null], up: null, q: (q.i & 1) + 2 * (q.j & 1), at: -1, n: 0, segs: null, joins: 0, wide: 0, wetAt: 0 }; this.map.set(key, t); }
     t.up = up; if (up) up.kids[t.q] = t; if (first) for (let k = 0; k < 4; k++) { const c = this.map.get(keyOf(t.face, t.level + 1, t.i * 2 + (k & 1), t.j * 2 + (k >> 1))); if (c) { c.up = t; t.kids[k] = c; } } const o = t.slot * G * G * 4, size = G * G * 4, ease = !first && !this.still && !t.bare && t.drawn > this.tick - 3;
     if (ease) t.from = { P: this.P.slice(o, o + size), A: Float32Array.from(this.A.subarray(o, o + size), THREE.DataUtils.fromHalfFloat) };
     this.fill(t, q); t.stale = false; t.bare = bare; t.lo = q.lo; t.hi = q.hi; t.h = q.h; t.scale = spacing(t.level);
@@ -73,7 +83,7 @@ export class Squares {
     this.pos.addLayerUpdate(t.slot); this.att.addLayerUpdate(t.slot); this.pos.needsUpdate = this.att.needsUpdate = true;
     this.give(t); if (q.rivers) this.streams(t, q.rivers); t.wetAt = first ? 1 : t.wetAt && t.n ? .0 : 0; this.version++; this.fresh++; this.sum = -1; return true;
   }
-  blend(t, k) { const o = t.slot * G * G * 4, { from: a, to: b, slot } = t, P = this.P, A = this.A; for (let i = 0; i < G * G * 4; i++) { P[o + i] = a.P[i] + (b.P[i] - a.P[i]) * k; A[o + i] = H((i & 3) === 3 ? k < .5 ? a.A[i] : b.A[i] : a.A[i] + (b.A[i] - a.A[i]) * k); } this.pos.addLayerUpdate(slot); this.att.addLayerUpdate(slot); this.pos.needsUpdate = this.att.needsUpdate = true; }
+  blend(t, k) { const o = t.slot * G * G * 4, { from: a, to: b, slot } = t, P = this.P, A = this.A; for (let i = 0; i < G * G * 4; i++) { P[o + i] = (i & 3) === 3 ? wetPack(wetOff(a.P[i]) * (1 - k) + wetOff(b.P[i]) * k, wetDeep(a.P[i]) * (1 - k) + wetDeep(b.P[i]) * k) : a.P[i] + (b.P[i] - a.P[i]) * k; A[o + i] = H((i & 3) === 3 ? k < .5 ? a.A[i] : b.A[i] : a.A[i] + (b.A[i] - a.A[i]) * k); } this.pos.addLayerUpdate(slot); this.att.addLayerUpdate(slot); this.pos.needsUpdate = this.att.needsUpdate = true; }
   /** Ground that a god or a volcano changed rises or sinks into its new shape. */
   ease(dt) { let n = 0; for (const t of this.easing) { t.since += dt / 1.4; if (t.since >= 1) { this.blend(t, 1); t.from = t.to = null; this.easing.delete(t); } else if (n++ < 40) this.blend(t, t.since * t.since * (3 - 2 * t.since)); } }
 
@@ -87,8 +97,8 @@ export class Squares {
     // lakes that reach into this square: their water stands above the bed that the land gives
     const R = this.source.now?.rivers, lakes = R?.lakes, near = []; if (lakes) for (let i = 0; i < lakes.length; i += 5) if (span3(lakes[i] - cx, lakes[i + 1] - cy, lakes[i + 2] - cz) < lakes[i + 3] * 1.5 + 1.2 / L) near.push(i); t.lakes = near;
     for (let v = 1; v <= G; v++) for (let u = 1; u <= G; u++, p += 4) {
-      const o = v * m + u, k = o * 3, x = D[k], y = D[k + 1], z = D[k + 2], e = h[o]; let wet = -e, lake = 0; for (const i of near) { const s = shoreOf(lakes, i, x, y, z, q.scale), off = s * lakes[i + 3] / M / q.scale; if (s < .3) wet = lakes[i + 4] - e; if (Math.abs(off) < 2 && off < 0 === wet > 0 && e > 0) lake = -Math.log1p(7 * Math.min(1, 3 * q.scale * M / lakes[i + 3])) * clamp(off, -1, 2) || -1e-5; }
-      const r = 1 + Math.max(0, e + Math.max(0, wet)) * RELIEF * M; P[p] = x * r - cx; P[p + 1] = y * r - cy; P[p + 2] = z * r - cz; P[p + 3] = lake ? lake : near.length && wet > 0 && e > 0 ? Math.log1p(wet * .5) : shoreline(h, q.coast, o, inland);
+      const o = v * m + u, k = o * 3, x = D[k], y = D[k + 1], z = D[k + 2], e = h[o]; let wet = -e, lake = 0; for (const i of near) { const s = shoreOf(lakes, i, x, y, z, q.scale), off = s * lakes[i + 3] / M / q.scale; if (s < .3) wet = lakes[i + 4] - e; if (Math.abs(off) < 2 && off < 0 === wet > 0 && e > 0) lake = -off || -1e-5; }
+      const r = 1 + Math.max(0, e + Math.max(0, wet)) * RELIEF * M; P[p] = x * r - cx; P[p + 1] = y * r - cy; P[p + 2] = z * r - cz; P[p + 3] = wetPack(lake ? lake : near.length && wet > 0 && e > 0 ? 2 : shoreline(h, q.coast, o, inland), wet > 0 ? Math.log1p(wet * .5) : 0);
       // rise per run towards higher ground, over all eight neighbours, or sharp ridges get teeth; along the two tangents of the face (`faceTangents` in the shaders)
       const e1 = Math.max(h[o + 1], -400), e2 = Math.max(h[o - 1], -400), e3 = Math.max(h[o + m], -400), e4 = Math.max(h[o - m], -400), c1 = Math.max(h[o + 1 + m], -400), c2 = Math.max(h[o - 1 + m], -400), c3 = Math.max(h[o + 1 - m], -400), c4_ = Math.max(h[o - 1 - m], -400), hu = ((e1 - e2) * 2 + c1 - c2 + c3 - c4_) * M / 4, hv = ((e3 - e4) * 2 + c1 + c2 - c3 - c4_) * M / 4, i = k + 3, j = k - 3, g = k + m * 3, n = k - m * 3;
       const ax = D[i] - D[j], ay = D[i + 1] - D[j + 1], az = D[i + 2] - D[j + 2], bx = D[g] - D[n], by = D[g + 1] - D[n + 1], bz = D[g + 2] - D[n + 2], px = by * z - bz * y, py = bz * x - bx * z, pz = bx * y - by * x, qx = y * az - z * ay, qy = z * ax - x * az, qz = x * ay - y * ax, w = 1 / (x * (ay * bz - az * by) + y * (az * bx - ax * bz) + z * (ax * by - ay * bx));
@@ -101,7 +111,7 @@ export class Squares {
   // ---- rivers -----------------------------------------------------------------------------------------------------------
   alloc(n) { for (let i = 0; i < this.room.length; i++) { const r = this.room[i]; if (r[1] < n) continue; const at = r[0]; r[0] += n; r[1] -= n; if (!r[1]) this.room.splice(i, 1); return at; } return -1; }
   give(t) {
-    if (t.at < 0) return; let i = 0; const r = this.room, a = t.at, n = t.n; while (i < r.length && r[i][0] < a) i++; r.splice(i, 0, [a, n]); if (r[i + 1] && a + n === r[i + 1][0]) { r[i][1] += r[i + 1][1]; r.splice(i + 1, 1); } if (i && r[i - 1][0] + r[i - 1][1] === a) { r[i - 1][1] += r[i][1]; r.splice(i, 1); } t.at = -1; t.n = 0; t.segs = null;
+    if (t.at < 0) return; let i = 0; const r = this.room, a = t.at, n = t.n; while (i < r.length && r[i][0] < a) i++; r.splice(i, 0, [a, n]); if (r[i + 1] && a + n === r[i + 1][0]) { r[i][1] += r[i + 1][1]; r.splice(i + 1, 1); } if (i && r[i - 1][0] + r[i - 1][1] === a) { r[i - 1][1] += r[i][1]; r.splice(i, 1); } t.at = -1; t.n = 0; t.segs = null; t.wide = 0;
   }
   /** The height drawn at (u, v), in points, of a square: on its triangles. */
   on(t, u, v) { const h = t.h, i = clamp(Math.floor(u), 0, N - 1), j = clamp(Math.floor(v), 0, N - 1), s = clamp(u - i, 0, 1), w = clamp(v - j, 0, 1), o = (j + 1) * m + i + 1; return s + w <= 1 ? h[o] + (h[o + 1] - h[o]) * s + (h[o + m] - h[o]) * w : h[o + m + 1] + (h[o + m] - h[o + m + 1]) * (1 - s) + (h[o + 1] - h[o + m + 1]) * (1 - w); }
@@ -110,39 +120,56 @@ export class Squares {
     if (this.shores?.land !== land) this.shores = { land, at: new Map() }; let u = this.shores.at.get(r); if (u !== undefined) return u; const R = land.rivers, e = {}; let a = Math.max(0, R.mouth[r] - 1), b = R.mouth[r];
     for (let k = 0; k < 9; k++) { const c = (a + b) / 2; land.along(r, c, Q); land.look(Q[0], Q[1], Q[2], 0, null, e); if (e.coast < 0) b = c; else a = c; } this.shores.at.set(r, b); return b;
   }
+  /** How much each reach counts on a map, at its two ends: the half width of its water, and more where a town of this recording lies on it: then all
+   *  the way down to the sea, and tapering off upstream, so that the river people live by does not begin or end in the middle of a country. */
+  ranks(land) {
+    const R = land.rivers, n = R.n, L = LAST + 1, live = new Float32Array(n), a = new Float32Array(n), b = new Float32Array(n);
+    for (const i of this.towns()) { const r = R.spotOn[i * 3]; if (i >= 0 && r >= 0) live[r] = TOWN; }
+    for (let r = n - 1; r >= 0; r--) if (R.next[r] >= 0 && live[r] > live[R.next[r]]) live[R.next[r]] = live[r];         // mouths come first in the list
+    for (let r = 0; r < n; r++) { b[r] = Math.max(R.half[r * L + LAST], live[r], R.end[r] === 0 && R.next[r] >= 0 ? a[R.next[r]] : 0); a[r] = Math.max(R.half[r * L], live[r], b[r] * .6); }
+    this.rank = { land, a, b };
+  }
+  rankAt(land, id, u) { if (this.rank?.land !== land) this.ranks(land); const { a, b } = this.rank, k = u / LAST; return a[id] + (b[id] - a[id]) * k; }
+  /** Other towns are known now: the ink of the rivers, not their course. */
+  rerank() {
+    const land = this.source.now; if (!land) return; this.ranks(land); const R = this.R, L = PT * 4;
+    for (const t of this.map.values()) if (t.at >= 0) { for (let p = t.at; p < t.at + t.n; p++) { const o = p * L, id = land.rivers.reachOf[R[o + 11]]; if (id >= 0) R[o + 12] = this.rankAt(land, id, R[o + 7] / land.rivers.len[id] * LAST); } for (let l = Math.floor(t.at / PTS); l <= Math.floor((t.at + t.n - 1) / PTS); l++) this.river.addLayerUpdate(l); } this.river.needsUpdate = true;
+  }
+  /** A step along a river from (r, u), over the end of a reach where the next goes on in the same bed: both squares then say the same. */
+  onward(land, r, u, out) { const R = land.rivers; if (u > LAST) { if (R.end[r] === 0 && R.next[r] >= 0) { r = R.next[r]; u -= LAST; } else u = LAST; } else if (u < 0) { if (R.main[r] >= 0) { r = R.main[r]; u += LAST; } else u = 0; } land.along(r, u, out); }
   streams(t, r) {
-    const out = [], seg = [], land = this.source.now, { dir: D, data: A, start, reach } = r, L = 2 ** t.level, sc = t.scale, side = (sc * .16) ** 2, high = sc * (t.level < 9 ? .07 : .01), least = sc * .0032, uv = [], F = t.face; let total = 0;
+    const out = [], seg = [], late = [], land = this.source.now, { dir: D, data: A, start, reach } = r, L = 2 ** t.level, sc = t.scale, side = (sc * .16) ** 2, high = sc * (t.level < 9 ? .07 : .01), least = sc * .0032, uv = [], F = t.face; let total = 0, broad = 0;
     const X = (p, o) => D[p * 3 + o];
     for (let k = 0; k < reach.length; k++) {
-      const a = start[k], b = start[k + 1]; if (b - a < 2) continue; let most = 0; for (let p = a; p < b; p++) if (A[p * 4 + 1] > most) most = A[p * 4 + 1]; if (most < least) continue;
+      const a = start[k], b = start[k + 1]; if (b - a < 2) continue; let most = 0; for (let p = a; p < b; p++) if (A[p * 4 + 1] > most) most = A[p * 4 + 1]; if (Math.max(most, this.rankAt(land, reach[k], A[a * 4 + 3]), this.rankAt(land, reach[k], A[b * 4 - 1])) < least) continue; if (most > broad) broad = most;
       uv.length = 0; for (let p = a; p < b; p++) { const c = faceOn(F, X(p, 0), X(p, 1), X(p, 2)); uv.push(((c[0] + 1) / 2 * L - t.i) * N, ((c[1] + 1) / 2 * L - t.j) * N); }
       const quad = p => { const u = (uv[(p - a) * 2] + uv[(p - a) * 2 + 2]) / 2, v = (uv[(p - a) * 2 + 1] + uv[(p - a) * 2 + 3]) / 2; return (u >= N / 2 ? 1 : 0) + (v >= N / 2 ? 2 : 0); };
-      // a side stream ends inside the greater one, whose water covers it: how much of it is still to be seen at each of its last points
+      // a side stream ends inside the greater one and the two waters are one: near its end every point knows how far it is from the middle of the greater one
       const into = land.rivers.end[reach[k]] === 1 ? land.rivers.next[reach[k]] : -1, cut = new Map();
-      if (into >= 0 && land.rivers.half[into * (LAST + 1) + Math.floor(land.rivers.join[reach[k]])] > sc * .25) for (let p = b - 1; p >= a && A[p * 4 + 3] > LAST - 3; p--) {
-        let d = 9; const c = land.rivers.join[reach[k]]; for (let g = -24; g <= 8; g++) { land.along(into, clamp(c + g / 16, 0, LAST), Q); d = Math.min(d, span3(X(p, 0) - Q[0], X(p, 1) - Q[1], X(p, 2) - Q[2])); } const w = Q[7];
-        const s = clamp((d / M / w - .55) / .5, 0, 1); if (s < 1) cut.set(p, s); else if (A[p * 4 + 3] < LAST - 1) break;
-      }
+      if (into >= 0 && land.rivers.half[into * (LAST + 1) + Math.floor(land.rivers.join[reach[k]])] > sc * .1) { let side_ = 1; for (let p = b - 1; p >= a && A[p * 4 + 3] > LAST - 6; p--) {
+        let d = 9, w = 1, off = 0; const c = land.rivers.join[reach[k]], e = [0, 0, 0]; for (let g = -32; g <= 24; g++) { land.along(into, clamp(c + g / 32, 0, LAST), Q); const n = span3(X(p, 0) - Q[0], X(p, 1) - Q[1], X(p, 2) - Q[2]); if (n >= d) continue; d = n; w = Q[7]; let nx = Q[1] * Q[5] - Q[2] * Q[4], ny = Q[2] * Q[3] - Q[0] * Q[5], nz = Q[0] * Q[4] - Q[1] * Q[3]; const l = 1 / (span3(nx, ny, nz) || 1); e[0] = nx * l; e[1] = ny * l; e[2] = nz * l; off = ((X(p, 0) - Q[0]) * e[0] + (X(p, 1) - Q[1]) * e[1] + (X(p, 2) - Q[2]) * e[2]) / M / w; }
+        if (Math.abs(off) > .2) side_ = Math.sign(off); const far = d / M / w > 6; cut.set(p, far ? [9 * side_, 0, 0, 0] : [off, e[0] / w, e[1] / w, e[2] / w]); if (far) break;
+      } if (cut.size) { const from = Math.min(...cut.keys()); for (let p = from - 1; p >= a; p--) cut.set(p, [9 * side_, 0, 0, 0]); } }
       // leave out points that hardly bend the line, sideways or up and down; never across the middle of the square
       const keep = [a]; for (let from = a; from < b - 1;) {
         let to = from + 1; const q0 = quad(from);
-        far: while (to < b - 1 && quad(to) === q0 && to - from < 40 && !cut.has(to + 1) && !cut.has(to)) { const e = to + 1, ex = X(e, 0) - X(from, 0), ey = X(e, 1) - X(from, 1), ez = X(e, 2) - X(from, 2), l2 = ex * ex + ey * ey + ez * ez; for (let p = from + 1; p < e; p++) { const px = X(p, 0) - X(from, 0), py = X(p, 1) - X(from, 1), pz = X(p, 2) - X(from, 2), s = clamp((px * ex + py * ey + pz * ez) / l2, 0, 1), dx = px - ex * s, dy = py - ey * s, dz = pz - ez * s; if ((dx * dx + dy * dy + dz * dz) / M / M > side || Math.abs(A[p * 4] - A[from * 4] - (A[e * 4] - A[from * 4]) * s) > high) break far; } to = e; }
+        far: while (to < b - 1 && quad(to) === q0 && to - from < 40 && !(Math.abs(cut.get(to + 1)?.[0] ?? 9) < 9)) { const e = to + 1, ex = X(e, 0) - X(from, 0), ey = X(e, 1) - X(from, 1), ez = X(e, 2) - X(from, 2), l2 = ex * ex + ey * ey + ez * ez; for (let p = from + 1; p < e; p++) { const px = X(p, 0) - X(from, 0), py = X(p, 1) - X(from, 1), pz = X(p, 2) - X(from, 2), s = clamp((px * ex + py * ey + pz * ez) / l2, 0, 1), dx = px - ex * s, dy = py - ey * s, dz = pz - ez * s; if ((dx * dx + dy * dy + dz * dz) / M / M > side || Math.abs(A[p * 4] - A[from * 4] - (A[e * 4] - A[from * 4]) * s) > high) break far; } to = e; }
         keep.push(to); from = to;
       }
       const R = land.rivers, id = reach[k], len = R.len[id], sea = R.end[id] === 2 ? this.shore(land, id) : 1e9;
       for (let i = 0; i < keep.length; i++) {
         const p = keep[i], x = X(p, 0), y = X(p, 1), z = X(p, 2), e = keep[Math.min(keep.length - 1, i + 1)], b0 = keep[Math.max(0, i - 1)], up = A[p * 4], half = A[p * 4 + 1], u = A[p * 4 + 3], rr = 1 + Math.max(0, up) * RELIEF * M;
         let tx = X(e, 0) - X(b0, 0), ty = X(e, 1) - X(b0, 1), tz = X(e, 2) - X(b0, 2);
-        if (!i || i === keep.length - 1) { land.along(id, Math.min(LAST, u + .01), Q); tx = Q[0]; ty = Q[1]; tz = Q[2]; land.along(id, Math.max(0, u - .01), Q); tx -= Q[0]; ty -= Q[1]; tz -= Q[2]; }         // where the neighbour's part goes on, both must end along the same line
+        if (!i || i === keep.length - 1) { this.onward(land, id, u + .01, Q); tx = Q[0]; ty = Q[1]; tz = Q[2]; this.onward(land, id, u - .01, Q); tx -= Q[0]; ty -= Q[1]; tz -= Q[2]; }         // where the neighbour's part goes on, both must end along the same line
         let ax = y * tz - z * ty, ay = z * tx - x * tz, az = x * ty - y * tx; const l = 1 / (span3(ax, ay, az) || 1);
-        const above = t.up ? Math.max(A[p * 4 + 2], this.on(t.up, (t.i & 1) * N / 2 + uv[(p - a) * 2] / 2, (t.j & 1) * N / 2 + uv[(p - a) * 2 + 1] / 2)) : up; let off = sea > 1e8 ? 1 : half < sc && this.on(t, uv[(p - a) * 2], uv[(p - a) * 2 + 1]) < 0 ? 0 : clamp((sea - u) * len / 24 / (half * 2 + 6) + .6, 0, 1); for (const q of t.lakes) if (shoreOf(land.rivers.lakes, q, x, y, z, 0) < 0) off = 0; if (cut.has(p)) off *= cut.get(p);
-        out.push(x * rr - t.c[0], y * rr - t.c[1], z * rr - t.c[2], half, ax * l, ay * l, az * l, u * len / 24, above - up, off, A[p * 4 + 2], id % 97);
-        if (i < keep.length - 1) seg.push(total + i, quad(p));
+        const above = t.up ? Math.max(A[p * 4 + 2], this.on(t.up, (t.i & 1) * N / 2 + uv[(p - a) * 2] / 2, (t.j & 1) * N / 2 + uv[(p - a) * 2 + 1] / 2)) : up; let off = sea > 1e8 ? 1 : half < sc && this.on(t, uv[(p - a) * 2], uv[(p - a) * 2 + 1]) < 0 ? 0 : 1; for (const q of t.lakes) if (shoreOf(land.rivers.lakes, q, x, y, z, 0) < 0) off = 0; const j = cut.get(p) || FREE;
+        out.push(x * rr - t.c[0], y * rr - t.c[1], z * rr - t.c[2], half, ax * l, ay * l, az * l, u * len / 24, above - up, off, sea > 1e8 ? 1e5 : (sea - u) * len / 24, R.cellOf[id], this.rankAt(land, id, u), j[0], j[1] * ax * l + j[2] * ay * l + j[3] * az * l, 0);
+        if (i < keep.length - 1) (Math.abs((cut.get(e) || FREE)[0]) < 9 ? late : seg).push(total + i, quad(p));
       }
       total += keep.length;
     }
-    if (!total) return; let at = this.alloc(total); if (at < 0) { for (const o of [...this.map.values()].filter(o => o.at >= 0 && o.level > BASE && o.used < this.tick - 2).sort((a, b) => a.used - b.used)) { this.drop(o); at = this.alloc(total); if (at >= 0) break; } } if (at < 0) return;
-    t.at = at; t.n = total; t.segs = Int32Array.from(seg); this.R.set(out, at * PT * 4); for (let l = Math.floor(at / PTS); l <= Math.floor((at + total - 1) / PTS); l++) this.river.addLayerUpdate(l); this.river.needsUpdate = true;
+    t.wide = (broad * 1.3 + 5) * M; if (!total) return; let at = this.alloc(total); if (at < 0) { for (const o of [...this.map.values()].filter(o => o.at >= 0 && o.level > BASE && o.used < this.tick - 2).sort((a, b) => a.used - b.used)) { this.drop(o); at = this.alloc(total); if (at >= 0) break; } } if (at < 0) return;
+    t.at = at; t.n = total; t.joins = seg.length; t.segs = Int32Array.from(seg.concat(late)); this.R.set(out, at * PT * 4); for (let l = Math.floor(at / PTS); l <= Math.floor((at + total - 1) / PTS); l++) this.river.addLayerUpdate(l); this.river.needsUpdate = true;
   }
 
   // ---- what this picture is made of ---------------------------------------------------------------------------------------
@@ -156,7 +183,8 @@ export class Squares {
     if (this.count) { this.table.needsUpdate = true; }
     this.lines();
   }
-  seen(f, level, i, j, c, lo, hi, t = null, q = -1) { const half = 1.12 / 2 ** level * (level < 4 ? 1.06 : 1), a = 1 + Math.max(0, lo) * RELIEF * M, b = 1 + Math.max(0, hi) * RELIEF * M, mid = (a + b) / 2, E = this.eye, x = c[0] * mid - E.x, y = c[1] * mid - E.y, z = c[2] * mid - E.z, r = span3(half * mid, (b - a) / 2, 0); this.dist = Math.max(0, span3(x, y, z) - r); return this.see(x, y, z, r, c, half, b, t ? this.corners(t, q) : null, r * half * .5 + (b - a)); }
+  /** Could any of it be in the picture? Its rivers count too: they are wider than the squares their middle runs through. */
+  seen(f, level, i, j, c, lo, hi, t = null, q = -1) { const pad = t ? t.wide : 0, half = HALF / 2 ** level, a = 1 + Math.max(0, lo) * RELIEF * M, b = 1 + Math.max(0, hi) * RELIEF * M, mid = (a + b) / 2, E = this.eye, x = c[0] * mid - E.x, y = c[1] * mid - E.y, z = c[2] * mid - E.z, r = span3(half * mid, (b - a) / 2, 0); this.dist = Math.max(0, span3(x, y, z) - r); return this.see(x, y, z, r + pad, c, half + pad, b, t ? this.corners(t, q) : null, r * half * .5 + (b - a) + pad); }
   /** Its four corners, or those of a quarter of it, from the eye. */
   corners(t, q) { const K = this.K ||= new Float64Array(12), P = this.P, o = t.slot * G * G * 4, E = this.eye; for (let k = 0; k < 4; k++) { const p = o + (q < 0 ? (k & 1) * N + (k >> 1) * N * G : ((k & 1) + (q & 1)) * N / 2 + ((k >> 1) + (q >> 1)) * N / 2 * G) * 4; K[k * 3] = P[p] + t.c[0] - E.x; K[k * 3 + 1] = P[p + 1] + t.c[1] - E.y; K[k * 3 + 2] = P[p + 2] + t.c[2] - E.z; } return K; }
   visit(t) {
@@ -181,10 +209,10 @@ export class Squares {
     I[o + 12] = -1 + i * 2 / L; I[o + 13] = -1 + j * 2 / L; I[o + 14] = 2 / L; I[o + 15] = t.face; for (let k = 0; k < 3; k++) I[o + 16 + k] = (c[k] / M) % 1024; I[o + 19] = Math.PI / 2 / L / N * .8; I[o + 20] = c[0]; I[o + 21] = c[1]; I[o + 22] = c[2]; I[o + 23] = t.wetAt;
     this.list[this.count] = t; this.quad[this.count++] = q;
   }
-  /** Stretches of river of the squares drawn: [point, row] each. Only when the squares changed. */
+  /** Stretches of river of the squares drawn: [point, row] each. Only when the squares changed. The ends of side streams after everything: they lie on the greater river. */
   lines() {
     let s = this.count; for (let k = 0; k < this.count; k++) s = (s * 31 + this.list[k].slot * 5 + this.quad[k] + 1) % 9007199254; if (s === this.sum) return; this.sum = s; const out = this.seg; let n = 0;
-    for (let k = 0; k < this.count; k++) { const t = this.list[k], q = this.quad[k], g = t.segs; if (!g) continue; for (let i = 0; i < g.length && n < out.length; i += 2) { if (q >= 0 && g[i + 1] !== q) continue; out[n++] = t.at + g[i]; out[n++] = k; } }
+    for (let last = 0; last < 2; last++) for (let k = 0; k < this.count; k++) { const t = this.list[k], q = this.quad[k], g = t.segs; if (!g) continue; for (let i = last ? t.joins : 0, e = last ? g.length : t.joins; i < e && n < out.length; i += 2) { if (q >= 0 && g[i + 1] !== q) continue; out[n++] = t.at + g[i]; out[n++] = k; } }
     this.segs = n / 2; this.segVersion++;
   }
   /** Nothing missing, nothing on its way, nothing fading? */
@@ -198,13 +226,10 @@ export class Squares {
   }
   dispose() { this.gone = true; this.off(); for (const w of this.wanted.values()) this.source.forget(w.p); for (const t of [this.pos, this.att, this.river, this.table]) t.dispose(); this.map.clear(); }
 }
-/** How deep under water (+) or how high above it (-) a point is, as the logarithm of metres. Beside the shore it is how far off
- *  the shore is, times how deep the water is thereabouts: heights would make steps where a cliff stands by a shallow.
+/** On which side of the shore a point is and how many points off it: + in the water, 2 and more is 2. Told by the land's own `coast`, which is even
+ *  on both sides: heights would make steps where a cliff stands by a shallow, and lines beside the shore where a flat beach ends.
  *  inland: what `coast` grows by from one point to the next, going straight inland. */
-export function shoreline(h, coast, o, inland) {
-  const e = h[o], c = coast[o]; let n = 0, g = 0; for (let v = -m; v <= m; v += m) for (let k = o + v - 1; k <= o + v + 1; k++) if (h[k] < 0) { n++; g += Math.log1p(h[k] * -.5); }
-  return n && n < 9 && c < 0 === e < 0 ? -Math.max(.02, g / n) * clamp(c / inland, -1, 2) || -1e-5 : e < 0 ? Math.log1p(e * -.5) : -Math.log1p(e * .5);
-}
-const kid = new Float64Array(3), ab = [0, 0], Q = new Float64Array(8);
+export function shoreline(h, coast, o, inland) { const e = h[o], c = coast[o]; return (c < 0 === e < 0 ? -clamp(c / inland, -2, 2) : clamp(e * -.5, -2, 2)) || -1e-5; }
+const FREE = [9, 0, 0, 0], kid = new Float64Array(3), ab = [0, 0], Q = new Float64Array(8);
 function middle(f, a, b, out) { const F = f * 9, s = Math.tan(a * QUARTER), w = Math.tan(b * QUARTER), x = FACES[F] + FACES[F + 3] * s + FACES[F + 6] * w, y = FACES[F + 1] + FACES[F + 4] * s + FACES[F + 7] * w, z = FACES[F + 2] + FACES[F + 5] * s + FACES[F + 8] * w, l = 1 / Math.sqrt(x * x + y * y + z * z); out[0] = x * l; out[1] = y * l; out[2] = z * l; }
 function faceOn(f, x, y, z) { const F = f * 9, w = x * FACES[F] + y * FACES[F + 1] + z * FACES[F + 2]; ab[0] = Math.atan((x * FACES[F + 3] + y * FACES[F + 4] + z * FACES[F + 5]) / w) / QUARTER; ab[1] = Math.atan((x * FACES[F + 6] + y * FACES[F + 7] + z * FACES[F + 8]) / w) / QUARTER; return ab; }

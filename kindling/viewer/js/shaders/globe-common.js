@@ -89,7 +89,7 @@ export function shared(ctx) {
   const u = {
     uMapS: { value: new THREE.Vector4(...m.map(x => x[0])) }, uMapO: { value: new THREE.Vector4(...m.map(x => x[1])) },
     uNoise: { value: noiseVolume() },
-    uClouds: { value: null }, uCloudTime: { value: new THREE.Vector4(0, .5, 1, 0) }, uCloudOn: { value: 0 }, uSpin: { value: .35 + .65 * day },
+    uClouds: { value: null }, uCover: { value: null }, uCloudTime: { value: new THREE.Vector4(0, .5, 1, 0) }, uCloudOn: { value: 0 }, uSpin: { value: .35 + .65 * day },
     uCloudLat: { value: 0 },
     uSunDir: { value: ctx.view.sun },
     uAir: { value: new THREE.Vector4(Math.min(1.7, .35 + .55 * air), Math.max(.55, Math.min(1.8, 1.25 - (air - 1.2) * .22)), sun, uv) }
@@ -97,20 +97,23 @@ export function shared(ctx) {
   return ctx.app.cloth = { uniforms: u, folkColor, folkCss };
 }
 
-// Clouds: a baked cube of wisps that drifts with the trade winds, let through where the ground below is moist.
+// Clouds: a baked cube of wisps that drifts with the trade winds, let through where the country below is moist.
 // Two copies of the drift, half a cycle apart, fade into each other so the shear never winds up.
+// What is below is read from a small picture of the planet blurred over 40 km (CoverBake in globe-bake.js): weather knows neither the cells of the
+// recording nor the line of a shore, and those would be cut out of the clouds with a ruler.
 export const CLOUD_GLSL = /* glsl */`
-uniform sampler2DArray uClouds;
+uniform sampler2DArray uClouds, uCover;
 uniform vec4 uCloudTime;               // drift of copy 1 and 2, weight of copy 1, seconds
 uniform float uCloudOn, uSpin, uCloudLat;
 vec3 drift(vec3 d, float t) {
   float la = d.z, w = (.55 * cos(la * 5.2) - .28 + .25 * la * la) * uSpin * t, c = cos(w), s = sin(w);
   return vec3(c * d.x - s * d.y, s * d.x + c * d.y, d.z);
 }
-// moisture (0..1) of the place below d; over the sea a middling value
-float cloudCover(vec3 d, float moist, float sea) {
+/** r: how much sky the clouds take, g: people, b: ash, a: moisture. All of the country round d. */
+vec4 below(vec3 d) { return textureLod(uCover, faceUV(d), 0.); }
+float cloudCover(vec3 d) {
   float e = (d.z - uCloudLat) * 4.2, h = (abs(d.z) - .5) * 5., belt = exp(-e * e) * .16 - exp(-h * h) * .07;
-  return mix(moist * .66, .43, sea) + belt;
+  return below(d).r + belt;
 }
 vec4 cloudTex(vec3 d) {
   vec4 a = textureLod(uClouds, faceUV(drift(d, uCloudTime.x)), 0.), b = textureLod(uClouds, faceUV(drift(d, uCloudTime.y)), 0.);

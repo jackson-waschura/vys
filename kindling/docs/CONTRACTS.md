@@ -404,6 +404,8 @@ between places; boats lying at a jetty are the town's), `trade`, `townmark`; als
 
 **globe** (`layers/globe.js`, `layers/squares.js`, `layers/sky.js`, `shaders/globe-*.js`, `textures.js`). I draw *all ground and all water, at every height* from orbit to your feet, and answer the probe for `sea` (lakes too), `river` and `wood` (the colour of woods; the trees are region's).
 The ground is the land module's own squares (`source.tile`, n 32), nothing else; rivers are the lines that come with those squares: true width, never under about 1.5 px, with moving water, beds and wet banks close up.
+From afar a river is ink on the map, as strong as its rank: the greatest show from orbit, a river with a town on it counts as a wide one from there down to the sea, the others come in one after the other as there is room.
+Clouds are thinner over land than over sea by a soft map (`CoverBake`), never by the shore itself, and lie over the peaks.
 Nobody else draws ground, sea, lakes, rivers, banks or shores, or cuts a hole in mine (`ctx.globe.cut` and `ctx.globe.land` go away, and so does the ground patch and river of region).
 - *You get* (as soon as my layer is there):
   ```js

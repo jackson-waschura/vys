@@ -6,7 +6,7 @@
 // ctx.globe (set here):
 //   up(x, y, z)       metres above the sea of the ground as it is drawn now in a direction (the water where there is sea or lake). NaN before the first square
 //   version           grows when squares came or went
-//   legend(name)      {title, unit, stops: [[label, css colour], ...]} for a panel that explains an overlay
+//   legend(name)      {title, unit, stops: [[label, css colour], ...]} for a panel that explains an overlay; heat, goods and power: ui/view.js, ui/measures.js
 //   folkColor(hue)    [r, g, b] 0..1 of a people, and folkCss(hue): the very colours on the cloth
 //   stats             {patches, triangles, terrainMs, dyeBakes, ..} for the debug panel
 import * as THREE from 'three';
@@ -16,7 +16,8 @@ import { Baker, DyeBake } from '../shaders/globe-bake.js';
 import { VERT, FRAG, WATER_VERT, WATER_FRAG } from '../shaders/globe-surface.js';
 import { paintOf } from '../paint.js';
 import { Probe } from '../probe.js';
-import { Squares, N, DEEPEST, spacing } from './squares.js';
+import { Squares, N, DEEPEST, PT, spacing } from './squares.js';
+import { seats } from '../land/seats.js';
 
 const IDS = { heat: 1, water: 2, goods: 3, folk: 4, power: 5 };
 // dye: points along a face; squares: about how many should fill the picture; slots: how many are kept; take: how many may come in one picture
@@ -28,13 +29,13 @@ export async function create(ctx) {
   const lohi = n => { const f = data.manifest.fields.find(x => x.name === n) || { lo: 0, hi: 1 }; return new THREE.Vector2(f.lo, f.hi); };
   const paint = paintOf(ctx);
   const source = ctx.land;
-  const squares = new Squares(source, { slots: Math.min(layers, ctx.opts.quality < 2 ? 768 : 1200), points: Math.min(layers, 160) });
+  const squares = new Squares(source, { slots: Math.min(layers, ctx.opts.quality < 2 ? 768 : 1200), points: Math.min(layers, 160), towns: () => seats(data.sites).values() });
   const U = {
     ...tex.uniforms, ...sh.uniforms, ...paint.uniforms,
     uPos: { value: squares.pos }, uAtt: { value: squares.att }, uInfo: { value: squares.table }, uRiver: { value: squares.river },
     uDyeA: { value: null }, uDyeB: { value: null }, uNetA: { value: null }, uNetB: { value: null }, uDyeRes: { value: 1 }, uDyeMix: { value: 0 }, uHaveDye: { value: 0 },
     uPx: { value: .001 }, uDpr: { value: 1 }, uTime: { value: 0 }, uEyeH: { value: 900 }, uNightGlow: { value: 1.25 }, uEyeHi: { value: V3() }, uEyeLo: { value: V3() }, uRight: { value: rig.right }, uUp: { value: rig.up },
-    uOver: { value: new THREE.Vector4(0, 0, 0, 0) }, uTemp: { value: lohi('temp') }, uDetail: { value: 1 }, uMask: { value: 0 }
+    uOver: { value: new THREE.Vector4(0, 0, 0, 0) }, uTemp: { value: lohi('temp') }, uHigh: { value: new THREE.Vector2(400, 1600) }, uDetail: { value: 1 }, uMask: { value: 0 }
   };
 
   // ---- one square of net, drawn once for every square of ground, with a skirt that hides hair cracks between neighbours
@@ -121,7 +122,7 @@ export async function create(ctx) {
     else w.w = ids[1] ? Math.min(1, w.w + step) : 0;
   }
 
-  const offs = [ctx.bus.on('quality', q => build(q)), ctx.bus.on('data', e => { if (e.name === 'sites') dye?.anew(); }), source.on(() => dye?.anew())];
+  const offs = [ctx.bus.on('quality', q => build(q)), ctx.bus.on('data', e => { if (e.name === 'sites') { dye?.anew(); squares.rerank(); } }), source.on(() => dye?.anew())];
   ctx.globe = { legend, folkColor: sh.folkColor, folkCss: sh.folkCss, stats, up: (x, y, z) => squares.up(x, y, z), get version() { return squares.version; }, squares,
     /** Time, in recording frames, that the dye on screen shows. */
     debugDye: () => pair[0]?.frame && pair[1]?.frame ? pair[0].frame.i + (pair[1].frame.i - pair[0].frame.i) * U.uDyeMix.value : null };
@@ -133,8 +134,8 @@ export async function create(ctx) {
     items(kind, visit) {
       if (kind !== 'river') return; const { R, seg: s } = squares;
       for (let k = 0; k < squares.segs; k++) {
-        const t = squares.list[s[k * 2 + 1]], p = s[k * 2]; for (let e = 0; e < 2; e++) { const o = (p + e) * 12, x = R[o] + t.c[0], y = R[o + 1] + t.c[1], z = R[o + 2] + t.c[2], l = 1 / Math.sqrt(x * x + y * y + z * z); ends[e][0] = x * l; ends[e][1] = y * l; ends[e][2] = z * l; }
-        const [a, b] = ends, d = item.dir; let l = 0, w = 0; for (let i = 0; i < 3; i++) { d[i] = a[i] + b[i]; l += d[i] * d[i]; w += (a[i] - b[i]) ** 2; } l = 1 / Math.sqrt(l); for (let i = 0; i < 3; i++) d[i] *= l; const o = p * 12; item.id = `${R[o + 11]}/${R[o + 7].toFixed(0)}/${d[0].toFixed(7)}/${d[1].toFixed(7)}/${d[2].toFixed(7)}`; item.size[0] = Math.sqrt(w) / M; item.size[2] = R[o + 3] * 2; visit(item);
+        const t = squares.list[s[k * 2 + 1]], p = s[k * 2]; for (let e = 0; e < 2; e++) { const o = (p + e) * PT * 4, x = R[o] + t.c[0], y = R[o + 1] + t.c[1], z = R[o + 2] + t.c[2], l = 1 / Math.sqrt(x * x + y * y + z * z); ends[e][0] = x * l; ends[e][1] = y * l; ends[e][2] = z * l; }
+        const [a, b] = ends, d = item.dir; let l = 0, w = 0; for (let i = 0; i < 3; i++) { d[i] = a[i] + b[i]; l += d[i] * d[i]; w += (a[i] - b[i]) ** 2; } l = 1 / Math.sqrt(l); for (let i = 0; i < 3; i++) d[i] *= l; const o = p * PT * 4; item.id = `${R[o + 11]}/${R[o + 7].toFixed(0)}/${d[0].toFixed(7)}/${d[1].toFixed(7)}/${d[2].toFixed(7)}`; item.size[0] = Math.sqrt(w) / M; item.size[2] = R[o + 3] * 2; visit(item);
       }
     } });
   function show() { const on = squares.count > 0; mesh.visible = on && (masked === null || masked === 'sea' || masked === 'wood' || paint.shows(masked)); water.visible = on && squares.segs > 0 && (masked === null || masked === 'river'); }
@@ -148,7 +149,7 @@ export async function create(ctx) {
     update(view, dt) {
       squares.take(ctx.app.opts.shot ? 64 : tier.take); squares.ease(ctx.app.opts.shot ? 9 : dt);
       if (view.a && tex.ready) soak(dt);
-      overlay(dt);
+      if (source.high) U.uHigh.value.fromArray(source.high); overlay(dt);
       const hi = U.uEyeHi.value, lo = U.uEyeLo.value; hi.set(Math.fround(E.x), Math.fround(E.y), Math.fround(E.z)); lo.set(E.x - hi.x, E.y - hi.y, E.z - hi.z);
       U.uPx.value = 2 * Math.tan(rig.fov * Math.PI / 360) / (view.h * view.dpr); U.uDpr.value = view.dpr; U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km;
       select(dt); show();
@@ -164,14 +165,9 @@ export async function create(ctx) {
 
   function legend(name) {
     const css = (r, g, b) => `rgb(${Math.round(r * 255)} ${Math.round(g * 255)} ${Math.round(b * 255)})`;
-    const F = n => ({ goods: { lo: .01, hi: 2000 }, power: { lo: .01, hi: 5000 } })[n];
-    const at = (f, b) => { const v = f.lo * Math.pow(f.hi / f.lo, b); return v >= 100 ? Math.round(v / 10) * 10 : v >= 10 ? Math.round(v) : +v.toPrecision(1); };
     switch (name) {
-      case 'heat': return { title: 'Temperature', unit: '\u00b0C', stops: [['-35', css(.17, .24, .44)], ['-10', css(.44, .55, .67)], ['0', css(.94, .86, .7)], ['15', css(.91, .70, .47)], ['25', css(.88, .55, .27)], ['35', css(.56, .14, .11)]] };
       case 'water': return { title: 'Water in the soil', unit: '', stops: [['dry', css(.76, .55, .33)], ['fair', css(.9, .84, .68)], ['soaked', css(.12, .39, .5)]] };
-      case 'goods': { const f = F('goods'); return { title: 'Goods passing through', unit: 't/week', stops: [[String(at(f, .15)), css(.85, .72, .61)], [String(at(f, .5)), css(.74, .46, .30)], [String(at(f, 1)), css(.32, .11, .13)]] }; }
       case 'folk': return { title: 'Who lives where', unit: '', stops: [] };
-      case 'power': { const f = F('power'); return { title: 'Machine power', unit: 'kW', stops: [[String(at(f, .1)), css(.48, .41, .38)], [String(at(f, .5)), css(.75, .52, .26)], [String(at(f, 1)), css(1, .89, .58)]] }; }
     }
     return null;
   }

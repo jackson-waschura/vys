@@ -66,9 +66,7 @@ uniform vec3 uSunDir, uRight, uUp; uniform vec4 uAir; uniform float uPx, uFade;
 float sat(float x) { return clamp(x, 0., 1.); }
 void main() {
   vec3 d = normalize(vDir), V = -normalize(vRel);
-  vec3 fuv = faceUV(d);
-  vec4 F0 = fieldUV(0, fuv); float ash = fieldUV(1, fuv).a, sea = smoothstep(500., -900., landUV(fuv).r);
-  float cov = cloudCover(d, F0.a, sea);
+  vec4 under = below(d); float ash = under.b, cov = cloudCover(d);
   vec4 t = cloudTex(d);
   float am = cloudAmount(t, cov);
   if (am < .004) discard;
@@ -79,12 +77,12 @@ void main() {
   float puff = clamp((t.r - t2.r) * 3.4, -.34, .30) * smoothstep(.05, .5, am);
   vec3 c = vec3(.985,.972,.945) * (1.03 + puff * .8);
   c = mix(c * vec3(1.05,.78,.62), c, smoothstep(-.02, .36, nl));
-  c = mix(c, vec3(.62,.64,.68), smoothstep(.45, 1., am) * smoothstep(.70, 1., F0.a) * .16);       // rain-heavy
+  c = mix(c, vec3(.62,.64,.68), smoothstep(.45, 1., am) * smoothstep(.70, 1., under.a) * .16);       // rain-heavy
   c = mix(c, vec3(.36,.32,.31), smoothstep(.12, .7, ash) * .8);
   c = c * day + vec3(.045,.055,.085) * (1. - day) * (.7 + puff);
   float wisps = 1. - .30 * t.g * (1. - am);
   float alpha = (1. - (1. - am) * (1. - am)) * wisps * .92 * uFade * smoothstep(.02, .42, ndv);
-  alpha *= mix(.45, 1., day) * (1. - .55 * smoothstep(.15, .6, tuned2(fieldUV(2, fuv)).g));           // thinner over the peoples: the story is down there
+  alpha *= mix(.45, 1., day) * (1. - .55 * smoothstep(.10, .5, under.g));           // thinner over the peoples: the story is down there
   gl_FragColor = vec4(c, alpha);
 }`;
 

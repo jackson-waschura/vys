@@ -10,6 +10,8 @@ import { NOISE_GLSL, DYE_GLSL, REMAP_GLSL, remap } from './globe-common.js';
 import { seats } from '../land/seats.js';
 
 export const PAD = 6;
+/** kW: what the green of the net stands for, on a logarithm, in the middle of a town. */
+const POWER = { lo: .01, hi: 1e5 };
 const QUAD = /* glsl */`out vec2 vUV; void main() { vUV = uv; gl_Position = vec4(position.xy, 0., 1.); }`;
 /** Baked-texture coordinate from face coordinates ab in [-1,1], and the reverse for the texel being drawn. */
 export const BAKED_GLSL = /* glsl */`
@@ -73,7 +75,7 @@ uniform sampler2D uNet;
 void main() {
   vec3 d = faceDir(uFace, texelAB()); float cell = 1.5708 / uN, f = 1. / cell;
   vec3 w = noise(d * f * .8 + 5.).xyz * .5 + noise(d * f * 2.3).xyz * .25 + noise(d * f * 5.9 + 3.).xyz * .13;
-  vec3 q = normalize(d + w * cell * .75);
+  vec3 q = normalize(d + w * cell * .40);
   // people work the land some way out from where they sleep: two rings of samples, about nine kilometres out
   float reach = max(cell * .8, .032), who = tuned2(field(2, q)).g * 2.; vec4 hue = field(3, q) * 2.;
   vec3 o = normalize(cross(q, abs(q.z) < .8 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))), v = cross(q, o);
@@ -90,7 +92,7 @@ void main() {
   float grain = noise(d * f * 7. + w * 2.).w * .5 + noise(d * f * 17.).w * .4;
   float stain = smoothstep(.04 + grain * .06, .80, who);                           // log density, so a hamlet still tints
   stain += .20 * smoothstep(.07, .15, stain) * (1. - smoothstep(.15, .34, stain));                    // it dries to a darker rim
-  float dens = stain * stain * 1.5 + stain * .55 + net.b * 2.8;
+  float dens = stain * stain * .75 + stain * .34 + net.b * 3.4;                         // deepest where the houses are, not where the middle of the map's cell is
   vec2 hv = hue.xy - .50196; float strength = smoothstep(.0, .025, length(hv));
   vec3 dye = mix(vec3(.45, .36, .29), folkDye(folkHue(hue)), strength);
   gl_FragColor = vec4(dye, 1. - exp(-dens * .8));
@@ -98,7 +100,7 @@ void main() {
 
 const NET_FRAG = `${TEXEL}
 uniform sampler2D uNet, uDye;
-float H(vec2 o) { vec4 n = textureLod(uNet, vUV + o / uRes, 0.); return textureLod(uDye, vUV + o / uRes, 0.).a * .8 + n.g * .55; }
+float H(vec2 o) { vec4 n = textureLod(uNet, vUV + o / uRes, 0.); return textureLod(uDye, vUV + o / uRes, 0.).a * .8 + n.b * .25; }
 void main() {
   vec4 n = textureLod(uNet, vUV, 0.);
   vec2 g = vec2(H(vec2(1., 0.)) - H(vec2(-1., 0.)), H(vec2(0., 1.)) - H(vec2(0., -1.)));
@@ -144,7 +146,7 @@ export class DyeBake {
     this.netScene.add(line(geo, BLOB_VERT, `in vec3 vW; in vec2 vAcross; void main() {
       float a = atan(vAcross.y, vAcross.x), r = length(vAcross) * (1.04 + .09 * sin(a * 2. + vW.z) + .06 * sin(a * 3. - vW.z * 3.) + .03 * sin(a * 7. + vW.z * 5.));
       float s = clamp(1. - r, 0., 1.); s = s * s * (3. - 2. * s);
-      gl_FragColor = vec4(0., smoothstep(.80, 1., s) * vW.y, s * vW.x, 0.); }`));
+      gl_FragColor = vec4(0., s * vW.y, s * vW.x, 0.); }`));
     this.lut = null; this.tick = 0; this.work = null;
   }
 
@@ -159,7 +161,7 @@ export class DyeBake {
       const s = land?.seat(places.get(Math.round(T.at(r, uid)))), d = s ? s.dir : xyz, e = s ? 0 : c * 3; b[o] = d[e]; b[o + 1] = d[e + 1]; b[o + 2] = d[e + 2];
       const big = Math.min(1, Math.log10(1 + pop) / 3.6);
       b[o + 6] = Math.max(.16 + .62 * big * big, (7.5 + 5 * big * big) / grid.cell_km);      // even the first camp must show from space
-      b[o + 7] = .3 + .7 * big; b[o + 8] = pw > 0 ? Math.min(1, Math.max(0, Math.log(pw / .01) / Math.log(5e5) * 1.5 - .5)) : 0; b[o + 9] = c % 63;
+      b[o + 7] = .3 + .7 * big; b[o + 8] = pw > 0 ? Math.min(1, Math.max(0, Math.log(pw / POWER.lo) / Math.log(POWER.hi / POWER.lo))) : 0; b[o + 9] = c % 63;
     }
     this.towns.instanceCount = n; this.townBuf.clearUpdateRanges(); this.townBuf.addUpdateRange(0, Math.max(1, n) * 10); this.townBuf.needsUpdate = true;
   }
@@ -231,4 +233,28 @@ export function bakeClouds(baker, noise, res, n) {
   for (let f = 0; f < 6; f++) { u.uFace.value = f; baker.draw(t, f, m); }
   m.dispose();
   return t;
+}
+
+const COVER_FRAG = `${FIELD_GLSL}${REMAP_GLSL}${TEXEL}
+void main() {
+  vec3 d = faceDir(uFace, texelAB()), o = normalize(cross(d, abs(d.z) < .8 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))), v = cross(d, o); vec4 sum = vec4(0.); float all = 0.;
+  for (int i = 0; i < 40; i++) {                                 // a sunflower of samples, dense in the middle
+    float k = (float(i) + .5) / 40., a = float(i) * 2.39996, r = sqrt(k) * .19, w = exp(-k * 2.2); vec3 u = faceUV(normalize(d + (o * cos(a) + v * sin(a)) * r));
+    float moist = fieldUV(0, u).a, sea = smoothstep(300., -300., landUV(u).r); sum += w * vec4(mix(moist * .66, .43, sea), tuned2(fieldUV(2, u)).g, fieldUV(1, u).a, moist); all += w;
+  }
+  gl_FragColor = sum / all;
+}`;
+/** What the clouds go by: the country below, blurred: a face a picture while time runs, nothing while it stands. */
+export class CoverBake {
+  constructor(baker, tex, maps) {
+    const n = tex.uniforms.uN.value; this.b = baker; this.tex = tex; this.res = n + 2; this.t = baker.array(this.res, 6, false); this.face = 0; this.left = 6; this.key = '';
+    this.u = { ...tex.uniforms, uMapS: maps.uMapS, uMapO: maps.uMapO, uFace: { value: 0 }, uRes: { value: this.res } }; this.m = baker.material(this.u, COVER_FRAG.replace(/vec2 texelAB\(\) \{.*\}/, 'vec2 texelAB() { return (vUV * (uN + 2.) - 1.) / uN * 2. - 1.; }'));
+  }
+  get texture() { return this.t.texture; }
+  /** all: do not wait, the picture is for a test. */
+  update(all) {
+    const x = this.tex; if (!x.ready) return; const key = `${x.show[0].frame?.i} ${x.show[1].frame?.i} ${x.mix.toFixed(2)} ${x.landVersion}`; if (key !== this.key) { this.left = this.key ? 6 : 12; if (!this.key) all = true; this.key = key; }
+    for (let n = all ? 6 : 1; n > 0 && this.left > 0; n--) { this.left--; this.face = (this.face + 1) % 6; this.u.uFace.value = this.face; this.b.draw(this.t, this.face, this.m); }
+  }
+  dispose() { this.t.dispose(); this.m.dispose(); }
 }

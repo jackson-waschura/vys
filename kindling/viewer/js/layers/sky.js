@@ -7,7 +7,7 @@ import { Probe } from '../probe.js';
 import { shared } from '../shaders/globe-common.js';
 import { M } from '../grid.js';
 import { hash } from '../land/noise.js';
-import { Baker, bakeClouds } from '../shaders/globe-bake.js';
+import { Baker, bakeClouds, CoverBake } from '../shaders/globe-bake.js';
 import { SKY_VERT, SKY_FRAG, CLOUD_VERT, CLOUD_FRAG, FALL_VERT, FALL_FRAG } from '../shaders/globe-sky.js';
 
 const SHELL = 1.024;
@@ -26,9 +26,9 @@ export function create(ctx) {
   sky.frustumCulled = false; sky.renderOrder = 1;                // after the ground, so hidden sky costs nothing
   const baker = new Baker(ctx.renderer), res = [256, 384, 512, 768][opts.quality] || 384;
   const wool = bakeClouds(baker, S.uNoise, res, ctx.grid.n);
-  S.uClouds.value = wool.texture;
+  S.uClouds.value = wool.texture; const cover = new CoverBake(baker, tex, S); S.uCover.value = cover.texture;
   const ball = new THREE.IcosahedronGeometry(1, 24), clouds = new THREE.Mesh(ball, new THREE.ShaderMaterial({
-    uniforms: U, vertexShader: CLOUD_VERT, fragmentShader: CLOUD_FRAG, transparent: true, depthWrite: false }));
+    uniforms: U, vertexShader: CLOUD_VERT, fragmentShader: CLOUD_FRAG, transparent: true, depthWrite: false, depthTest: false }));          // seen from above all of it, so no peak may stick through it like torn paper; its far side is turned away and not drawn
   clouds.frustumCulled = false; clouds.renderOrder = 20;
   // ---- what falls ----
   const DROPS = [2400, 4400, 7000, 10000], fallGeo = new THREE.InstancedBufferGeometry(), seeds = new Float32Array(DROPS[3] * 4); for (let i = 0; i < seeds.length; i++) seeds[i] = hash(i, 5);
@@ -75,12 +75,12 @@ export function create(ctx) {
       // from above they are weather; lower down they would only be in the way
       const on = opts.clouds === false ? 0 : smooth(70, 420, view.height_km) * (1 - (seeThrough = Math.min(1, Math.max(0, seeThrough + (opts.overlay ? dt : -dt) * 3))));
       S.uCloudOn.value = on; U.uFade.value = on;
-      clouds.visible = on > .01 && !bare;
+      clouds.visible = on > .01 && !bare; if (on > .01) cover.update(!!ctx.app.opts.shot);
       let ash = 0;
       if (view.a) { const f = view.a.field('ash'), g = view.b.field('ash'); if (f) { const c = ctx.grid.locate(e.x, e.y, e.z); ash = (f[c] * (1 - view.mix) + g[c] * view.mix) / 255; } }
       weather(view, dt);
       U.uVeil.value += (Math.max(ash * .8, wet * .55) - U.uVeil.value) * Math.min(1, dt * 3);
     },
-    dispose() { offProbe(); scene.remove(sky, clouds, fall); fallGeo.dispose(); fall.material.dispose(); quad.dispose(); ball.dispose(); sky.material.dispose(); clouds.material.dispose(); wool.dispose(); baker.dispose(); }
+    dispose() { offProbe(); scene.remove(sky, clouds, fall); fallGeo.dispose(); fall.material.dispose(); quad.dispose(); ball.dispose(); sky.material.dispose(); clouds.material.dispose(); wool.dispose(); cover.dispose(); baker.dispose(); }
   };
 }
