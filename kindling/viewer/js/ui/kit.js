@@ -408,7 +408,7 @@ class Desk {
       this.sheet.hidden = !p;
       if (p && p.el.parentNode !== this.sheet) this.sheet.replaceChildren(p.el);
       if (p) {
-        const room = view.h - this.dock, px = this.dragPx ?? Math.round({ peek: Math.min(230, room * .34), half: room * .52, full: room - 58 }[this.size]);
+        const room = view.h - this.dock, rest = { peek: Math.min(230, room * .34), half: room * .52, full: room - 58 }[this.size], px = this.dragPx ?? Math.round(this.size === 'full' ? rest : Math.max(rest, Math.min(this.need(p), room * .66)));
         this.px = px; gap = room - px;
         this.sheet.style.height = px + 'px';
         this.sheet.dataset.size = this.size;
@@ -424,6 +424,11 @@ class Desk {
     }
     document.body.classList.toggle('low-sky', gap < 150);
   }
+  /** What a panel must have to show all down to its main buttons (p.fit gives their row), so that a card opens with them whole. They also stick to its lower edge, for when it is longer. */
+  need(p) { const row = p.fit?.(); return row?.isConnected ? p.el.querySelector('header').offsetHeight + (row.dataset.end ||= this.end(row, p.body)) * 1 : 0; }
+  end(row, body) { const pad = row.parentNode, was = row.style.position; row.style.position = 'static'; const y = row.getBoundingClientRect().bottom - pad.getBoundingClientRect().top; row.style.position = was; return Math.ceil(y); }
+  /** The panel shows something else: measure again. */
+  fit() { if (this.mode === 'sheet' && this.shown.length) this.layout(); }
   dragBar(bar) {
     let from = null;
     bar.addEventListener('pointerdown', e => {

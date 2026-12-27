@@ -6,7 +6,7 @@
 import { h, icon, world, desk, clamp, count, drawMap, folkCss, pencil, isLive, calm } from './kit.js';
 import { RADIUS_KM } from '../grid.js';
 
-const BINS = 16, PX = 12;                                  // hues told apart in the band; pixels per season on the tape
+const BINS = 16, PX = 12, TAPE = 28;                                  // hues told apart in the band; pixels per season on the tape
 const TINT = ['#6f8a5c', '#c2a35a', '#a8643f', '#8fb0c6'];
 
 export function create(ctx) {
@@ -128,16 +128,17 @@ export function create(ctx) {
   const sortEvents = () => { byFrame = new Map(); for (const e of data.events) { const f = Math.floor(clock.frameOfStep(e.step)), o = byFrame.get(f); if (!o || o.score < e.score) byFrame.set(f, e); } };
   function drawTape(t) {
     tapeT = t;
-    const c = pencil(tapeC, W, 24), n = clock.n, f0 = Math.max(0, Math.floor(t - W / 2 / PX)), f1 = Math.min(n - 1, Math.ceil(t + W / 2 / PX));
+    const c = pencil(tapeC, W, TAPE), n = clock.n, f0 = Math.max(0, Math.floor(t - W / 2 / PX)), f1 = Math.min(n - 1, Math.ceil(t + W / 2 / PX));
     const long = data.manifest.causes?.year_scale || 1, plain = !w.season(0).text;
     c.font = '500 13px "Alegreya Sans", sans-serif'; c.textBaseline = 'alphabetic';
+    // three rows, so that nothing lies on anything: years, stitches, seasons
     for (let f = f0; f <= f1; f++) {
       const x = W / 2 + (f - t) * PX, step = clock.step0 + f * clock.stepsPerFrame, k = Math.floor((((step + clock.stepsPerFrame / 2) / (52 * long)) % 1 + 1) % 1 * 4);
-      c.globalAlpha = plain ? .16 : .5; c.fillStyle = plain ? '#b3bfc6' : TINT[k]; c.fillRect(x, 17, PX - .6, 7);
+      c.globalAlpha = plain ? .16 : .5; c.fillStyle = plain ? '#b3bfc6' : TINT[k]; c.fillRect(x, TAPE - 7, PX - .6, 7);
       const e = byFrame.get(f);
-      if (e) { c.globalAlpha = .5 + .5 * e.score; c.strokeStyle = w.dark(e) ? '#d8694a' : '#efe7d6'; c.lineWidth = 2; c.lineCap = 'round'; c.beginPath(); c.moveTo(x + PX / 2, 15); c.lineTo(x + PX / 2, 15 - 2 - 8 * e.score); c.stroke(); }
+      if (e) { c.globalAlpha = .5 + .5 * e.score; c.strokeStyle = w.dark(e) ? '#d8694a' : '#efe7d6'; c.lineWidth = 2; c.lineCap = 'round'; c.beginPath(); c.moveTo(x + PX / 2, 19.5); c.lineTo(x + PX / 2, 18.5 - 3.5 * clamp(e.score, 0, 1)); c.stroke(); }
       const yr = step / 52;
-      if (Math.abs(yr - Math.round(yr)) < clock.stepsPerFrame / 104 && Math.round(yr) % (W < 500 ? 2 : 1) === 0 && x < W - 26) { c.globalAlpha = .8; c.fillStyle = '#b3bfc6'; c.fillText(String(Math.round(yr) + 1), x + 1, 11); }
+      if (Math.abs(yr - Math.round(yr)) < clock.stepsPerFrame / 104 && Math.round(yr) % (W < 500 ? 2 : 1) === 0) { const s = String(Math.round(yr) + 1), a = x + 1, side = Math.min(a, W - a - c.measureText(s).width); if (side > 0) { c.globalAlpha = .8 * Math.min(1, side / 10); c.fillStyle = '#b3bfc6'; c.fillText(s, a, 11); } }          // it fades before the edge would cut it
     }
     c.globalAlpha = 1;
   }

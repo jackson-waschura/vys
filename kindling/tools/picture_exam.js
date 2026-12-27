@@ -26,6 +26,12 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 const slug = s => s.replace(/[^a-z0-9.]+/gi, '-'), file = (d, id, e) => path.join(OUT, d, slug(id) + e), say = (...a) => console.log(...a);
 const NEED = ['sea', 'river', 'road', 'bridge', 'cart', 'person', 'house', 'works', 'tree', 'wood', 'field', 'machine'];      // kinds that some layer must answer for
 const PHONE = { W: 412, H: 915, dpr: 1 };
+/** A flaw found by eye gets a check of its own in a file tests/picture/flaws-<whose>.js, and that is all: every such file is picked up here. It exports
+ *  {jobs: [{name, rec: 'tot', run: async (B, R, T) => {}, full: true (not in the fast set), bare: true (no browser, B is null), view, query (of the page; bare: null keeps the panels)}]}.
+ *  B.go, B.take and B.page look, R.add(T.C.F(check, law, value, limit, unit, note), where, () => [pictures]) judges: more than the limit fails. See flaws-ui.js. */
+const FLAWS = fs.readdirSync(HERE).filter(f => /^flaws-.+\.js$/.test(f)).sort().flatMap(f => require(path.join(HERE, f)).jobs.map(j => ({ ...j, id: `flaws/${f.slice(6, -3)}/${j.name}` }))).concat(
+  // or a plain Node script tests/picture/<whose>.mjs, for what can be judged without a browser: it says what is wrong and ends with a code other than 0
+  fs.readdirSync(HERE).filter(f => f.endsWith('.mjs')).sort().map(f => ({ id: `flaws/${f.slice(0, -4)}`, bare: true, run: async (_, R) => { const r = require('child_process').spawnSync(process.execPath, [path.join(HERE, f)], { encoding: 'utf8', timeout: 1500000, cwd: root }), l = ((r.stdout || '') + (r.stderr || '')).trim().split('\n'), bad = l.filter(x => /FAIL|wrong|Error/i.test(x)); R.add(C.F(`tests/picture/${f}`, 0, r.status === 0 ? 0 : 1, 0, 'scripts', (r.status === 0 ? l[l.length - 1] : bad.slice(0, 3).join(' | ') || l.slice(-2).join(' ')).slice(0, 500)), f); } })));
 
 // ---- the browser ----
 async function browse(rec, view = PHONE, query = {}) {
@@ -39,7 +45,7 @@ async function browse(rec, view = PHONE, query = {}) {
   try {
     const mobile = view.W < 700, page = await browser.newPage({ viewport: { width: view.W, height: view.H }, deviceScaleFactor: view.dpr, hasTouch: mobile, isMobile: mobile }); page.setDefaultTimeout(300000);
     page.on('console', m => { if (m.type() === 'error' && !/status of 404/.test(m.text())) errors.push(m.text().slice(0, 300)); }); page.on('pageerror', e => errors.push(String(e.message).slice(0, 300)));
-    await page.goto(`http://127.0.0.1:${server.address().port}/viewer/index.html?${new URLSearchParams({ shot: 1, bare: 1, rec: rec === 'sim:' ? 'sim:' : '/rec/', dpr: view.dpr, hour: 11, ...query })}`);
+    await page.goto(`http://127.0.0.1:${server.address().port}/viewer/index.html?${new URLSearchParams({ shot: 1, bare: 1, rec: rec === 'sim:' ? 'sim:' : '/rec/', dpr: view.dpr, hour: 11, ...query }).toString().replace(/(^|&)[^&]*=null(?=&|$)/g, '')}`);
     if (rec === 'sim:') {                                         // let it grow a little, then hold it still
       await page.waitForFunction(() => window.__kindling.ctx?.data?.frames > 4 || window.__kindling.error, null, { timeout: 280000, polling: 500 });
       await page.evaluate(() => { const { ctx } = window.__kindling; ctx?.data.send({ pause: true }); ctx?.clock.pause(); });
@@ -82,6 +88,7 @@ async function jobs() {
     if (!fast) { job(`conditions/${tag(first)}`, 'conditions', rec, { p: first }); for (const [n, v] of [['desktop', { W: 1280, H: 800, dpr: 1 }], ['sharp phone', { W: 412, H: 915, dpr: 2 }]]) job(`close/${tag(first)}/${n}`, 'close', rec, { p: first }, v); }
   }
   if (!fast) job('grown/seed 7', 'grown', 'sim:', {}); if (fs.existsSync(path.join(root, 'tests/viewer_camera.mjs'))) job('camera', 'camera', '', {});
+  for (const f of FLAWS) if (!f.full || !fast) if (f.bare || !f.rec || f.rec === 'sim:' || have(f.rec)) job(f.id, f.bare ? 'plain' : 'flaw', f.bare ? '' : f.rec || 'tot', { run: f.run, query: f.query }, f.view);
   return L.filter(j => !args.only || args.only.split(',').some(o => j.id.includes(o)));
 }
 const where = p => p.uid !== undefined ? { site: p.uid } : { lat: p.lat, lon: p.lon };
@@ -104,6 +111,9 @@ const moved = (s, w, to) => ({ ...s, colour: I.rewarp(s.colour, w, to.cam.W, to.
 const judge = (R, f, note, ...shots) => { for (const x of [].concat(f)) if (x) R.add(x, note, () => shots.flatMap(s => [s.colour, maskOf(s, x.check)])); };
 
 const DO = {
+  /** A check from a file of its own: tests/picture/flaws-*.js. */
+  async flaw(B, j, R) { await j.run(B, R, { C, I, P, root, run, marks: (s, note) => marks(B, R, s, note), judge: (f, note, ...shots) => judge(R, f, note, ...shots), save: (name, ...pics) => I.png(file('views', `${j.id}-${name}`, '.png'), I.strip(pics)) }); },
+  async plain(_, j, R) { await j.run(null, R, { C, I, P, root, run }); },
   /** The camera's own test, under thousands of gestures. No browser. */
   async camera(_, j, R) { const r = require('child_process').spawnSync(process.execPath, [path.join(root, 'tests/viewer_camera.mjs')], { encoding: 'utf8', timeout: 400000 }); R.add(C.F('camera under gestures', 6, r.status === 0 ? 0 : 1, 0, 'failures', ((r.stdout || '').trim().split('\n').pop() + ' ' + (r.stderr || '').split('\n').filter(l => /Error|assert/.test(l))[0]).slice(0, 300)), 'tests/viewer_camera.mjs'); },
   /** Down through the heights: whatever changes at once between neighbours is a flaw. */
@@ -199,17 +209,17 @@ function runs(s) { const m = s.masks.river, h = s.heights.river; if (!m || !h) r
 /** Where roads meet water in this picture: decks, and road under or over water. Pixels, the largest few. */
 function meetings(s) { const { W, H } = s.cam, { road, river, sea, bridge } = s.masks, d = new Float32Array(W * H), out = []; for (let i = 0; i < W * H; i++) d[i] = road.a[i] > 90 && Math.max(river.a[i], sea.a[i]) > 128 ? 1 : 0; for (const [what, l] of [['deck', I.regions(bridge, v => v > 100).list.slice(0, 3)], ['road in water', I.regions({ W, H, a: d }, v => v > 0).list.slice(0, 2)]]) for (const b of l) if (b.n > 2) out.push({ what, x: b.x, y: b.y }); return out; }
 
-const BARE = { cross: 1, camera: 1 };                          // jobs without a browser, done last
+const BARE = { cross: 1, camera: 1, plain: 1 };                          // jobs without a browser, done last
 const done = j => fs.existsSync(file('done', j.id, '.json'));
 async function main() {
   if (args.sheet) return sheet(); let list = await jobs(); if (args.list) return list.forEach(j => say(done(j) ? 'done' : '    ', j.id)); if (args.table) return table(list);
   if (args.again) for (const j of list) fs.rmSync(file('done', j.id, '.json'), { force: true });
-  const [a, b] = String(args.shard || '1/1').split('/').map(Number), t0 = Date.now(), limit = (+args.minutes || 8) * 60000, group = j => `${j.rec} ${j.view.W} ${j.view.dpr}`; let B = null, on = '', failed = 0;
+  const [a, b] = String(args.shard || '1/1').split('/').map(Number), t0 = Date.now(), limit = (+args.minutes || 8) * 60000, group = j => `${j.rec} ${j.view.W} ${j.view.H} ${j.view.dpr} ${JSON.stringify(j.query || {})}`; let B = null, on = '', failed = 0;
   const mine = list.filter((j, i) => i % b === a - 1 && !done(j));
   try { for (const j of mine.sort((p, q) => !!BARE[p.kind] - !!BARE[q.kind])) {
     if (Date.now() - t0 > limit) { say('time is up; run it again to go on'); break; }
     const t = Date.now(), R = new Report(j.id); if (j.kind === 'cross') { let ready = true; for (let i = 1; i <= j.parts; i++) if (!fs.existsSync(file('done', `ladder/${j.ladder}/${i}`, '.json'))) ready = false; if (!ready) continue; }
-    else if (!BARE[j.kind] && (!B || on !== group(j))) { if (B) await B.close(); B = null; B = await browse(j.rec === 'sim:' ? 'sim:' : run(j.rec), j.view, j.rec === 'sim:' ? { seed: 7 } : {}); on = group(j); }
+    else if (!BARE[j.kind] && (!B || on !== group(j))) { if (B) await B.close(); B = null; B = await browse(j.rec === 'sim:' ? 'sim:' : run(j.rec), j.view, { ...(j.rec === 'sim:' ? { seed: 7 } : {}), ...j.query }); on = group(j); }
     try { if (B && !BARE[j.kind]) { B.errors.length = 0; await B.call('weather', !['ladder', 'route', 'time'].includes(j.kind)); } await DO[j.kind](B, j, R); } catch (e) { failed++; say(`FAIL  ${j.id} broke off and is still to be done: ${String(e.stack || e).slice(0, 400)}`); if (B && !BARE[j.kind]) { await B.close().catch(() => {}); B = null; } continue; }
     if (B && !BARE[j.kind]) R.add(C.F('every kind can be examined', 0, B.silent.length, 0, 'kinds', B.silent.length ? `no layer answers ctx.probe for ${B.silent.join(', ')}, so nothing is known about them` : 'all answer'), j.id);
     if (B && !BARE[j.kind]) R.add(C.F('no errors in the console', 0, B.errors.length, 0, 'errors', B.errors[0] || 'none'), j.id);

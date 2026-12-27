@@ -9,7 +9,7 @@ export function create(ctx) {
   const { data, clock, bus, rig, grid } = ctx, w = world(ctx), D = desk(ctx);
   const inner = h('div.pad'), scroll = h('div.scroll', { tabIndex: -1 }, inner);
   let here = null, past = [], parts = [], frameId = -1, drawing = null;
-  const pane = D.add({ id: 'look', title: 'Look', icon: 'look', side: 'right', body: scroll, key: 'KeyI', size: 'half',
+  const pane = D.add({ id: 'look', title: 'Look', icon: 'look', side: 'right', body: scroll, key: 'KeyI', size: 'half', fit: () => inner.querySelector('.firm'),
     onopen: () => show(here), onclose: () => { parts = []; drawing = null; bus.emit('marked', null); }, onback: () => { const p = past.pop(); if (p) { here = p; show(p); tell(); } } });
 
   const tell = () => bus.emit('marked', here);
@@ -42,6 +42,7 @@ export function create(ctx) {
     inner.replaceChildren();
     if (!s || !VIEWS[s.kind]) { D.title('look', 'Look'); put(inner, [homeView()]); return; }
     try { put(inner, [VIEWS[s.kind](s.id)]); } catch (e) { console.error(`cannot show ${s.kind} ${s.id}`, e); fill(inner, h('p', 'This could not be shown. The details are in the inner workings, under View.')); }
+    D.fit();
     if (!calm()) inner.animate?.([{ opacity: .2 }, { opacity: 1 }], 180);
   }
   const title = t => D.title('look', upper(t));
@@ -79,7 +80,7 @@ export function create(ctx) {
     const d = data.designById.get(e.design), out = [];
     out.push(h('p.dim', when(e.step), e.site_uid >= 0 ? [', at ', site(e.site_uid)] : null));
     if (e.text) out.push(h('p.lead', { style: 'margin-top:8px' }, e.text.replace(/^Year \d+\. /, '')));
-    out.push(h('div.row', { style: 'margin-top:12px' }, button('Watch it happen', 'play', () => w.goEvent(e, { open: false }), 'primary'), w.cell(e) >= 0 ? button('Go there', 'go', () => { clock.pause(); clock.seek(clock.frameOfStep(e.step)); w.goPlace(e); }) : null));
+    out.push(h('div.row.firm', button('Watch it happen', 'play', () => w.goEvent(e, { open: false }), 'primary'), w.cell(e) >= 0 ? button('Go there', 'go', () => { clock.pause(); clock.seek(clock.frameOfStep(e.step)); w.goPlace(e); }) : null));
     out.push(d ? h('div', { style: 'margin-top:12px' }, machineItem(d)) : null, e.uid >= 0 ? item('leaders', w.person(e.uid), personLine(e.uid, e.step), () => pick('person', e.uid)) : null);
     // what led to it: back along the recorded causes, the weightiest first
     const seen = new Set([e.id]), chain = [], queue = [...(data.why?.[id]?.chain || []), ...(e.causes || [])];
@@ -134,7 +135,7 @@ export function create(ctx) {
         meter('Warmth', warm, share(warm, ['freezing', 'cold', 'chilly', 'mostly warm', 'warm']), 'warm' + (warm < .55 ? '.low' : '')),
         head >= 0 ? item('leaders', w.person(head), head === root ? 'Leads this place and answers to nobody' : ['Leads this place, under ', w.person(root)].join(''), () => pick('person', head)) : h('p.dim', 'Nobody leads here.')];
     }),
-    h('div.row.acts', button('Go there', 'go', () => w.goSite(uid, .3)), button('Who follows whom', 'tree', () => { const r = w.siteRow(uid); if (r) pick('people', r.get('root_uid')); })),
+    h('div.row.firm', button('Go there', 'go', () => w.goSite(uid, .3)), button('Who follows whom', 'tree', () => { const r = w.siteRow(uid); if (r) pick('people', r.get('root_uid')); })),
     keep(spark(ctx, series('pop'), { label: 'People over time', format: v => count(v) })),
     live(() => {
       const r = w.siteRow(uid), out = [];

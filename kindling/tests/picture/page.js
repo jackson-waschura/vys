@@ -17,6 +17,8 @@
   /** What it is still waiting for, in words. */
   X.why = () => { const q = ctx.globe?.squares, s = ctx.land && ctx.landSource || q?.source; return JSON.stringify({ not: app.layers.filter(l => !l.off && l.ready && !l.ready()).map(l => l.name), waits: !!app.landWaits, colours: app.tex.settled, squares: q && { missing: q.missing, wanted: q.wanted.size, come: q.come.length, fading: q.fading, easing: q.easing.size, tight: +q.tight.toFixed(2), held: q.held, count: q.count }, land: s && { settled: s.settled, line: s.line.length, asked: s.waiting, busy: s.crew.map(c => c.busy), roads: s.roads } }); };
   X.beat = ms => { quiet = false; frame(ms); };
+  /** A step of time without drawing the planet, for looking at the panels alone. */
+  X.idle = ms => { quiet = true; try { frame(ms); } finally { quiet = false; } };
   X.go = async (p, limit) => {
     if (p.hour !== undefined) { ctx.opts.sun = 'fixed'; ctx.opts.hour = p.hour; }
     if (p.overlay !== undefined) ctx.opts.overlay = p.overlay;
@@ -91,8 +93,12 @@
   };
   /** Pixels per metre is enough for footprints seen from above, but which way is east? Unit steps of a metre, east and south, in pixels. */
   X.compass = (C = X.cam()) => { const f = ctx.view.focus.toArray(), r = ctx.surface.radius(ctx.view.focus), l = Math.hypot(f[0], f[1]) || 1, e = l < 1e-9 ? [0, 1, 0] : [-f[1] / l, f[0] / l, 0], s = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]], at = d => { const q = [0, 0, 0], k = 10 * M; project(C, f[0] * r + d[0] * k, f[1] * r + d[1] * k, f[2] * r + d[2] * k, q); return q; }, o = at([0, 0, 0]), a = at(e), b = at(s); return { o: o.slice(0, 2), east: [(a[0] - o[0]) / 10, (a[1] - o[1]) / 10], south: [(b[0] - o[0]) / 10, (b[1] - o[1]) / 10] }; };
-  /** Is the clear colour to be seen where there should be ground? Counts pixels of a colour nobody uses. */
-  X.holes = () => { const bg = ctx.scene.background, off = []; ctx.scene.traverse(o => { if (o.material?.uniforms?.uSunDir && o.material.side === T.BackSide) { off.push(o); } }); ctx.scene.background = new T.Color(1, 0, 1); draw(); const a = pack(read(), 3); ctx.scene.background = bg; return a; };
+  /** Is there ground where there should be ground? The sky, the clouds and what falls are taken away, whatever is left empty is painted in a colour nobody uses. */
+  X.holes = () => {
+    const bg = ctx.scene.background, off = [], air = o => { const u = o.material?.uniforms; return u && (u.uVeil || u.uBox); };                 // layers/sky.js: the shell behind everything, clouds; rain and snow
+    ctx.scene.traverse(o => { if (o.visible && air(o)) { off.push(o); o.visible = false; } }); ctx.scene.background = new T.Color(1, 0, 1);
+    try { draw(); return pack(read(), 3); } finally { ctx.scene.background = bg; for (const o of off) o.visible = true; }
+  };
   /** Move the camera by a fraction of a pixel and draw again. */
   X.nudge = part => { const c = ctx.camera, W = R.domElement.width, H = R.domElement.height, old = c.projectionMatrix.clone(), e = c.projectionMatrix.elements; e[8] += part * 2 / W; e[9] += part * 2 / H; draw(); const a = pack(read(), 3); c.projectionMatrix.copy(old); return a; };
   X.spot = (px, py) => { const p = new T.Vector3(); return hit(X.cam(), px, py, p) ? p.normalize().toArray() : null; };

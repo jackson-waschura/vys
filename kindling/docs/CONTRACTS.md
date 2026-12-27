@@ -235,6 +235,12 @@ townmark, trade. It costs nothing when unused. Whoever owns a layer keeps this t
 The exam is `tools/picture_exam.js` + `tests/picture/`. A flaw found by eye becomes a check there *before* it is fixed.
 Browsers run through `tools/look.sh` (two slots), whole planets through `tools/heavy.sh` (two slots); the machine has 4 cores.
 
+A flaw found by eye gets a check in a file of its own, which the exam picks up by itself: `tests/picture/flaws-<whose>.js` for pictures (see `flaws-ui.js`), or a plain
+Node script `tests/picture/<whose>.mjs` that ends with a code other than 0 when something is wrong. `X.holes` takes the sky away first; before, it could not see any hole.
+
+**Measures** (`ui/measures.js`, legend in `ui/view.js`). Goods are lines along the ways, power a disc on each town, in the five colours and widths of the legend, on a scale that ends just above
+the most in the recording. The ground under them only turns pale and has no colours of its own for them. The colours of temperature are in `shaders/heat.js`, once, for the globe and the legend.
+
 ## The land module (`viewer/js/land/`): law 4
 
 One land, worked out from the recorded heights and `down` alone. No three.js; the same code in the page, in its workers and in Node.
