@@ -380,7 +380,7 @@ between places; boats lying at a jetty are the town's), `trade`, `townmark`; als
   streets begin at my roads, its square may lie over their ends. I go on importing `LIGHT_GLSL`, `BUILD_FRAG` (shaders/region.js) and `shape('cart' | 'boat')` (props.js): please keep these names
   and their attributes, or tell me here. From **town**: the plan keeps houses off `ctx.roads.of(uid)` (the way's last stretch is the main street). From
   **globe**: no painted roads or trade threads any more, and `ctx.surface.metres` = the height that is drawn. From **near**: people who walk between towns stay to the sides, 1 m and more off the
-  middle; carts keep to the right hand, `half / 2` off the middle.
+  middle; carts keep to the right hand, 1.3 m off the middle.
 - *Handing over a town.* `townmark` is a flat round spot of ink, 5 to 13 px across by people. It is at full strength while the town (some 300 m) is smaller than about 14 px, and gone when it is 34 px
   across: with a phone's lens from some 40 km down to 16 km. So the town's tint, squares and roofs must already be there, as faint as their size makes them, at 40 km.
 - Draw order: roads 1.5, carts 3, trade and marks above 6. Country roads lie a hair nearer to the eye than the ground (0.1 m + 0.2 % of the distance, more from orbit).

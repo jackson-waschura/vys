@@ -17,8 +17,9 @@ export class Paint {
     this.ctx = ctx; this.scene = null; this.kinds = new Set(); this.kind = null; this.version = 0; this.levels = []; this.ready = false; this.drawn = 0; this.ms = 0;
     const V = () => new THREE.Vector3(), list = f => Array.from({ length: N }, f), blank = this.blank = new THREE.DataTexture(new Uint8Array(4), 1, 1); blank.needsUpdate = true;
     this.uniforms = { uPaint0: { value: blank }, uPaint1: { value: blank }, uPaint2: { value: blank }, uPaintC: { value: list(V) }, uPaintX: { value: list(V) }, uPaintY: { value: list(V) }, uPaintZ: { value: list(V) }, uPaintR: { value: list(() => new THREE.Vector2(1, 1)) }, uPaintOn: { value: 0 }, uPaintOnly: { value: 0 } };
-    /** For whoever paints: where the middle is (two floats a number), its axes, half width as a tangent, metres to a texel, which kind alone (-1 all). */
-    this.brush = { uCHi: { value: V() }, uCLo: { value: V() }, uCX: { value: V() }, uCY: { value: V() }, uCZ: { value: V() }, uCH: { value: 1 }, uTexel: { value: 1 }, uOnly: { value: -1 } };
+    /** For whoever paints: where the middle is (two floats a number), its axes, half width as a tangent, metres to a texel, which kind alone (-1 all).
+     *  uFine: metres to a texel of the finest picture at its coarsest. It changes smoothly with the height, so small detail fades by it and not by uTexel, which jumps. */
+    this.brush = { uCHi: { value: V() }, uCLo: { value: V() }, uCX: { value: V() }, uCY: { value: V() }, uCZ: { value: V() }, uCH: { value: 1 }, uTexel: { value: 1 }, uFine: { value: 1 }, uOnly: { value: -1 } };
     this.cam = new THREE.Camera(); this.keep = new THREE.Color();
     for (let i = 0; i < N; i++) this.levels.push({ i, rt: null, half: 0, c: V(), x: V(), y: V(), z: V(), up: 0, version: -1, at: -1e9, seen: false });
     this.off = ctx.bus.on('quality', () => { for (const l of this.levels) l.version = -1; });
@@ -43,7 +44,7 @@ vec4 painted(vec3 rel) {
   update(view, all) {
     const { rig, opts } = this.ctx, U = this.uniforms, km = rig.dist * RADIUS_KM, E = rig.eye; U.uPaintOn.value = !this.scene || km > FAR ? 0 : 1 - THREE.MathUtils.smoothstep(km, NEAR, FAR);
     if (U.uPaintOn.value <= 0) return;
-    const need = Math.tan(rig.fov * Math.PI / 360) * rig.dist * (1 + 2 * Math.abs(rig.shift.y) / view.h), h0 = 2 ** Math.ceil(Math.log2(1.4 * need / M / 100)) * 100 * M, now = performance.now(), moving = this.version; let best = null, rank = 0;
+    const need = Math.tan(rig.fov * Math.PI / 360) * rig.dist * (1 + 2 * Math.abs(rig.shift.y) / view.h), h0 = 2 ** Math.ceil(Math.log2(1.4 * need / M / 100)) * 100 * M, now = performance.now(), moving = this.version; this.brush.uFine.value = 5.6 * need / M / SIZE[opts.quality][0]; let best = null, rank = 0;
     for (const l of this.levels) {
       const half = Math.min(1, l.i === 0 ? h0 : l.i === 1 ? h0 * 4.5 : Math.max(h0 * 24, 3500 * M)), f = rig.focus, w = f.dot(l.y), gx = f.dot(l.x) / w, gz = f.dot(l.z) / w, away = l.half ? Math.max(Math.abs(gx), Math.abs(gz)) / l.half : 9;
       const lost = l.half !== half || !(w > 0) || away > (l.i ? .3 : 1 - need * 1.12 / half * .9), old = l.version !== moving; l.want = half; if (!lost && !old) continue;
@@ -72,5 +73,5 @@ vec4 painted(vec3 rel) {
 }
 /** For painters' vertex shaders: vec4 onCloth(vec3 o): where the direction (middle + o) lies in the picture. o need not make it a unit vector. */
 export const CLOTH_GLSL = /* glsl */`
-uniform vec3 uCHi, uCLo, uCX, uCY, uCZ; uniform float uCH, uTexel, uOnly;
+uniform vec3 uCHi, uCLo, uCX, uCY, uCZ; uniform float uCH, uTexel, uFine, uOnly;
 vec4 onCloth(vec3 o) { float w = 1. + dot(o, uCY); return w < .3 ? vec4(2., 2., 2., 1.) : vec4(vec2(dot(o, uCX), dot(o, uCZ)) / (w * uCH), 0., 1.); }`;

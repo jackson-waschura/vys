@@ -55,6 +55,12 @@ def test_ways_keep_out_of_water_and_walls(still):
     assert w["asked"] and not w["none"] and not w["wet"] and not w["walls"] and not w["jump"]
 
 
+def test_bridges_carry_whoever_crosses(still):
+    b = still["bridges"]
+    assert not b["none"] and not b["wet"] and b["deck"] == b["walked"]        # over the deck, above the water
+    assert not b["air"], "somebody crosses where no bridge is built"
+
+
 def test_a_day_in_a_town(life):
     assert life["towns"] and life["people"] and life["machines"] == life["asked"]
     assert life["aside"] < .02, "what is drawn stands beside its place"      # metres

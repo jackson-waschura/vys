@@ -21,7 +21,7 @@ vec3 roofOf(float seed, float wealth, vec3 folk) {
   vec3 thatch = mix(vec3(.74,.61,.40), vec3(.62,.50,.34), fract(seed * 13.)), dyed = folk * mix(.88, 1.16, fract(seed * 23.));
   return mix(mix(thatch, dyed, .28), mix(dyed, vec3(dot(dyed, vec3(.33))), .10), step(fract(seed * 29.), .30 + wealth * .75));
 }
-const vec3 SNOW = vec3(.940,.945,.950), EARTH = vec3(.735,.635,.505);`;
+const vec3 SNOW = vec3(.940,.945,.950), EARTH = vec3(.705,.603,.468);`;
 
 /** One row per town in uSite; see `state()` in layers/region.js for the columns. */
 const SITE_GLSL = /* glsl */`
@@ -187,7 +187,7 @@ void main() {
   vec2 size = aB.xy; if (type > 4.5) { size = vec2(t.b.w * 2.5 + 40.); vis = t.worn * t.show; }
   if (vis <= .003) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float cy = cos(aA.z), sy = sin(aA.z); vec2 q = position.xy * (size + uTexel * 2.);
-  vQ = q; vSize = size; vPx = uTexel; vFolk = t.folk.rgb; vI = vec4(aC.x, type, vis, was * (1. - alive)); vB = t.b; vC = vec4(t.c.xy, t.d.z, t.c.w);
+  vQ = q; vSize = size; vPx = max(uTexel, uFine); vFolk = t.folk.rgb; vI = vec4(aC.x, type, vis, was * (1. - alive)); vB = t.b; vC = vec4(t.c.xy, t.d.z, t.c.w);
   gl_Position = lie(t, aA.xy + vec2(cy * q.x + sy * q.y, -sy * q.x + cy * q.y));
 }`;
 export const PAINT_FRAG = `precision highp float;
@@ -209,8 +209,8 @@ void main() {
     vec3 crop = mix(green, gold, ripe); crop = mix(crop, vec3(.74,.62,.42), cut);
     if (fract(seed * 37.) < .16) crop = mix(vec3(.60,.63,.40), vec3(.70,.62,.42), ripe);                                                     // fallow
     float cover = max(up, cut) * (.55 + .45 * vC.x); col = mix(soil, crop, cover * .92);
-    float period = 1.6, wide = smoothstep(period * .55, period * .18, px), r = sin(q.y / period * 6.2832);
-    float coarse = sin(q.y / 6.4 * 6.2832) * smoothstep(3.2, 1.2, px);
+    float period = 1.6, wide = smoothstep(period * .8, period * .25, px), r = sin(q.y / period * 6.2832);
+    float coarse = sin(q.y / 6.4 * 6.2832) * smoothstep(4.5, 1.7, px);
     col *= 1. + r * .13 * wide + coarse * .035 + n * .10 + n2 * .06;
     col = mix(col, soil * .92, smoothstep(2.2, .4, min(e.x, e.y)) * .45);
     // a ragged hedge or a baulk between the strips
@@ -245,7 +245,7 @@ void main() {
   float half_ = aC.y * .5, seen = max(half_, uTexel * .6), out_ = seen * 1.3 + uTexel, e = position.x + .5; vec2 a = aA.xy, b = aA.zw, d = normalize(b - a + 1e-5);
   float first = step(.5, mod(aV.w, 2.)), last = step(1.5, aV.w), past = (e < .5 ? -first : last) * out_;
   vec2 p = mix(a, b, e) + mix(aB.xy, aB.zw, e) * (position.y * 2. * out_) + d * past; float s = mix(aV.x, aV.y, e) + past;
-  vQ = vec3(position.y * 2. * out_, s, first > .5 && e < .5 || last > .5 && e > .5 ? 1. : 0.); vI = vec4(seen, half_ / seen * vis, first > .5 ? aV.x : -1e6, last > .5 ? aV.y : 1e6); vB = vec4(aV.z, uTexel, t.b.z, t.c.y);
+  vQ = vec3(position.y * 2. * out_, s, first > .5 && e < .5 || last > .5 && e > .5 ? 1. : 0.); vI = vec4(seen, half_ / seen * vis, first > .5 ? aV.x : -1e6, last > .5 ? aV.y : 1e6); vB = vec4(aV.z, max(uTexel, uFine), t.b.z, t.c.y);
   gl_Position = lie(t, p);
 }`;
 export const STREET_FRAG = `precision highp float; ${NOISE_GLSL}${MATH}${COLOURS}${LAY}
@@ -254,7 +254,7 @@ void main() {
   float past = max(max(vI.z - vQ.y, vQ.y - vI.w), 0.), off = length(vec2(vQ.x, past)), px = vB.y; vec3 np = vec3(vQ.y * .13, vQ.x * .16, vB.x * 16.); float n = noise(np).w, n2 = noise(np * vec3(3.1, 4.7, 1.)).w;
   float edge = vI.x - off + (n * .55 + n2 * .28) * min(1., vI.x * .4) , soft = max(.55, px * .9), a = smoothstep(-soft * .7, soft, edge) * vI.y;
   // two ruts, a paler crown between them, grass creeping in from the sides
-  float near = smoothstep(.55, .12, px), rut = smoothstep(.42, .12, abs(off - .78 - n * .12)) * near; vec3 col = EARTH * (1. + n2 * .09 + n * .05); col = mix(col, vec3(.575,.465,.355), rut * .55);
+  float near = smoothstep(.95, .22, px), rut = smoothstep(.42, .12, abs(off - .78 - n * .12)) * near; vec3 col = EARTH * (1. + n2 * .09 + n * .05); col = mix(col, vec3(.575,.465,.355), rut * .55);
   col = mix(col, vec3(.60,.57,.40), smoothstep(.9, .1, edge) * (.35 + n2 * .3) * near * vB.w);
   col = mix(col, SNOW, smoothstep(.42, .64, vB.z + n * .07) * (.62 - rut * .4)); a *= .92; if (a < .004) discard; lay(col, a);
 }`;

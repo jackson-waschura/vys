@@ -13,7 +13,7 @@ const BACK = 1.0;                                       // m of floor round the 
 export function plan(m, s, half = 9, grade = 0) {
   const w = m.water, c = m.core; let lo = c.lo[2], hi = c.hi[2];
   for (const t of m.stations) if (t.at && t.kind !== 'tend') { lo = Math.min(lo, t.at[2] - .1); hi = Math.max(hi, t.at[2] + .1); }
-  const back = (s > 0 ? -lo : hi) + BACK, front0 = (s > 0 ? hi : -lo) + BACK * .9, qa = s > 0 ? w.z0 : -w.z1, qb = s > 0 ? w.z1 : -w.z0;
+  const qa = s > 0 ? w.z0 : -w.z1, qb = s > 0 ? w.z1 : -w.z0, back = Math.max((s > 0 ? -lo : hi) + BACK, BACK - qa), front0 = (s > 0 ? hi : -lo) + BACK * .9;           // the ladder comes down on boards, not in the race
   const dry = front0 > qb + .75, front = dry ? front0 : qb + .1, edge = front + 1.1, out = edge + Math.min(.9, half * .5), flare = (out - qa) * .72;
   // qa, qb: the race. front: end of the boards. edge: where the bank meets the water. out: how far the cutting reaches into the river
   return { s, xs: w.xs, xe: w.xe, back, qa, qb, dry, front, edge, out, flare, level: w.level, bed: w.bed, top: w.top, grade, m };

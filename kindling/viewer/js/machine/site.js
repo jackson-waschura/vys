@@ -16,7 +16,7 @@ function axes(d) { let x = -d[1], y = d[0]; const l = len(x, y); if (l < 1e-6) {
 const arr = v => v.x === undefined ? [v[0], v[1], v[2]] : [v.x, v.y, v.z];
 
 export class Site {
-  static route = null; static foot = null;                    // `route` and `FOOT` of town.js, handed in by the layer
+  static route = null; static foot = null; static crossings = null;                    // `route` and `FOOT` of town.js, handed in by the layer
   /** land: source.now. seat: land.seat(..). plan: the town's, or null while there is none; counts: how many of each category stand. */
   constructor(land, uid, seat, plan = null, counts = null) {
     this.land = land; this.uid = uid; this.seat = seat; this.up = seat.up; this.counts = counts;
@@ -113,10 +113,16 @@ export class Site {
     for (;;) { let k = -1; for (let i = 0; i < n; i++) if (!done[i] && g[i] < 1e9 && (k < 0 || g[i] + left(i) < g[k] + left(k))) k = i; if (k < 0 || g[k] > d * 3 + 40) return null; if (k === 1) break; done[k] = 1; for (let i = 1; i < n; i++) if (!done[i]) { const q = g[k] + len(at[i][0] - at[k][0], at[i][1] - at[k][1]); if (q < g[i] && this.free(at[k][0], at[k][1], at[i][0], at[i][1], by)) { g[i] = q; from[i] = k; } } }
     const o = []; for (let i = 1; i > 0; i = from[i]) o.push([at[i][0], at[i][1], null]); return o.reverse();
   }
+  /** Does a bridge or a ford stand here? The plan knows every way there might ever be; built are only those of ctx.roads.crossings that are in use. */
+  spanned(x, z) {
+    const all = Site.crossings?.(); if (!all) return false; const p = this.at(x, z);
+    for (const c of all.values()) if (c.kind !== 'ferry' && (c.show ?? 1) > .5 && len(c.place[0] - p[0], c.place[1] - p[1], c.place[2] - p[2]) / M < c.length / 2 + 6) return true; return false;
+  }
   /** Points [x, z, y or null for the ground] from a to b, a itself left out, or null: no way that somebody could walk. walls: from walls(). */
   way(ax, az, bx, bz, walls) {
     const near = len(bx - ax, bz - az) < 45 && this.round(ax, az, bx, bz, walls); if (near) return near; if (!this.plan || !Site.route) return this.round(ax, az, bx, bz, walls);
     const r = Site.route(this.plan, [ax, az], [bx, bz], this.counts); if (!(r?.length > 2)) return null;
+    for (let i = 1; i < r.length - 1; i++) if (r[i][2] != null && this.bank(r[i][0], r[i][1]) < 0 && !this.spanned(r[i][0], r[i][1])) return null;
     const out = []; let px = ax, pz = az, left = false;               // left: a point that could not be reached was passed over
     for (let i = 1; i < r.length; i++) {
       const [x, z, up] = r[i], end = i === r.length - 1; if (!end && (len(x - px, z - pz) < .3 || walls.some(b => cuts(b, x, z, x, z, .32)))) continue; const y = up === undefined || up === null ? null : this.rise(up, x, z), deck = y !== null && (y - this.y(x, z) > .3 || this.bank(x, z) < .5);

@@ -167,7 +167,8 @@ export function create(ctx) {
       if (i < ways - 1 && ways > 2) { const dx = n[0] - ax, dz = n[1] - az, l = span3(dx, dz) || 1, nx = X - dz / l * keep, nz = Z + dx / l * keep; if (q[2] !== null || n[2] === null && site.free(cx, cz, nx, nz, walls) && site.free(nx, nz, n[0], n[1], walls)) { q[0] = nx; q[1] = nz; } }
       ax = X; az = Z; cx = q[0]; cz = q[1];
     }
-    out.push(...w); if (inner) out.push(...inner, [g.x, g.z, to.y]); p.path = out; return steps(p, mine, to);
+    out.push(...w); if (inner) out.push(...inner, [g.x, g.z, to.y]); if (!out.length) out.push([g.x, g.z, null]);                              // there already
+    p.path = out; return steps(p, mine, to);
   }
   const at2v = [0, 0];
   const within = (b, x, z, r) => { const dx = x - b.x, dz = z - b.z; return Math.abs(b.c * dx - b.s * dz) < b.u + r && Math.abs(b.s * dx + b.c * dz) < b.v + r; };

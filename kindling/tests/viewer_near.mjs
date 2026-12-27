@@ -2,7 +2,7 @@
 // Prints one line of JSON; test_viewer_near.py says what is allowed.
 import fs from 'node:fs';
 import zlib from 'node:zlib';
-import { Grid } from '../viewer/js/grid.js';
+import { Grid, M } from '../viewer/js/grid.js';
 import { Land, Roads, seats } from '../viewer/js/land/index.js';
 import { Site, PLACE } from '../viewer/js/machine/site.js';
 import { compile, sortOf } from '../viewer/js/machine/compile.js';
@@ -23,7 +23,7 @@ function read(dir) {
 function LANDS(G, C, a, height) {
   const z = Float32Array.from(height); let down = null; if (a.byteLength >= 6 * C) { const to = new Uint8Array(a, 4 * C, C), f = new Int8Array(a, 5 * C, C); down = new Int32Array(C); for (let c = 0; c < C; c++) { z[c] += f[c] / 256; down[c] = to[c] < 4 ? G.nbr[c * 4 + to[c]] : -1; } } return { height, z, down, key: 1 };
 }
-const out = { machines: { looked: 0, grips: 0, reach: [], wade: 0, wetSort: 0, wheelsDry: 0, still: 0 }, docks: { towns: 0, river: 0, none: 0, looked: 0, offLevel: 0, bend: 0, back: 0, apart: 99, crewInRiver: 0, wallsLow: 0, broken: 0, away: 0 }, ways: { asked: 0, none: 0, wet: 0, walls: 0, jump: 0 } };
+const out = { bridges: { met: 0, walked: 0, none: 0, deck: 0, wet: 0, air: 0 }, machines: { looked: 0, grips: 0, reach: [], wade: 0, wetSort: 0, wheelsDry: 0, still: 0 }, docks: { towns: 0, river: 0, none: 0, looked: 0, offLevel: 0, bend: 0, back: 0, apart: 99, crewInRiver: 0, wallsLow: 0, broken: 0, away: 0 }, ways: { asked: 0, none: 0, wet: 0, walls: 0, jump: 0 } };
 for (const dir of process.argv.slice(2)) {
   const { land, sites, designs, mats } = read(dir), looks = makeLooks(mats), S = seats(sites), mills = [];
   for (const d of designs) {
@@ -32,7 +32,7 @@ for (const dir of process.argv.slice(2)) {
     for (const s of m.stations) { if (!s.centre || s.kind === 'stoke') continue; const h = s.centre[1] - (s.kind === 'capstan' ? s.y || 0 : s.at[1]), r = s.r || 0; out.machines.grips++; if (s.wade) out.machines.wade++; if (s.kind === 'crank' && (h + r > 2.05 || h < .3) || s.kind !== 'crank' && (h < .4 || h > 1.75)) out.machines.reach.push([d.id, s.kind, +h.toFixed(2), +r.toFixed(2)]); }
   }
   let k = 0; const roads = Town.roadsBy && new Roads(land), all = n => { const g = Town.roadsBy(roads, n); for (;;) { const r = g.next(); if (r.done) return r.value; } };
-  for (const [uid, i] of [...S].slice(0, 30)) {
+  for (const [uid, i] of [...S].slice(0, 45)) {
     const seat = land.seat(i); if (!seat || seat.drowned) continue; const plan = roads ? Town.plan(land, i, uid, all(i)) : null, T = new Site(land, uid, seat, plan), D = [0, 1, 2].map(n => T.dock(n)).filter(Boolean), o = out.docks; T.counts = [60, 5, 3, 3, 3, 3, 30, 1]; o.towns++; if (seat.reach >= 0) { o.river++; if (!D.length) o.none++; }
     const boxes = [];
     D.forEach((e, n) => {
@@ -42,6 +42,17 @@ for (const dir of process.argv.slice(2)) {
       for (const st of m.stations) { const q = beside(m, st, d); if (!q) continue; if (!within(d, q[0], q[1], .1) || q[1] * side > d.front + .1) o.crewInRiver++; for (const p of stair(d, q[0], q[1]).slice(1)) if (!within(d, p[0], p[2], .05)) o.crewInRiver++; }
       const v = (d.out - d.back) / 2 * side, p = to(mid, v); boxes.push({ x: p[0], z: p[1], c, s, u: (d.xe - d.xs) / 2 + d.flare, v: (d.out + d.back) / 2, m });
     });
+    if (plan) {                                                              // over every bridge near the town: from bank to bank, on its deck, and only while it is built
+      const K = plan.walk, b = out.bridges, W = T.walls([]), built = new Map(); for (const { way } of all(i)) for (const c of way.crossings) if (c.kind === 'bridge' && !c.sea) built.set(c.id, c);
+      for (const c of built.values()) {
+        const rel = v => [v[0] * T.X[0] + v[1] * T.X[1] + v[2] * T.X[2], v[0] * T.Z[0] + v[1] * T.Z[1] + v[2] * T.Z[2]], k = 1 / (c.place[0] * T.Y[0] + c.place[1] * T.Y[1] + c.place[2] * T.Y[2]) / M, [x, z] = rel(c.place).map(v => v * k); if (Math.hypot(x, z) > 200) continue;
+        let near = false; for (let q = 0; q < K.x.length; q++) if (K.deck[q] && Math.hypot(K.x[q] - x, K.z[q] - z) < c.length) near = true; if (!near) continue; let [u, w] = rel(c.dir); const l = Math.hypot(u, w); u /= l; w /= l; const far = c.length / 2 + 14;
+        const A = T.clear([x - u * far, z - w * far], W), B = T.clear([x + u * far, z + w * far], W); b.met++; Site.crossings = () => built; const way = T.way(A[0], A[1], B[0], B[1], W); Site.crossings = () => new Map(); const without = T.way(A[0], A[1], B[0], B[1], W);
+        const wet = P => { let n = 0, p = [A[0], A[1], null]; for (const q of P) { const L = Math.hypot(q[0] - p[0], q[1] - p[1]), m = Math.ceil(L * 2) || 1; for (let j = 1; j <= m; j++) { const t = j / m, X = p[0] + (q[0] - p[0]) * t, Z = p[1] + (q[1] - p[1]) * t; if (T.bank(X, Z) < 0) { const ya = p[2] ?? T.y(p[0], p[1]), yb = q[2] ?? T.y(q[0], q[1]), y = ya + (yb - ya) * t, h = T.rise(T.water(X, Z).level, X, Z); if (p[2] === null && q[2] === null || y < h + .2) n++; } } p = q; } return n; };
+        if (!way) b.none++; else { b.walked++; if (wet(way)) b.wet++; if (way.some(q => q[2] !== null && T.bank(q[0], q[1]) < 0)) b.deck++; } if (without && wet(without)) b.air++;
+      }
+      Site.crossings = () => built;
+    }
     if (!plan) continue; const W = T.walls(boxes), doors = T.solid().filter(b => b.cat === 0 && b.door && /hut|gable|hip|hall/.test(b.kind) && T.counts[0] > b.index).map(b => T.clear([b.ox + b.s * b.door, b.oz + b.c * b.door], W, .35)), w = out.ways;
     for (let n = 0; n < 40; n++) {
       const a = doors[Math.floor(rnd(n, uid) * doors.length)], b = doors[Math.floor(rnd(n, uid + .5) * doors.length)]; if (!a || a === b) continue; w.asked++; const L = T.way(...a, ...b, W); if (!L) { w.none++; continue; }

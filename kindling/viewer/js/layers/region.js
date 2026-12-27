@@ -32,7 +32,7 @@ const COLS = 12, STEP = 12, SLOTS = 96;
 // by quality: towns laid out; metres from the eye where houses are but roofs in the cloth; every tree up to `all`, the last at `far`,
 // standing ones up to `stand`, in full up to `full`; room for trees painted and for each kind standing; plants by the wayside
 const TIER = [
-  { towns: 40, house: 3600, all: 1000, stand: 1800, far: 9000, full: 170, trees: 9000, up: 5000, tufts: 700 },
+  { towns: 40, house: 3600, all: 1000, stand: 1800, far: 9000, full: 170, trees: 12000, up: 5000, tufts: 700 },
   { towns: 60, house: 4600, all: 1400, stand: 2500, far: 10000, full: 260, trees: 14000, up: 7000, tufts: 1600 },
   { towns: 80, house: 6000, all: 1900, stand: 3400, far: 12000, full: 500, trees: 24000, up: 12000, tufts: 3600 },
   { towns: 96, house: 8000, all: 2600, stand: 4600, far: 15000, full: 900, trees: 40000, up: 20000, tufts: 5200 }];
@@ -310,19 +310,19 @@ export function create(ctx) {
   const mark = (set, x, y, z) => { for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) set.add(box(x + a * BOX * .7, y + b * BOX * .7, z + c * BOX * .7)); };
   const tree = (a, o, x, y, z, up, size, least, rank, born) => { a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = up; a[o + 4] = size; a[o + 5] = least; a[o + 6] = rank; a[o + 7] = born; };
   function* gather(dist) {
-    const J = 1 - wood.live, set = wood.sets[J], A = stamps[J].array, B = standing[J], fa = view.a.field('forest'), fb = view.b.field('forest'), at = set.at.copy(rig.focus), room = 25 + dist * 190; let n = 0, work = 0; const near = [0, 0], far = [0, 0], towns = [];
+    const J = 1 - wood.live, set = wood.sets[J], A = stamps[J].array, B = standing[J], fa = view.a.field('forest'), fb = view.b.field('forest'), at = set.at.copy(rig.focus), room = 25 + dist * 110; let n = 0, total = 0, work = 0; const up3 = [0, 0], near = [0, 0], far = [0, 0], towns = [];
     for (const s of wood.list.slice()) {
       const t = s.t; if (!t) continue; if (s.born === undefined) { s.born = shot() ? -99 : U.uNow.value + .2; if (!shot()) wood.fresh = performance.now() + 1500; } const share = Math.min(1, (wood.all * 1.1 / Math.max(1, s.away - 660)) ** 2), most = Math.min(t.n, Math.ceil(t.n * (share * 1.24 + .03))), road = roadsIn(s); towns.length = 0; for (const q of slots) if (q.uid >= 0 && q.plan && span3(q.dir.x - s.dir[0], q.dir.y - s.dir[1], q.dir.z - s.dir[2]) < (q.plan.reach + 700) * M) towns.push(q); yield;
       for (let k = 0; k < most; k++) {
-        if ((++work & 63) === 0) yield; const o3 = k * 3, x = t.dir[o3], y = t.dir[o3 + 1], z = t.dir[o3 + 2], least = t.least[k], up = t.up[k]; if (!inView(x, y, z, up, room, T.far)) continue;
+        if ((++work & 63) === 0) yield; const o3 = k * 3, x = t.dir[o3], y = t.dir[o3 + 1], z = t.dir[o3 + 2], least = t.least[k], up = t.up[k]; if (!inView(x, y, z, up, room, T.far)) continue; const h = 1 + up * RELIEF * M, away = span3(x * h - E.x, y * h - E.y, z * h - E.z) / M; if (k / t.n > Math.min(1, (wood.all * 1.13 / away) ** 2) * 1.24 + .03) continue;      // too late in the list to be seen from here
         if (Math.max(grid.sample(fa, x, y, z), grid.sample(fb, x, y, z)) / 255 + .01 < least || road.size && road.has(box(x, y, z))) continue; let off = false;
         for (const q of towns) { const dx = (x - q.dir.x) / M, dy = (y - q.dir.y) / M, dz = (z - q.dir.z) / M, a = dx * q.X.x + dy * q.X.y + dz * q.X.z, b = dx * q.Z.x + dy * q.Z.y + dz * q.Z.z, R = q.plan.reach + 8; const d2 = a * a + b * b; if (d2 < R * R && (d2 < (q.radius * 1.5) ** 2 && seedOf(t.id[k], 77) > .10 + .9 * smooth(q.radius * .75, q.radius * 1.5, Math.sqrt(d2)) || q.plan.cleared.at(a, b, q.counts, 1.5 + t.size[k] * 2.5))) { off = true; break; } } if (off) continue;
         const id = t.id[k], side = 32768, i = id % side, j = Math.floor(id / side) % side, needle = Math.abs(z) * 1.25 + up / 3800 + (seedOf(i >> 5, j >> 5, 7) - .5) * .5 + (seedOf(i, j, 9) - .5) * .22 > .62 ? 1 : 0, rank = k / t.n - 2 * needle;
-        if (n < T.trees) tree(A, n++ * 8, x - at.x, y - at.y, z - at.z, up, t.size[k], least, rank, s.born); const r = 1 + up * RELIEF * M, away = span3(x * r - E.x, y * r - E.y, z * r - E.z) / M;
-        if (away < T.stand * 1.25 && near[needle] + far[needle] < T.up) tree(B[needle].array, (away < T.full ? near[needle]++ : T.up - 1 - far[needle]++) * 8, x - at.x, y - at.y, z - at.z, up, t.size[k], least, rank, s.born);
+        total++; if (n < T.trees) tree(A, n++ * 8, x - at.x, y - at.y, z - at.z, up, t.size[k], least, rank, s.born);
+        if (away < T.stand * 1.05 && up3[needle]++ < T.up) tree(B[needle].array, (away < T.full ? near[needle]++ : T.up - 1 - far[needle]++) * 8, x - at.x, y - at.y, z - at.z, up, t.size[k], least, rank, s.born);
       }
     }
-    wood.thin = n >= T.trees || near[0] + far[0] >= T.up || near[1] + far[1] >= T.up ? Math.max(.4, wood.thin * .85) : n < T.trees * .6 ? Math.min(1, wood.thin * 1.08) : wood.thin; set.n = n; set.near = near; set.far = far; const send = (b, from, k) => { if (k) b.addUpdateRange(from * 8, k * 8); }, all = [stamps[J], ...B]; for (const b of all) b.clearUpdateRanges(); send(stamps[J], 0, n); for (const q of [0, 1]) { send(B[q], 0, near[q]); send(B[q], T.up - far[q], far[q]); } for (const b of all) if (b.updateRanges.length) b.needsUpdate = true; showTrees(J);
+    { const full = Math.max(total / T.trees, up3[0] / T.up, up3[1] / T.up); if (full > 1 || full < .78 && wood.thin < 1) { const was = wood.thin; wood.thin = clamp(was * Math.sqrt(.88 / Math.max(full, .1)), .2, 1); wood.again = Math.abs(wood.thin - was) > .004; } } set.n = n; set.near = near; set.far = far; const send = (b, from, k) => { if (k) b.addUpdateRange(from * 8, k * 8); }, all = [stamps[J], ...B]; for (const b of all) b.clearUpdateRanges(); send(stamps[J], 0, n); for (const q of [0, 1]) { send(B[q], 0, near[q]); send(B[q], T.up - far[q], far[q]); } for (const b of all) if (b.updateRanges.length) b.needsUpdate = true; showTrees(J); stats.thin = wood.thin; stats.wanted = total;
   }
   let clearKey = '', treesOn = false;
   function woods(dist) {
@@ -330,8 +330,8 @@ export function create(ctx) {
     cone.ty = Math.tan(rig.fov * Math.PI / 360) * (1.02 + 2 * Math.max(Math.abs(rig.shift.y) / view.h, Math.abs(rig.shift.x) / view.w)); cone.tx = cone.ty * view.w / view.h; const moved = span3(E.x - wood.eye.x, E.y - wood.eye.y, E.z - wood.eye.z) / M;
     if (tick % 5 === 0 || shot() || moved > dist * 200) look(dist);
     if (tick % 20 === 0 || !clearKey || shot()) { clearKey = `${ctx.roads?.version}`; for (const s of slots) if (s.uid >= 0 && s.near < 14) clearKey += `|${s.uid}:${s.plan?.v}:${Array.from(s.counts, x => Math.ceil(x)).join()}`; }
-    let k = `${view.a.i}|${view.b.i}|${clearKey}|${T.all * wood.thin}`; for (const s of wood.list) if (s.t) k += '|' + s.key + ':' + s.v;
-    if (!wood.job && (k !== wood.key && (shot() || ctx.app.headSpeed < 3 || moved > dist * 60) || moved > dist * 60 || rig.back.dot(wood.back) < .9985 || Math.abs(Math.log(dist / (wood.dist || 1))) > .12)) { wood.key = k; wood.eye.copy(E); wood.back.copy(rig.back); wood.dist = dist; wood.job = gather(dist); }
+    let k = wood.now; if (tick % 5 === 0 || shot() || !k) { k = `${view.a.i}|${view.b.i}|${clearKey}|${T.all * wood.thin}`; for (const s of wood.list) if (s.t) k += '|' + s.key + ':' + s.v; wood.now = k; }
+    if (!wood.job && (k !== wood.key && (shot() || ctx.app.headSpeed < 3 || moved > dist * 60) || moved > dist * 60 || rig.back.dot(wood.back) < .9985 || Math.abs(Math.log(dist / (wood.dist || 1))) > .12)) { wood.key = k; wood.eye.copy(E); wood.back.copy(rig.back); wood.dist = dist; wood.job = gather(dist); wood.again = false; }
     if (wood.job) { const t0 = performance.now(), until = t0 + (shot() ? 1e9 : ctx.app.phone ? 1.6 : 2.5); do if (wood.job.next().done) { wood.job = null; break; } while (performance.now() < until); stats.treeMs = Math.max(stats.treeMs * .98, performance.now() - t0); }
     const s = wood.sets[wood.live], a = treeOwn.uAt.value; a.set(s.at.x - E.x, s.at.y - E.y, s.at.z - E.z); treesOn = s.n > 0; treeKinds.forEach((k, q) => { k.full.visible = s.near[q] > 0; k.plain.visible = s.far[q] > 0; });
     if (performance.now() < (wood.fresh || 0) || Math.abs(view.t - (wood.t ?? -9)) > .3) { wood.t = view.t; paint.touch(); }
@@ -396,7 +396,8 @@ export function create(ctx) {
   const put = (s, x, z, up, yaw) => { it.dir.copy(s.dir).addScaledVector(s.X, x * M).addScaledVector(s.Z, z * M).normalize(); it.up = up === null ? 0 : (up - Math.max(0, ctx.surface.metres(it.dir))) * RELIEF; const d = it.dir, n = Math.abs(d.z) < .99999 ? up2.splice(0, 3, -d.z * d.x, -d.z * d.y, 1 - d.z * d.z) && up2 : [1, 0, 0], ex = -d.y, ey = d.x, a = yaw, fx = Math.cos(a) * s.X.x - Math.sin(a) * s.Z.x, fy = Math.cos(a) * s.X.y - Math.sin(a) * s.Z.y, fz = Math.cos(a) * s.X.z - Math.sin(a) * s.Z.z, l = Math.sqrt(1 - d.z * d.z) || 1; it.yaw = Math.atan2((fx * ex + fy * ey) / l, (fx * n[0] + fy * n[1] + fz * n[2]) / l); };
   function items(kind, visit) {
     it.kind = kind; if (!group.visible) return;
-    if (kind === 'house' || kind === 'works') for (const s of byUid.values()) { const o = s.slot * COLS * 4; if (!(rows[o + 3] > 0)) continue; s.plan.items.forEach((t, i) => { const [k, x, z, yaw, size, height, cat, index, seed, up] = t, b = BODY[k]; if (b[5] !== KINDS[kind]) return; it.alpha = stands(o, cat, index) * rows[o + 3]; if (it.alpha < .02) return; put(s, x, z, up, yaw); it.what = k; it.id = `${s.uid}:${i}`; it.size[0] = b[2] * (k === 'weir' ? size : Math.max(size, .4)); it.size[1] = b[1] * height; it.size[2] = b[3] * (k === 'weir' ? 1 : size); if (it.size[1] <= 0) it.size[1] = 1.3; visit(it); }); }
+    if (kind === 'house' || kind === 'works') for (const s of byUid.values()) { const o = s.slot * COLS * 4; if (!(rows[o + 3] > 0)) continue; s.plan.items.forEach((t, i) => { const [k, x, z, yaw, size, height, cat, index, seed, up] = t, b = BODY[k]; if (b[5] !== KINDS[kind]) return; it.alpha = stands(o, cat, index) * rows[o + 3]; if (it.alpha < .02) return; put(s, x, z, up, yaw); if (it.up > 0) it.up = Math.max(0, it.up - (k === 'mill' ? 1.5 : 1) * height); it.what = k;      // the walls go on below the floor, down into the ground
+      it.id = `${s.uid}:${i}`; it.size[0] = b[2] * (k === 'weir' ? size : Math.max(size, .4)); it.size[1] = b[1] * height; it.size[2] = b[3] * (k === 'weir' ? 1 : size); if (it.size[1] <= 0) it.size[1] = 1.3; visit(it); }); }
     if (kind === 'field') for (const s of byUid.values()) { const o = s.slot * COLS * 4; s.plan.ground.forEach((g, i) => { if (g[10] !== PAINT.field) return; it.alpha = stands(o, g[6], g[7]) * rows[o + 3] * (1 - clamp(rows[o + 12] - g[9], 0, 1)); if (it.alpha < .02) return; put(s, g[0], g[1], null, g[2]); it.what = 'field'; it.id = `${s.uid}:f${g[7]}`; it.size[0] = g[4]; it.size[1] = 0; it.size[2] = g[5]; visit(it); }); }
     if (kind === 'road') for (const s of byUid.values()) { const o = s.slot * COLS * 4; s.plan.ways.forEach((g, i) => { it.alpha = stands(o, g[10], g[11]) * rows[o + 3]; if (it.alpha < .02) return; put(s, (g[0] + g[2]) / 2, (g[1] + g[3]) / 2, null, Math.atan2(-(g[3] - g[1]), g[2] - g[0])); it.what = 'street'; it.id = `${s.uid}:s${i}`; it.size[0] = g[13] - g[12]; it.size[1] = 0; it.size[2] = g[9]; visit(it); }); }
     if (kind === 'tree' && treesOn) { const s = wood.sets[wood.live], A = stamps[wood.live].array; for (let i = 0; i < s.n; i++) {
@@ -410,7 +411,7 @@ export function create(ctx) {
     masked = kind; U.uAlone.value = kind === null ? 0 : 1; const all = new Map(); group.traverse(o => { if (o.isMesh) all.set(o, true); });
     if (kind === null) { for (const [o] of all) if (o.layers.mask === 0) o.layers.set(0); paint.only(null); return; }
     const on = new Set(kind === 'tree' ? treeKinds.flatMap(k => [k.full, k.plain]) : kind === 'bridge' ? [...spans.values()].map(b => b.mesh) : kind === 'house' || kind === 'works' ? KIND.filter(k => BODY[k][5] === KINDS[kind]).map(k => meshes[k]) : []);
-    for (const [o] of all) if (on.has(o)) o.layers.set(0); else o.layers.disableAll(); paint.only(KINDS[kind] ?? 0);
+    for (const [o] of all) if (on.has(o)) o.layers.set(0); else o.layers.disableAll(); paint.only(KINDS[kind] ?? 99);
   }
 
   const offs = [bus.on('data', e => { if (e.name === 'sites') census(); if (e.name === 'events') ledger(); if (e.name === 'designs') kinds.clear(); }), bus.on('quality', q => { T = TIER[q]; U.uStand.value = T.house; roomForTrees(); wild.land = null; dirty = true; }),
@@ -450,7 +451,7 @@ export function create(ctx) {
       return best === null || d < .12 ? null : { kind: 'site', id: best, distance: bd + 2 };                    // people and machines win when they are hit exactly
     },
     warm() { return [[cloth, small], [sample, null]]; },
-    ready() { return !group.visible || !dirty && !waiting && source.settled && !wood.job && !(wood.list.length && wood.missing) && !wild.job && performance.now() > (wood.fresh || 0) && paint.ready; },
+    ready() { return !group.visible || !dirty && !waiting && source.settled && !wood.job && !(wood.again && wood.list.length) && !(wood.list.length && wood.missing) && !wild.job && performance.now() > (wood.fresh || 0) && paint.ready; },
     dispose() {
       offs.forEach(f => f()); scene.remove(group); sample.geometry.dispose(); sample.material.dispose(); small.dispose(); for (const root of [group, cloth]) root.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); for (const k of KIND) for (const g of pools[k].geos) g.dispose(); siteTex.dispose(); paint.uniforms.uPaintOn.value = 0; if (ctx.app.closed) paint.dispose(); paint.scene = null; paint.kinds.clear(); paint.prepare = null; if (ctx.region === api) ctx.region = null;
     }

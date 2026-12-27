@@ -46,7 +46,7 @@ export function create(ctx) {
   const group = new THREE.Group(); group.name = 'yard'; group.visible = false; group.matrixAutoUpdate = false; scene.add(group);
   let looks = null, T, yard, ground, puffs, cut, parts = [], machines = [], free = [], uid = -1, key = '', epoch = 0, job = 0, busy = false, tick = 0, W = null, site = null, failed = new Set(), masked = null, moved = 0, places = null, veil = 0, next = -1;
   const lamps = Array.from({ length: 4 }, () => ({ x: 0, y: 0, z: 0, power: 0 }));
-  const source = ctx.land ||= new LandSource(grid); if (Town.route) { Site.route = Town.route; Site.foot = Town.FOOT; }
+  const source = ctx.land ||= new LandSource(grid); if (Town.route) { Site.route = Town.route; Site.foot = Town.FOOT; } Site.crossings = () => ctx.roads?.crossings;
 
   function kit() {
     looks = looks || makeLooks(data.mats); T = TIER[ctx.opts.quality]; const rows = T.most + SPARE;
