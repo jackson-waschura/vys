@@ -653,10 +653,9 @@ def _trade(e, c, b, at, who, m, causes, here):
     far = f", {_n(d)} km apart" if math.isfinite(d) and d >= 5 else ""
     foe = c.foes(b, e)
     was = next((y for y in c.recent["trade_opened"] if {y["a"], y["b"]} == {e["a"], e["b"]}), None)
-    if was:
-        return f"{at} and {x} trade again", f"Goods move between {at} and {x}{far} once more. They first traded in year {was['step'] // YEAR + 1}.", \
-            f"Their peoples had fought {_years(e['step'] - foe['step'])} before." if foe else ""
-    return f"{at} and {x} begin to trade", f"Goods begin to move between {at} and {x}{far}.", "It is the first trade on record." if not c.mags["trade_opened"] else "", \
+    before = f"Such a trade between them first opened in year {was['step'] // YEAR + 1}." if was else ""
+    # the event tells of a week's load after a time with next to nothing. A trickle of a few kilos may have gone on for years
+    return f"{at} and {x} open a trade route{' again' if was else ''}", f"In one week 20 kg of goods or more go between {at} and {x}{far}. Lately hardly anything did.", before, \
         f"Their peoples had fought {_years(e['step'] - foe['step'])} before." if foe else ""
 
 
@@ -693,7 +692,8 @@ def _collapse(e, c, b, at, who, m, causes, here):
     why = f"{b.person(dead['a'])} had just died." if dead else f"{b.person(gone['b'])} had just left with {_share(gone['mag'])} of the following." if gone else ""
     # mag = lost share * height / (height + 40), and more than .55 of the height is lost
     low = 40 * m / max(1 - m, .02)
-    return f"The leader at {at} loses most followers", f"Whoever led from {at} once had {_n(low)} followers or more. Now it is less than half as many.", why, \
+    # it is counted by place: the leader may have lost them, or died, or only moved elsewhere and kept every one
+    return f"No great leader lives at {at} any more", f"Whoever led from {at} once had {_n(low)} followers or more. Nobody who lives there now leads half as many.", why, \
         _after([x for x in causes if x is not dead], e, b)
 
 

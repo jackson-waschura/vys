@@ -224,7 +224,7 @@ def test_a_machine_kept_for_its_side_work():
     b.designs[2]["effect"][1][0] = .3                                  # grinds on the side
     town = lambda u, use: dict(uid=u, pop=50, led=5, d0=2, n0=3, u0=use)
     odd = [e for f in range(12) for e in season(b, f, rows(*(town(u, 0) for u in range(4)))) if e["story"] == "other_use"]
-    assert len(odd) == 1 and "kept for grinding" in odd[0]["title"]
+    assert len(odd) == 1 and "kept for grinding" in odd[0]["title"] and "in the last two years" in odd[0]["text"]      # it looks back that far
     b = full()
     b.designs[2] = design(2, 0, 1.)
     assert not [e for f in range(12) for e in season(b, f, rows(*(town(u, 7) for u in range(4)))) if e["story"] == "other_use"]
@@ -492,7 +492,32 @@ def test_two_places_begin_to_trade_once():
     b.teller = None                                            # so that small news has entries too
     a, = say(b, 100, ("trade_opened", 0, 0, 1, .5))
     c, = say(b, 900, ("trade_opened", 1, 1, 0, .5))
-    assert "begin to trade" in a["title"] and "trade again" in c["title"] and "first traded in year 2" in c["text"]
+    assert "again" not in a["title"] and a["title"].endswith("open a trade route") and c["title"].endswith("again") and "first opened in year 2" in c["text"]
+    assert "first trade" not in a["text"] and "begin" not in a["text"]             # a few kilos a week are never reported
+
+
+def test_a_place_that_comes_back_is_not_called_larger_than_ever():
+    """It had 100 people once, longer ago than the storyteller looks back."""
+    b = full()
+    size = [100] * 8 + [38] * 74 + [10] * 14 + [60] * 4
+    told = [e for f, n in enumerate(size) for e in season(b, f, rows(dict(uid=0, pop=n), dict(uid=1, pop=50)))]
+    back, = [e for e in told if e["story"] == "comeback"]
+    assert "had 40 people in year" in back["text"] and "Now it has 60, more than in year" in back["text"]
+
+
+def test_the_one_who_brought_the_most_followers_is_named():
+    b = full()
+    b.teller = None
+    *_, e = say(b, 500, ("merge", 0, 10, 11, .4), ("merge", 0, 10, 12, .05), ("leader_rises", 0, 10, 0, .5))
+    assert f"{b.person(11)} had brought in" in e["text"]
+
+
+def test_a_leader_who_moved_house_has_not_lost_followers():
+    """A collapse is counted by place, and in five of six cases on two planets the leader had only moved away with everybody."""
+    b = full()
+    b.teller = None
+    e, = say(b, 500, ("collapse", 0, 0, -1, .4))
+    assert "No great leader lives at" in e["title"] and "loses" not in e["title"]
 
 
 def raids(b, lords, until, taken=lambda f: False):

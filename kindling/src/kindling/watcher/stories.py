@@ -208,7 +208,7 @@ def other_use(T, book, c, now):
         yield dict(kind="machine_built", key=f"other_use:{i}:{use}", mag=min(len(places) / max(len(now.pop), 1) + .2, 1), design=d, uid=x["maker_uid"], causes=[book.born_of.get(d, -1)],
                    site=max(places, key=lambda u: (now.pop[u], u)), touch=sum(now.pop[u] for u in places),
                    say=(f"Not for {words.JOB[i]}: {x['name']} is kept for {words.JOB[use]}", f"{x['name']} {does(i, amount)} and, on the side, {does(use, side).removeprefix('can ')}. "
-                        f"In {f'all {count(len(places))}' if len(places) == len(runs) else f'{count(len(places))} of the {count(len(runs))}'} places that run it, the side work is what saves people the most time."))
+                        f"In {f'all {count(len(places))}' if len(places) == len(runs) else f'{count(len(places))} of the {count(len(runs))}'} places that have run it in the last two years, the side work is what saves people the most time."))
 
 
 def extinct(T, book, c, now):
@@ -494,7 +494,7 @@ def comeback(T, book, c, now):
         if before[0] < max(35, .06 * now.total) or n < before[0] or sum(x[0] <= .55 * before[0] and x[1] > before[1] for x in series) < 8:
             continue
         yield dict(kind="pop_record", key=T.anew(f"comeback:{u}", 40), mag=min(1 - low / before[0], 1), site=u, touch=n, causes=[e["id"] for e in book.events if e.get("key", "").startswith(f"downfall:{u}#")][-1:], say=(
-            f"{book.site(u)} comes back", f"{book.site(u)} had {_n(before[0])} people in year {before[1] // YEAR + 1} and only {_n(low)} {f'in year {when // YEAR + 1}' if when // YEAR > before[1] // YEAR else 'before that year was out'}. Now it has {_n(n)}, more than before." if n > 1.1 * before[0] else
+            f"{book.site(u)} comes back", f"{book.site(u)} had {_n(before[0])} people in year {before[1] // YEAR + 1} and only {_n(low)} {f'in year {when // YEAR + 1}' if when // YEAR > before[1] // YEAR else 'before that year was out'}. Now it has {_n(n)}, more than in year {before[1] // YEAR + 1}." if n > 1.1 * before[0] else
             f"{book.site(u)} had {_n(before[0])} people in year {before[1] // YEAR + 1} and only {_n(low)} {f'in year {when // YEAR + 1}' if when // YEAR > before[1] // YEAR else 'before that year was out'}. Now it has {_n(n)} again."))
 
 

@@ -132,7 +132,7 @@ def causes(e, c, book):
         old = _predecessor(book, e["a"], e["step"], 4)
         add(next((x for x in _back(c, "leader_dies", e, 17) if x["a"] == old), None) if old is not None else None)
         for how in ("conquest", "merge"):                            # new followers
-            add(next((x for x in _back(c, how, e, 4) if x["a"] == e["a"]), None))
+            add(max((x for x in _back(c, how, e, 4) if x["a"] == e["a"]), key=lambda x: x["mag"], default=None))         # whoever brought the most
     elif k == "collapse":
         add(next((x for x in _back(c, "leader_dies", e, 4) if x["b"] == e["a"]), None))
         left = [x for x in _back(c, "split", e, 1) if book.cast.get(x["a"], {}).get("site_uid") == e["a"]]

@@ -699,7 +699,7 @@ def test_a_great_workshop_is_not_taken_apart_in_an_afternoon():
 
 
 def test_no_more_machines_than_people_to_work_them():
-    w = edit(designs(world(), d10=dict(lift=12., crew=2.)), want=wish(lift=.97))
+    w = edit(designs(world(), d10=dict(lift=6., crew=2., wood=100.)), want=wish(lift=.97))
     w = w.replace(water=w.water.replace(moist=w.water.moist * 0 + .05), life=w.life.replace(farm=w.life.farm * 0 + .5))
     w = edit(w, stock=w.sites.stock.at[:, K.WOOD].set(500.))
     for _ in range(12):
