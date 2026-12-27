@@ -167,6 +167,7 @@ def test_an_edit_moves_nothing_far_away(flaws):
 
 def test_the_source_never_leaves_one_waiting(flaws):
     s = flaws["source"]
+    assert s["lateAnswer"]                                      # nothing is not an answer for a square of ground
     assert s["early"] == 6 and s["earlyBefore"] and s["sameEarly"]                                      # the planet before the first land, and it does not jump
     assert s["last"] == "edit14" and 2 < s["shown"] <= 15 and s["nulls"] == 0                           # edits faster than it builds
     assert s["forgot"] and s["raised"] < 30 and s["none"] and s["after"] and s["held"] <= 8.5                 # raised: its place among 60, where it was the 55th

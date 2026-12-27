@@ -86,7 +86,7 @@ export class LandSource {
     const version = this.shown, road = ROADS.has(t.q.do); if (road) this.roads = true; const from = this.now;
     this.send({ ...t.q, version }, h, (r, error) => {
       if (road) this.roads = false; if (this.asked.get(t.key) !== t) { this.pump(); return; }
-      if (this.now !== from && !error && !(t.at && this.unchanged(version, t.at))) { this.line.push(t); this.pump(); return; }          // the land changed under it: once more
+      if (!error && (t.at && !r || this.now !== from && !(t.at && this.unchanged(version, t.at)))) { this.line.push(t); this.pump(); return; }          // the land changed under it, or had gone already (a square is never nothing): once more
       t.done = true; if (error) this.asked.delete(t.key); else { t.size = bytes(r); this.held += t.size; for (const [k, e] of this.asked) { if (this.held <= this.keep) break; if (e.done && e !== t) this.drop(k, e); } } t.give(r ?? null); this.pump();
     });
   }

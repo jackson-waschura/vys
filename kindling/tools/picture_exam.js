@@ -51,7 +51,7 @@ async function browse(rec, view = PHONE, query = {}) {
     await page.addScriptTag({ path: path.join(HERE, 'page.js') });
     const next = () => got.length ? Promise.resolve(got.shift()) : new Promise((ok, no) => { const t = setTimeout(() => no(new Error('no picture came back')), 240000); wait.push(d => { clearTimeout(t); ok(d); }); });
     const B = { page, errors, silent: answered ? NEED.filter(k => !answered.includes(k)) : [], call: (name, ...a) => page.evaluate(([n, a]) => window.__exam[n](...a), [name, a]),
-      go: async p => { if (!await B.call('go', p)) errors.push(`never settled: ${JSON.stringify(p)}`); },
+      go: async p => { if (!await B.call('go', p)) errors.push(`never settled: ${JSON.stringify(p)}, waiting for ${await B.call('why')}`); },
       take: async o => { const w = next(); await B.call('take', o); const b = await w, n = b.indexOf(10), h = JSON.parse(b.subarray(0, n)), S = { cam: h.cam, compass: h.compass, items: h.items, masks: {}, warps: {}, heights: {} }; let at = n + 1;
         for (const p of h.parts) { const size = p.type === 'Float32Array' ? 4 : 1, raw = b.subarray(at, at + p.length * size); at += p.length * size; const a = size === 4 ? new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length)) : new Uint8Array(raw); const { W, H } = h.cam;
           if (p.name.startsWith('warp:')) S.warps[p.name.slice(5)] = a; else if (p.name.startsWith('heights:')) S.heights[p.name.slice(8)] = { ...p, a }; else if (['colour', 'nudge', 'holes'].includes(p.name)) S[p.name] = { W, H, a }; else S.masks[p.name] = { W, H, a }; }

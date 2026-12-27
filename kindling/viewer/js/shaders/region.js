@@ -348,7 +348,7 @@ float come(float born) { return smoothstep(0., .9, uNow - born); }
 float shown(float rank, float d) { float s = uThin.x * uThin.x * ${SPREAD} / (d * d * max(rank, .001)); return smoothstep(1., ${SPREAD}, s) * (1. - smoothstep(uThin.y * .62, uThin.y, d)); }`;
 const TREE_ATTR = 'in vec4 aT, aU;       // offset from the anchor (unit sphere), metres above the sea | size 0..1, least forest, rank 0..1 (- 2: a needle tree), when it was first drawn\n';
 /** Height of a tree in metres from its size 0..1. */
-const TALL = `float tallOf(float size, float needle) { float s = size * size * (3. - 2. * size); return needle > .5 ? mix(7., 20., s) : mix(6., 16.5, s); }`;
+const TALL = `float tallOf(float size, float needle) { float s = size * size * (3. - 2. * size); return needle > .5 ? mix(7., 18., s) : mix(6., 16.5, s); }`;
 export const TREE_VERT = `${FIELD_GLSL}${VMATH}${TREE_SHARED}${TALL}${TREE_ATTR} in vec4 aPart;
 uniform vec3 uAt; uniform float uWild, uTall; uniform vec4 uWildAt;
 out vec3 vRel, vN, vD, vCol; out float vY; flat out vec2 vW; flat out float vFade;

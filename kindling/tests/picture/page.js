@@ -14,6 +14,8 @@
     try { for (let i = 0; performance.now() - t0 < limit; i++) { frame(ms); await tick(); if (i >= least && app.settled > 5) { ok = true; break; } } } finally { quiet = false; }
     return ok;
   };
+  /** What it is still waiting for, in words. */
+  X.why = () => { const q = ctx.globe?.squares, s = ctx.land && ctx.landSource || q?.source; return JSON.stringify({ not: app.layers.filter(l => !l.off && l.ready && !l.ready()).map(l => l.name), waits: !!app.landWaits, colours: app.tex.settled, squares: q && { missing: q.missing, wanted: q.wanted.size, come: q.come.length, fading: q.fading, easing: q.easing.size, tight: +q.tight.toFixed(2), held: q.held, count: q.count }, land: s && { settled: s.settled, line: s.line.length, asked: s.waiting, busy: s.crew.map(c => c.busy), roads: s.roads } }); };
   X.beat = ms => { quiet = false; frame(ms); };
   X.go = async (p, limit) => {
     if (p.hour !== undefined) { ctx.opts.sun = 'fixed'; ctx.opts.hour = p.hour; }
