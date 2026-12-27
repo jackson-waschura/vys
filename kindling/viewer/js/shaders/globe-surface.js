@@ -218,7 +218,7 @@ void main() {
 
   // ---- light. A measure is read by day, at night too
   float nl = mix(dot(d, uSunDir), max(dot(d, uSunDir), .5), over), day = smoothstep(-.10, .20, nl), bold = mix(4.6, 2.4, smoothstep(160., 1.5, uEyeH));          // map relief is drawn bolder from afar
-  vec3 G = slope * bold * mix(.10, 1., ground) + (T1 * (net.b - .5) + T2 * (net.a - .5)) * 1.1 * uHaveDye * (1. - near) * ground;
+  vec3 G = slope * bold * mix(.10 * smoothstep(20., 200., uEyeH), 1., ground) + (T1 * (net.b - .5) + T2 * (net.a - .5)) * 1.1 * uHaveDye * (1. - near) * ground;
   if (uEyeH > 30.) G += noise(d * 13. + noise(d * 5.).xyz).xyz * .055 * smoothstep(30., 300., uEyeH);                       // the drape of the silk
   G += ((w2.xyz * .06 + w3.xyz * .10 + w4.xyz * .13 + w5.xyz * .14) * (1. + snow * 1.1) + (w6.xyz * .15 + w7.xyz * .16 + w8.xyz * .13) * (1. - snow * .72)) * ground * (.5 + rock)          /* snow lies in long drifts and fills what is small */ + crown.xyz * wood * .55 * (1. - floor_) + (w7.xyz * .16 + (w1.xyz * .05 + w2.xyz * .06 + w3.xyz * .07 + w4.xyz * .08 + w5.xyz * .08 + w6.xyz * .07) * (1. + ice * 1.2)) * (1. - ground);
   // woods stand up from the ground like stitches on silk: lit on one side, a shadow on the other
