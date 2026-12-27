@@ -57,6 +57,11 @@ def weight(t):
     return f"{_two(t)} t" if t >= .995 else f"{_two(1000 * t)} kg" if t >= .000995 else f"{_two(1e6 * t)} g"
 
 
+def _folk(n):
+    """'about' is left to the caller: '45 people', 'one person'."""
+    return "one person" if round(n) == 1 else f"{_n(n)} people"
+
+
 def _share(m):
     """A fraction in words that promise no more than two digits."""
     m = min(max(m, 0.), 1.)
@@ -102,7 +107,7 @@ def stuff(book, slot):
     m = next((m for m in reversed(book.mats) if m["slot"] == slot), None)
     if m is None or 0 <= slot < 4:
         return book.material(slot)
-    made = book.made_from(m["src"]) if m["src"][0] < 0 or book.plain_stuff(m["src"][0]) != book.plain_stuff(slot) else ""
+    made = book.made_from(m["src"]) if all(s < 0 or book.plain_stuff(s) != book.plain_stuff(slot) for s in m["src"][:2]) else ""      # never 'metal made from metal'
     return f"{m['name']} ({book.plain_stuff(slot)}{' ' + made if made else ''})"
 
 
@@ -117,25 +122,32 @@ def spot(book, uid, step):
     return f"the {book.site(uid)} camp" if young(book, uid, step) else book.site(uid)
 
 
-def nearest(c, book, cell):
-    """(km, uid) of the closest settlement alive at the last frame; (inf, -1) if there is none."""
-    return min(((c.km(book.sites[u]["cell"], cell), u) for u in sorted(book.present) if u in book.sites), default=(math.inf, -1))
+def nearest(c, book, cell, step, but=-1):
+    """(km, uid) of the closest settlement that stood in week `step`; (inf, -1) if there was none. Events are told at the end of
+    their season, and by then others may have been founded and some given up."""
+    return min(((c.km(s["cell"], cell), u) for u, s in sorted(book.sites.items()) if u != but and s["founded_step"] <= step
+                and (u in book.present if s["ended_step"] is None else s["ended_step"] > step)), default=(math.inf, -1))
 
 
 def _near(c, book, cell, step):
     """Where a cell is, told by the closest living settlement."""
     if cell < 0:
         return "in the wilds"
-    km, u = nearest(c, book, cell)
+    km, u = nearest(c, book, cell, step)
     if not math.isfinite(km):
         return "in empty country"
     at = spot(book, u, step)
     return f"at {at}" if km < 15 else f"near {at}" if km < 60 else f"{round(km, -1):.0f} km from {at}"
 
 
-def _standing(e, c, noun, record="worst"):
+def _same_quakes(e, c):
+    """How strong the earlier ones were, for a quake; how badly places were hit, for the damage of one. The two are told as one kind."""
+    return sorted(x["mag"] for x in c.recent["quake"] if (x["a"] >= 0) == (e["a"] >= 0))
+
+
+def _standing(e, c, noun, record="worst", past=None):
     """How it ranks in this planet's own past, as a sentence; '' when there is nothing to say."""
-    k, past = e["kind"], c.mags[e["kind"]]
+    k, past = e["kind"], c.mags[e["kind"]] if past is None else past
     if not past:
         return f"It is the first {noun} on record."
     if len(past) >= 3 and e["mag"] > past[-1]:
@@ -266,7 +278,7 @@ def _site_founded(e, c, b, at, who, m, causes, here):
     make, home = "makes" if n == "one person" else "make", b.home_of(e["site_uid"])
     n = f"{n} {'from ' + b.site(home) if home is not None else 'leave home and' if make == 'make' else 'leaves home and'} {make} camp"
     rest = "Nobody stays behind." if home is not None and home not in b.present else ""
-    km, u = min(((c.km(b.sites[x]["cell"], e["cell"]), x) for x in sorted(b.present) if x in b.sites and x != e["site_uid"]), default=(math.inf, -1))
+    km, u = nearest(c, b, e["cell"], e["step"], e["site_uid"])
     back = c.ruin(b, e)
     if back and e["step"] - back[0] >= 5 * YEAR:
         old = b.site(back[1])
@@ -284,7 +296,10 @@ def _gone_to(c, b, e):
     if to < 0:
         return "Most of its last people died there."
     km = c.km(b.sites.get(to, {}).get("cell", -1), e["cell"])
-    new = e["step"] - b.sites.get(to, {}).get("founded_step", -YEAR) <= K.STEPS_PER_SEASON
+    late = b.sites.get(to, {}).get("founded_step", -YEAR) - e["step"]
+    new = late >= -K.STEPS_PER_SEASON
+    if late > 1:                                               # they were still on the road
+        return f"Most of its last people made camp at {b.site(to)} {_years(late)} later{f', {_n(km)} km away' if math.isfinite(km) and km >= 5 else ''}."
     return f"Most of its last people {'have made camp at' if new else 'went to'} {b.site(to)}{f', {_n(km)} km away' if math.isfinite(km) and km >= 5 else ''}."
 
 
@@ -417,22 +432,25 @@ def _machine_built(e, c, b, at, who, m, causes, here):
         if gap >= 5 * YEAR:
             died = b.cast.get(d["maker_uid"], {}).get("died_step")
             gone = f"{b.person(d['maker_uid'])}, who thought of it, had been dead for {_years(e['step'] - died)}." if died is not None and died < e["step"] - YEAR else ""
-            return f"{name} is built at last", f"{at} builds it, {_years(gap)} after it was thought of{f'. It {what}' if what else ''}.", gone
+            return f"{name} is built at last", f"{at} builds {name}, {_years(gap)} after it was thought of{f'. It {what}' if what else ''}.", gone
         if not c.mags["machine_built"]:
             return f"The first machine goes to work at {at}", f"{at} sets up {name}{f'. It {what}' if what else ''}."
-        return f"{name} goes to work", f"{at} is the first place to build it, {_years(gap)} after it was thought of{f'. It {what}' if what else ''}."
-    return f"{at} builds {name}", f"{at} puts it to work{f'. It {what}' if what else ''}."
+        return f"{name} goes to work", f"{at} is the first place to build {name}, {_years(gap)} after it was thought of{f'. It {what}' if what else ''}."
+    return f"{at} builds {name}", f"{at} puts {name} to work{f'. It {what}' if what else ''}."
 
 
 def _machine_burst(e, c, b, at, who, m, causes, here):
     built = c.machines.get((e["site_uid"], e["design"]))
-    age = f" {at} had used the kind for {_years(e['step'] - built['step'])}." if built else ""
-    return f"{b.design(e['design'])} bursts at {at}", f"The machine flies apart at {at}; whoever stands near can be hurt.{age}", _standing(e, c, "burst machine")
+    again = built and any(x["design"] == e["design"] and x["site_uid"] == e["site_uid"] and x["step"] < built["step"] for x in c.recent["machine_built"])
+    age = f"{at} had {'set the kind up again' if again else 'first set the kind up'} {_years(e['step'] - built['step'])} before." if built else ""
+    # `mag` is its weight and crew, not the harm it did: no ranking from that
+    return f"{b.design(e['design'])} bursts at {at}", f"A copy of {b.design(e['design'])} flies apart at {at}; whoever stands near can be hurt.", age, \
+        "" if c.mags["machine_burst"] else "It is the first burst machine on record."
 
 
 def _machine_worn_out(e, c, b, at, who, m, causes, here):
     lost = "Nobody there knew how to mend it." if m > .5 else ""
-    return f"{at} loses {b.design(e['design'])}", f"The last one at {at} wears out.", lost
+    return f"{at} loses {b.design(e['design'])}", f"The last copy of {b.design(e['design'])} at {at} wears out.", lost
 
 
 def _knowhow_lost(e, c, b, at, who, m, causes, here):
@@ -443,7 +461,7 @@ def _knowhow_lost(e, c, b, at, who, m, causes, here):
         f"It had been known for {_years(e['step'] - d['step'])}." if d else ""
     last = f"{who} was the last who understood {'their own ' + _owner(b, name, e['uid']) if d and d['maker_uid'] == e['uid'] else name}." if e["uid"] >= 0 else f"Nobody is left who understands {name}."
     left = b.copies.get(e["design"], 0)
-    mend = f"Nobody can mend the {'only one' if left < 2 else count(int(left))} still standing." if left else "No copy of it stands any more."
+    mend = f"Nobody can mend the {'only one' if left < 2 else count(int(left)) if left < 20 else _n(left)} still standing." if left else "No copy of it stands any more."
     return f"{name} is forgotten", last, age, mend
 
 
@@ -457,23 +475,27 @@ def _deaths(noun, title, verb):
 def _epidemic(e, c, b, at, who, m, causes, here):
     came = next((x for x in causes if x["kind"] == "epidemic"), None)
     via = f"{spot(b, came['a'], e['step'])}, which trades with {at}, had fallen ill {_years(e['step'] - came['step'])} earlier." if came else ""
-    size = f", home to {_n(here)} people" if here else ""
+    size = f", home to {_folk(here)}" if here else ""
+    was = next((x for x in reversed(c.recent["epidemic"]) if x["a"] == e["a"]), None)
+    if was and e["step"] - was["step"] < YEAR / 2:             # one illness that ebbed for a while
+        return f"Sickness flares up again at {at}", f"The sickness that took hold {_years(e['step'] - was['step'])} before flares up again at {at}{size}.", via
     return f"Sickness at {at}", f"Sickness takes hold at {at}{size}.", via, _standing(e, c, "epidemic"), _after(causes, e, b)
 
 
 def _quake(e, c, b, at, who, m, causes, here):
     if e["a"] >= 0:
         how = "levels much of" if m > .5 else "cracks walls all over" if m > .2 else "rattles"
-        size = f", home to {_n(here)} people" if here and m > .2 else ""
+        size = f", home to {_folk(here)}" if here and m > .2 else ""
         src = next((x for x in causes if x["kind"] == "quake" and x["a"] < 0), None)
-        force = f"An earthquake of magnitude {5 + 4 * src['mag']:.1f}, {_n(c.km(src['cell'], e['cell']))} km away, {how} {at}{size}." if src else f"The shaking {how} {at}{size}."
-        return f"The earthquake hits {at}", force, _standing(e, c, "earthquake damage") if m > .2 and c.local.get(("quake", c.subject(e))) else ""
+        far = c.km(src["cell"], e["cell"]) if src else 0.
+        force = f"An earthquake of magnitude {5 + 4 * src['mag']:.1f}, {f'{_n(far)} km away' if far >= 5 else 'right beneath it'}, {how} {at}{size}." if src else f"The shaking {how} {at}{size}."
+        return f"The earthquake hits {at}", force, _standing(e, c, "earthquake damage", past=_same_quakes(e, c)) if m > .2 and c.local.get(("quake", c.subject(e))) else ""
     M = 5 + 4 * m
     near = _near(c, b, e["cell"], e["step"])
     up = next((x for x in causes if x["kind"] == "god_act"), None)
     size = "magnitude 9 or more" if m >= .995 else f"magnitude {M:.1f}"
-    past = c.mags["quake"]
-    big = _standing(e, c, "earthquake", "strongest") if not past or m > past[-1] else ""
+    past = _same_quakes(e, c)
+    big = _standing(e, c, "earthquake", "strongest", past) if not past or m > past[-1] else ""
     return f"Earthquake {near}", f"The ground breaks {near}, {size}.", big, "The strain was put there from outside." if up else ""
 
 
@@ -487,6 +509,10 @@ def _eruption(e, c, b, at, who, m, causes, here):
 def _nature(word, says, noun, record="worst"):
     def f(e, c, b, at, who, m, causes, here):
         near = _near(c, b, e["cell"], e["step"])
+        if e["kind"] == "drought":                             # told again only because the fields were short of water again
+            was = next((x for x in reversed(c.recent["drought"]) if c.km(x["cell"], e["cell"]) < 60), None)
+            if was and e["step"] - was["step"] < 3 * YEAR:
+                return f"The drought {near} is not over", f"The fields {near} are short of water again, {_years(e['step'] - was['step'])} after the last time.", _standing(e, c, noun, record)
         wave = "An earthquake under the sea sent the wave." if e["kind"] == "flood" and any(x["kind"] == "quake" for x in causes) else ""
         return f"{word} {near}", says.format(near=near), wave, _standing(e, c, noun, record), "" if wave else _after(causes, e, b)
     return f
@@ -547,7 +573,7 @@ def _split(e, c, b, at, who, m, causes, here):
     elif won:
         why = f"{old} had taken them by force {_years(e['step'] - won['step'])} before." if c.fought(won) else f"They had given in to {old} without a fight {_years(e['step'] - won['step'])} before."
     n = c.moved(b, e)
-    size = f"about {_n(n)} people" + (f", {_share(m)} of all who followed {old}" if m < .92 else f", nearly all who followed {old}") if n else f"{_share(m)} of those who followed {old}"
+    size = (f"about {_n(n)} people" if n > 1.5 else "nobody else") + (f", {_share(m)} of all who followed {old}" if m < .92 else f", nearly all who followed {old}") if n else f"{_share(m)} of those who followed {old}"
     return (f"{new} breaks with {old}" if not dead or dead["a"] != e["a"] else f"{new} will not follow {old}'s heir", f"{new}{f', {t},' if t else ''} leaves and takes {size}.",
             f"{old} is {new}'s parent." if b.cast.get(e["b"], {}).get("mum", -1) == e["a"] else f"{old} is {new}'s child." if kin else "", why,
             "It is the first time a people has split." if not c.mags["split"] else "")
@@ -571,7 +597,7 @@ def _sizes(c, b, e, place):
     """The two sides in numbers, as far as the last count of people tells them."""
     seat = b.cast.get(e["a"], {}).get("site_uid", -1)
     us, them = b.pop.get(seat), b.pop.get(place)
-    return f"{b.site(place)} has {_n(them)} people; {b.site(seat)}, where {b.person(e['a'])} lives, has {_n(us)}." if us and them and seat != place else ""
+    return f"{b.site(place)} has {_folk(them)}; {b.site(seat)}, where {b.person(e['a'])} lives, has {_n(us) if us > 1 else 'one'}." if us and them and seat != place else ""
 
 
 def _before(c, b, e):
@@ -626,6 +652,10 @@ def _trade(e, c, b, at, who, m, causes, here):
     d = c.km(b.sites.get(e["a"], {}).get("cell", -1), b.sites.get(e["b"], {}).get("cell", -1))
     far = f", {_n(d)} km apart" if math.isfinite(d) and d >= 5 else ""
     foe = c.foes(b, e)
+    was = next((y for y in c.recent["trade_opened"] if {y["a"], y["b"]} == {e["a"], e["b"]}), None)
+    if was:
+        return f"{at} and {x} trade again", f"Goods move between {at} and {x}{far} once more. They first traded in year {was['step'] // YEAR + 1}.", \
+            f"Their peoples had fought {_years(e['step'] - foe['step'])} before." if foe else ""
     return f"{at} and {x} begin to trade", f"Goods begin to move between {at} and {x}{far}.", "It is the first trade on record." if not c.mags["trade_opened"] else "", \
         f"Their peoples had fought {_years(e['step'] - foe['step'])} before." if foe else ""
 
@@ -640,7 +670,7 @@ def _material(e, c, b, at, who, m, causes, here):
         return f"New material: {name}", f"{at} makes something new."
     a, z, p = x["src"]
     if a >= 0 and b.plain_stuff(a) == b.plain_stuff(e["a"]):
-        return f"{name}: {b.plain_stuff(a)}, worked further", f"{at} makes it by {_BY[PROCESSES[p]]} {b.material(a)}{f' with {b.plain_stuff(z)}' if z >= 0 else ''}."
+        return f"{name}: {b.plain_stuff(a)}, worked further", f"{at} makes {name} by {_BY[PROCESSES[p]]} {b.material(a)}{f' with {b.plain_stuff(z)}' if z >= 0 else ''}. It is still {b.plain_stuff(a)}."
     text = (x.get("text") or "").rstrip(".")
     plain = b.plain_stuff(e["a"])
     how = f" by {_BY[PROCESSES[p]]} {b.plain_stuff(a)}{f' with {b.plain_stuff(z)}' if z >= 0 else ''}" if a >= 0 and 0 <= p < len(PROCESSES) else ""
@@ -664,7 +694,7 @@ def _collapse(e, c, b, at, who, m, causes, here):
     # mag = lost share * height / (height + 40), and more than .55 of the height is lost
     low = 40 * m / max(1 - m, .02)
     return f"The leader at {at} loses most followers", f"Whoever led from {at} once had {_n(low)} followers or more. Now it is less than half as many.", why, \
-        _after([x for x in causes if x is not dead], e, b), "No place had fallen so far before." if len(c.mags["collapse"]) >= 3 and m > c.mags["collapse"][-1] else ""
+        _after([x for x in causes if x is not dead], e, b)
 
 
 def _god_act(e, c, b, at, who, m, causes, here):

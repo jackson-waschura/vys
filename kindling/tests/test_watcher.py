@@ -311,6 +311,279 @@ def test_stories_bear_old_recordings_without_the_new_columns():
     assert "stories" not in b.warned and all(0 <= e["score"] <= 1 for e in b.events)
 
 
+# --- every entry must be true, agree with the later ones and make sense on its own -----------------------------------------
+
+def test_a_people_whose_last_leader_lives_has_not_died_out():
+    """`Book` gives a people its name back when the leader it lost breaks free: nothing told in between may say it is gone."""
+    def end(dead):
+        b = full()
+        b.cast[11]["site_uid"] = 1
+        b.pop = {0: 90, 1: 60}
+        for f in range(200, 212):                              # 11 leads the second place, then follows 10 for more than a year
+            r = rows(dict(uid=0, pop=90, root_uid=10), dict(uid=1, pop=60, root_uid=11 if f < 205 else 10))
+            b._allegiance(r, 13 * f)
+            if f == 200:
+                p = b.root2pid[11]
+                b.peoples[p]["founded_step"] = 0
+            if f == 206 and dead:
+                b.cast[11]["died_step"] = 13 * f
+            told = [e for e in season(b, f, r) if e["story"] == "people_end"]
+            if told:
+                break
+        b._allegiance(rows(dict(uid=0, pop=90, root_uid=10), dict(uid=1, pop=60, root_uid=11)), 13 * 213)
+        return told[0], b.peoples[p], b
+    e, p, b = end(dead=False)
+    assert p["ended_step"] is None                             # they are back, under the same name
+    assert "no more" not in e["title"] and "died out" not in e["text"] and "no leader of their own" in e["title"]
+    assert f"{b.person(11)}, who led them last, is still alive" in e["text"] and "year 52" in e["text"]
+    e, p, _ = end(dead=True)
+    assert "are no more" in e["title"] and "died out in year 52" in e["text"]
+
+
+def machine_books():
+    """Four places that run a spinner on the side as a grinder, long enough for every story about machines."""
+    b = full()
+    b.designs[2] = design(2, 0, 1.)
+    b.designs[2]["effect"][1][0] = .3
+    return b, lambda n: rows(*(dict(uid=u, pop=50, led=5, d0=2 if n else -1, n0=n, u0=0 if n else -1) for u in range(4)))
+
+
+def test_texts_about_a_machine_name_it():
+    b, at = machine_books()
+    told = [e for f in range(12) for e in season(b, f, at(20))]
+    told += [e for f in range(12, 30) for e in season(b, f, at(0))]
+    assert {"other_use", "spread", "extinct"} <= {e["story"] for e in told}
+    for e in told:
+        if e["story"] in ("other_use", "spread", "extinct"):
+            assert b.design(2) in e["text"].lower(), e
+            assert "It can" not in e["text"], e
+    b = book()
+    b.designs[2] = design(2, 10, 1.)
+    for k, step, m in (("machine_built", 90, .5), ("machine_built", 90 + 52 * 40, .5), ("machine_burst", 2200, .4), ("machine_worn_out", 2300, .6)):
+        e, = say(b, step, (k, 0, 2, 0, m))
+        assert b.design(2) in e["text"], e
+
+
+def test_a_machine_that_stands_nowhere_is_not_called_the_last():
+    b, at = machine_books()
+    told = [e for f in range(30) for e in season(b, f, at(20 if f < 12 else 0)) if e["story"] == "extinct"]
+    e, = told                                                  # somebody may set it up again: that has happened on every planet
+    assert "last of" not in e["title"].lower() and "any more" in e["title"]
+
+
+def test_a_copy_is_the_50th_only_once():
+    b, at = machine_books()
+    b.designs[2]["effect"][1][0] = 0.
+    seen = [e["title"] for f, (n, k) in enumerate([(13, 4)] * 3 + [(2, 4)] * 3 + [(11, 5)] * 3) for e in
+            season(b, f, rows(*(dict(uid=u, pop=50, d0=2, n0=n) for u in range(k)))) if e["story"] == "spread"]
+    assert sum("50th" in t for t in seen) == 1 and len(seen) == 2 and "five places" in seen[1], seen
+
+
+def test_a_burst_machine_is_as_old_as_it_was_last_set_up():
+    b = full()
+    b.designs[2] = design(2, 10, 1.)
+    say(b, 90, ("machine_built", 0, 2, 0, .5))
+    a, = say(b, 90 + 52 * 14, ("machine_burst", 0, 2, 0, .4))
+    say(b, 900, ("machine_worn_out", 0, 2, 0, .2))
+    say(b, 950, ("machine_built", 0, 2, 0, .5))
+    c, = say(b, 976, ("machine_burst", 0, 2, 0, .9))
+    assert "first set the kind up 14 years before" in a["text"] and "set the kind up again 6 months before" in c["text"]
+    for i in range(6):
+        c, = say(b, 980 + i, ("machine_burst", 0, 2, 0, .91 + .01 * i))
+        assert "worst" not in c["text"]                        # `mag` is what the machine weighs, not the harm it did
+
+
+def test_the_nearest_place_stood_at_the_time():
+    b = full()
+    b.sites[0]["ended_step"] = 995                             # given up a week before
+    b.present -= {0}
+    for u, cell, step in ((7, 3, 1000), (8, 2, 1006)):
+        b.add_site(u, cell, step, .1)
+        b.present.add(u)
+    c = chronicle(b)
+    assert words.nearest(c, b, 3, 1000, 7)[1] == 1             # not 8, which is closer but was founded later in the season
+    assert words.nearest(c, b, 2, 1006, 8)[1] == 7
+    assert words.nearest(c, b, 0, 990)[1] == 0                 # still there in that week, though not at the end of the season
+
+
+def test_those_who_left_for_a_place_founded_later_were_on_the_road():
+    b = full()
+    b.add_site(7, 40, 1008, .1)
+    b.present = {0, 1, 2, 7}
+    b.track({u: 3 for u in range(10, 16)})
+    b.track({u: 7 for u in range(10, 16)})
+    b.sites[3]["ended_step"] = 1000
+    e, = say(b, 1000, ("site_abandoned", 200, 3, -1, .9))
+    assert f"made camp at {b.site(7)} a few weeks later" in e["text"]
+
+
+def test_a_place_of_one_has_one_person():
+    b = book()
+    b.cast[10]["site_uid"], b.pop = 0, {0: 1, 1: 1}
+    e, = say(b, 100, ("raid", 1, 10, 11, .9))
+    assert f"{b.site(1)} has one person" in e["text"] and "1 people" not in e["text"]
+    e, = say(b, 110, ("epidemic", 1, 1, -1, .9))
+    assert "home to one person" in e["text"]
+
+
+def test_a_quake_is_measured_against_quakes_and_damage_against_damage():
+    b = book()
+    for i in range(4):
+        say(b, 100 + i, ("quake", 0, -1, -1, .3 + .1 * i))
+    say(b, 110, ("quake", 0, 0, -1, .95))
+    e, = say(b, 120, ("quake", 0, -1, -1, .9))                 # weaker than the damage above is large
+    assert "strongest of five" in e["text"], e
+    b = full()
+    b.pop = {0: 200}
+    hit = say(b, 100, ("quake", 0, -1, -1, .6), ("quake", 0, 0, -1, .7))[-1]
+    assert "right beneath it" in hit["text"] and "0 km" not in hit["text"]
+
+
+def test_stuff_is_not_explained_by_itself():
+    b = full()
+    b.plain_stuff = lambda slot: {20: "hard metal", 21: "clean coal", 22: "hard metal"}.get(slot, "ore")
+    b.mats = [{"slot": 22, "src": [21, 20, 4], "name": "remorelul"}]
+    assert words.stuff(b, 22) == "remorelul (hard metal)"
+    b.mats = [{"slot": 22, "src": [21, -1, 4], "name": "remorelul"}]
+    assert "clean coal" in words.stuff(b, 22)
+
+
+def test_stuff_worked_further_is_named():
+    b = book()
+    b.plain_stuff = lambda slot: "grain" if slot in (0, 22) else "burnable dust"
+    b.mats = [{"slot": 22, "src": [0, 21, 4], "name": "skanholmine"}]
+    e, = say(b, 100, ("new_material", 0, 22, 0, .5))
+    assert "makes skanholmine by" in e["text"] and "makes it" not in e["text"]
+
+
+def test_a_town_of_machines_claims_only_what_is_counted():
+    b = full()
+    b.designs[2] = design(2, 0, 1.)
+    b.pop = dict.fromkeys(range(8), 100)
+    r = rows(dict(uid=0, pop=20, power=9., d0=2, n0=12), *(dict(uid=u, pop=100) for u in (1, 2, 3)), *(dict(uid=u, pop=100) for u in (0, 1, 2)))
+    r[4:, 0] = [4, 5, 6]
+    for u in (4, 5, 6):
+        b.add_site(u, 300 + u, 0, .1)
+    e, = [e for f in range(10) for e in season(b, f, r) if e["story"] == "machine_town"]
+    assert "machine it has most of is machine 2, with twelve copies" in e["text"] and "most of the work" not in e["text"]
+
+
+def test_a_loss_of_followers_is_not_called_a_place_that_fell():
+    b = book()
+    for i in range(5):
+        e, = say(b, 100 + 600 * i, ("collapse", 0, 0, -1, .3 + .1 * i))
+        assert "No place" not in e["text"]
+
+
+def test_sickness_and_drought_that_come_back_are_not_new():
+    b = full()
+    b.pop = {0: 200}
+    a, = say(b, 500, ("epidemic", 0, 0, -1, .5))
+    c, = say(b, 503, ("epidemic", 0, 0, -1, .6))
+    d, = say(b, 503 + 52 * 25, ("epidemic", 0, 0, -1, .9))
+    assert "takes hold" in a["text"] and "flares up again" in c["title"] and "a few weeks before" in c["text"] and "again" not in d["title"]
+    a, = say(b, 2000, ("drought", 0, -1, -1, .5))
+    c, = say(b, 2026, ("drought", 0, -1, -1, .6))
+    assert "sets in" in a["text"] and "is not over" in c["title"] and "sets in" not in c["text"]
+
+
+def test_two_places_begin_to_trade_once():
+    b = full()
+    b.teller = None                                            # so that small news has entries too
+    a, = say(b, 100, ("trade_opened", 0, 0, 1, .5))
+    c, = say(b, 900, ("trade_opened", 1, 1, 0, .5))
+    assert "begin to trade" in a["title"] and "trade again" in c["title"] and "first traded in year 2" in c["text"]
+
+
+def raids(b, lords, until, taken=lambda f: False):
+    """A season-by-season tale of raids on the second place; `lords(f)` is who comes in a season, or None."""
+    told = []
+    for f in range(1, until):
+        b.pop = {0: 200, 1: 50}
+        n = len(b.events)
+        for lord in lords(f):
+            say(b, 13 * f - 5, ("raid", 1, lord, 11, .4), *[("conquest", 1, lord, 11, .2)] * taken(f))
+        season(b, f, rows(dict(uid=0, pop=200), dict(uid=1, pop=50)))
+        told += b.events[n:]
+    return told
+
+
+def two_peoples():
+    b = full()
+    b.peoples = {5: {"name": "the Strong", "folk": 0., "founded_step": 0, "ended_step": None, "roots": [[0, 10]], "from": None},
+                 6: {"name": "the Bold", "folk": 0., "founded_step": 0, "ended_step": None, "roots": [[0, 12]], "from": None}}
+    b.root2pid, b.cast[11]["site_uid"] = {10: 5, 12: 6}, 1
+    return b
+
+
+def test_a_row_of_raids_says_who_followed_whom():
+    b = two_peoples()
+    e = [e for e in raids(b, lambda f: [10] * (f in (2, 4, 6)), 8, lambda f: f == 4) if e.get("story") == "feud"][-1]
+    assert f"Once {b.site(1)} was beaten and had to follow the Strong." in e["text"]
+    b = two_peoples()
+    e = [e for e in raids(b, lambda f: [10] * (f in (2, 4, 6)), 8, lambda f: True) if e.get("story") == "feud"][-1]
+    assert f"{b.site(1)} had to follow the Strong three times" in e["text"]
+
+
+def test_a_place_is_not_in_peace_while_others_raid_it():
+    b = two_peoples()
+    e, = [e for e in raids(b, lambda f: [10] * (f in (2, 4, 6)) + [12] * (f == 40), 60) if e.get("story") == "feud_over"]
+    assert "in peace" not in e["title"] and "but others have" in e["text"]
+
+
+def test_raiders_who_lost_their_leader_are_not_just_quiet():
+    b = two_peoples()
+    b.peoples[5]["ended_step"] = 300
+    e, = [e for e in raids(b, lambda f: [10] * (f in (2, 4, 6)), 60) if e.get("story") == "feud_over"]
+    assert "since year 6 they have had no leader of their own" in e["text"]
+
+
+def test_the_restless_are_told_with_the_years_they_were_counted_in():
+    b = full()
+    b.ranks = {11: 30}
+    for i in range(6):
+        say(b, 100 + 20 * i, ("split" if i % 2 else "merge", 0, 10, 11, .1))
+    e, = [e for e in season(b, 17, rows(dict(uid=0, pop=50), dict(uid=1, pop=60))) if e["story"] == "restless"]
+    assert "six times in ten years" in e["title"] and "each time" not in e["text"] and "today" in e["text"]
+
+
+def test_a_short_past_is_not_called_twenty_years():
+    b = full()
+    def one(f, ladder):
+        return rows(*(dict(uid=u, pop=40, root_uid=10 + u, led=35, deep=9 if u == 3 and ladder else 4, direct=12) for u in range(4)))
+    told = [e for f in range(1, 40) for e in season(b, f, one(f, True)) if e["story"] == "deep"]
+    assert told and "20 years" not in told[0]["text"] and "has ever had" in told[0]["text"]
+
+
+def test_the_largest_place_for_most_of_a_time():
+    def over(gap):
+        b = full()
+        size = lambda f: (60 if gap <= f < gap + 3 else 100, 80 if f < 60 else 140)
+        e, = [e for f in range(1, 70) for e in season(b, f, rows(*(dict(uid=u, pop=n) for u, n in enumerate((*size(f), 30))))) if e["story"] == "eclipse"]
+        return e["text"]
+    assert "ten years or more" in over(-9) and "most of the last twelve years" in over(40)
+
+
+def test_a_recording_told_again_sees_each_season_as_it_was():
+    """The tables of a finished recording know only the end: a people that was away for a while must be away while it is told."""
+    from kindling.watcher import again
+    class Frame:
+        def __init__(self, r):
+            self.sites = r
+        def site(self, name):
+            return self.sites[:, COL[name]]
+        def person(self, name):
+            return np.array([10, 11]) if name == "uid" else np.array([0, 1]) if name == "site_uid" else np.zeros(2)
+    b, away = full(), []
+    for f in range(1, 9):
+        r = rows(dict(uid=0, pop=90, root_uid=10), dict(uid=1, pop=60, root_uid=10 if 3 <= f < 6 else 11))
+        again._close(b, f, 13 * f, 0, Frame(r))
+        if f == 1:
+            p = b.root2pid[11]
+        away.append(b.peoples[p]["ended_step"])
+    assert away == [None, None, 39, 39, 39, None, None, None] and len(b.peoples) == 2
+
+
 # --- causes -----------------------------------------------------------------------------------------------------------
 
 def test_causes_check_place_time_and_subject():

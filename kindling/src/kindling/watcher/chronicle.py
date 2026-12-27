@@ -269,8 +269,7 @@ class Chronicle:
         return False
 
     def near(self, book, e):
-        return min(((self.km(book.sites[u]["cell"], e["cell"]), u) for u in sorted(book.present) if u in book.sites and u != e["site_uid"]),
-                   default=(math.inf, -1))
+        return words.nearest(self, book, e["cell"], e["step"], e["site_uid"])
 
     # --- surprise -----------------------------------------------------------------------------------------------------
     def rarity(self, e):
@@ -405,7 +404,7 @@ def describe_event(e, book):
     pop = getattr(book, "pop", None)
     causes = links.causes(e, c, book)
     title, text = words.tell(e, c, book, causes, pop)
-    far = words.nearest(c, book, e["cell"])[0] if e["site_uid"] < 0 and e["cell"] >= 0 else 0.
+    far = words.nearest(c, book, e["cell"], e["step"])[0] if e["site_uid"] < 0 and e["cell"] >= 0 else 0.
     score = float(f"{c.score(e, pop, far, book):.3g}")
     fold = book.teller is not None and c.small(e, book, pop, far)
     c.learn(e, None if fold else score)

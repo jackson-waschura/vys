@@ -38,22 +38,26 @@ def retell(run_dir, stories=True):
     b.answered = {int(k) for k, v in (r.why or {}).items() if v.get("verdict") not in (None, "luck", "unclear")}
     b.old_ids, was = {}, {e["id"]: e for e in r.events}
     b.mats, said = [], {}
-    everyone, sites, designs, peoples = r.cast, r.sites, r.designs, r.peoples
-    b.peoples = {}
+    everyone, sites, designs = r.cast, r.sites, r.designs
     rows, at, step0 = _raw(r), 0, m["step0"]
     met = sorted(everyone.items(), key=lambda z: z[1]["seen_step"])
     made = sorted(designs.values(), key=lambda d: (d["step"], d["id"]))
     first = sorted(sites.items(), key=lambda z: z[1]["founded_step"])
     i = j = k = 0
+
+    def meet(u):
+        if u in everyone and u not in b.cast:
+            b.cast[u] = {**everyone[u], "died_step": None, "text": ""}
+            b.cast[u].pop("people", None)
+
     for f in range(len(r)):
         x, step = r.frame(f), r.step(f)
         while i < len(met) and met[i][1]["seen_step"] <= step:
-            u, c = met[i]
-            b.cast[u] = {**c, "died_step": None, "text": ""}
-            b.cast[u].pop("people", None)
+            meet(met[i][0])
             i += 1
         while j < len(made) and made[j]["step"] <= step:
             d = made[j] = dict(made[j])
+            meet(d["maker_uid"])                               # shown in no frame yet, perhaps
             if "effect" in d:                                  # a machine is called by the work it saves most, as today
                 d["name"], d["what"] = b.call_it(d["maker_uid"], d["source"], d["effect"])
             b.designs[d["id"]] = d
@@ -73,10 +77,6 @@ def retell(run_dir, stories=True):
         for q in m["mats"]:
             if q["alive_from_frame"] == f:
                 b.mats.append({"made": b.made_from(q["src"]), **q})
-        for p, v in peoples.items():
-            if v["founded_step"] <= step:
-                end = v["ended_step"]
-                b.peoples[p] = {**v, "roots": [z for z in v["roots"] if z[0] <= step], "ended_step": end if end is not None and end <= step else None}
         todo = []
         while at < len(rows) and (rows[at][0] < step or (rows[at][0] == step and not rows[at][6]) or f == len(r) - 1):
             todo.append(rows[at])
@@ -105,13 +105,7 @@ def _close(b, f, step, step0, x):
     b.track({int(p): int(c) for p, c in zip(x.person("uid"), x.person("site_uid"))})
     b._count(n)
     b.pop = {int(u): int(p) for u, p in n[:, [0, 2]].tolist()}
-    last = {}
-    for p, v in b.peoples.items():
-        for s, t in v["roots"]:
-            if (s, p) >= last.get(t, (-1, -1)):
-                last[t] = (s, p)
-    b.root2pid = {t: p for t, (_, p) in last.items()}
-    b.site2pid = {int(r[0]): b.root2pid[int(r[4])] for r in n if int(r[4]) in b.root2pid}
+    b._allegiance(n, step)               # season by season as it was seen: the tables of the last frame have forgotten who was gone for a while
     ranks = {int(u): int(k) for u, k in zip(x.person("uid"), x.person("rank"))}
     b.ranks, b._ranks = {**ranks, **b._ranks}, ranks
     k = len(b.events)
