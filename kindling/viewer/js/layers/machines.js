@@ -3,7 +3,8 @@
 // Which machines stand here comes from the recording (site fields d0..d5, n0..n5); how each is built and how fast its
 // parts turn from designs.json; how hard it is working now from its measured power at the nearest test conditions, the
 // weather in the cell, and the speed of its river, by the simulation's own rule. A town with hundreds of machines shows
-// at most a dozen, each kind at least once.
+// at most a dozen, each kind at least once, and the same ones on every device: its quality only says how finely they are
+// modelled, how sharp their shadows are and how many wisps make up their smoke.
 //
 // Where they stand is worked out in machine/site.js from the land and the town's plan alone. Neither the camera nor the
 // device nor what was looked at before has a say: they only decide whether a machine is drawn, and it comes and goes point by point.
@@ -27,16 +28,16 @@ import { build, digging } from '../machine/build.js';
 import { conditions, sortOf } from '../machine/compile.js';
 import { makeLooks, dye } from '../machine/looks.js';
 import { soil, drive } from '../machine/show.js';
-import { Site, PLACE } from '../machine/site.js';
+import { Site, PLACE, MANY, wanted as listed, copies } from '../machine/site.js';
 import { plan as docked } from '../machine/pit.js';
 export { GIRTH } from '../machine/site.js';
 
 const TIER = [
-  { most: 5, copies: 2, detail: .55, shadow: 512, lamps: 2, puffs: 260, px: 256 },
-  { most: 7, copies: 2, detail: .75, shadow: 1024, lamps: 3, puffs: 420, px: 256 },
-  { most: 10, copies: 3, detail: 1, shadow: 1536, lamps: 4, puffs: 700, px: 384 },
-  { most: 12, copies: 3, detail: 1.25, shadow: 2048, lamps: 4, puffs: 900, px: 512 }];
-const FAR = 2.4, FLAT = 5.4, SPARE = 3, SEEN = [2.6, 4.4];             // km from which a yard is set up; m of level ground; rows for those that go while others come; px of 5 m
+  { detail: .55, shadow: 512, lamps: 2, puffs: 260, px: 256 },
+  { detail: .75, shadow: 1024, lamps: 3, puffs: 420, px: 256 },
+  { detail: 1, shadow: 1536, lamps: 4, puffs: 700, px: 384 },
+  { detail: 1.25, shadow: 2048, lamps: 4, puffs: 900, px: 512 }];
+const FAR = 2.4, FLAT = 5.4, SPARE = 3, ROWS = MANY + SPARE, LAMPS = 4, SEEN = [2.6, 4.4];             // km from which a yard is set up; m of level ground; rows for those that go while others come; px of 5 m
 const FLOW = [.1, 1e4];                                                // m3/s at river byte 1 and 255 (history/observe.py)
 const cl = (x, a, b) => Math.min(b, Math.max(a, x)), smooth = (a, b, x) => { x = cl((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
 
@@ -45,15 +46,17 @@ export function create(ctx) {
   const v = new THREE.Vector3(), ax = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], origin = new THREE.Vector3(), sun = new THREE.Vector3();
   const group = new THREE.Group(); group.name = 'yard'; group.visible = false; group.matrixAutoUpdate = false; scene.add(group);
   let looks = null, T, yard, ground, puffs, cut, parts = [], machines = [], free = [], uid = -1, key = '', epoch = 0, job = 0, busy = false, tick = 0, W = null, site = null, failed = new Set(), masked = null, moved = 0, places = null, veil = 0, next = -1;
-  const lamps = Array.from({ length: 4 }, () => ({ x: 0, y: 0, z: 0, power: 0 }));
+  const lamps = Array.from({ length: LAMPS }, () => ({ x: 0, y: 0, z: 0, power: 0 }));
   const source = ctx.land ||= new LandSource(grid); if (Town.route) { Site.route = Town.route; Site.foot = Town.FOOT; } Site.crossings = () => ctx.roads?.crossings;
 
   function kit() {
-    looks = looks || makeLooks(data.mats); T = TIER[ctx.opts.quality]; const rows = T.most + SPARE;
-    yard = new Yard(ctx.renderer, looks, { shadow: T.shadow, lamps: T.lamps, machineRows: rows }); free = Array.from({ length: rows }, (_, i) => rows - 1 - i);
-    ground = new Ground(yard, group, { size: 26, n: 14, px: T.px, tiles: rows }); cut = new Cut(scene); puffs = new Puffs(yard, group, { most: T.puffs, share: T.puffs > 400 ? 1 : .7 });
+    looks = looks || makeLooks(data.mats); T = TIER[ctx.opts.quality]; yard = new Yard(ctx.renderer, looks, { shadow: T.shadow, lamps: LAMPS, machineRows: ROWS }); free = spare();
+    ground = new Ground(yard, group, { size: 26, n: 14, px: T.px, tiles: ROWS }); cut = new Cut(scene); puffs = new Puffs(yard, group, { most: 1300 });
   }
-  function clear() { parts.forEach(p => p.dispose()); machines.forEach(m => { m.pit?.dispose(); }); parts = []; machines = []; free = Array.from({ length: (T?.most || 0) + SPARE }, (_, i) => (T?.most || 0) + SPARE - 1 - i); puffs?.clear(); ground?.count(0); cut?.begin(); cut?.end(); W = ctx.workshop = site = null; group.visible = false; job++; busy = false; key = ''; uid = -1; veil = 0; }
+  const spare = () => Array.from({ length: ROWS }, (_, i) => ROWS - 1 - i);
+  /** Finer or coarser, but nothing goes: what is modelled already stays as it is until its machine leaves. */
+  function requality() { if (!yard) return; T = TIER[ctx.opts.quality]; yard.sharp(T.shadow); smoke(); }
+  function clear() { parts.forEach(p => p.dispose()); machines.forEach(m => { m.pit?.dispose(); }); parts = []; machines = []; free = spare(); puffs?.clear(); ground?.count(0); cut?.begin(); cut?.end(); W = ctx.workshop = site = null; group.visible = false; job++; busy = false; key = ''; uid = -1; veil = 0; }
   function scrap() { clear(); cut?.dispose(); cut = null; puffs?.dispose(); ground?.dispose(); yard?.dispose(); yard = null; }
 
   // ---- frame ----------------------------------------------------------------------------------------------------
@@ -77,13 +80,11 @@ export function create(ctx) {
   }
   /** What stands in the town of row r, in an order that hardly changes from year to year: by design, first ones before seconds. */
   function wanted(r) {
-    const t = view.a.sites, kinds = [], out = [], n = {};
-    for (let i = 0; i < 6; i++) { const k = t.at(r, S['n' + i]), d = data.designById.get(t.at(r, S['d' + i])); if (k > 0 && d && !failed.has(d.id)) kinds.push({ d, k, sort: sortOf(d), copies: Math.min(3, Math.ceil(Math.log2(k + 1))) }); }
-    kinds.sort((a, b) => a.d.id - b.d.id);
-    for (let c = 0; c < 3; c++) for (const q of kinds) if (c < q.copies) { const sort = q.sort === 'water' && !(site?.seat.reach >= 0) ? 'crew' : q.sort; n[sort] ??= 0; out.push({ design: q.d, copy: c, kind: sort, n: n[sort]++ }); }
-    return out.filter(w => w.copy < T.copies).slice(0, T.most);                  // a small device leaves out the last, it does not move the others
+    const t = view.a.sites, kinds = [];
+    for (let i = 0; i < 6; i++) { const k = t.at(r, S['n' + i]), d = data.designById.get(t.at(r, S['d' + i])); if (k > 0 && d && !failed.has(d.id)) kinds.push({ d, k, sort: sortOf(d) }); }
+    return listed(kinds, site?.seat.reach >= 0);
   }
-  const slotKey = r => { let s = ''; for (let i = 0; i < 6; i++) { const n = view.a.sites.at(r, S['n' + i]); if (n > 0) s += `${view.a.sites.at(r, S['d' + i])}x${Math.min(T.copies, Math.ceil(Math.log2(n + 1)))} `; } return s; };
+  const slotKey = r => { let s = ''; for (let i = 0; i < 6; i++) { const n = view.a.sites.at(r, S['n' + i]); if (n > 0) s += `${view.a.sites.at(r, S['d' + i])}x${copies(n)} `; } return s; };
 
   // ---- setting up the yard -----------------------------------------------------------------------------------------------
   /** Make what stands here agree with row r of the recording: what is right stays, the rest comes and goes. */
@@ -114,10 +115,10 @@ export function create(ctx) {
         let m; try { m = await build(L.design, looks, T.detail, rest, mode); } catch (e) { if (stop()) return; console.warn('machine', L.design.id, e); failed.add(L.design.id); continue; }
         if (stop()) return; const bytes = m.mesh.n * 38 + m.mesh.idx.byteLength;
         while (!ctx.upload.take(bytes)) { await new Promise(requestAnimationFrame); if (stop()) return; }
-        if (await rest()) return; part = yard.mesh(group, m.mesh, T.copies + SPARE); part.design = L.design; part.mode = mode; part.m = m; part.all = []; parts.push(part);
+        if (await rest()) return; part = yard.mesh(group, m.mesh, ROWS); part.design = L.design; part.mode = mode; part.m = m; part.all = []; parts.push(part);
       }
       if (await rest()) return; while (!free.length) { await new Promise(requestAnimationFrame); if (stop()) return; sweep(); }
-      const it = frame(L, part, s, k); if (it.dock) { const g = await digging(it.dock, (x, z) => site.exact(it.x + it.c * x + it.s * z, it.z + it.c * z - it.s * x) - it.y, T.detail, rest); if (stop()) return; it.pit = yard.mesh(group, g, 1); }
+      const it = frame(L, part, s, k); if (it.dock) { const here = site, g = await digging(it.dock, (x, z) => here.exact(it.x + it.c * x + it.s * z, it.z + it.c * z - it.s * x) - it.y, T.detail, rest); if (stop()) return; it.pit = yard.mesh(group, g, 1); }
       it.row = free.pop(); it.T = L.n * 7.7 + L.design.id * .37; machines.push(it); part.all.push(it); refill(part); smoke(); dress(it);
       W.epoch = ++epoch; if (await rest()) return;
     }
@@ -148,10 +149,10 @@ export function create(ctx) {
     part.all.forEach((it, i) => { part.place.array.set([it.x, it.y, it.z, it.yaw], i * 4); part.misc.array.set([it.row, 1, it.there, 0], i * 4); it.slot = i; if (it.pit) { it.pit.place.array.set([it.x, it.y, it.z, it.yaw]); it.pit.misc.array.set([it.row, 1, it.there, 0]); it.pit.place.needsUpdate = it.pit.misc.needsUpdate = true; it.pit.count(it.there > 0 ? 1 : 0); } });
     part.place.needsUpdate = part.misc.needsUpdate = true; part.count(part.all.length);
   }
-  function smoke() { puffs.clear(); for (const it of machines) { const { x, y, z, c, s } = it; it.rows = it.m.emitters.map(e => puffs.add(e, x + c * e.at[0] + s * e.at[2], y + e.at[1], z + c * e.at[2] - s * e.at[0], c * e.dir[0] + s * e.dir[2], e.dir[1], c * e.dir[2] - s * e.dir[0])); } }
+  function smoke() { let wish = 0; for (const it of machines) for (const e of it.m.emitters) wish += Puffs.wish(e); puffs.share = Math.min(T.puffs > 400 ? 1 : .7, T.puffs / Math.max(1, wish)); puffs.clear(); for (const it of machines) { const { x, y, z, c, s } = it; it.rows = it.m.emitters.map(e => puffs.add(e, x + c * e.at[0] + s * e.at[2], y + e.at[1], z + c * e.at[2] - s * e.at[0], c * e.dir[0] + s * e.dir[2], e.dir[1], c * e.dir[2] - s * e.dir[0])); } }
   /** The trodden earth under a dry machine. */
   function dress(it) {
-    ground.count(T.most + SPARE); if (it.dock) { ground.begin(it.row); ground.end(); } else { const { x, z, c, s } = it; ground.begin(it.row); soil(ground, it.m, (a, b) => [x - it.cx + c * a + s * b, z - it.cz + c * b - s * a], it.yaw, it.row + uid * .1); ground.end(); }
+    ground.count(ROWS); if (it.dock) { ground.begin(it.row); ground.end(); } else { const { x, z, c, s } = it; ground.begin(it.row); soil(ground, it.m, (a, b) => [x - it.cx + c * a + s * b, z - it.cz + c * b - s * a], it.yaw, it.row + uid * .1); ground.end(); }
     for (const m of machines) if (!m.dock && (m === it || !it.dock && Math.hypot(m.cx - it.cx, m.cz - it.cz) < 26)) ground.shape(height, m.row, m.cx, m.cz);
     seat(it);
   }
@@ -191,7 +192,7 @@ export function create(ctx) {
 
   // ---- every frame -------------------------------------------------------------------------------------------------------
   const foot = new THREE.Vector3(), byNear = (a, b) => a.near - b.near, order = [];
-  const offs = [bus.on('quality', () => scrap()), bus.on('data', e => { if (e.name === 'designs' || e.name === 'mats') { looks = null; failed.clear(); scrap(); } if (e.name === 'sites' || e.name === 'grow') places = null; }), source.on(() => { places = null; moved++; })];
+  const offs = [bus.on('quality', requality), bus.on('data', e => { if (e.name === 'designs' || e.name === 'mats') { looks = null; failed.clear(); scrap(); } if (e.name === 'sites' || e.name === 'grow') places = null; }), source.on(() => { places = null; moved++; })];
   let known = 0;
   return {
     update(vw, dt) {

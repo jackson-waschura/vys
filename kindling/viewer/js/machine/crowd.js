@@ -4,7 +4,7 @@ import { Bones } from './shade.js';
 import { bend, FOLK_BODIES, POSE, complexion } from './folk.js';
 import { dye } from './looks.js';
 
-const FAR = 70;                          // metres; beyond it a person is under 30 pixels tall on a phone
+const FAR = [34, 48, 70, 70];            // metres, by quality: beyond it everybody has the simpler figure. At 70 a person is under 30 pixels tall on a phone
 export class Crowd {
   /** figures: [near, far] from build.js */
   constructor(yard, parent, most, [mesh, small]) {
@@ -34,8 +34,8 @@ export class Crowd {
   there(i, t) { const a = this.part.misc.array, o = i * 4 + 2; if (Math.abs(a[o] - t) > .008 || t !== a[o] && (t === 0 || t === 1)) { a[o] = t; this.dirty = true; } }
   bend(i) { bend(this.pose[i], this.bones.data, this.bones.at(i)); }
   /** dist: metres from the eye to the middle of the crowd. */
-  send(n, dist = 0) {
-    const p = this.part; if (dist > FAR || dist < FAR * .85) { const g = dist > FAR ? this.plain : this.full; p.mesh.geometry = g; if (p.shade) p.shade.geometry = this.plain; }
+  send(n, dist = 0, quality = 3) {
+    const p = this.part, far = FAR[quality]; if (dist > far || dist < far * .85) { const g = dist > far ? this.plain : this.full; p.mesh.geometry = g; if (p.shade) p.shade.geometry = this.plain; }
     p.count(n); this.plain.instanceCount = n; if (!n) return; this.bones.send(); p.place.needsUpdate = true;
     if (this.dirty) { this.dirty = false; p.misc.needsUpdate = p.skin.needsUpdate = p.hair.needsUpdate = p.cloth.needsUpdate = true; }
   }

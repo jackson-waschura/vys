@@ -20,6 +20,27 @@ export function beside(m, s, d = null) {
   }
   return best;
 }
+const APART = .72;                                      // m between two people
+/** Everybody who can work at m: [{s, spot}], those who are needed most first, each with room of their own. Of two grips or fires that are served from
+ *  one spot, one above the other say, the second has nobody; a crank is then turned from its other side, if there is room. */
+export function posts(m, d = null) {
+  const out = [], round = r => Math.hypot(r.r, .4), rings = []; let tends = 0;
+  // the way round a capstan is taken too; of two ways that cross, only the first is walked
+  for (const s of m.stations) if (s.kind === 'capstan' && !rings.some(r => r.centre !== s.centre && Math.hypot(r.centre[0] - s.centre[0], r.centre[2] - s.centre[2]) < round(r) + round(s) + APART)) rings.push(s);
+  const taken = (s, q) => out.some(o => o.s.kind !== 'capstan' && Math.hypot(o.spot[0] - q[0], o.spot[1] - q[1]) < APART) || rings.some(r => Math.abs(Math.hypot(q[0] - r.centre[0], q[1] - r.centre[2]) - round(r)) < APART);
+  for (const s of [...m.stations].sort((a, b) => need(a) - need(b))) {
+    if (s.kind === 'tend' && tends > 1) continue; let q = beside(m, s, d); if (!q) continue;
+    if (s.kind === 'capstan' && !rings.includes(s)) continue;
+    if (s.kind !== 'capstan' && taken(s, q)) { q = s.kind === 'crank' && s.at[1] < .05 ? other(m, s, d) : null; if (!q || taken(s, q)) continue; }
+    if (s.kind === 'tend') tends++; out.push({ s, spot: q });
+  }
+  return out;
+}
+/** Across the crank from where its hand would stand, or null. */
+function other(m, s, d) {
+  const x = 2 * s.centre[0] - s.at[0], z = 2 * s.centre[2] - s.at[2], q = d && z * d.s, w = m.water; for (const b of m.blocks) if (b.y < 2 && Math.max(Math.abs(b.at[0] - x), Math.abs(b.at[2] - z)) < .75) return null;
+  if (d ? x < d.xs + .35 || x > d.xe - .35 || q < .35 - d.back || q > d.qa - .22 && !(d.dry && q > d.qb + .22 && q < d.front - .3) : w && x > w.xs - .3 && x < w.xe + .3 && z > w.z0 - .3 && z < w.z1 + .3) return null; return [x, z, -s.face[0], -s.face[2]];
+}
 /** How badly a station needs someone; lower comes first. */
 export const need = s => s.kind === 'crank' || s.kind === 'push' ? 0 : s.kind === 'capstan' ? .2 : s.kind === 'stoke' ? .4 : 1;
 

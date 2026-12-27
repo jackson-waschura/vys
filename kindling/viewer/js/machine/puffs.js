@@ -7,7 +7,7 @@ import * as THREE from 'three';
 
 //             id  how many  life s  (order matters to the shader)
 const KINDS = { smoke: [0, 16, 5.2], steam: [1, 13, 2.3], fire: [2, 13, .95], embers: [3, 9, 1.9], sparks: [4, 20, .55], splash: [5, 26, .75], flour: [6, 14, 2.4], chips: [7, 13, .85], chipsStone: [8, 12, .6], dust: [9, 7, 2.2], wind: [10, 9, 2.6], fly: [11, 1, 9] };
-const MAX_E = 96, W = 4;
+const MAX_E = 192, W = 4;
 
 const VERT = /* glsl */`
 precision highp float; precision highp sampler2D;
@@ -49,7 +49,7 @@ void main() {
 const FRAG = /* glsl */`
 precision highp float;
 in vec2 vUv; in vec4 vA; flat in int vKind; in vec3 vPos; out vec4 o;
-uniform vec3 uSunCol, uSky, uGround, uFireCol; uniform vec4 uFire[LAMPS]; uniform float uTime;
+uniform vec3 uSunCol, uSky, uGround, uFireCol; uniform vec4 uFire[LAMPS]; uniform int uLamps; uniform float uTime;
 float h(vec2 p) { p = fract(p * vec2(.1031, .11369)); p += dot(p, p.yx + 19.19); return fract((p.x + p.y) * p.x); }
 float n(vec2 p) { vec2 i = floor(p), f = p - i; f *= f * (3. - 2. * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
 void main() {
@@ -58,7 +58,7 @@ void main() {
   if (k <= 1 || k == 6 || k == 9 || (k == 8 && vA.w > .5)) {               // puffs
     float w = n(vUv * 2.2 + vA.y * 40. + vA.z * .8) * .7 + n(vUv * 5. + vA.y * 17.) * .3;
     float d = smoothstep(1., .25, r + (w - .5) * .75); a *= d;
-    vec3 lamp = vec3(0.); for (int i = 0; i < LAMPS; i++) { vec3 q = uFire[i].xyz - vPos; lamp += uFireCol * uFire[i].w / (.8 + dot(q, q)) * .5; }
+    vec3 lamp = vec3(0.); for (int i = 0; i < LAMPS && i < uLamps; i++) { vec3 q = uFire[i].xyz - vPos; lamp += uFireCol * uFire[i].w / (.8 + dot(q, q)) * .5; }
     vec3 base = k == 0 ? mix(vec3(.17, .15, .14), vec3(.50, .47, .44), min(1., vA.z * 1.2)) : k == 1 ? vec3(.93, .94, .95) : k == 6 ? vec3(.93, .87, .73) : vec3(.66, .60, .52);
     c = base * (day * (.72 + .4 * (vUv.y * .5 + .5)) + lamp); if (a < .004) discard;
     o = linearToOutputTexel(vec4(c, 1.)); o = vec4(o.rgb * a, a); return;
@@ -96,11 +96,13 @@ export class Puffs {
     this.clear();
   }
   clear() { this.n = 0; this.rows = []; this.geo.instanceCount = 0; this.mesh.visible = false; }
+  /** How many wisps an emitter would like. */
+  static wish(e) { const K = KINDS[e.kind]; return K ? K[1] * (e.small ? .5 : 1) : 0; }
   /** Add an emitter; returns its row or -1 when full. place(p, d) may move it into the yard. */
   add(e, x, y, z, dx, dy, dz) {
     const K = KINDS[e.kind];
     if (!K || this.rows.length >= MAX_E) return -1;
-    let want = Math.round(K[1] * (e.small ? .5 : 1) * this.share); want = Math.max(2, want);
+    let want = Math.round(Puffs.wish(e) * this.share); want = Math.max(2, want);
     if (this.n + want > this.most) return -1;
     const row = this.rows.length, o = row * W * 4, D = this.data;
     D[o] = x; D[o + 1] = y; D[o + 2] = z; D[o + 3] = K[0]; D[o + 4] = dx; D[o + 5] = dy; D[o + 6] = dz; D[o + 7] = e.size || .1; D[o + 9] = K[2]; D[o + 10] = 0;

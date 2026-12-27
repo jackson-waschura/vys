@@ -1,7 +1,7 @@
 // The people of the nearest settlement, walking between home and work.
 //
 // Everyone the recording knows by name who lives here is shown first, doing the job recorded for them; the rest are
-// anonymous neighbours, up to the size of the town or what the device can draw. The recording says who, what and how
+// anonymous neighbours, up to the size of the town, as many on every device. The recording says who, what and how
 // well, not where within the town: homes, paths and the hour's rhythm are filled in here.
 //
 // They keep to the ground, or to the deck of a bridge: every way they go is worked out beforehand (machine/site.js), along the
@@ -14,14 +14,14 @@ import { Crowd } from '../machine/crowd.js';
 import { figures } from '../machine/build.js';
 import { MOVES, POSE, wear } from '../machine/folk.js';
 import { hash } from '../machine/kit.js';
-import { beside, hold, need } from '../machine/crew.js';
+import { posts, hold, need } from '../machine/crew.js';
 import { stair } from '../machine/pit.js';
 import { homes as households } from '../town.js';
 
 /** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
 const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
 
-const MOST = [36, 64, 120, 170], NAMES = [4, 6, 7, 8], OUT = 420, SEEN = [1.5, 2.6];     // figures, labels; metres; px a person is tall when they begin to show, and are all there
+const MOST = 120, APART = .8, NAMES = [4, 6, 7, 8], OUT = 420, SEEN = [1.5, 2.6];     // figures; metres they keep from each other when they stand; labels; metres; px a person is tall when they begin to show, and are all there
 const JOB = ['rest', 'farm', 'forage', 'wood', 'mine', 'haul', 'build', 'work', 'invent', 'fight'];
 const TOOL = { rest: 'stool', farm: 'hoe', forage: 'basket', wood: 'axe', mine: 'pick', haul: 'sack', build: 'mallet', work: null, invent: 'board', fight: 'spear' };
 const ACT = { farm: 'hoe', forage: 'gather', wood: 'chop', mine: 'pick', build: 'mallet', invent: 'think', fight: 'guard', lead: 'lead' };
@@ -52,7 +52,7 @@ export function create(ctx) {
       for (const p of plan.paint) if ((p[0] === 'field' || p[0] === 2) && site.counts[6] > p[7]) fields.push({ x: p[1], z: p[2], yaw: p[3], l: p[4], w: p[5], n: p[7] });
     }
     if (!homes.length) for (let i = 0; homes.length < 24 && i < 200; i++) { const t = i * 2.4, r = 20 + i * 1.1, x = Math.cos(t) * r, z = Math.sin(t) * r; if (site.dry(hearth.x, hearth.z, x, z, 3)) homes.push({ x, z, n: 0 }); }
-    W.machines.forEach((m, mi) => { for (const s of m.m.stations) if (s.kind !== 'tend' || seats.filter(q => q.m === m && q.s.kind === 'tend').length < 2) { const at = beside(m.m, s, m.dock); if (at) seats.push({ m, s, who: null, spot: at, rank: need(s) + mi * .3 }); } });
+    W.machines.forEach((m, mi) => { for (const { s, spot } of posts(m.m, m.dock)) { const [x, z] = turn(m, spot[0], spot[1], [0, 0]); seats.push({ m, s, who: null, spot, x, z, rank: need(s) + mi * .3 }); } });
     seats.sort((a, b) => a.rank - b.rank);
   }
   const turn = (m, x, z, o) => { o[0] = m.x + m.c * x + m.s * z; o[1] = m.z + m.c * z - m.s * x; return o; };
@@ -64,7 +64,7 @@ export function create(ctx) {
   /** Match the cast to the recording's frame; keep walkers who are still here. */
   function roll(W, now0 = false) {
     const f = view.a, t = f.people, r = f.sites.find(uid); if (r < 0) return; frameRef = f;
-    const pop = f.sites.at(r, S.pop), hue = f.sites.at(r, S.folk), warm = f.sites.at(r, S.warm), fed = f.sites.at(r, S.fed), most = Math.min(MOST[ctx.opts.quality], Math.ceil(pop)); head = f.sites.at(r, S.head_uid);
+    const pop = f.sites.at(r, S.pop), hue = f.sites.at(r, S.folk), warm = f.sites.at(r, S.warm), fed = f.sites.at(r, S.fed), most = Math.min(MOST, Math.ceil(pop)); head = f.sites.at(r, S.head_uid);
     const have = new Map(folk.filter(p => p.id >= 0).map(p => [p.id, p])), next = [];
     for (let k = 0; k < t.n && next.length < most * .7; k++) if (t.at(k, P.site_uid) === uid) next.push(k);
     const cast = next.map(k => { const id = t.at(k, P.uid), p = have.get(id) || person(id, 0); p.job = JOB[t.at(k, P.job)] || 'rest'; p.health = cl(t.at(k, P.health), 0, 1); p.age = t.at(k, P.age_years); p.folk = t.at(k, P.folk); p.rank = t.at(k, P.rank); p.boss = t.at(k, P.leader_uid); p.fame = t.at(k, P.fame); return p; });
@@ -97,15 +97,15 @@ export function create(ctx) {
     if (p.chief) {
       const m = W.machines.length && k % 3 ? W.machines[k % W.machines.length] : null;
       if (m) by(m, k * 1.9 + p.seed * 6, 1.9, g); else { const a = k * 2.1; g.x = hx + Math.sin(a) * 6; g.z = hz + Math.cos(a) * 6; }
-      g.act = 'lead'; p.until = now + 16 + p.seed * 14; settle(g); return;
+      g.act = 'lead'; p.until = now + 16 + p.seed * 14; settle(g, p); return;
     }
     // whoever follows the leader of this place spends part of the day with them: listening at the hearth, or walking the works behind them
     if (leader && h <= down && !(p.seat && !p.seat.s) && (p.boss === leader.id && !p.seat && hash(k, Math.floor(p.seed * 9999), 3) < .4 || p.id < 0 && !p.seat && hash(k, Math.floor(p.seed * 9999), 3) < .07)) {
       const c = leader.goal, ring = attend(p), a = (c.yaw ?? leader.yaw) + (ring.a - .5) * 3.6, r = 1.9 + ring.r;
-      g.x = c.x + Math.sin(a) * r; g.z = c.z + Math.cos(a) * r; g.yaw = Math.atan2(c.x - g.x, c.z - g.z); g.act = 'stand'; p.hold = []; p.until = Math.max(now + 6, leader.until + p.seed * 3); settle(g); return;
+      g.x = c.x + Math.sin(a) * r; g.z = c.z + Math.cos(a) * r; g.yaw = Math.atan2(c.x - g.x, c.z - g.z); g.act = 'stand'; p.hold = []; p.until = Math.max(now + 6, leader.until + p.seed * 3); settle(g, p); return;
     }
     if (h > down || p.job === 'rest' && k % 4) {                                                // sits by the hearth
-      const a = p.seed * 6.283 + k * .3, r = 4.6 + (p.seed * 11 % 1) * 5; g.x = hx + Math.sin(a) * r; g.z = hz + Math.cos(a) * r; g.yaw = a + Math.PI; g.act = p.seed > .35 ? 'rest' : 'stand'; p.hold = g.act === 'rest' ? ['stool'] : []; p.until = now + 20 + p.seed * 20; settle(g); return;
+      const a = p.seed * 6.283 + k * .3, r = 4.6 + (p.seed * 11 % 1) * 5; g.x = hx + Math.sin(a) * r; g.z = hz + Math.cos(a) * r; g.yaw = a + Math.PI; g.act = p.seed > .35 ? 'rest' : 'stand'; p.hold = g.act === 'rest' ? ['stool'] : []; p.until = now + 20 + p.seed * 20; settle(g, p); return;
     }
     if (p.seat) { const q = p.seat, s = turn(q.m, q.spot[0], q.spot[1], spot); g.x = s[0]; g.z = s[1]; g.machine = q.m; g.act = 'seat'; g.yaw = Math.atan2(q.m.c * q.spot[2] + q.m.s * q.spot[3], q.m.c * q.spot[3] - q.m.s * q.spot[2]); p.hold = q.s.kind === 'stoke' ? ['shovel'] : []; p.until = now + 60; return; }
     if (tool) p.hold = [tool]; g.act = ACT[p.job] || 'stand';
@@ -117,7 +117,7 @@ export function create(ctx) {
     else if (p.job === 'mine' && plan?.pit) { const a = j * 6.3, r = 10 + 26 * j2; g.x = plan.pit.x + Math.sin(a) * r; g.z = plan.pit.z + Math.cos(a) * r; p.until = now + 22; }
     else if (p.job === 'fight') { const a = j * 6.3, r = 14 + 14 * j2; g.x = hx + Math.sin(a) * r; g.z = hz + Math.cos(a) * r; g.yaw = a; p.until = now + 14 + 12 * j; }
     else { const q = plot(homes, p, k), a = j * 6.3; g.x = q.x + Math.sin(a) * (2 + 5 * j2); g.z = q.z + Math.cos(a) * (2 + 5 * j2); p.until = now + 12 + 16 * j; if (p.job === 'rest') { g.act = 'stand'; p.hold = []; } }
-    settle(g);
+    settle(g, p);
   }
   /** A place to look on from: round a machine, or at the edge of its dock. */
   function by(m, a, gap, g) {
@@ -141,7 +141,20 @@ export function create(ctx) {
   function attend(p) { const n = p.i >= 0 && p.id < 0 ? p.i : p.id; at2.a = (n * .618034 + .1) % 1; at2.r = 1.9 * ((n * .381966) % 1); return at2; }
   const at2 = { a: 0, r: 0 };
   /** Nudge a goal out of buildings, machines and water. */
-  function settle(g) { spot[0] = g.x; spot[1] = g.z; site.clear(spot, walls, .5); g.x = spot[0]; g.z = spot[1]; }
+  function settle(g, p) {
+    spot[0] = g.x; spot[1] = g.z; site.clear(spot, walls, .5); g.x = spot[0]; g.z = spot[1]; if (!crowded(p, g.x, g.z)) return;
+    for (let n = 1; n < 28; n++) { const a = n * 2.4 + p.seed * 6, d = .45 + .45 * Math.sqrt(n), x = g.x + Math.sin(a) * d, z = g.z + Math.cos(a) * d; if (crowded(p, x, z)) continue; spot[0] = x; spot[1] = z; site.clear(spot, walls, .5); if (span3(spot[0] - x, spot[1] - z) > .01) continue; g.x = x; g.z = z; return; }
+  }
+  /** Does somebody else stand there, or will before long? */
+  function crowded(p, x, z) {
+    for (const s of seats) if (s.who && s.who !== p && s.s.kind !== 'capstan' && span3(s.x - x, s.z - z) < APART) return true;
+    for (const o of folk) if (o !== p && !o.fresh && o.goal.act !== 'home' && !o.seat && (span3(o.goal.x - x, o.goal.z - z) < APART || o.path && span3(o.x - x, o.z - z) < APART)) return true; return false;
+  }
+  /** Put p somewhere on the way it is about to go, u (0..1) of its length along, or the next free place after that. */
+  function onWay(p, u) {
+    const P = [p.from, ...p.path], n = P.length - 1, far = i => span3(P[i + 1][0] - P[i][0], P[i + 1][1] - P[i][1]); let all = 0; for (let i = 0; i < n; i++) all += far(i);
+    for (let go = 0; go < 12; go++, u = (u + .382) % 1) { let s = u * all, i = 0; while (i < n - 1 && s > far(i)) s -= far(i++); const t = Math.min(1, s / (far(i) || 1)), x = P[i][0] + (P[i + 1][0] - P[i][0]) * t, z = P[i][1] + (P[i + 1][1] - P[i][1]) * t; if (go < 11 && crowded(p, x, z)) continue; p.from = [...P[i]]; p.leg = i; p.x = x; p.z = z; return; }
+  }
 
   // ---- walking ------------------------------------------------------------------------------------------------------------
   /** Many grips are reached from a step: down it at once when leaving, and up it only at the last, not over the whole length of the floor. */
@@ -205,7 +218,7 @@ export function create(ctx) {
   // ---- layer ----------------------------------------------------------------------------------------------------------------
   function gone() { crowd?.dispose(); crowd = null; folk = []; seats = []; epoch = -1; uid = -1; tags.forEach(hide); ctx.crew = null; site = null; }
   function hide(t) { if (t.who !== -1) { t.who = -1; t.e.style.display = 'none'; } }
-  const offs = [bus.on('select', e => { chosen = e?.kind === 'person' ? e.id : -1; }), bus.on('quality', gone)];
+  const offs = [bus.on('select', e => { chosen = e?.kind === 'person' ? e.id : -1; })];
   // ---- being asked what is drawn ------------------------------------------------------------------------------------------------
   const pd = [0, 0, 0], item = { kind: 'person', id: '', what: '', dir: pd, up: 0, size: [.35, 1.7, .5], yaw: 0, alpha: 1, mark: false };
   const unasked = ctx.probe?.register('people', { kinds: ['person'],
@@ -222,7 +235,7 @@ export function create(ctx) {
       if (!shapes) { if (W) model(); return; }
       const far = W ? cl((1.7 * W.px - SEEN[0]) / (SEEN[1] - SEEN[0]), 0, 1) : 0;
       if (!W || !view.a || far <= 0) { if (crowd && (!W || W.yard !== yard)) gone(); else { crowd?.part.count(0); tags.forEach(hide); } return; }
-      if (W.yard !== yard || !crowd) { gone(); yard = W.yard; crowd = new Crowd(yard, W.group, MOST[ctx.opts.quality], shapes); if (!ctx.app.opts.shot) return; }
+      if (W.yard !== yard || !crowd) { gone(); yard = W.yard; crowd = new Crowd(yard, W.group, MOST, shapes); if (!ctx.app.opts.shot) return; }
       if (W.uid !== uid || !site) { folk = []; uid = W.uid; epoch = -1; }
       const now = view.time;
       if (epoch !== W.epoch) { epoch = W.epoch; const had = site; for (const p of folk) { p.seat = null; if (p.dock && !W.machines.includes(p.dock)) p.dock = null; } survey(W); if (site !== had) for (const p of folk) { p.home = null; p.path = null; p.fresh = true; } if (!ctx.app.opts.shot) { fresh = true; return; } roll(W, true); }
@@ -240,7 +253,7 @@ export function create(ctx) {
           if (!p.fresh || p.id < 0 && !p.seat) { let b = null, bd = 1e9; const wide = Math.max(80, out * .9), k = shot ? 0 : tick; for (let q = 0; q < 24; q++) { const c = homes[Math.floor(hash(i, k, q) * homes.length)]; if (!c) break; const e = span3(c.x - F[0], c.z - F[2]) + hash(q, i) * wide; if (e < bd) { bd = e; b = c; } } if (b) p.home = b; }
           p.x = p.home.x; p.z = p.home.z; p.path = null; p.dock = null; p.lost = 0; if (!p.fresh) p.again++; p.there = shot ? 1 : 0; decide(p, W, now);
           if (p.fresh || !away) { const t = hash(i, 5); if (p.seat && p.goal.act === 'seat') { p.x = p.goal.x; p.z = p.goal.z; p.dock = p.goal.machine.dock ? p.goal.machine : null; } else if (p.goal.act !== 'home' && budget > 0 && (budget--, route(p))) {          // somewhere on the way already, or there
-            const L = p.path; if (t < .6) { p.x = L.at(-1)[0]; p.z = L.at(-1)[1]; p.path = null; } else if (L.length > 1) { const n = Math.floor((t - .6) * 2.5 * L.length); if (n) { p.from = [...L[n - 1]]; p.x = p.from[0]; p.z = p.from[1]; p.leg = n; } } } else if (p.goal.act !== 'home') { p.goal.x = p.x; p.goal.z = p.z; } p.until = now + t * 14; if (p.seat) p.until = now + 60; }
+            const L = p.path; if (t < .6) { p.x = L.at(-1)[0]; p.z = L.at(-1)[1]; p.path = null; } else onWay(p, (t - .6) * 2.5); } else if (p.goal.act !== 'home') { p.goal.x = p.x; p.goal.z = p.z; settle(p.goal, p); p.x = p.goal.x; p.z = p.goal.z; } p.until = now + t * 14; if (p.seat) p.until = now + 60; }
           if (shot) {                                        // for a picture everyone stays where they were put, in mid-step if on the way: the same scene must give the same picture however many frames it took
             p.until = 1e9; const q = p.path?.[p.leg]; if (q) { p.yaw = Math.atan2(q[0] - p.x, q[1] - p.z); p.v = 1.3; p.phase = p.seed * 6; } else if (p.goal.yaw !== null) p.yaw = p.goal.yaw; }
           p.fresh = false; p.since = 9;
@@ -259,7 +272,7 @@ export function create(ctx) {
         crowd.bend(row);
         if (p.id >= 0 && !p.hidden) { p.far = span3(p.x - E[0], y - E[1], p.z - E[2]) * (p.id === chosen ? .001 : p.chief ? .4 : 1); order.push(p); }
       }
-      crowd.send(shown, W.dist); if (masked !== null && masked !== 'person') crowd.part.mesh.visible = false;
+      crowd.send(shown, W.dist, ctx.opts.quality); if (masked !== null && masked !== 'person') crowd.part.mesh.visible = false;
       // names
       order.sort(byD); const n = NAMES[ctx.opts.quality]; let used = 0;
       for (let i = 0; i < order.length && used < n && masked === null; i++) {

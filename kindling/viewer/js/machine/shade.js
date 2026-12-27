@@ -52,7 +52,7 @@ export const FIRST = -3;
 export const LIGHT = /* glsl */`
 precision highp float; precision highp sampler2DShadow;
 uniform vec3 uSun, uSunCol, uSky, uHaze, uGround, uEye;
-uniform vec4 uFire[LAMPS]; uniform vec3 uFireCol;
+uniform vec4 uFire[LAMPS]; uniform vec3 uFireCol; uniform int uLamps;
 uniform highp sampler2DShadow uShadow; uniform mat4 uShadowMat; uniform float uShadowOn, uTime;
 float hash1(vec3 p) { p = fract(p * vec3(.1031, .1030, .0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
 float noise(vec3 p) {
@@ -84,7 +84,7 @@ vec3 diffuseLight(vec3 P, vec3 N, float ao, float sh, float wrap) {
   vec3 L = uSunCol * nl * sh * mix(.55, 1., ao);
   L += mix(uGround, uSky, .5 + .5 * N.y) * ao;
   for (int i = 0; i < LAMPS; i++) {
-    vec3 d = uFire[i].xyz - P; float r2 = dot(d, d);
+    if (i >= uLamps) break; vec3 d = uFire[i].xyz - P; float r2 = dot(d, d);
     float f = 1. / (.35 + r2) * smoothstep(90., 0., r2);
     L += uFireCol * uFire[i].w * f * clamp((dot(N, d * inversesqrt(r2 + .01)) + .35) / 1.35, 0., 1.) * mix(.5, 1., ao);
   }
@@ -203,7 +203,7 @@ void main() {
   col += (f0 + (1. - f0) * F * (1. - rough) * .6) * min(D, 24.) * nl * sh * uSunCol * .32;
   vec3 R = reflect(-V, N), env = mix(sky(R), mix(uGround, uSky, .5 + .5 * R.y), rough);
   col += env * (f0 + (1. - f0) * F * (1. - rough)) * a2 * mix(.45, 1., metal + float(kind == 10));
-  for (int i = 0; i < LAMPS; i++) if (uFire[i].w > .01) { vec3 d = uFire[i].xyz - vP; float r2 = dot(d, d); vec3 h2 = normalize(V + d * inversesqrt(r2)); col += uFireCol * uFire[i].w * (f0 + .02) * pow(max(0., dot(N, h2)), mix(90., 8., rough)) * (1.2 - rough) / (.4 + r2) * 1.6; }
+  for (int i = 0; i < LAMPS; i++) if (i < uLamps && uFire[i].w > .01) { vec3 d = uFire[i].xyz - vP; float r2 = dot(d, d); vec3 h2 = normalize(V + d * inversesqrt(r2)); col += uFireCol * uFire[i].w * (f0 + .02) * pow(max(0., dot(N, h2)), mix(90., 8., rough)) * (1.2 - rough) / (.4 + r2) * 1.6; }
   float hh = heat * vState.z * uGlow;
   glow += (vec3(1.5, .23, .03) * hh * hh + vec3(1., .55, .12) * pow(hh, 5.)) * (.85 + .15 * sin(uTime * 9. + vP.x * 7. + vP.z * 5.)) * (.55 + .45 * noise(vP * 8. + vec3(0., -uTime * .8, 0.)));
   col += glow;
@@ -228,23 +228,28 @@ export class Yard {
     const lt = this.looksTex = new THREE.DataTexture(looks.data, N_LOOKS, 2, THREE.RGBAFormat, THREE.UnsignedByteType);
     lt.minFilter = lt.magFilter = THREE.NearestFilter; lt.needsUpdate = true;
     this.bones = new Bones(maxBodies, machineRows);
-    const size = this.size = shadow;
-    if (shadow) {
-      const dt = new THREE.DepthTexture(size, size, THREE.UnsignedIntType);
-      dt.compareFunction = THREE.LessEqualCompare; dt.minFilter = dt.magFilter = THREE.LinearFilter;
-      this.target = new THREE.WebGLRenderTarget(size, size, { depthTexture: dt, stencilBuffer: false, generateMipmaps: false });
-      renderer.initRenderTarget(this.target);                                  // it is sampled before the first shadow is drawn
-    }
+    this.sharp(shadow);
     this.u = {
       uSun: { value: new THREE.Vector3(.5, .7, .4) }, uSunCol: { value: new THREE.Color(2.2, 2.0, 1.7) }, uSky: { value: new THREE.Color(.45, .55, .7) }, uHaze: { value: new THREE.Color(.8, .8, .75) },
       uGround: { value: new THREE.Color(.3, .25, .18) }, uEye: { value: new THREE.Vector3(0, 2, 8) }, uFire: { value: Array.from({ length: lamps }, () => new THREE.Vector4(0, -99, 0, 0)) },
-      uFireCol: { value: new THREE.Color(2.9, 1.22, .36) }, uShadow: { value: this.target?.depthTexture || null }, uShadowMat: { value: new THREE.Matrix4() }, uShadowOn: { value: shadow ? 1 : 0 }, uTime: { value: 0 },
+      uFireCol: { value: new THREE.Color(2.9, 1.22, .36) }, uShadow: { value: this.target?.depthTexture || null }, uShadowMat: { value: new THREE.Matrix4() }, uShadowOn: { value: shadow ? 1 : 0 }, uLamps: { value: 0 }, uTime: { value: 0 },
       uLooks: { value: lt }, uDye: { value: new THREE.Color(.5, .2, .12) }, uSnow: { value: 0 }, uOnly: { value: new Int32Array(5) }, uGlow: { value: 1 }, uWhite: { value: 0 }, uFlow: { value: 0 }
     };
     this.shadowScene = new THREE.Scene(); this.shadowScene.matrixWorldAutoUpdate = false;
     this.shadowCam = new THREE.Camera();
     this.machineMat = this.material(this.bones); this.machineDepth = this.depthMaterial(this.bones);
     this._m = new THREE.Matrix4(); this._v = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  }
+  /** How fine the shadows are, in points along an edge of their map (0: none). May be changed at any time. */
+  sharp(size) {
+    if (size === this.size) return; this.size = size; this.target?.depthTexture.dispose(); this.target?.dispose(); this.target = null;
+    if (size) {
+      const dt = new THREE.DepthTexture(size, size, THREE.UnsignedIntType);
+      dt.compareFunction = THREE.LessEqualCompare; dt.minFilter = dt.magFilter = THREE.LinearFilter;
+      this.target = new THREE.WebGLRenderTarget(size, size, { depthTexture: dt, stencilBuffer: false, generateMipmaps: false });
+      this.renderer.initRenderTarget(this.target);                             // it is sampled before the first shadow is drawn
+    }
+    if (this.u) this.u.uShadow.value = this.target?.depthTexture || null;
   }
   defines(extra) { return { LAMPS: this.lamps, ...extra }; }
   material(bones, defines = {}) {
@@ -301,7 +306,7 @@ export class Yard {
   }
   /** Nearest fires become lamps. list: [{x, y, z, power}], chosen by the caller, brightest places first. */
   fires(list, n, time) {
-    const F = this.u.uFire.value, night = 1 - .72 * (this.day ?? 1);
+    const F = this.u.uFire.value; this.u.uLamps.value = Math.min(n, F.length); const night = 1 - .72 * (this.day ?? 1);
     for (let i = 0; i < F.length; i++) {
       const l = i < n ? list[i] : null;
       if (l) { const f = .84 + .10 * Math.sin(time * 11 + i * 4) + .08 * Math.sin(time * 17.3 + i * 9) + .05 * Math.sin(time * 29 + i); F[i].set(l.x, l.y, l.z, l.power * f * night * 2.1); }

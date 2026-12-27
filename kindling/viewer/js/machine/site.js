@@ -3,13 +3,29 @@
 //
 //   x along plan.X (east), z along plan.Z (south), y up, in metres as drawn (heights of the ground are drawn RELIEF times as high)
 import { M, RELIEF, groundRadius } from '../grid.js';
-import { newWater } from '../land/index.js';
+import { newWater } from '../land/land.js';
 
 /** Rough radius of the things a town is made of, at size 1 (town.js), for keeping out of their way. */
 export const GIRTH = { hut: 3, gable: 4.1, hip: 4.9, store: 3.9, hall: 8, shed: 3.8, mill: 4.8, windmill: 3.2, furnace: 2.8, headframe: 2.6, well: 1.2, stall: 1.7, stack: 1.5, pile: 1.3, heap: 3.6 };
 export const PLACE = { water: 2, wind: 3, fire: 4, crew: 5 };       // the works of town.js
+/** The most machines and copies of one design shown of a town, on every device: what stands in a place is no matter of how fast the picture is. */
+export const MANY = 12, COPIES = 3;
 const HALF = 512, SIDE = 32, ROW = 2 * HALF / SIDE, SPAN = 9, BACK = 11;
 const len = Math.hypot, cl = (x, a, b) => x < a ? a : x > b ? b : x;
+
+/** What stands in a town, in an order that hardly changes from year to year: by design, first ones before seconds. kinds: [{d: design, k: how many, sort}]; river: is there one? */
+export function wanted(kinds, river) {
+  const out = [], n = {}; kinds.sort((a, b) => a.d.id - b.d.id);
+  for (let c = 0; c < COPIES; c++) for (const q of kinds) if (c < copies(q.k)) { const sort = q.sort === 'water' && !river ? 'crew' : q.sort; n[sort] ??= 0; out.push({ design: q.d, copy: c, kind: sort, n: n[sort]++ }); }
+  return out.slice(0, MANY);
+}
+export const copies = k => Math.min(COPIES, Math.ceil(Math.log2(k + 1)));
+
+/** All the docks a town can ever have, worked out with its plan (town.js) in the land worker, so that trees and grass keep off them too: plan.docks. foot: FOOT of town.js. */
+export function* docks(land, uid, seat, plan, foot) { Site.foot ||= foot; const s = new Site(land, uid, seat, plan); for (let n = 0; n < DOCKS; n++) { yield* s.docking(n); yield; } return s.docks; }
+/** The ground a dock takes, whichever machine comes: a box as in town.js. In the river nothing grows anyway. */
+export const berth = e => ({ x: e.x - e.nx * 4, z: e.z - e.nz * 4, c: e.fx, s: -e.fz, u: 10, v: 5 });
+const DOCKS = 8;
 
 /** Axes for a place on the sphere, east and south; right at a pole too. */
 function axes(d) { let x = -d[1], y = d[0]; const l = len(x, y); if (l < 1e-6) { x = 0; y = 1; } else { x /= l; y /= l; } const X = [x, y, 0]; return [X, [X[1] * d[2] - X[2] * d[1], X[2] * d[0] - X[0] * d[2], X[0] * d[1] - X[1] * d[0]]]; }
@@ -22,7 +38,7 @@ export class Site {
     this.land = land; this.uid = uid; this.seat = seat; this.up = seat.up; this.counts = counts;
     this.plan = plan && plan.X && plan.walk ? plan : null;                                      // a plan of the older sort is in another place
     this.Y = arr(seat.dir); [this.X, this.Z] = this.plan ? [arr(this.plan.X), arr(this.plan.Z)] : axes(this.Y);
-    this.R0 = groundRadius(this.up); this.w = newWater(); this.p = [0, 0, 0]; this.squares = new Map();
+    this.R0 = groundRadius(this.up); this.w = newWater(); this.p = [0, 0, 0]; this.squares = new Map(); if (this.plan?.docks) this.docks = this.plan.docks;
   }
   /** -> unit vector, in `out` */
   at(x, z, out = this.p) { const { X, Y, Z } = this, a = x * M, b = z * M; let p = X[0] * a + Y[0] + Z[0] * b, q = X[1] * a + Y[1] + Z[1] * b, r = X[2] * a + Y[2] + Z[2] * b; const l = 1 / Math.sqrt(p * p + q * q + r * r); out[0] = p * l; out[1] = q * l; out[2] = r * l; return out; }
@@ -56,9 +72,9 @@ export class Site {
 
   // ---- docks: places on the bank, chosen before anybody knows which machine comes -------------------------------------
   /** The nth stretch of bank fit for a water machine: {x, z on the water's edge, fx, fz downstream, nx, nz to the river, level, grade, half} or null. */
-  dock(n) { for (const it of this.docking(n)); return this.docks[n]; }
+  dock(n) { for (const it of this.docking(n)); return this.docks[n] || null; }
   /** The same in steps of a millisecond or so. */
-  *docking(n) { const D = this.docks ||= []; while (D.length <= n) { const k = D.length, e = yield* this.seek(k, D); if (D.length === k) D.push(e); } }
+  *docking(n) { if (this.plan?.docks) return; const D = this.docks ||= []; while (D.length <= n) { const k = D.length, e = yield* this.seek(k, D); if (D.length === k) D.push(e); } }
   *seek(n, had) {
     const w = this.plan?.works?.[2]?.filter(q => q.level !== undefined), own = w?.[n], step = this.seat.reach >= 0; if (!own && (w?.length || !step)) return null;      // no mill of the plan at the river: look for a bank oneself
     let e = own ? this.edge(own.x, own.z) : null; if (!own) { const o = this.home ||= this.edge(0, 0); if (!o) return null; const s = (n & 1 ? -1 : 1) * (28 + (n >> 1) * 24); e = this.along(o, s); }

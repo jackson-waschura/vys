@@ -9,7 +9,7 @@ import { makeLooks, dye } from './looks.js';
 import { Crowd } from './crowd.js';
 import { figures } from './build-worker.js';
 import { MOVES, wear } from './folk.js';
-import { beside, hold, need } from './crew.js';
+import { posts, hold } from './crew.js';
 
 const EARTH = [150, 131, 106], DAMP = [104, 92, 75], SOOT = [70, 62, 56], DUST = [190, 176, 147], CHIPS = [170, 144, 108];
 
@@ -57,8 +57,8 @@ export class Show {
     dye(hue, this._d = this._d || [0, 0, 0]); this.yard.u.uDye.value.setRGB(...this._d.map(x => Math.pow(x, 2.2) * .8));
     this.rows = this.m.emitters.map(e => this.puffs.add(e, ...e.at, ...e.dir));
     // as many hands as the design asks for, at the places that need them most; a fire or a chute gets one to mind it
-    const S = [...this.m.stations].sort((a, b) => need(a) - need(b)), hands = Math.min(4, S.length, Math.max(1, Math.round(design.crew || 0)));
-    this.crew = S.slice(0, hands).map((s, i) => ({ s, q: beside(this.m, s), a: new Float32Array(9), seed: (design.id * .37 + i * .29) % 1 }));
+    const S = posts(this.m), hands = Math.min(4, S.length, Math.max(1, Math.round(design.crew || 0)));
+    this.crew = S.slice(0, hands).map(({ s, spot }, i) => ({ s, q: spot, a: new Float32Array(9), seed: (design.id * .37 + i * .29) % 1 }));
     this.crew.forEach((w, i) => this.crowd.dress(i, hue, design.id * 1.3 + i * 2.1 + .4, 22 + w.seed * 34, wear('apron', w.seed > .5 ? 'cap' : 'crown', ...(w.s.kind === 'stoke' ? ['shovel'] : [])), 1));
     const { lo, hi, core } = this.m;
     this.ground.begin(); soil(this.ground, this.m); this.ground.end(); this.ground.shape(() => 0);
