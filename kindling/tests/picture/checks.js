@@ -108,11 +108,13 @@ function told(shot) {
 /** Law 5: a deck lies along the road, over the water, and both ends are dry and joined to a road. Straight above, from the masks alone. */
 function decks(shot) {
   const { bridge, road, sea, river } = shot.masks, out = []; if (!bridge || !road) return out; const { W, H } = bridge, mpp = shot.cam.mpp, R = regions(bridge, v => v >= ON), at = (m, x, y) => m ? Math.max(0, sample(m, x, y)) : 0, wet = (x, y) => Math.max(at(sea, x, y), at(river, x, y));
+  // a landing of a ferry ends over the water, at one end; the other must be joined to the road like any deck
+  const ferry = b => (shot.items || []).some(t => t.kind === 'bridge' && t.what === 'ferry' && Math.hypot(t.px - b.x, t.py - b.y) * mpp < 16);
   let ends = 0, loose = 0, bent = 0, met = 0, lost = 0, n = 0, bad = null, bend = '';
   for (const b of R.list) { if (b.n < 60 || b.x0 < 12 || b.y0 < 12 || b.x1 > W - 13 || b.y1 > H - 13) continue; n++; let xx = 0, xy = 0, yy = 0; for (let y = b.y0; y <= b.y1; y++) for (let x = b.x0; x <= b.x1; x++) if (R.labels[y * W + x] === b.id) { xx += (x - b.x) ** 2; xy += (x - b.x) * (y - b.y); yy += (y - b.y) ** 2; }
     const an = .5 * Math.atan2(2 * xy, xx - yy), ux = Math.cos(an), uy = Math.sin(an), half = [0, 0]; for (let y = b.y0; y <= b.y1; y++) for (let x = b.x0; x <= b.x1; x++) if (R.labels[y * W + x] === b.id) { const s = (x - b.x) * ux + (y - b.y) * uy; half[0] = Math.min(half[0], s); half[1] = Math.max(half[1], s); }
     let any = false; for (let s = half[0]; s <= half[1]; s += .5) if (wet(b.x + .5 + ux * s, b.y + .5 + uy * s) >= ON) any = true; if (!any) { lost++; bad ||= b; }
-    for (const s of half) { ends++; const sg = Math.sign(s), X = b.x + .5 + ux * (s - sg), Y = b.y + .5 + uy * (s - sg); if (wet(X, Y) >= ON) { loose++; bad = b; continue; }
+    for (const s of half) { ends++; const sg = Math.sign(s), X = b.x + .5 + ux * (s - sg), Y = b.y + .5 + uy * (s - sg); if (wet(X, Y) >= ON) { if (ferry(b) && s === half[wet(b.x + .5 + ux * (half[0] + 1), b.y + .5 + uy * (half[0] + 1)) >= ON ? 0 : 1]) continue; loose++; bad = b; continue; }
       // the road must go on from the end of the deck, and in its direction: look along an arc 2 to 5 m out
       const r = Math.max(4, 3.5 / mpp); let best = null; for (let a = -90; a <= 90; a += 3) { const q = Math.atan2(uy * sg, ux * sg) + a * Math.PI / 180; if (at(road, X + Math.cos(q) * r, Y + Math.sin(q) * r) >= 90 && (best === null || Math.abs(a) < Math.abs(best))) best = a; } if (best === null) { loose++; bad = b; } else if (++met && Math.abs(best) > bent) { bent = Math.abs(best); if (bent > 20) bad = b; } } }
   if (!n) return out; const box = bad ? { box: px(bad) } : {};
