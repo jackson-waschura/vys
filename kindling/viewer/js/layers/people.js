@@ -214,7 +214,7 @@ export function create(ctx) {
       for (const p of folk) { const o = p.row * 4; if (p.row >= seen || p.there <= 0 || a[o + 1] < -800) continue; site.at(a[o], a[o + 2], pd); item.id = p.id >= 0 ? p.id : `${uid}:n${p.i}.${p.again}`; item.what = p.sat || p.dock ? 'at a machine' : p.path && (p.from[2] !== null || p.path[p.leg]?.[2] != null) ? 'on a bridge or ladder' : p.act; const sat = p.sat && p.seat; item.up = a[o + 1] - (sat ? sat.m.y + (sat.s.kind === 'capstan' ? sat.s.y || 0 : sat.s.kind === 'tend' ? 0 : sat.s.at?.[1] || 0) : p.dock ? p.dock.y : W.height(a[o], a[o + 2])); item.size[1] = 1.72 * p.size; item.yaw = Math.PI - a[o + 3]; item.alpha = p.there * far; visit(item); }
     },
     mask(kind) { masked = kind; if (crowd) crowd.part.mesh.visible = (kind === null || kind === 'person') && crowd.part.geo.instanceCount > 0; if (kind !== null) tags.forEach(hide); } });
-  const order = [], byD = (a, b) => a.far - b.far;
+  let hourAt = -9; const order = [], byD = (a, b) => a.far - b.far;
 
   return {
     update(vw, dt) {
@@ -229,7 +229,8 @@ export function create(ctx) {
       else if (fresh) { fresh = false; roll(W, true); tick++; return; }
       else if (view.a !== frameRef && tick % 20 === 0) roll(W);
       tick++;
-      const out = cl(W.dist * 1.7, 38, OUT), few = folk.length, shot = ctx.app.opts.shot, F = W.focus, E = W.eye, rate = Math.min(dt, .05); order.length = 0; budget = shot ? 1e9 : 2;
+      const out = cl(W.dist * 1.7, 38, OUT), few = folk.length, shot = ctx.app.opts.shot, F = W.focus, E = W.eye, rate = shot ? 0 : Math.min(dt, .05); order.length = 0; budget = shot ? 1e9 : 2;
+      if (shot && Math.abs(view.hour - hourAt) > .25) { hourAt = view.hour; for (const p of folk) { p.fresh = true; p.turn = Math.floor(p.seed * 50); } }
       const shown = tick % 6 === 1 || rowsOf !== folk ? sight(F, E, few) : seen;
       for (let i = 0; i < folk.length; i++) {
         const p = folk[i], off = span3(p.x - F[0], p.z - F[2]);
@@ -240,6 +241,8 @@ export function create(ctx) {
           p.x = p.home.x; p.z = p.home.z; p.path = null; p.dock = null; p.lost = 0; if (!p.fresh) p.again++; p.there = shot ? 1 : 0; decide(p, W, now);
           if (p.fresh || !away) { const t = hash(i, 5); if (p.seat && p.goal.act === 'seat') { p.x = p.goal.x; p.z = p.goal.z; p.dock = p.goal.machine.dock ? p.goal.machine : null; } else if (p.goal.act !== 'home' && budget > 0 && (budget--, route(p))) {          // somewhere on the way already, or there
             const L = p.path; if (t < .6) { p.x = L.at(-1)[0]; p.z = L.at(-1)[1]; p.path = null; } else if (L.length > 1) { const n = Math.floor((t - .6) * 2.5 * L.length); if (n) { p.from = [...L[n - 1]]; p.x = p.from[0]; p.z = p.from[1]; p.leg = n; } } } else if (p.goal.act !== 'home') { p.goal.x = p.x; p.goal.z = p.z; } p.until = now + t * 14; if (p.seat) p.until = now + 60; }
+          if (shot) {                                        // for a picture everyone stays where they were put, in mid-step if on the way: the same scene must give the same picture however many frames it took
+            p.until = 1e9; const q = p.path?.[p.leg]; if (q) { p.yaw = Math.atan2(q[0] - p.x, q[1] - p.z); p.v = 1.3; p.phase = p.seed * 6; } else if (p.goal.yaw !== null) p.yaw = p.goal.yaw; }
           p.fresh = false; p.since = 9;
         }
         if (p.row >= shown) { step(p, W, rate, now); continue; }           // out of the picture: goes about its day, but is not drawn

@@ -85,7 +85,7 @@ export class Ways {
     }
     // the way's own points next to its ends, so that where two pieces meet both turn the same way and no line is seen across the road
     const next = i => { if (i < 0 || i >= W.n) return null; const r = 1 + Math.max(W.up[i], 0) * RELIEF * M; return [W.dir[i * 3] * r, W.dir[i * 3 + 1] * r, W.dir[i * 3 + 2] * r]; };
-    line.bridge = bridge; line.pre = next(a - 1); line.post = next(b + 1); return line;
+    line.bridge = bridge; line.ferry = W.crossings.some(c => c.kind === 'ferry' && !c.sea && c.s > from && c.s < W.s[b]); line.pre = next(a - 1); line.post = next(b + 1); return line;
   }
   /** Which pieces are part of a road now. Ways share them, and each is there once. */
   sort() {

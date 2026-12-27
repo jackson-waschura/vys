@@ -12,6 +12,8 @@ import { newWater } from './land.js';
 
 const K = 8, FINE = 16, R_M = 1 / METRE, v = new Float64Array(3), q8 = new Float64Array(8), wat = newWater(), wat2 = newWater();
 export const LAND = 0, DECK = 1, SEA = 2;
+/** Metres from the middle of a river to where the road over it leaves the ground: for a bridge the top of the bank; to a ferry it runs down to the water. */
+const across = G => G.kind === 'ferry' ? G.half + 1 : G.span;
 const FORD = 3, BRIDGE = 26;                         // half widths in metres up to which one wades, or builds
 const EASY = .075;                                   // a rise of 7.5 in 100 doubles the price of a stretch
 const dist = (a, b) => Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2) * R_M;
@@ -239,7 +241,7 @@ export class Roads {
     let total = 0, count = 1; for (const { p } of parts) count += p.n - 1; const dir = new Float64Array(count * 3), up = new Float32Array(count), s = new Float64Array(count), kind = new Uint8Array(count), crossings = []; let o = 0; const at = [];
     for (const { p, turn } of parts) {
       for (let k = o ? 1 : 0; k < p.n; k++) { const i = turn ? p.n - 1 - k : k; dir.set(p.dir.subarray(i * 3, i * 3 + 3), o * 3); up[o] = p.up[i]; kind[o] = p.kind[i]; s[o] = total + (turn ? p.len - p.s[i] : p.s[i]); o++; }
-      if (p.gate) { const G = p.gate; crossings.push({ kind: G.kind, place: Float64Array.of(G.c.x, G.c.y, G.c.z), dir: Float64Array.from(turn ? G.n.map(e => -e) : G.n), length: G.span * 2, deck: G.deck, level: G.level, half: G.half, reach: G.reach, u: G.u, s: total + p.len / 2, id: G.id }); } at.push({ key: p.key, s: total, len: p.len, turn }); total += p.len;
+      if (p.gate) { const G = p.gate; crossings.push({ kind: G.kind, place: Float64Array.of(G.c.x, G.c.y, G.c.z), dir: Float64Array.from(turn ? G.n.map(e => -e) : G.n), length: across(G) * 2, deck: G.deck, level: G.level, half: G.half, reach: G.reach, u: G.u, s: total + p.len / 2, id: G.id }); } at.push({ key: p.key, s: total, len: p.len, turn }); total += p.len;
     }
     for (let i = 0; i < count; i++) if (kind[i] === SEA && (!i || kind[i - 1] !== SEA)) { let e = i; while (e + 1 < count && kind[e + 1] === SEA) e++; const x = dir[e * 3] - dir[i * 3], y = dir[e * 3 + 1] - dir[i * 3 + 1], z = dir[e * 3 + 2] - dir[i * 3 + 2], l = 1 / (Math.sqrt(x * x + y * y + z * z) || 1); crossings.push({ kind: 'ferry', sea: true, place: dir.slice(i * 3, i * 3 + 3), to: dir.slice(e * 3, e * 3 + 3), dir: Float64Array.of(x * l, y * l, z * l), length: s[e] - s[i], deck: .25, level: 0, half: 0, reach: -1, u: 0, s: s[i], id: 'sea' + s0 + '-' + s1 + '-' + i }); i = e; }
     crossings.sort((a, b) => a.s - b.s); return { from: s0, to: s1, length: total, n: count, dir, up, s, kind, crossings, pieces: at };
@@ -266,7 +268,7 @@ export class Roads {
   }
   make(key, p, c, q) {
     const { land } = this, G = c.gate, A = p && this.half(p, c), B = q && this.half(q, c); let pts = [];
-    if (G) { const a = A.p[0], b = B.p[0], s = dist(a, c) * METRE, f = ((b.x - a.x) * G.n[0] + (b.y - a.y) * G.n[1] + (b.z - a.z) * G.n[2]) < 0 ? -1 : 1, e = G.span * METRE, go = t => unit(c.x + G.n[0] * t * f, c.y + G.n[1] * t * f, c.z + G.n[2] * t * f), n = Math.max(2, Math.ceil((s - e) * R_M / 8)), m = Math.max(2, Math.ceil(G.span / 5)); for (let i = 0; i < n; i++) pts.push([go(-s + (s - e) * i / n), LAND]); for (let i = -m; i <= m; i++) pts.push([go(e * i / m), DECK]); for (let i = 1; i <= n; i++) pts.push([go(e + (s - e) * i / n), LAND]); }
+    if (G) { const a = A.p[0], b = B.p[0], s = dist(a, c) * METRE, f = ((b.x - a.x) * G.n[0] + (b.y - a.y) * G.n[1] + (b.z - a.z) * G.n[2]) < 0 ? -1 : 1, wide = across(G), e = wide * METRE, go = t => unit(c.x + G.n[0] * t * f, c.y + G.n[1] * t * f, c.z + G.n[2] * t * f), n = Math.max(2, Math.ceil((s - e) * R_M / 8)), m = Math.max(2, Math.ceil(wide / 5)); for (let i = 0; i < n; i++) pts.push([go(-s + (s - e) * i / n), LAND]); for (let i = -m; i <= m; i++) pts.push([go(e * i / m), DECK]); for (let i = 1; i <= n; i++) pts.push([go(e + (s - e) * i / n), LAND]); }
     else if (!A || !B) { const l = A || B; for (const e of A ? l.p : [...l.p].reverse()) pts.push([e, l.sea ? SEA : LAND]); }
     else if (c.shore) { A.p.forEach(e => pts.push([e, A.sea ? SEA : LAND])); pts[pts.length - 1][1] = SEA; [...B.p].reverse().slice(1).forEach(e => pts.push([e, B.sea ? SEA : LAND])); }
     else if (!A.sea && !(A.straight && B.straight)) this.cornered(A.p, [...B.p].reverse()).forEach(e => pts.push([e, LAND]));

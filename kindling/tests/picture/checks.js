@@ -83,7 +83,8 @@ function lifelike(items, cam) {
   const hi = k => by[k]?.length ? median(by[k].map(t => t.size[1])) : NaN, p = hi('person'), h = hi('house'), tr = by.tree ? median(by.tree.filter(t => t.what !== 'bush').map(t => t.size[1])) : NaN;
   if (h > 0 && p > 0) out.push(F('people against houses', 2, p / h, .7, 'x', `person ${p.toFixed(2)} m, house ${h.toFixed(2)} m`));
   if (h > 0 && tr > 0) out.push(F('trees against houses', 2, tr / h, 3, 'x', `tree ${tr.toFixed(1)} m, house ${h.toFixed(1)} m`));
-  if (by.cart && by.road) { const c = median(by.cart.map(t => t.size[2])), w = median(by.road.filter(t => t.what !== 'yard').map(t => t.size[2])); if (w > 0) out.push(F('carts against roads', 2, c / w, 1, 'x', `cart ${c.toFixed(1)} m wide, road ${w.toFixed(1)} m`)); }
+  // the roads that carts use, not a town's footpaths, which are narrower than any cart
+  if (by.cart && by.road?.some(t => t.what === 'road')) { const c = median(by.cart.map(t => t.size[2])), w = median(by.road.filter(t => t.what === 'road').map(t => t.size[2])); if (w > 0) out.push(F('carts against roads', 2, c / w, 1, 'x', `cart ${c.toFixed(1)} m wide, road ${w.toFixed(1)} m`)); }
   return out;
 }
 

@@ -340,8 +340,9 @@ export class Cleared {
     for (const [t, x, z, yaw, l, w, cat, index, , , until] of plan.paint) B.add(box(x, z, yaw, l / 2, w / 2, { is: t === 'field' ? 'field' : t === 'green' ? 'garden' : t === 'yard' && cat === CAT.home ? 'street' : 'works', cat, index, until, flat: true }));
     for (const s of plan.streets) for (let i = 1; i < s.pts.length; i++) { const a = s.pts[i - 1], b = s.pts[i]; B.add(along(a[0], a[1], b[0], b[1], s.width / 2, { is: 'street', cat: s.cat, index: b[3], flat: true })); }
   }
-  /** '' where nothing is, else 'house' | 'works' | 'street' | 'garden' | 'field'. counts: how many of each category stand; none: whatever may ever be there. r: metres to keep off. */
-  at(x, z, counts = null, r = 0) { const { p } = this; p.x = x; p.z = z; const h = this.b.hit(p, r, o => !counts || counts[o.cat] > o.index && !(counts[0] > o.until)); return h ? h.is : ''; }
+  /** '' where nothing is, else 'house' | 'works' | 'street' | 'garden' | 'field'. counts: how many of each category stand; none: whatever may ever be there. r: metres to keep off.
+   *  homes: how many are lived in, where counts has the empty ones too: a field is built over by those only, and fades while the next house comes. */
+  at(x, z, counts = null, r = 0, homes = counts ? counts[0] : 0) { const { p } = this; p.x = x; p.z = z; const h = this.b.hit(p, r, o => !counts || counts[o.cat] > o.index && !(homes > o.until + 1)); return h ? h.is : ''; }
   /** Is there a wall on the straight line from a to b? */
   blocked(ax, az, bx, bz, counts = null, r = .3) { return !!this.b.hit(along(ax, az, bx, bz, r), 0, o => !o.flat && (!counts || counts[o.cat] > o.index)); }
 }

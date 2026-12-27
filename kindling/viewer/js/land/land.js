@@ -99,6 +99,7 @@ export class Land {
     // or fall away, only so steeply. So every river lies in a valley as deep as it needs, and never on a dam. Seen from afar the floor
     // is at least as wide as two points of the net, so that it neither flickers nor hides the river.
     const { pts, half, amp, data: D } = R, some = this.window && this.trimmed(patch), list = some || R.list, s0 = some ? 0 : R.start[patch], s1 = some ? some.length : R.start[patch + 1], M1 = M + 1, Q = R.near, p0 = Q.start[patch], p1 = Q.start[patch + 1], K = R.lakeNear, k0 = K.start[patch], k1 = K.start[patch + 1], shaped = scale < FAR && (s1 > s0 || p1 > p0); let hi = 0, lo = 0, ws = 0, solid = 0, flat = 0, valley = 0;
+    const broad = scale * smooth(9, 26, scale);                      // close up nothing is added: it would move the whole hillside sideways, off the ground that things stand on
     const away = scale > 250 ? smooth(250, FAR, scale) : 0, T = 6000 * away * away;
     if (shaped) {
       const uneven = 1 + .38 * noise(x * 260, y * 260 + 3, z * 260) + (scale < 200 ? .2 * noise(x * 710, y * 710, z * 710 + 5) : 0), broken = .5 * noise(x * 190 + 7, y * 190, z * 190) + .2 * noise(x * 470, y * 470 + 7, z * 470);
@@ -118,13 +119,13 @@ export class Land {
         }
         const d = Math.sqrt(dd) * R_M, reach = D[o + 3] + (D[o + STRIDE + 3] - D[o + 3]) * t; if (d >= reach) continue;
         const so = (D[o + 8] + (D[o + STRIDE + 8] - D[o + 8]) * t) * smooth(1000, 300, d); if (so > solid) solid = so;
-        const F = D[o + 6] + (D[o + STRIDE + 6] - D[o + 6]) * t, e = d - (F - 12) / uneven - 12 - scale, r_ = 40 + F * .3; let g = d / reach; g *= g * g; g = 1.0001 - g * g; const steep = (D[o + 7] + (D[o + STRIDE + 7] - D[o + 7]) * t) * (1 + broken * (d > 500 ? 500 / d : 1)) / g; let up = 0, fall = 0; if (e > 0) { up = steep * (Math.sqrt(e * e + r_ * r_) - r_); fall = steep * (Math.sqrt(e * e + 250000) - 500); }
+        const F = D[o + 6] + (D[o + STRIDE + 6] - D[o + 6]) * t, e = d - (F - 12) / uneven - 12 - broad, r_ = 40 + F * .3; let g = d / reach; g *= g * g; g = 1.0001 - g * g; const steep = (D[o + 7] + (D[o + STRIDE + 7] - D[o + 7]) * t) * (1 + broken * (d > 500 ? 500 / d : 1)) / g; let up = 0, fall = 0; if (e > 0) { up = steep * (Math.sqrt(e * e + r_ * r_) - r_); fall = steep * (Math.sqrt(e * e + 250000) - 500); }
         const lv = fallTo(D[o + 4], D[o + STRIDE + 4], R.fall[j * 2 + 1], R.fall[j * 2 + 2], t), top = lv + bankOf(D[o + 5] + (D[o + STRIDE + 5] - D[o + 5]) * t) + .15, st = 1 - smooth(0, 60 + F * .4, e), va = st > 0 ? 1 - smooth(8, 60, up) * (1 - st) : smooth(250 + F, 60 + F * .4, e) * (1 - smooth(8, 60, up)), q = d * d + 100; let w = g * g * g / (q * q * q); if (past > 0) { const f = 1 - past * Math.sqrt(bx * bx + by * by + bz * bz) * R_M / (6 + .8 * d); w *= f > .02 ? f * f : 4e-4; }
         ws += w; hi += w * (top + .45 + up); lo += w * (top - fall); if (st > flat) flat = st; if (va > valley) valley = va;
       }
       for (let i = p0; i < p1; i++) {
         const j = Q.list[i], dx = R.spot[j] - x, dy = R.spot[j + 1] - y, dz = R.spot[j + 2] - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz) * R_M; if (d >= PAD) continue;
-        const e = d - 130 / uneven - scale; let g = d / PAD; g *= g * g; g = 1.0001 - g * g; const up = e > 0 ? .13 * (Math.sqrt(e * e + 10000) - 100) / g : 0, top = R.padUp[j / 3], st = 1 - smooth(0, 150, e), q = (d + 40) * (d + 40), w = g * g * g / (q * q * q); ws += w; hi += w * (top + .4 + up); lo += w * (top - .05 - up); if (st > flat) flat = st;
+        const e = d - 130 / uneven - broad; let g = d / PAD; g *= g * g; g = 1.0001 - g * g; const up = e > 0 ? .13 * (Math.sqrt(e * e + 10000) - 100) / g : 0, top = R.padUp[j / 3], st = 1 - smooth(0, 150, e), q = (d + 40) * (d + 40), w = g * g * g / (q * q * q); ws += w; hi += w * (top + .4 + up); lo += w * (top - .05 - up); if (st > flat) flat = st;
       }
       if (L < .5 && solid > 0) L += (.5 - L) * solid * (1 - away);
     }

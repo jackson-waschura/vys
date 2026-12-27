@@ -16,7 +16,7 @@
 // ctx.roads            the roads there are: see ways.js, "for everybody"
 // ctx.flows            {stats, authority(uid|true|null), routeOf(uidA, uidB) -> way | null, towns: [{uid, dir, pop, x, y, px, r, face, show, seen}]}
 import * as THREE from 'three';
-import { M, RADIUS_KM, groundRadius } from '../grid.js';
+import { M, RADIUS_KM, RELIEF, groundRadius } from '../grid.js';
 import { shared } from '../shaders/globe-common.js';
 import { LandSource, wayAt, newWater } from '../land/index.js';
 import { shape } from '../props.js';
@@ -134,7 +134,7 @@ export function create(ctx) {
       const l = q.line, deck = l.bridge ? 1 : 0,          // a bridge is built by region.js; a ford is a road like any other, only paler where the water runs over it
         half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true; const s = snow && dist < 60 ? snow[grid.locate(l.mid[0], l.mid[1], l.mid[2])] / 255 : 0;
       const h = q.home;                                  // 0 at the start, 1 at the end, -1 nowhere: at which end there is a town. Metres along run evenly between points, so any few of them will do
-      if (put(roads, l, (a, o, i) => { a[o + 4] = half; a[o + 5] = l.kind[i] === SEA ? 0 : (l.kind[i] && !deck ? strength * .5 : strength); a[o + 6] = q.use; a[o + 7] = l.kind[i] ? deck : 0; a[o + 10] = s; a[o + 11] = h < 0 ? 1e5 : h ? q.len - l.s[i] : l.s[i]; }, dist < 1.5)) nr++;
+      if (put(roads, l, (a, o, i) => { a[o + 4] = half; a[o + 5] = l.kind[i] === SEA || l.ferry && l.kind[i] ? 0 : (l.kind[i] && !deck ? strength * .5 : strength); a[o + 6] = q.use; a[o + 7] = l.kind[i] ? deck : 0; a[o + 10] = s; a[o + 11] = h < 0 ? 1e5 : h ? q.len - l.s[i] : l.s[i]; }, dist < 1.5)) nr++;
     }
     if (every && U.uTrade.value > .01) for (const p of ways.list) {
       const l = p.line, w = p.go + p.back; if (!l || !w) continue; const strength = ways.tread(w) * p.alive; if (strength < .01) continue; const use = ways.use(w), ha = hueOf(p.from), hb = hueOf(p.to), L = p.way.length;
@@ -306,7 +306,8 @@ export function create(ctx) {
   const fill = (kind, id, up, l, h, w, yaw, alpha, mark = false) => { item.kind = item.what = kind; item.id = id; item.up = up; item.size[0] = l; item.size[1] = h; item.size[2] = w; item.yaw = yaw; item.alpha = alpha; item.mark = mark; return item; };
   function items(kind, visit) {
     if (kind === 'road' && roads.mesh.visible) for (const q of ways.pieces.values()) { const l = q.line, i = l.n >> 1, a = q.alive * q.show; if (a < .004 || l.kind[i]) continue; const p = l.p, up = put3(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]), g = [p[i * 3] - p[i * 3 - 3], p[i * 3 + 1] - p[i * 3 - 2], p[i * 3 + 2] - p[i * 3 - 1]]; visit(fill(kind, q.key, up, q.len, .1, 2 * ways.half(q.use), yawOf(item.dir, g), a)); }
-    else if (kind === 'cart' || kind === 'boat') { const o = kind === 'cart' ? carts : boats, a = o.a; if (o.mesh.visible) for (let k = 0; k < o.n; k++) { const j = k * 16, up = put3(E.x + a[j], E.y + a[j + 1], E.z + a[j + 2]); visit(kind === 'cart' ? fill(kind, 'c' + a[j + 15].toFixed(7), up, 6.9, 1.85, 2.26, yawOf(item.dir, [a[j + 4], a[j + 5], a[j + 6]]), a[j + 3]) : fill(kind, 'b' + a[j + 15].toFixed(7), up, 5.6, 4.6, 1.44, yawOf(item.dir, [a[j + 4], a[j + 5], a[j + 6]]), a[j + 3])); } }
+    else if (kind === 'cart' || kind === 'boat') { const o = kind === 'cart' ? carts : boats, a = o.a; if (o.mesh.visible) for (let k = 0; k < o.n; k++) { const j = k * 16; let up = put3(E.x + a[j], E.y + a[j + 1], E.z + a[j + 2]); if (kind === 'boat' && source.now) { const q = source.now.water(item.dir[0], item.dir[1], item.dir[2], wat); if (q.kind === 'river') up -= (q.level - q.height) * RELIEF; }          // a boat stands on the water, not on the bed
+      visit(kind === 'cart' ? fill(kind, 'c' + a[j + 15].toFixed(7), up, 6.9, 1.85, 2.26, yawOf(item.dir, [a[j + 4], a[j + 5], a[j + 6]]), a[j + 3]) : fill(kind, 'b' + a[j + 15].toFixed(7), up, 5.6, 4.6, 1.44, yawOf(item.dir, [a[j + 4], a[j + 5], a[j + 6]]), a[j + 3])); } }
     else if (kind === 'townmark' && spots.mesh.visible) for (const q of towns) { if (!q.seen || q.show < .01) continue; put3(q.dir.x, q.dir.y, q.dir.z); const d = 2 * q.r / q.px; visit(fill(kind, 't' + q.uid, 0, d, 0, d, 0, q.show, true)); }
     else if (kind === 'trade' && trade.mesh.visible) for (const p of ways.list) { const l = p.line, w = p.go + p.back; if (!l || !w) continue; put3(l.mid[0], l.mid[1], l.mid[2]); visit(fill(kind, p.key, 0, p.way.length, 0, 1, 0, ways.tread(w) * p.alive * U.uTrade.value * .8, true)); }
   }

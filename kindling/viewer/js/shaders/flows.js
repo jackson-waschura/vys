@@ -46,7 +46,7 @@ void main() {
   float shoulder = near * smoothstep(vHalf - .95, vHalf - .25, y); col = mix(col, vec3(.50,.42,.29), .45 * shoulder);
   float rut = smoothstep(.42, .10, abs(y - 1.2)) , grass = smoothstep(.55, .1, y) * (1. - vR.y);
   col *= 1. - near * (.17 * rut * smoothstep(1.6, .5, fm) - .05 * n2 * fine); col = mix(col, vec3(.53,.52,.36), near * grass * smoothstep(1.6, .5, fm) * (.45 + .3 * n2 * fine)); col = mix(col, vec3(.90,.91,.92), smoothstep(.40, .60, vR.w) * .7);
-  float a = edge * vR.x * mix(1., .93, near) * (1. - uOpen * smoothstep(36., 12., vHome));             // close by, it runs out into the square of the town
+  float a = edge * vR.x * mix(1., .93, near) * (1. - uOpen * smoothstep(9., 1., vHome));             // close by, it runs out into the square of the town
   gl_FragColor = vec4(haze(light(col, vD, vD, 1.), vRel, vD, 1.), 1.) * a;
 }`);
 
