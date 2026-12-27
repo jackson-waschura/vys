@@ -383,6 +383,7 @@ between places; boats lying at a jetty are the town's), `trade`, `townmark`; als
   middle; carts keep to the right hand, 1.3 m off the middle.
 - *Handing over a town.* `townmark` is a flat round spot of ink, 5 to 13 px across by people. It is at full strength while the town (some 300 m) is smaller than about 14 px, and gone when it is 34 px
   across: with a phone's lens from some 40 km down to 16 km. So the town's tint, squares and roofs must already be there, as faint as their size makes them, at 40 km.
+- `ctx.flows.towns` tells where every town is on the screen; `face` there is how steeply one looks down on it (0 edge-on, 1 from above). Below about .1 there is no spot and no name.
 - Draw order: roads 1.5, carts 3, trade and marks above 6. Country roads lie a hair nearer to the eye than the ground (0.1 m + 0.2 % of the distance, more from orbit).
 
 **globe** (`layers/globe.js`, `layers/squares.js`, `layers/sky.js`, `shaders/globe-*.js`, `textures.js`). I draw *all ground and all water, at every height* from orbit to your feet, and answer the probe for `sea` (lakes too), `river` and `wood` (the colour of woods; the trees are region's).
@@ -417,8 +418,8 @@ height; nothing grows with the camera. The colour of woods from afar is the glob
   `uPaintOnly` is 1 while the probe shows one kind that is painted (`paint.shows(kind)`): then the ground is drawn as white times `p.a`. At most one of the three is painted anew in a picture; which spot lies where is worked out
   from two floats a number, exact to millimetres. A painter in it uses `CLOTH_GLSL` (`onCloth`) and `paint.brush`.
 - **What is seen from where** (lowest quality; farther on better ones): houses stand up to 3.6 km from the eye and dissolve into their painted roofs from 2.3 km; every tree up to
-  .8 km, then the first of the thinning order, each fading over 1.8 times its distance, the last gone at 9 km (nearer where woods are very thick: `thin`, worked out from the picture alone); standing trees go over to painted crowns
-  between 1.1 and 1.6 km, and always before they begin to fade, since paint fades softly and a standing thing only in dots. The cloth is there from 190 km, in full from 80 km.
+  .8 km, then the first of the thinning order, each fading over 1.7 times its distance, the last gone at 9 km (nearer where woods are very thick: `thin`, worked out from the picture alone); standing trees go over to painted crowns
+  between 1.1 and 1.6 km, and seen from above always before they begin to fade, since paint fades softly and a standing thing only in dots. The cloth is there from 190 km, in full from 80 km.
 - `tests/viewer_region.mjs` measures the shapes and every bridge of a recording without a browser. The probe's `up` of a house or mill counts its walls, which go on down into the ground (and up to .6 m of a mill's into the bank).
 - `ctx.region`: `town(uid)` -> `{uid, dir, X, Z, up, radius (m), plan, counts}` or null, `counts[cat]` being how many of each category stand now (fractions while one is going up); `yard(uid, design, copy)` ->
   `{x, z, up, yaw, kind, r}`; `place(uid, x, z, out)`, `home(uid, out)` -> unit vector; `kindOf(design)` (= `sortOf`); `settled(uid)`; `stats`. There is no `K` any more.
