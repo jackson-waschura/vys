@@ -4,7 +4,7 @@ import { Bones } from './shade.js';
 import { bend, FOLK_BODIES, POSE, complexion } from './folk.js';
 import { dye } from './looks.js';
 
-const FAR = [34, 48, 70, 70];            // metres, by quality: beyond it everybody has the simpler figure. At 70 a person is under 30 pixels tall on a phone
+const FAR = [16, 36, 70, 70];            // metres, by quality: beyond it everybody has the simpler figure. At 70 a person is under 30 pixels tall on a phone
 export class Crowd {
   /** figures: [near, far] from build.js */
   constructor(yard, parent, most, [mesh, small]) {
