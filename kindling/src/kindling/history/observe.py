@@ -16,6 +16,7 @@ from ..core.det import segcount, segsum
 from ..core.grid import make_grid
 from ..core.names import EV, PROBES
 from ..core.struct import struct
+from ..nature.air import finer
 from ..nature.water import WEEK_S, gather_rivers
 from .ways import WAYS, ways
 
@@ -140,16 +141,15 @@ def bed(w, runoff):
     return _river(gather_rivers(jnp.clip(runoff, 0, 1e4), w.land.down, h > 0, _side(C)), h)
 
 
-COARSE, AHEAD = 48, 20       # cells along a face; ordinary years at least
+COARSE, AHEAD, CLOSE = 48, 20, 7       # cells along a face; ordinary years at least; of them on the finer of two maps
+LITTLE = .5                             # mm a week: where both maps saw less than this, their ratio says nothing
 
 
-def climate_runoff(w, cfg):
-    """`runoff` of the coming years, found by running the planet's own weather ahead without people. A river's bed is made by
-    many years, and any one year may bring half or twice as much. Large planets are watched on a coarser map."""
+def _years_ahead(w, cfg, m, spans):
+    """Mean weekly runoff [6*m*m] of the coming years on a map of m cells a face, without people, for each of `spans` (weeks, rising)."""
     from ..core.state import empty_world
     from ..nature import _climate
-    n, C = cfg.n_face, cfg.n_cells
-    m = max(d for d in range(1, min(n, COARSE) + 1) if n % d == 0)
+    n = cfg.n_face
     k = n // m
     small = dataclasses.replace(cfg, n_face=m, max_sites=1, max_people=1, max_designs=1)
     h, land = w.land.height, w.land.height > 0
@@ -164,13 +164,32 @@ def climate_runoff(w, cfg):
                   water=part(s.water, w.water, ("moist",)))
 
     def week(i, c):
-        s, x = _climate(c[0], small, (w.step + i).astype(jnp.float32))
+        s, x = _climate(c[0], small, (w.step + i).astype(jnp.float32), rivers=False)
         return s, c[1] + x["runoff"]
+    c, at, out = (s, jnp.zeros(6 * m * m)), 0, []
+    for end in spans:
+        c = jax.lax.fori_loop(at, end, week, c)
+        at = end
+        out.append(_under_sea(c[1] / end, dry))
+    return out
+
+
+def climate_runoff(w, cfg):
+    """`runoff` of the coming years, found by running the planet's own weather ahead without people. A river's bed is made by
+    many years, and any one year may bring half or twice as much. Large planets are watched on a coarser map.
+    The map has to be fine, or mountains catch too little rain, but the same wet and dry spells pass over any map. So a map of
+    half the width sees all the years and says by how much the first few, seen on the finer map too, were unusual."""
+    n, C = cfg.n_face, cfg.n_cells
+    m = max(d for d in range(1, min(n, COARSE) + 1) if n % d == 0)
     year = K.STEPS_PER_YEAR * jnp.maximum(w.causes.year_scale, .05)                       # of this planet: whole ones, so that no season counts twice
-    weeks = (jnp.ceil(AHEAD * K.STEPS_PER_YEAR / year) * year).astype(jnp.int32)
-    _, mm = jax.lax.fori_loop(0, weeks, week, (s, jnp.zeros(6 * m * m)))
-    mm = _under_sea(mm / weeks, dry).reshape(6, m, 1, m, 1)
-    mm = jnp.broadcast_to(mm, (6, m, k, m, k)).reshape(C)
+    whole = lambda years: (jnp.ceil(years * K.STEPS_PER_YEAR / year) * year).astype(jnp.int32)
+    if m % 2 or m < 24:
+        mm, = _years_ahead(w, cfg, m, [whole(AHEAD)])
+    else:
+        mm, = _years_ahead(w, cfg, m, [whole(CLOSE)])
+        few, all_ = _years_ahead(w, cfg, m // 2, [whole(CLOSE), whole(AHEAD)])
+        mm = jnp.maximum((mm + LITTLE) * jnp.clip(finer((all_ + LITTLE) / (few + LITTLE), m), .25, 4) - LITTLE, 0)
+    mm = jnp.broadcast_to(mm.reshape(6, m, 1, m, 1), (6, m, n // m, m, n // m)).reshape(C)
     return jnp.nan_to_num(mm) * jnp.asarray(make_grid(n).area) * 1e3 / WEEK_S
 
 

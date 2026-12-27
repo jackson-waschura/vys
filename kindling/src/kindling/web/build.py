@@ -40,7 +40,7 @@ def cc(source, out, flags=(), names=False, tables=None):
     c.write_text(source)
     extra = []
     if tables:
-        b, t = out.with_suffix(".bin"), out.with_suffix(".s")
+        b, t = out.with_suffix(".tables"), out.with_suffix(".s")
         text, blob = tables(str(b))
         b.write_bytes(blob)
         t.write_text(text)
@@ -133,7 +133,9 @@ class WebModule:
             targets += o["locs"]
         for v, s in zip(body.outs, [s for w in writes for s in self.states[w]["specs"]] + (o["specs"] if outs else [])):
             assert (v.shape, v.dtype) == s, f"{name}: a result is {v}, its place is {s}"
-        self.mod.entry(name, body, locs, free, targets, cold)
+        tidy = [(l, int(np.prod(s[0], dtype=np.int64))) for w in writes for l, s in zip(self.states[w]["locs"], self.states[w]["specs"])
+                if s[1] == np.float32]
+        self.mod.entry(name, body, locs, free, targets, cold, [t for t in tidy if t[1]])
         self.entries[name] = dict(reads=list(reads), writes=list(writes), args=f"{name}.in" if a else None, outs=outs, ops=dict(ir.count(body)))
 
     def build(self, path, flags=(), names=False, meta=None):

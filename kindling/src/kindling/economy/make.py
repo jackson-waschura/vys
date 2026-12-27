@@ -6,7 +6,8 @@ from ..core import config as K
 from ..core.det import segsum
 from ..core.names import E, EV, J, P, T
 from . import recipes, roles
-from .needs import (BLOWN, COOK_GJ, HEARTH, HEAT_GJ, IRR_LIFT, LIFT_MAN, MILL_WW, MINE_T, OPEN_FIRE, REAP_KM2, WOOD_T, diggings, tillable)
+from .needs import (BLOWN, COOK_GJ, HEARTH, HEAT_GJ, IRR_LIFT, LIFT_MAN, MASH_WW, MILL_WW, MINE_T, OPEN_FIRE, REAP_KM2, WOOD_T, diggings, tillable,
+                    wild_food)
 from .util import emit_top
 
 STAND_T = 15000.         # t of wood per km2 of closed forest, as in nature
@@ -51,18 +52,16 @@ def wild(w, n, cfg, g):
     si = w.sites
     hands = si.labour[:, J["forage"]] * si.alive
     around = jnp.concatenate([n.cell[:, None], g.nbr[n.cell]], 1)
-    land = w.land.height[around] > 0
-    game = w.life.game[around]
-    shore = (~land & (w.land.height[around] > -400)) * (1 - .5 * w.sky.ice[around]) * .5      # there are fish under the ice
-    river = (jnp.clip(jnp.log1p(w.water.flow[around]) / 6, 0, 1) * .3) * (1 - .6 * w.sky.ice[around]) * land
-    bearing = game * land + shore + river                                # share of the best country's plenty
+    game, shore, river = wild_food(w, around)
+    # good nets bring in a quarter more fish than poor ones
+    bearing = game + (shore + river) * (.85 + .25 * n.nets[:, None])     # share of the best country's plenty
     limit = (bearing * g.area[around] * jnp.array([1., .5, .5, .5, .5])).sum(1) * .22 * n.share   # person-weeks/week: one mouth to 5 km2
     ask = hands * 4.5 * (.8 + .2 * n.mult) * jnp.clip(bearing.mean(1) * 2.5, .1, 1)
     got = limit * (1 - jnp.exp(-ask / jnp.maximum(limit, 1e-3)))
     meat = got / jnp.maximum(1000 * w.mats.props[K.MEAT, P["food"]], 20)
     fibre = hands * .006 * (.2 + w.water.moist[n.cell]) * jnp.clip(n.temp / 10, 0, 1)
     # beasts give hides, winter and summer: a hunter's household dresses in what it eats. Fish do not
-    beasts = (game * land * g.area[around]).sum(1) / jnp.maximum((bearing * g.area[around]).sum(1), 1e-3)
+    beasts = (game * g.area[around]).sum(1) / jnp.maximum((bearing * g.area[around]).sum(1), 1e-3)
     fibre = fibre + HIDE * meat * jnp.clip(beasts, 0, 1)
     return meat * si.alive, fibre * si.alive
 
@@ -126,19 +125,22 @@ def mine(w, n, out, g, key):
 
 
 def kitchen(w, n, out, spare, got=0.):
-    """Eat. Whole grain passes half used; milled finely by machine it feeds a third more than by hand.
+    """Eat. Whole grain passes half used; milled finely by machine it feeds a third more than by hand. Roots want grating and
+    squeezing, which is less work and matters less; fruit and flesh are eaten as they are.
     `spare`: idle hands that can turn a hand stone. `got` [S,M]: t brought in this week, already in store.
     Returns (stock, fed, hands used milling, grain milled by machine)."""
     si, pr = w.sites, w.mats.props
     pw = roles.person_weeks(pr)
     rot = roles.spoil(pr, w.mats.src)
     st = si.stock
-    grain_t = n.need / jnp.maximum(pw[K.GRAIN], 1)
-    mech = jnp.minimum(out[:, E["crush"]], grain_t)
-    hand = jnp.minimum(spare / MILL_WW, grain_t - mech)
-    fine = mech / jnp.maximum(grain_t, 1e-6)
-    coarse = hand / jnp.maximum(grain_t, 1e-6)
-    use = .65 + .35 * fine + .18 * coarse                                 # share of the grain's food the body gets
+    t = n.staple[:, None] * jnp.stack([n.seed, n.root], 1)               # [S,2] t to be ground, and to be grated and squeezed
+    mech = jnp.minimum(out[:, jnp.array([E["crush"], E["press"]])], t)
+    toil = (t - mech) * jnp.array([MILL_WW, MASH_WW])
+    share = jnp.clip(spare / jnp.maximum(toil.sum(1), 1e-6), 0, 1)[:, None]
+    fine = mech / jnp.maximum(t, 1e-6)
+    coarse = share * (1 - fine)
+    lost = jnp.array([.35, .2]) - jnp.array([.35, .2]) * fine - jnp.array([.18, .12]) * coarse
+    use = 1 - n.seed * lost[:, 0] - n.root * lost[:, 1]                  # share of the crop's food the body gets
     good = pw * jnp.where(jnp.arange(K.N_MATS) == K.GRAIN, use[:, None], 1.)
     have = st * good
     total = have.sum(1)
@@ -153,7 +155,7 @@ def kitchen(w, n, out, spare, got=0.):
     eat = eat + jnp.minimum(left, rest * left / jnp.maximum(left.sum(1, keepdims=True), 1e-9))
     fed = jnp.where(n.need > 0, jnp.clip(eat.sum(1) / jnp.maximum(n.need, 1e-3), 0, 1), 1.)
     stock = st - eat / jnp.maximum(good, 1e-6) * (good > 0)
-    return jnp.maximum(stock, 0), fed, hand * MILL_WW, mech
+    return jnp.maximum(stock, 0), fed, (toil * share).sum(1), mech[:, 0]
 
 
 def hearths(w, n, out, stock, machine_gj):

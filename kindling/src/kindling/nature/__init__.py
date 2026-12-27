@@ -67,8 +67,9 @@ def sea_cap(causes):
     return SEA_CAP * jnp.sqrt(jnp.maximum(causes.year_scale, .05))
 
 
-def _climate(w, cfg, t, pace=1.0):
-    """Weather, water and plants for week `t` (float). Returns the new world and what hazards need to know."""
+def _climate(w, cfg, t, pace=1.0, rivers=True):
+    """Weather, water and plants for week `t` (float). Returns the new world and what hazards need to know.
+    rivers=False: every cell keeps its own water, for worlds whose cells drain nowhere."""
     n = cfg.n_face
     g, al = make_grid(n), air.aloft(n)
     ca, land_, sky, wat, lif = w.causes, w.land, w.sky, w.water, w.life
@@ -84,8 +85,12 @@ def _climate(w, cfg, t, pace=1.0):
 
     # haze: thick smoke soon thins out and joins a thin veil that drifts round the planet and settles over a year
     veil = air.coarse(sky.ash, al, n)
+    m, veil = air.air_n(n), air.faces(veil, air.air_n(n))
+    lap = air.faces(al.lap, m)
     for _ in range(3):
-        veil = veil + .5 * (al.lap * (air.around(veil, air.air_n(n)) - veil[:, None])).sum(1) / al.lap.sum(1).max()
+        near = air.beside(veil, m)
+        veil = veil + .5 * air.add4(lambda k: lap[k] * (near[k] - veil)) / al.lap_all.max()
+    veil = veil.reshape(-1)
     veil = .97 * veil + .03 * (veil * al.area).sum()
     ash = jnp.clip((.55 * (sky.ash - air.fine(air.coarse(sky.ash, al, n), al)) + air.fine(veil, al)) * (1 - ASH_FADE), 0, 1)
 
@@ -102,8 +107,8 @@ def _climate(w, cfg, t, pace=1.0):
 
     V = air.winds(Ta, ca, al, fast[1])
     s_rain, s_wind = air.storms(kt, t, V, Ta, seaf, al)
-    V3 = air.fine(V.T, al).T
-    calm = jnp.sqrt((V3 ** 2).sum(-1) + 1.0)
+    V3 = air.fine(V, al)
+    calm = jnp.sqrt(V3[0] ** 2 + V3[1] ** 2 + V3[2] ** 2 + 1.0)
     rough = jnp.where(land, .95 - .3 * lif.forest + jnp.clip(up / 5000, 0, .6), 1.15)
     wind = jnp.clip(calm * rough + air.fine(s_wind, al) * rough, .2, 40)
     temp, V3, calm, wind = _once((temp, V3, calm, wind))
@@ -121,9 +126,11 @@ def _climate(w, cfg, t, pace=1.0):
     evap = air.coarse(humid_gap, al, n)
     wet = jnp.exp(-.12 * fast[1]) * (1 + s_rain)
     rain_c, rh = air.vapour(evap, V, Ta - lp * hc, barrier, wet, Ta, al)
-    dh = air.around(up, n) - up[:, None]
-    tilt = jnp.einsum("ckx,ck->cx", air.toward(n), dh / g.dist) * .5   # m/km uphill
-    climb = (tilt * V3).sum(-1) / (calm + 1)
+    per_km = [air.faces(g.dist[:, k], n) for k in range(4)]
+    grade = [(x - air.faces(up, n)) / d for x, d in zip(air.beside(up, n), per_km)]
+    to = air.faces(air.toward(n).transpose(1, 2, 0), n)
+    tilt = [air.add4(lambda k: to[k, i] * grade[k]).reshape(-1) * .5 for i in range(3)]   # m/km uphill
+    climb = (tilt[0] * V3[0] + tilt[1] * V3[1] + tilt[2] * V3[2]) / (calm + 1)
     face = 1 + .75 * jnp.tanh(climb / 45) + .5 * jnp.tanh((up - air.fine(hc, al)) / 900)
     # A dry spell is sinking air: it must act on the rain itself. Drying the clouds (`wet`) only lets vapour pile up until
     # as much falls as before.
@@ -136,7 +143,7 @@ def _climate(w, cfg, t, pace=1.0):
 
     # rivers
     local = b["runoff"] * g.area * 1e3 / WEEK_S - drawn[0] / WEEK_S     # mm over km2 -> m3/s
-    q = water.gather_rivers(local, land_.down, land, n)
+    q = water.gather_rivers(local, land_.down, land, n) if rivers else jnp.round(local / water.FLOW_Q) * water.FLOW_Q
     me = jnp.arange(cfg.n_cells, dtype=jnp.int32)
     pit = land & (land_.down == me)
     # half of what runs is last week's water still in the channel, so machines can draw on a river that gets none this week
@@ -171,7 +178,7 @@ def _climate(w, cfg, t, pace=1.0):
                     water=wat.replace(flow=flow, speed=speed, moist=jnp.clip(b["moist"], 0, 1), lake=lake),
                     life=lif.replace(forest=forest))
     return new, dict(suit=suit, V3=V3, over=over, q=q, runoff=b["runoff"], tilt=tilt, land=land, pit=pit, evap=humid_gap, light=light,
-                     chill=-push, drawn=sum(drawn))
+                     chill=-push, dry=-slow[1], drawn=sum(drawn))
 
 
 def _living(w, x, cfg):
@@ -180,7 +187,8 @@ def _living(w, x, cfg):
     lif, wat, land = w.life, w.water, x["land"]
     lab = lambda j: life.workers_near(w, cfg, w.sites.labour[:, J[j]])
     hunters, farmers = lab("forage"), lab("farm")
-    slope = jnp.sqrt((x["tilt"] ** 2).sum(-1)) / 1000
+    a, b, c = x["tilt"]
+    slope = jnp.sqrt(a ** 2 + b ** 2 + c ** 2) / 1000
     # Machines that lift water wet the fields around their site. `economy` counts on this and only adds what is carried by hand.
     mm = x["drawn"] / 1000 / (g.area * jnp.maximum(lif.farm, 1e-5))
     wetted = jnp.clip(wat.moist + 2.0 * mm / water.capacity(w.land.soil), 0, 1)     # led to the roots, so worth twice as much
@@ -260,7 +268,7 @@ def _hazards(w, w0, x, lost, cfg, key):
         r = 10 + 55 * jnp.sqrt(size)
         near = hazard.blob(v, r, cfg)
         # ash falls downwind
-        x0 = jnp.asarray(g.xyz)[v] + x["V3"][v] / (jnp.linalg.norm(x["V3"][v]) + 1) * r * .8 / RADIUS_KM
+        x0 = jnp.asarray(g.xyz)[v] + x["V3"][:, v] / (jnp.linalg.norm(x["V3"][:, v]) + 1) * r * .8 / RADIUS_KM
         d = RADIUS_KM * jnp.linalg.norm(jnp.asarray(g.xyz) - x0 / jnp.linalg.norm(x0), axis=-1)
         plume = jnp.clip(1.3 - d / (r * 2.2), 0, 1)
         kill = jnp.clip(1.6 * near ** 1.5, 0, 1)
@@ -294,9 +302,10 @@ def _hazards(w, w0, x, lost, cfg, key):
     farmed = s.alive * smooth01(w.life.farm[c] * jnp.asarray(g.area)[c] / (s.pop + 1.0), .0005, .004) * (s.pop / (s.pop + 40.0))
     # A drought is a long dry spell and thirsty soil under fields that could otherwise be growing, not every dry season.
     al, t = air.aloft(n), w.step.astype(jnp.float32)
-    dry_by = lambda t: -air.fine(_odd_years(w.key, t, al)[1], al)[c]
-    now, before = dry_by(t), dry_by(t - 1)
+    now = air.fine(x["dry"], al)[c]
     thirst = farmed * smooth01(-w.water.moist[c], -.42, -.12) * smooth01(w.sky.temp[c], -5, 5)
+    # last week's weather is worked out again only if there may be something to tell
+    before = jax.lax.cond(((now >= DROUGHT) & (thirst > .2)).any(), lambda: -air.fine(_odd_years(w.key, t - 1, al)[1], al)[c], lambda: now)
     # Told once, where it first bites; not again as the same spell creeps over the neighbours.
     d = jnp.argmax(jnp.where((now >= DROUGHT) & (before < DROUGHT), thirst, 0))
     known = (before >= DROUGHT) & (thirst > .1) & (jnp.asarray(g.xyz)[c] @ jnp.asarray(g.xyz)[c[d]] > .8)     # within 190 km

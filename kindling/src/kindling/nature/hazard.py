@@ -220,7 +220,7 @@ def fires(key, dry, wind3, cfg, rate):
 
     def run(_):
         lab = jnp.full(C, -1, jnp.int32).at[jnp.where(ok, cell, C)].set(jnp.arange(4), mode="drop")
-        help_ = jnp.clip(1 - .12 * (toward(cfg.n_face) * wind3[:, None]).sum(-1), .3, 2.2)      # neighbour upwind of us carries fire here
+        help_ = jnp.clip(1 - .12 * (toward(cfg.n_face) * wind3.T[:, None]).sum(-1), .3, 2.2)      # neighbour upwind of us carries fire here
         salt = jax.random.key_data(k2).ravel()[-1]
 
         def spread(i, lab):

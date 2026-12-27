@@ -7,9 +7,10 @@ from ..core import config as K
 from ..core.det import segsum
 from ..core.names import E, J, P, T
 from ..core.struct import struct
-from ..people import food_need
+from ..people import food_need, seasons
 from .. import materials
 from . import recipes, roles
+from .blend import weights
 from .util import sat
 
 # physical constants of unaided human work
@@ -17,6 +18,9 @@ MILL_WW = 20.            # ww to grind a tonne of grain with a hand stone
 WOOD_T = .6              # t of wood a feller brings in per week in thick forest
 REAP_KM2 = .007          # km2 a farmhand reaps per week
 TILL_KM2 = .02           # km2 a farmhand keeps under crops
+MASH_WW = 8.             # ww to grate, squeeze and dry a tonne of roots by hand
+NET_T = 2.5e-4           # t of twine a week that keeps one fisher in nets and lines
+SHAPED = .002            # t of pressed goods a person a week that keeps every edge in good order
 YIELD_T = 40.            # t of grain per km2 on the best soil, full growth; warm wet places reap several times a year
 MINE_T = .5              # t of ore a miner brings up per week from soft shallow rock
 LIFT_MAN = .8            # thousand m3-metres of water one person raises per week
@@ -62,6 +66,10 @@ class Now:
     blown: jnp.ndarray       # [S] C of the hottest pot of embers they can blow up
     fuel: jnp.ndarray        # [S,M] t of each fuel it eats per tonne of charge
     sells: jnp.ndarray       # [S,M] what a tonne is worth here or carried to the neighbour who longs for it most
+    staple: jnp.ndarray      # t of what the fields gave that will be eaten this week
+    seed: jnp.ndarray        # 0..1 share of that which is hard seed, to be ground
+    root: jnp.ndarray        # 0..1 share of it which is roots, to be grated and squeezed; the rest is fruit, eaten as it is
+    nets: jnp.ndarray        # 0..1 how well fishers are kept in nets
     load: jnp.ndarray        # [S,E] units of each effect that could be used this week
 
 
@@ -102,6 +110,20 @@ def diggings(g, cell):
     return around, jnp.concatenate([jnp.ones((cell.shape[0], 1)), jnp.exp(-g.dist[cell] / 20)], 1)
 
 
+def at_food_machines(w, cell):
+    """[S] people it takes to work the machines here that water fields and grind meal, as far as there is such work to do."""
+    si, lib = w.sites, w.lib
+    d = jnp.clip(si.machine, 0)
+    cnt = jnp.where((si.machine >= 0) & lib.alive[d], si.count, 0.)
+    wt = weights(w.water.speed[cell], w.sky.wind[cell], w.sky.temp[cell])
+    can = jnp.einsum("sp,skpe->ske", wt, lib.prof.effect[d]) * cnt[..., None] * UNIT                     # ww a week
+    todo = gap(si.want, si.pop * si.alive) + si.output * UNIT
+    used = jnp.clip(todo / jnp.maximum(can.sum(1), 1e-6), 0, 1)
+    main = jnp.argmax(can, -1)
+    food = (main == E["crush"]) | (main == E["lift"])
+    return (lib.prof.crew[d] * cnt * food * jnp.take_along_axis(used, main, 1)).sum(1)
+
+
 def sensible(w, g):
     """[S, jobs] Labour as it is really spent, whatever was ordered. Fellers beside a mountain of logs and miners digging
     what nobody wants drift to the workshops: nearly all of them once a week's work is worth under a tenth of a week.
@@ -123,7 +145,10 @@ def sensible(w, g):
     gone = (lab[:, other] * go[:, None]).sum(1)
     food = gone * hungry / jnp.maximum(hungry + cold, 1e-6)
     reap = .7 * worth_reaping(w, cell)
-    lab = lab.at[:, other].multiply(1 - go[:, None])
+    # but whoever minds a pump on dry fields or a mill is bringing in food already
+    stay = jnp.minimum(at_food_machines(w, cell), lab[:, J["work"]]) * go * hungry / jnp.maximum(hungry + cold, 1e-6)
+    gone, food = gone - stay, food - stay
+    lab = lab.at[:, other].multiply(1 - go[:, None]).at[:, J["work"]].add(stay)
     crafts = jnp.array([J[j] for j in ("mine", "haul", "work", "invent")])
     pop = jnp.maximum(si.pop, 1).astype(jnp.float32)
     walls = (si.stock * roles.building(w.mats.props) * w.mats.alive).sum(1)
@@ -182,6 +207,47 @@ def melts(w, bk, known, price):
     return jax.vmap(at, out_axes=1)(jnp.asarray(recipes.HEATS[recipes.HEATS >= OPEN_FIRE]))
 
 
+def crops(w, cell):
+    """([S] share of the fields under grain, [S] under roots; the rest is fruit). Where the soil dries out for part of the year
+    plants live on as hard seed; where it never does, roots and stems bear more, and fruit where it is warm as well. Told
+    from how damp the soil has been over the last year or so, which `invent` remembers, and from the warmth of the seasons."""
+    mem, damp = w.learn.invent, w.water.moist[cell]
+    if "damp" in mem:
+        damp = jnp.where(mem["uid"] == w.sites.uid, mem["damp"], damp)
+    cal, temp = seasons.memory(w), w.sky.temp[cell]
+    if cal is not None:
+        on = seasons.known(cal)
+        temp = jnp.where(on.any(1), jnp.where(on, cal, 0.).sum(1) / jnp.maximum(on.sum(1), 1), temp)
+    soft = jnp.clip((damp - .45) / .3, 0, 1)
+    fruit = .6 * jnp.clip((temp - 14) / 10, 0, 1)
+    return 1 - soft, soft * (1 - fruit)
+
+
+def diet(w, need):
+    """[S] t of the fields' crop that will be eaten this week: what rots soonest goes first, and the staple makes up the rest."""
+    pr = w.mats.props
+    pw = roles.person_weeks(pr)
+    have = w.sites.stock * pw
+    first = have * (.05 + roles.spoil(pr, w.mats.src))
+    eat = jnp.minimum(have, need[:, None] * first / jnp.maximum(first.sum(1, keepdims=True), 1e-9)).at[:, K.GRAIN].set(0.)
+    return jnp.minimum(jnp.maximum(need - eat.sum(1), 0), have[:, K.GRAIN]) / jnp.maximum(pw[K.GRAIN], 1)
+
+
+def fishing(w, g, cell):
+    """[S] 0..1 share of the wild food within reach that swims."""
+    around = jnp.concatenate([cell[:, None], g.nbr[cell]], 1)
+    beasts, shore, river = wild_food(w, around)
+    return (shore + river).sum(1) / jnp.maximum((beasts + shore + river).sum(1), 1e-3)
+
+
+def wild_food(w, around):
+    """[S,5] game, sea fish and river fish of the cells around, each as a share of the best country's plenty."""
+    land = w.land.height[around] > 0
+    shore = (~land & (w.land.height[around] > -400)) * (1 - .5 * w.sky.ice[around]) * .5      # there are fish under the ice
+    river = (jnp.clip(jnp.log1p(w.water.flow[around]) / 6, 0, 1) * .3) * (1 - .6 * w.sky.ice[around]) * land
+    return w.life.game[around] * land, shore, river
+
+
 def look(w, cfg, g):
     si, S = w.sites, cfg.max_sites
     cell = jnp.where(si.alive, jnp.clip(si.cell, 0), 0)
@@ -204,37 +270,39 @@ def look(w, cfg, g):
     at = (rho * depth)[:, 0].sum(1) / jnp.maximum(rho[:, 0].sum(1), 1e-6)
     seep = miners * 1.5 * at * jnp.clip(w.water.moist[cell] + w.sky.rain[cell] / 60, 0, 1.5)
     tool, hard = tools(w)
-    # pressed and forged goods put a better edge on the same metal
-    shaped = jnp.clip(si.output[:, E["press"]] / (.002 * pop + 1e-3), 0, 1)
+    need = food_need(w)
+    staple, (seed, root) = diet(w, need) * si.alive, crops(w, cell)
+    # pressed and forged goods put a better edge on the same metal; the same press is busy with roots first
+    shaped = jnp.clip((si.output[:, E["press"]] - staple * root) / (SHAPED * pop + 1e-3), 0, 1)
     tool = tool * (.75 + .25 * shaped)
     mult = .7 + 1.1 * tool
     field = jnp.minimum(w.life.farm[cell] * g.area[cell] * share, 1.4 * tillable(lab[:, J["farm"]], mult))
 
     fib = (si.stock * w.mats.props[:, P["fibrous"]] * (w.mats.props[:, P["food"]] < .02)
            * (w.mats.props[:, P["fibrous"]] > .5)).sum(1)
-    spun = jnp.clip((si.output[:, E["spin"]] + .1 * lab[:, J["work"]] / 300) / (THREAD_T * pop + 1e-5), 0, 1)
+    twine = NET_T * lab[:, J["forage"]] * fishing(w, g, cell)                      # t a week that nets and lines take
+    spun = jnp.clip((si.output[:, E["spin"]] + .1 * lab[:, J["work"]] / 300) / (THREAD_T * pop + twine + 1e-5), 0, 1)
     cloth = jnp.clip(fib / (CLOTH_T * pop + 1e-3), 0, 1) * (.5 + .5 * spun)
     housed = jnp.clip(si.house / jnp.maximum(pop, 1), 0, 1)
     heat_kw = pop * heat_loss(temp, cloth, housed)
     clothes = clothes_save(w, cell, housed)
 
-    grain = pop / jnp.maximum(1000 * w.mats.props[K.GRAIN, P["food"]], 1)
     fuel_t = (heat_kw * HEAT_GJ / HEARTH + pop * COOK_GJ) / 16
     ahead = (si.stock * roles.fuel_gj(w.mats.props)).sum(1) / jnp.maximum(16 * fuel_t, 1e-6)      # weeks of firing in store
     logs = (fuel_t + .003 * pop) * jnp.clip(2 - ahead / 40, 0, 1)                  # no point sawing past a year and a half's worth
     mineral = jnp.arange(K.N_MATS) >= K.N_LIVING
     charge = (si.stock * mineral * (w.mats.props[:, P["melt"]] < 2600)).sum(1)
     load = jnp.stack([
-        grain * (si.stock[:, K.GRAIN] > .01) + .04 * miners,
+        staple * seed + .04 * miners,
         logs + ripe * field * crop_t / 3,
         jnp.minimum(IRR_LIFT * field * dry * (temp > 6), source * 3) + seep,
         heat_kw * (1 + 4 * (1 - si.warm)),
         jnp.minimum(charge * .25, .06 * pop) * (1.6 - tool),
         .1 * (lab[:, J["haul"]] + .4 * lab[:, J["build"]] + .2 * lab[:, J["mine"]] + 10 * sat(si.traded.sum(1), 5)),
-        .002 * pop * (1.5 - tool),
+        SHAPED * pop * (1.5 - tool) + staple * root,
         # thread for what wears out, as far as clothes do any good here and there is fibre to spin; more than THREAD_T dresses
-        # nobody better, however cold it is
-        jnp.minimum(THREAD_T * pop * jnp.clip(clothes / .03, 0, 1), .02 * fib)], 1)
+        # nobody better, however cold it is. Fishers want twine whatever the weather
+        jnp.minimum(THREAD_T * pop * jnp.clip(clothes / .03, 0, 1) + twine, .02 * fib)], 1)
     bk, k = recipes.book(w), recipes.known(w)
     # a furnace is a sure thing where something people know how to make needs more than an open fire, else a gamble
     price = sells(w)
@@ -243,8 +311,8 @@ def look(w, cfg, g):
     keen = jnp.where(si.head >= 0, w.ppl.temper[jnp.clip(si.head, 0), T["curious"]], 0.)
     pays = jnp.minimum(melts(w, bk, k, price), .06 * pop[:, None]) * si.alive[:, None]
     load = load.at[:, E["smelt"]].set(jnp.where(sure, pays[:, -1], load[:, E["smelt"]] * (.35 + .35 * jnp.clip(keen, -1, 1))))
-    return Now(cell, pop, food_need(w), temp, share, field, dry, source, ripe, crop_t, depth, seep, tool, hard, mult, heat_kw, clothes,
-               bk, k, sure, pays, *embers(w, cell), price, load * si.alive[:, None])
+    return Now(cell, pop, need, temp, share, field, dry, source, ripe, crop_t, depth, seep, tool, hard, mult, heat_kw, clothes,
+               bk, k, sure, pays, *embers(w, cell), price, staple, seed, root, spun, load * si.alive[:, None])
 
 
 def tillable(farmhands, mult):
@@ -267,6 +335,8 @@ def new_want(w, n, out):
     urgent = jnp.ones((si.pop.shape[0], K.N_EFFECTS))
     for e in ("crush", "lift", "cut"):
         urgent = urgent.at[:, E[e]].set(hunger(si))
+    food = jnp.clip(n.staple * n.root / jnp.maximum(n.load[:, E["press"]], 1e-9), 0, 1)
+    urgent = urgent.at[:, E["press"]].set(1 + (hunger(si) - 1) * food)
     save = jnp.maximum(n.load - out, 0) * UNIT * urgent
     target = 1 - jnp.exp(-3 * save / jnp.maximum(n.pop, 1)[:, None])
     want = si.want + (jnp.minimum(target, .98) - si.want) * jnp.where(target > si.want, .08, .14)

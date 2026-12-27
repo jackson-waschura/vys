@@ -198,6 +198,20 @@ FN double dlog2_pos(float a) {                        // a > 0 finite; about 1e-
   p = p * z + 1. / 13.; p = p * z + 1. / 11.; p = p * z + 1. / 9.; p = p * z + 1. / 7.; p = p * z + 1. / 5.; p = p * z + 1. / 3.; p = p * z + 1.;
   return e + s * p * 2.8853900817779268;
 }
+// the odd cases of a power: v is |x|^y for ordinary numbers
+FN float pow_fix(float x, float y, float a, float v) {
+  float yi = __builtin_truncf(y), half = y * .5f;
+  _Bool isint = yi == y, odd = isint & (__builtin_truncf(half) != half) & (__builtin_fabsf(y) < 16777216.f);
+  v = a == 0 ? (y > 0 ? 0.f : INFINITY) : v;
+  v = a == INFINITY ? (y > 0 ? INFINITY : 0.f) : v;
+  _Bool yinf = __builtin_fabsf(y) == INFINITY;
+  v = yinf ? (a == 1.f ? 1.f : (a > 1.f) == (y > 0) ? INFINITY : 0.f) : v;
+  _Bool neg = f2b(x) >> 31;
+  v = (neg & odd) ? -v : v;
+  v = ((x < 0) & !isint & !yinf & (a != INFINITY)) ? NAN : v;
+  v = x != x || y != y ? NAN : v;
+  return y == 0 || x == 1.f ? 1.f : v;
+}
 FN float pow_(float x, float y) {
   float a = __builtin_fabsf(x);
   double t = dlog2_pos(a) * (double)y;
@@ -210,17 +224,18 @@ FN float pow_(float x, float y) {
   p = .5 + r * p; p = 1. + r * p; p = 1. + r * p;
   float nf = (float)n, h = __builtin_floorf(nf * .5f);
   float v = (float)(p * (double)pow2i(h) * (double)pow2i(nf - h));
-  float yi = __builtin_truncf(y), half = y * .5f;
-  _Bool isint = yi == y, odd = isint & (__builtin_truncf(half) != half) & (__builtin_fabsf(y) < 16777216.f);
-  v = a == 0 ? (y > 0 ? 0.f : INFINITY) : v;
-  v = a == INFINITY ? (y > 0 ? INFINITY : 0.f) : v;
-  _Bool yinf = __builtin_fabsf(y) == INFINITY;
-  v = yinf ? (a == 1.f ? 1.f : (a > 1.f) == (y > 0) ? INFINITY : 0.f) : v;
-  _Bool neg = f2b(x) >> 31;
-  v = (neg & odd) ? -v : v;
-  v = ((x < 0) & !isint & !yinf & (a != INFINITY)) ? NAN : v;
-  v = x != x || y != y ? NAN : v;
-  return y == 0 || x == 1.f ? 1.f : v;
+  return pow_fix(x, y, a, v);
+}
+// the same for a fixed exponent of 4 at most, in single precision: y * log2(a) as a whole number and an exact remainder
+FN float pow_small(float x, float y) {
+  float a = __builtin_fabsf(x), e, m = log_core(a, &e), f = m - 1.f, yh = b2f(f2b(y) & 0xfffff000u), yl = y - yh;
+  float lo = log_poly(f) * 1.44269504088896340735992f + f * 0.44269504088896340735992f;
+  float n = __builtin_nearbyintf(y * (e + (f + lo)));
+  float r = ((yh * e - n) + y * f) + (yl * e + y * lo);
+  n = n < -160.f ? -160.f : n; n = n > 160.f ? 160.f : n;
+  r = r * 0.69314718055994530942f;
+  float h = __builtin_floorf(n * .5f);
+  return pow_fix(x, y, a, (exp_poly(r) + r + 1.f) * pow2i(h) * pow2i(n - h));
 }
 FN float cbrt_(float x) {
   float a = __builtin_fabsf(x), y = pow_(a, 1.f / 3.f);
@@ -268,6 +283,17 @@ FN pair_t threefry(uint32_t k0, uint32_t k1, uint32_t x0, uint32_t x1) {
 FN uint32_t key_f(float x) { uint32_t b = x == 0 ? 0 : x != x ? 0x7fc00000u : f2b(x); return b ^ ((uint32_t)((int32_t)b >> 31) | 0x80000000u); }
 FN uint32_t key_i(int32_t x) { return (uint32_t)x ^ 0x80000000u; }
 
+// perm[0..k) := the rows with the k smallest keys in order, the earlier row first among equals; val is k long
+static SLOW void least_perm(const uint32_t *restrict key, int n, int k, uint32_t *restrict perm, uint32_t *restrict val) {
+  int m = 0;
+  for (int i = 0; i < n; i++) {
+    uint32_t x = key[i];
+    if (m == k && x >= val[k - 1]) continue;
+    int j = m < k ? m++ : k - 1;
+    for (; j > 0 && val[j - 1] > x; j--) { val[j] = val[j - 1]; perm[j] = perm[j - 1]; }
+    val[j] = x; perm[j] = i;
+  }
+}
 // perm := stable order of rows by keys[0], then keys[1] ... (each n long, one after another); tmp is n long
 static SLOW void sort_perm(const uint32_t *restrict keys, int nk, int n, uint32_t *restrict perm, uint32_t *restrict tmp) {
   for (int i = 0; i < n; i++) perm[i] = i;
@@ -307,4 +333,10 @@ static SLOW void sort_perm(const uint32_t *restrict keys, int nk, int n, uint32_
     }
   }
   if (a != perm) memcpy(perm, a, 4 * n);
+}
+
+/* Numbers below the smallest normal float become 0, as XLA does everywhere on the CPU. WebAssembly keeps them, and sums with them
+   are up to a hundred times slower on some processors, so fading averages in the state would make old planets slow. */
+static __attribute__((noinline, unused)) void tidy(uint32_t *restrict p, int n) {
+  for (int i = 0; i < n; i++) p[i] &= (p[i] & 0x7f800000u) ? 0xffffffffu : 0x80000000u;
 }

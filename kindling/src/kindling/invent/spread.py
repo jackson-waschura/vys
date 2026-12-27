@@ -1,4 +1,4 @@
-"""How know-how travels between heads: taught at home, brought back along trade routes, worked out from a machine that
+"""How know-how travels between heads: taught at home, brought back from neighbours by those who went there, worked out from a machine that
 stands there with nobody left who understands it, and forgotten once it is no use to anyone nearby.
 Moving house needs no rule: people carry what they know."""
 import jax
@@ -6,9 +6,15 @@ import jax.numpy as jnp
 
 from ..core import config as K, know as kn
 from ..core.names import J, PART, T
+from ..economy.needs import LOAD_T, UNIT
 from ..people import share_knowhow
 from ..people.learning import _nth_bit
 from ..people.tools import four_draws, seg_best
+
+
+CALLS = .08               # journeys a week to a neighbour three quarters of a week away
+AT_ONCE = 512
+GRASP = .06               # chance that somebody who sees a machine they badly need comes home able to make one
 
 
 def keen(w, inventing=1.5):
@@ -32,9 +38,18 @@ def _learn(know, who, d, yes):
     return know.at[r].set(know[jnp.clip(who, 0)] | kn.bit(jnp.where(yes, d, -1), know.shape[1]), mode="drop")
 
 
-def go_round(w, cfg, key, known, top, live):
+def visits(si):
+    """[S, links] journeys a week to each neighbour. People go to see kin, to marry, to gossip and to swap, the more often the
+    nearer it is, whether or not a tonne of goods goes along; and every load that is carried has somebody under it."""
+    near = CALLS / (.25 + jnp.maximum(si.cost, 0))
+    return jnp.where(si.link >= 0, jnp.minimum(near + si.traded / LOAD_T, 2.), 0.)
+
+
+def go_round(w, cfg, key, known, top, live, air, need):
     """One round (cfg.invent_every weeks) of learning and forgetting. known, top [S, W]: understood, and best at something, at
-    each site after the last round. live [D]: copies standing. -> (know, learned by trade [S] bool, by study [S] bool)"""
+    each site after the last round. live [D]: copies standing. air [S, probe], need [S, E]: each place's
+    water and wind, and worker-weeks a week it would like to be spared of each kind of work.
+    -> (know, learned from neighbours [S] bool, by study [S] bool)"""
     S, D, pace = cfg.max_sites, cfg.max_designs, float(cfg.invent_every)
     k = jax.random.split(key, 9)
     si, lib = w.sites, w.lib
@@ -43,15 +58,28 @@ def go_round(w, cfg, key, known, top, live):
     who = four_people(w, k[1])
     nosy = jnp.exp(.8 * w.ppl.temper[jnp.clip(who, 0), T["curious"]])                       # [4, S]
 
-    # by trade: whoever came along with the goods tells of what serves them well at home
-    z = jnp.log(jnp.maximum(si.traded, 1e-9)) + jax.random.gumbel(k[2], si.traded.shape)
+    # from neighbours: whoever has been there tells of what works well for them. People come home with what they went to look for:
+    # what would spare their own place most is noticed first and asked about longest
+    go = visits(si)
+    z = jnp.log(jnp.maximum(go, 1e-9)) + jax.random.gumbel(k[2], go.shape)
     l = jnp.argmax(jnp.where(si.link >= 0, z, -jnp.inf), 1)
-    t, load = si.link[row, l], si.traded[row, l]
+    t = si.link[row, l]
     news = jnp.where((t >= 0)[:, None], top[jnp.clip(t, 0)] & known[jnp.clip(t, 0)] & ~known, 0).astype(jnp.uint32)
-    d = _nth_bit(news, jax.random.uniform(k[3], (S,)))
-    yes = si.alive & (t >= 0) & (d >= 0) & (jax.random.uniform(k[4], (S,)) < 1 - jnp.exp(-.03 * pace * nosy[0] * load / (load + 1)))
+
+    def ask(x):
+        news, air, need, pop, key = x
+        news = kn.unpack(news, D) & lib.alive
+        # judged by what it would do at home, in the water and wind there and for what is missed there
+        serves = jnp.minimum(jnp.einsum("p,dpe->de", air, lib.prof.effect) * UNIT, need).sum(-1) * lib.prof.ok
+        much = serves / (.02 * jnp.maximum(pop, 1) + .2)                                    # 1: a real help to everybody
+        d = jnp.argmax(jnp.where(news, jnp.log(.1 + much) + jax.random.gumbel(key, (D,)), -jnp.inf))
+        return d, much[d], news.any()
+    x = (news, air, need, si.pop, jax.random.split(k[3], S))
+    d, much, any_ = jax.vmap(ask)(x) if S <= AT_ONCE else jax.lax.map(ask, x, batch_size=AT_ONCE)
+    grasp = GRASP * (.2 + much / (1 + much))
+    yes = si.alive & (t >= 0) & any_ & (jax.random.uniform(k[4], (S,)) < 1 - jnp.exp(-pace * nosy[0] * go.sum(1) * grasp))
     by_trade = yes & (who[0] >= 0)
-    know = _learn(know, who[0], jnp.clip(d, 0), by_trade)
+    know = _learn(know, who[0], d, by_trade)
 
     # by taking it apart: a machine here that nobody here understands, or one a god left in the fields
     u = jax.random.uniform(k[5], si.machine.shape)

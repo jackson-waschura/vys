@@ -822,3 +822,34 @@ def test_metal_that_is_dirt_here_and_a_treasure_there_finds_its_way():
     a = tr.trade(edit(w, stock=st, value=v), CFG, G)
     got = float(a.sites.stock[other, METAL])
     assert got > .01 and float(a.sites.stock[:, METAL].sum()) == pytest.approx(500., rel=1e-6)
+
+
+def test_hungry_people_stay_at_the_pump():
+    w = with_machine(WHEEL)
+    pr = w.lib.prof
+    w = w.replace(lib=w.lib.replace(prof=pr.replace(crew=pr.crew.at[WHEEL].set(2.))), life=w.life.replace(crop=w.life.crop * 0))
+    w = edit(w, fed=w.sites.fed * .5, want=w.sites.want.at[:, E["crush"]].set(.9))
+    with_, without = needs.sensible(w, G), needs.sensible(edit(w, machine=w.sites.machine * 0 - 1), G)
+    assert float(with_[0, J["work"]]) > float(without[0, J["work"]]) + 1
+    assert np.allclose(with_.sum(1), without.sum(1), rtol=1e-5) and float(with_[0, J["forage"]]) > 0
+
+
+def test_what_the_land_offers_decides_what_food_asks_for():
+    """Dry fields give grain for the millstone, damp ones roots for the press, warm damp ones fruit that wants neither; and
+    where people live on game little of either is needed."""
+    w = world()
+    ask = lambda moist, temp, **k: look(edit(w, **k).replace(water=w.water.replace(moist=w.water.moist * 0 + moist), sky=w.sky.replace(temp=w.sky.temp * 0 + temp)))
+    dry, damp, warm = ask(.3, 12.), ask(.9, 8.), ask(.9, 28.)
+    c, p = E["crush"], E["press"]
+    assert float(dry.seed[0]) == 1 and float(damp.seed[0]) == 0 and float(damp.root[0]) > .9
+    assert float(dry.load[0, c]) > 1.2 * float(damp.load[0, c]) and float(damp.load[0, p]) > 1.2 * float(dry.load[0, p])
+    assert float(warm.load[0, p]) < .8 * float(damp.load[0, p])
+    game = ask(.3, 12., stock=w.sites.stock.at[:, K.MEAT].add(50.))
+    assert float(game.staple[0]) < .5 * float(dry.staple[0])
+    # grinding by machine feeds more people from grain than from roots
+    idle, got = jnp.zeros(CFG.max_sites), jnp.zeros_like(w.sites.stock)
+    def saved(n, e):
+        ate = lambda out: float((w.sites.stock - make.kitchen(w, n, out, idle, got)[0])[0, K.GRAIN])
+        none = jnp.zeros((CFG.max_sites, K.N_EFFECTS))
+        return ate(none) - ate(none.at[:, e].set(9.))
+    assert saved(dry, c) > 1.2 * saved(damp, p) > 0

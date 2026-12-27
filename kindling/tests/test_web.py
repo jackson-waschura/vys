@@ -136,7 +136,22 @@ def control(F, G, V, U, I, J, W, B, T, X, K):
     vc = jax.vmap(lambda p, x: lax.cond(p, lambda x: x * 2, lambda x: x - 1, x))(B, V)
     nest = lax.scan(lambda c, x: (lax.fori_loop(0, 3, lambda i, a: a * .9 + x, c), lax.cond(x > 0, lambda: x, lambda: 0.)), V[:4], V[:6])
     early = lax.while_loop(lambda c: (c[1] > .1) & (c[0] < 50), lambda c: (c[0] + 1, c[1] * .7, c[2].at[c[0]].set(c[1])), (0, 1., jnp.zeros(50)))
-    return fib, s, r, m, up, c, w, vm, vc, nest, early
+    # results nobody reads are dropped, but not what the ones that are read depend on
+    part = lax.while_loop(lambda c: c[0] < 5, lambda c: (c[0] + 1, c[1] * .5 + c[2], c[2] + 1, c[3] * c[1]), (0, V, U, V))[1]
+    last = lax.fori_loop(0, 5, lambda i, c: (c[0] + c[2], c[1] * 2, c[2] * .5), (V, U, U))[0]
+    bits = lax.scan(lambda c, x: ((c[0] + x, c[1] * .5, c[2] + c[0]), (c[0], c[1])), (0., 1., 2.), V[:6])[1][1]
+    return fib, s, r, m, up, c, w, vm, vc, nest, early, part, last, bits
+
+
+@case
+def short_cuts(F, G, V, U, I, J, W, B, T, X, K):
+    """Rules with a quicker way for some shapes and numbers."""
+    p, big = U * 5 + 1e-3, jnp.outer(V, U[:40])
+    flags = big[:, :30] > 1
+    ties = jnp.round(big)
+    odd = jnp.where(big > 9, jnp.nan, ties)
+    return ([p ** c for c in (1.5, -1.5, .25, .75, 1.3, 3.7, -2.2, 4.5)], [jnp.abs(X) ** c for c in (1.3, 3.7, -2.2)], flags.astype(jnp.float32).T @ big[:, :20],
+            (flags * big[:, :1]).T @ big[:, :20], lax.top_k(big, 3), lax.top_k(ties, 16), lax.top_k(odd, 5), jnp.argmax(ties, 1), jnp.argmin(odd, 1), jnp.argmax(odd, 0))
 
 
 @case
@@ -224,6 +239,19 @@ def test_book_matches_python(ran):
     assert any(e.get("act") for e in want["events"]) and want["cast"] and len(want["designs"]) >= 2
     for k in want:
         assert parity.near(want[k], got[k]), k + HINT
+
+
+def test_state_drops_numbers_too_small_to_be_normal(tmp_path):
+    """XLA counts them as 0; kept, they make every sum they touch slow."""
+    m = build.WebModule()
+    x = dict(a=jnp.asarray([2e-38, -2e-38, 1., np.inf, np.nan, -0.], jnp.float32), n=jnp.asarray([1, -1]))
+    m.state("w", x)
+    m.entry("step", lambda w: dict(a=w["a"] * .25, n=w["n"]), reads=["w"], writes=["w"])
+    r = m.build(tmp_path / "t.wasm")["regions"]["w"]
+    (got,), _ = build.node(tmp_path / "t.wasm", [dict(set=build.pack(r, x), at=r["start"]), dict(call="step"), dict(get=r["start"], end=r["end"])])
+    a, n = build.unpack(r, got)
+    np.testing.assert_array_equal(a, np.float32([0, 0, .25, np.inf, np.nan, 0]))
+    assert list(n) == [1, -1]
 
 
 @built

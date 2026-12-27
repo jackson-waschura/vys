@@ -8,7 +8,7 @@
 
 One week: `cfg.protos / cfg.invent_every` prototypes are shared out over all sites by the hours people spend inventing,
 their curiosity and how much is wanted there. Each starts from a machine someone there understands, from something
-standing in the yard or seen in the yard of a trading partner, or from two or three blocks; gets one to four changes; and is put to the test (workshop.evaluate).
+standing in the yard or seen in the yard of a neighbour, or from two or three blocks; gets one to four changes; and is put to the test (workshop.evaluate).
 What beats the yard's best of its niche takes its place. A contraption that has stopped improving (the better it is, the
 less anybody waits for that) and would serve the place, with the hands it has to spare, clearly better than anything known there has its useless blocks taken off and is shown to everybody: it enters the library, and its maker understands it.
 Every cfg.invent_every weeks know-how goes round, fades, and lost blueprints are struck out.
@@ -34,12 +34,12 @@ __all__ = ["init", "step", "mutate", "join", "kind_of", "kind_text", "name_desig
 
 CANDIDATES = 12           # changes a person turns over in mind before making one
 PER_HAND = 2.             # prototypes a worker-week of inventing is good for
-VISIT = .15               # share of ideas that come from a contraption seen on the road, where trade is brisk
+VISIT = .15               # share of ideas that come from a contraption seen at a neighbour's, where people come and go
 PATIENCE = 10             # fruitless tries before a contraption counts as finished
 CHORE = .3                # weight of work that machines do already, against work still missed: nobody builds a second mill beside a good one
 TIDY = 16                 # then this many tries at leaving things off, before it is shown
 BETTER = 1.5              # a new machine must serve this much better than what is known, or
-LEAST = (.15, .008)       # at least by this many worker-weeks a week, and by this share of everybody's time
+LEAST = (.15, .008)       # at least by this many worker-weeks a week, and all there is work for by this share of everybody's time
 N_KINDS = 64              # source of power, main work, and whether it does a second job
 
 
@@ -51,7 +51,7 @@ def per_week(cfg):
 def init(w, cfg, g=None):
     S = cfg.max_sites
     mem = dict(uid=jnp.full(S, -1, jnp.int32), weeks=jnp.zeros(S, jnp.int32), air=jnp.zeros((S, K.N_PROBES)).at[:, 0].set(1.),
-               usual=jnp.zeros((S, K.N_MATS)), need=jnp.zeros((S, K.N_EFFECTS)), hot=jnp.zeros(S), price=jnp.full(S, 2.), hands=jnp.zeros(S),
+               usual=jnp.zeros((S, K.N_MATS)), damp=jnp.zeros(S), need=jnp.zeros((S, K.N_EFFECTS)), hot=jnp.zeros(S), price=jnp.full(S, 2.), hands=jnp.zeros(S),
                yard=yard.fresh(S), have=jnp.zeros((S, yard.N_NICHE)),
                known=jnp.zeros((S, K.KNOW_WORDS), jnp.uint32), top=jnp.zeros((S, K.KNOW_WORDS), jnp.uint32),
                met=jnp.zeros((S, N_PARTS), bool), live=jnp.zeros(cfg.max_designs, jnp.int32), last=jnp.full(cfg.max_designs, -1, jnp.int32),
@@ -74,12 +74,15 @@ def _places(w, mem):
     # work there is to save by each kind of machine: what is still missed, and what the present ones take off people's hands
     calls = gap_of(si.want, jnp.where(si.alive, si.pop, 0)) + CHORE * si.output * UNIT
     need = jnp.where(gone[:, None], calls, mem["need"])
+    moist = w.water.moist[cell]                               # how wet the soil is over the year; `economy` asks what grows here
+    damp = jnp.where(gone, moist, mem.get("damp", moist))
     wood = jnp.minimum(si.value[:, K.WOOD], 20)               # what a tonne of fuel is worth here
     price = jnp.where(gone, wood, mem["price"])
     idle = si.labour[:, J["work"]]                            # people free to mind machines
     hands = jnp.where(gone, idle, mem["hands"])
     zero = lambda x: jnp.where(gone.reshape(-1, *[1] * (x.ndim - 1)), jnp.zeros((), x.dtype), x)
     return {**mem, "uid": si.uid, "weeks": weeks + 1, "air": air + (now - air) * r, "usual": usual + ((si.stock > means.TRIFLE) - usual) * r,
+            **({"damp": damp + (moist - damp) * r[:, 0]} if "damp" in mem else {}),      # a world saved before this was kept has none
             "need": need + (calls - need) * r, "price": price + (wood - price) * r[:, 0], "hands": hands + (idle - hands) * r[:, 0],
             "yard": yard.clear(mem["yard"], gone), **{k: zero(mem[k]) for k in ("have", "hot", "known", "top", "met")}}
 
@@ -94,7 +97,8 @@ def _share_out(w, mem, key, n):
     """Which site each of n prototypes is made at (-1: nobody had the time)."""
     si = w.sites
     L = si.labour
-    hours = L[:, J["invent"]] + .02 * L[:, J["work"]] + .02 * L[:, J["rest"]] + .004 * si.pop
+    # whoever does a job all day now and then thinks of an easier way, whatever the job is
+    hours = L[:, J["invent"]] + .02 * (L.sum(1) - L[:, J["invent"]]) + .004 * si.pop
     head = jnp.where(si.head >= 0, w.ppl.temper[jnp.clip(si.head, 0), T["curious"]], 0.)
     load = hours * jnp.exp(.5 * head) * (.35 + _mood(w, mem).max(1)) * si.alive * PER_HAND
     c = jnp.cumsum(load)
@@ -103,7 +107,7 @@ def _share_out(w, mem, key, n):
     return jnp.where(u < c[-1], jnp.minimum(s, si.alive.shape[0] - 1), -1).astype(jnp.int32)
 
 
-def _prototype(key, w, mem, mood, s, who, tidy, lib_flat, lib_moves, lib_parts, fits, trust):
+def _prototype(key, w, mem, mood, s, who, tidy, lib_flat, lib_moves, lib_parts, fits, trust, go):
     """One prototype at site s by person `who`. -> dict(blocks, parent, looks, valid, guided)"""
     si, S, D = w.sites, w.sites.alive.shape[0], w.lib.alive.shape[0]
     k = jax.random.split(key, 9)
@@ -113,20 +117,23 @@ def _prototype(key, w, mem, mood, s, who, tidy, lib_flat, lib_moves, lib_parts, 
     # what it is for: mostly what is missed most, sometimes just to see something turn
     aim = jax.random.categorical(k[0], jnp.concatenate([1.6 * jnp.log(want + .06), jnp.array([-1.6]) + .6 * curious]))
 
-    # now and then it is something seen standing at a trading partner's
+    # now and then it is something seen standing at a neighbour's
     kv = jax.random.split(jax.random.fold_in(key, 77))
-    l = jax.random.categorical(kv[0], jnp.where(si.link[s] >= 0, jnp.log(jnp.maximum(si.traded[s], 1e-9)), -jnp.inf))
-    load = si.traded[s, l]
-    away = (si.link[s, l] >= 0) & (tidy < 0) & (jax.random.uniform(kv[1]) < VISIT * load / (load + 1))
+    l = jax.random.categorical(kv[0], jnp.where(si.link[s] >= 0, jnp.log(jnp.maximum(go[s], 1e-9)), -jnp.inf))
+    away = (si.link[s, l] >= 0) & (tidy < 0) & (jax.random.uniform(kv[1]) < VISIT * (1 - jnp.exp(-4 * go[s].sum())))
     own = jax.tree.map(lambda x: x[s], mem["yard"])
     y = jax.tree.map(lambda x: x[jnp.where(away, jnp.clip(si.link[s, l], 0), s)], mem["yard"])
     ch = jnp.arange(yard.N_NICHE) // 4
     z_yard = jnp.where(y["q"] > 0, 2.2 * (ch == aim) + .8 * (ch == yard.TURN) - .7 * jnp.log1p(y["tries"] / 25), -jnp.inf)
     here, mine = kn.unpack(mem["known"][s], D), kn.unpack(w.ppl.know[q], D)
     fine = kn.unpack(mem["top"][s], D)
+    # what would do the job if only its stuff were to be had is worth trying in other stuff
+    short = ((w.lib.prof.mass > .5) & ~(mem["usual"][s] > .15)).any(-1)
     does = jnp.concatenate([jnp.einsum("p,dpe->de", air, w.lib.prof.effect) > 0, (w.lib.prof.power @ air > 0)[:, None]], 1)[:, aim]
-    z_lib = jnp.where((here | mine) & w.lib.alive, 1.6 * does + .8 * mine + .8 * fine - 1.2, -jnp.inf)
-    z_new = jnp.array([-.4 + .5 * curious])
+    z_lib = jnp.where((here | mine) & w.lib.alive, 1.6 * does + .8 * mine + .8 * (fine | (does & short)) - 1.2, -jnp.inf)
+    # where nothing at hand does anything of the sort, a spindle is no better a beginning than bare sticks
+    none = ~((z_yard > -jnp.inf) & (ch == aim)).any() & ~((z_lib > -jnp.inf) & does).any()
+    z_new = jnp.array([-.4 + .5 * curious + 2.2 * none])
     z = jnp.concatenate([z_yard, z_lib, z_new])
     i, i2 = jax.random.categorical(k[1], z, shape=(2,))
 
@@ -184,7 +191,10 @@ def _ripe(w, mem, n):
     y = mem["yard"]
     u, add = yard.saving(y["g"], y["heat"], y["run"], y["make"], mem["need"][:, None], mem["hot"][:, None], mem["price"][:, None], mem["hands"][:, None])
     main = jnp.argmax(add, -1) == jnp.arange(yard.N_NICHE) // 4
-    bar = jnp.maximum(BETTER * mem["have"], mem["have"] + LEAST[0] + LEAST[1] * w.sites.pop[:, None])
+    # a tool for one pair of hands is no small thing in a big town: there is work for many like it
+    what = jnp.minimum(jnp.arange(yard.N_NICHE) // 4, K.N_EFFECTS - 1)
+    copies = jnp.clip(mem["need"][:, what] / jnp.maximum(y["g"][:, jnp.arange(yard.N_NICHE), what], 1e-6), 1, 50)
+    bar = jnp.maximum(BETTER * mem["have"], mem["have"] + LEAST[0] + LEAST[1] * w.sites.pop[:, None] / copies)
     good = (y["q"] > 0) & main & w.sites.alive[:, None] & (u > bar)
     # the better it is than what is known, the sooner it is called finished
     rested = y["tries"] - (jnp.where(mem["have"] > 0, PATIENCE, PATIENCE // 2) * jnp.clip(bar / jnp.maximum(u, 1e-6), 0, 1)).astype(jnp.int32)
@@ -263,7 +273,7 @@ def _round(w, mem, cfg, key):
     """Know-how goes round, fades and dies; then everybody takes stock of what they can make."""
     S, D = cfg.max_sites, cfg.max_designs
     live, ruin = library.standing(w, D)
-    know, by_trade, by_study = spread.go_round(w, cfg, key, mem["known"], mem["top"], live)
+    know, by_trade, by_study = spread.go_round(w, cfg, key, mem["known"], mem["top"], live, mem["air"], mem["need"])
     w = w.replace(ppl=w.ppl.replace(know=know))
     known, knowers, uid = library.tally(w.ppl, S, D)
     lib = w.lib
@@ -311,8 +321,8 @@ def step(w, cfg, g, key):
     s = jnp.where(who >= 0, s, -1)
     lf, lib_parts = flat_lib(lib), means.parts_met(lib.design)
     lib_moves = jnp.abs(lib.prof.omega.reshape(D, K.N_BLOCKS)) > .05
-    mood = _mood(w, mem)
-    made = jax.vmap(lambda k, s, q, t: _prototype(k, w, mem, mood, s, q, t, lf, lib_moves, lib_parts, fits, mem["trust"]))(jax.random.split(k[2], P), s, who, tn)
+    mood, go = _mood(w, mem), spread.visits(si)
+    made = jax.vmap(lambda k, s, q, t: _prototype(k, w, mem, mood, s, q, t, lf, lib_moves, lib_parts, fits, mem["trust"], go))(jax.random.split(k[2], P), s, who, tn)
     s = jnp.where(made["ok"], s, -1)
 
     # the bench: this week's prototypes, what is shown to everyone, and one old blueprint measured again in case the world changed

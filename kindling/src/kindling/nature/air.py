@@ -32,14 +32,16 @@ class Aloft:                    # static geometry, numpy
     east: np.ndarray            # [A,3]
     north: np.ndarray           # [A,3]
     nbr: np.ndarray             # [A,4]
-    chord: np.ndarray           # [A,4,3] unit direction to each neighbour
-    out: np.ndarray             # [A,4] edge / area, 1/rad: flux leaving c over side k per unit speed
-    lap: np.ndarray             # [A,4] diffusion weights, 1/rad2
-    grad: np.ndarray            # [A,3,4] gradient (per rad) from the 4 neighbour differences
+    chord: np.ndarray           # [4,3,A] unit direction to each neighbour
+    out: np.ndarray             # [4,A] edge / area, 1/rad: flux leaving c over side k per unit speed
+    lap: np.ndarray             # [4,A] diffusion weights, 1/rad2
+    lap_all: np.ndarray         # [A] the four of them together
+    grad: np.ndarray            # [4,3,A] gradient (per rad) from the 4 neighbour differences
     area: np.ndarray            # [A] share of the sphere
     slow: np.ndarray            # [A,K] broad wave patterns (interannual)
     fast: np.ndarray            # [A,K] weather-sized wave patterns
-    band: np.ndarray            # [A,B] linear latitude-band weights
+    band: np.ndarray            # [2,A] int: the two latitude bands around a cell
+    band_w: np.ndarray          # [2,A] and their weights
     band_mean: np.ndarray       # [B,A] zonal averaging
     share: np.ndarray           # [C] fine cell area / its coarse cell area
 
@@ -113,6 +115,8 @@ def aloft(n) -> Aloft:
         return np.cos(x @ (v * r.uniform(lo, hi, (N_WAVES, 1))).T + r.uniform(0, 2 * np.pi, N_WAVES)) * np.sqrt(2 / N_WAVES)
     p = (np.sin(g.lat) + 1) / 2 * N_BANDS - .5
     b = np.maximum(0, 1 - np.abs(np.clip(p, 0, N_BANDS - 1)[:, None] - np.arange(N_BANDS)))
+    b0 = np.clip(np.floor(np.clip(p, 0, N_BANDS - 1)), 0, N_BANDS - 2).astype(np.int32)
+    two = np.stack([b0, b0 + 1])
     bm = (b * a[:, None]).T
     bm /= np.maximum(bm.sum(1, keepdims=True), 1e-9)
     c = np.arange(6 * n * n)
@@ -120,9 +124,10 @@ def aloft(n) -> Aloft:
     af = gf.area.astype(np.float64)
     ac = np.bincount(c, af, minlength=6 * m * m)
     f32 = lambda q: np.asarray(q, np.float32)
-    return Aloft(f32(x), f32(g.lat), f32(e), f32(no), g.nbr, f32(chord), f32(edge / a[:, None]),
-                 f32(edge / ang / a[:, None]), f32(grad), f32(a / a.sum()), f32(waves(1.5, 4.5)), f32(waves(5, 11)),
-                 f32(b), f32(bm), f32(af / ac[c]))
+    lap = f32(edge / ang / a[:, None]).T
+    return Aloft(f32(x), f32(g.lat), f32(e), f32(no), g.nbr, f32(chord.transpose(1, 2, 0)), f32(edge / a[:, None]).T,
+                 lap, lap[0] + lap[1] + lap[2] + lap[3], f32(grad.transpose(2, 1, 0)), f32(a / a.sum()), f32(waves(1.5, 4.5)), f32(waves(5, 11)),
+                 two, f32(np.take_along_axis(b.T, two, 0)), f32(bm), f32(af / ac[c]))
 
 
 def around(x, n):
@@ -138,10 +143,46 @@ def around(x, n):
         -1).reshape(*lead, 6 * n * n, 4)
 
 
+@functools.lru_cache(maxsize=8)
+def _rim(n):
+    """(places of the rim in faces of n+2 by n+2 cells, the cells that belong there)."""
+    nb = make_grid(n).nbr.reshape(6, n, n, 4)
+    at = np.arange(6 * (n + 2) ** 2).reshape(6, n + 2, n + 2)
+    sides = [(at[:, 1:-1, -1], nb[:, :, -1, 0]), (at[:, 1:-1, 0], nb[:, :, 0, 1]), (at[:, -1, 1:-1], nb[:, -1, :, 2]), (at[:, 0, 1:-1], nb[:, 0, :, 3])]
+    return tuple(np.concatenate([s[i].ravel() for s in sides]).astype(np.int32) for i in (0, 1))
+
+
+def beside(x, n):
+    """x [C] at the +i, -i, +j, -j neighbours, as four arrays [6,n,n]. Same as `around`, but every one of the four is a piece of one
+    slightly larger map, so sums over neighbours run along memory. Fields shaped [C] and [6,n,n] hold the same cells: see `faces`."""
+    at, cells = _rim(n)
+    h = jnp.pad(x.reshape(6, n, n), ((0, 0), (1, 1), (1, 1)))
+    h = h.reshape(-1).at[at].set(x.reshape(-1)[cells], unique_indices=True).reshape(6, n + 2, n + 2)
+    return h[:, 1:-1, 2:], h[:, 1:-1, :-2], h[:, 2:, 1:-1], h[:, :-2, 1:-1]
+
+
+def faces(x, n):
+    return x.reshape(*x.shape[:-1], 6, n, n)
+
+
+def add4(f):
+    """f(0) + f(1) + f(2) + f(3), always in that order."""
+    return f(0) + f(1) + f(2) + f(3)
+
+
+def rise(x, grad, m):
+    """[3][6,m,m] the gradient of x from its differences with the neighbours. grad: Aloft.grad."""
+    x, g = faces(x, m), faces(grad, m)
+    d = [b - x for b in beside(x, m)]
+    return [add4(lambda k: g[k, i] * d[k]) for i in range(3)]
+
+
 def coarse(x, al, n):
     """Area-weighted mean of a fine field over each coarse cell."""
     m = air_n(n)
     k = n // m
+    if k == 1:
+        return x
     return (x * al.share).reshape(6, m, k, m, k).sum((2, 4)).reshape(-1)
 
 
@@ -231,30 +272,34 @@ def heat(T0, cap, absorbed, causes, al, n):
     b = coarse(K * rhs / den, al, n)
     # Spin stops heat reaching the poles: fast spinners have sharp climate zones, slow ones are even.
     D = jnp.clip(.74 * air * (causes.day_hours / 24) ** .8, .15, 3.0)
-    lap = D * al.lap
-    diag = a + lap.sum(1)
+    lap = D * faces(al.lap, m)
+    a, b, x = faces(a, m), faces(b, m), faces(coarse(T0, al, n), m)
+    diag = a + add4(lambda k: lap[k])
     lo = jnp.min(a / diag)
-    x = coarse(T0, al, n)
+
+    def rest(x):
+        q = beside(x, m)
+        return (b - (diag * x - add4(lambda k: lap[k] * q[k]))) / diag
     # Chebyshev iteration on the diagonally scaled system; eigenvalues lie in [lo, 2 - lo].
     delta = 1 - lo
     rho = delta
-    r = (b - (diag * x - (lap * around(x, m)).sum(1))) / diag
+    r = rest(x)
     d = r
 
     def polish(_, c):                                               # looped, not unrolled: far quicker to compile
         x, r, d, rho = c
         x = x + d
-        r = (b - (diag * x - (lap * around(x, m)).sum(1))) / diag
+        r = rest(x)
         rho1 = 1 / (2 / delta - rho)
         return x, r, rho1 * rho * d + 2 * rho1 / delta * r, rho1
     x, _, d, _ = jax.lax.fori_loop(0, 28, polish, (x, r, d, rho))
-    x = x + d
+    x = (x + d).reshape(-1)
     return (rhs + K * fine(x, al)) / den, x
 
 
 # --- wind -------------------------------------------------------------------------------------------------------------
 def winds(Ta, causes, al, press):
-    """Surface wind [A,3] in m/s as a tangent vector. Bands from the planet's spin, plus flow from cold to warm places
+    """Surface wind [3,A] in m/s as a tangent vector. Bands from the planet's spin, plus flow from cold to warm places
     (sea breezes and monsoons on a continental scale) and drifting highs and lows, all turned by the spin."""
     m = round((Ta.shape[0] / 6) ** .5)
     spin = 24 / jnp.clip(causes.day_hours, 4, 400)
@@ -272,16 +317,17 @@ def winds(Ta, causes, al, press):
     turn = spin / (spin + .25)
     u = -9.0 * jnp.sin(x) * drive * taper * turn
     v = -jnp.sign(s) * jnp.sin(x) * drive * taper * (3.2 + 3 * (1 - turn))
-    eddy = Ta - al.band @ zone
+    eddy = Ta - (al.band_w[0] * zone[al.band[0]] + al.band_w[1] * zone[al.band[1]])
     push = .9 * jnp.clip(eddy, -18, 18) - 4.2 * press
-    f = (al.grad * (around(push, m) - push[:, None])[:, None, :]).sum(-1)
+    f = [q.reshape(-1) for q in rise(push, al.grad, m)]
     # f points up the warmth gradient (down the pressure gradient). Spin turns the flow to the right in the north.
     cor = jnp.sin(al.lat) * spin * 2.2
     ca, sa = 1 / jnp.sqrt(1 + cor ** 2), cor / jnp.sqrt(1 + cor ** 2)
-    f = .42 * (f * ca[:, None] - jnp.cross(al.xyz, f) * sa[:, None])
-    mag = jnp.sqrt((f ** 2).sum(-1, keepdims=True) + 1e-6)
-    f = f * 12 / (12 + mag)
-    return u[:, None] * al.east + v[:, None] * al.north + f
+    X = al.xyz.T
+    turned = [X[1] * f[2] - X[2] * f[1], X[2] * f[0] - X[0] * f[2], X[0] * f[1] - X[1] * f[0]]
+    f = [.42 * (p * ca - q * sa) for p, q in zip(f, turned)]
+    mag = jnp.sqrt((f[0] ** 2 + f[1] ** 2 + f[2] ** 2) + 1e-6)
+    return jnp.stack([u * al.east[:, i] + v * al.north[:, i] + f[i] * 12 / (12 + mag) for i in range(3)])
 
 
 # --- vapour and rain --------------------------------------------------------------------------------------------------
@@ -293,23 +339,27 @@ def vapour(evap, V, T_real, h, wet, Ta, al, sweeps=(14, 14, 16)):
     qs = q_sat(T_real)
     if len(sweeps) > 1 and m % 2 == 0 and m >= 12:
         half = lambda x: x.reshape(6, m // 2, 2, m // 2, 2).mean((2, 4)).reshape(-1)
-        _, rh = vapour(half(evap), jax.vmap(half, 1, 1)(V), half(T_real), half(h), half(wet), half(Ta), aloft(m // 2), sweeps[:-1])
+        _, rh = vapour(half(evap), jnp.stack([half(x) for x in V]), half(T_real), half(h), half(wet), half(Ta), aloft(m // 2), sweeps[:-1])
         i, w = stencil(m, m // 2)
         q = (rh[i] * w).sum(-1) * qs
     else:
         q = .55 * qs
-    s = (V[:, None] + jnp.swapaxes(around(V.T, m), 0, 1).transpose(0, 2, 1)) * .5
-    speed = (s * al.chord).sum(-1) * MS_TO_RAD_WEEK                 # rad/week towards neighbour k
-    climb = around(h, m) - h[:, None]
+    evap, V, h, wet, q, qs = (faces(x, m) for x in (evap, V, h, wet, q, qs))
+    chord, side, lap = (faces(x, m) for x in (al.chord, al.out, al.lap))
+    there = [beside(v, m) for v in V]
+    # rad/week towards neighbour k
+    speed = jnp.stack([((V[0] + there[0][k]) * .5 * chord[k, 0] + (V[1] + there[1][k]) * .5 * chord[k, 1] + (V[2] + there[2][k]) * .5 * chord[k, 2]) * MS_TO_RAD_WEEK
+                       for k in range(4)])
+    climb = jnp.stack([x - h for x in beside(h, m)])
     open_ = jnp.exp(-jnp.abs(climb) / 2500)                         # most vapour hugs the ground and is turned aside by a wall
-    mix = .05 * al.lap * open_ ** 1.5
-    leave = jnp.maximum(speed, 0) * al.out * open_ + mix
-    enter = jnp.maximum(-speed, 0) * al.out * open_ + mix
+    mix = .05 * lap * open_ ** 1.5
+    leave = jnp.maximum(speed, 0) * side * open_ + mix
+    enter = jnp.maximum(-speed, 0) * side * open_ + mix
     wring = .85 * (1 - jnp.exp(jnp.minimum(climb, 0) / 2200))       # climbing air drops its water
-    lift = jnp.clip(-(speed * al.out).sum(1) * .20, -.75, 1.0)      # air converging must rise, spreading air sinks
-    slope = (al.grad * (around(Ta, m) - Ta[:, None])[:, None, :]).sum(-1)
-    lift = lift + .9 * jnp.clip(jnp.sqrt((slope ** 2).sum(-1)) / 45, 0, 1.3)     # warm air rides up over cold at fronts
-    out = leave.sum(1)
+    lift = jnp.clip(-add4(lambda k: speed[k] * side[k]) * .20, -.75, 1.0)      # air converging must rise, spreading air sinks
+    slope = rise(Ta, al.grad, m)
+    lift = lift + .9 * jnp.clip(jnp.sqrt(slope[0] ** 2 + slope[1] ** 2 + slope[2] ** 2) / 45, 0, 1.3)     # warm air rides up over cold at fronts
+    out = add4(lambda k: leave[k])
     keep, drop = enter * (1 - wring), enter * wring
     evap, out, keep, drop, lift, q = jax.lax.optimization_barrier((evap, out, keep, drop, lift, q))
     pull = (1 + lift) * wet
@@ -323,11 +373,13 @@ def vapour(evap, V, T_real, h, wet, Ta, al, sweeps=(14, 14, 16)):
         # because it grows as the cube of humidity and would otherwise overshoot.
         q, old = c
         heavy = 3.4 * jnp.clip(q / qs, 0, 2) ** 2 * pull
-        new = (evap + (keep * around(q, m)).sum(1) + heavy * q) / (out + rate(q) + heavy)
+        near = beside(q, m)
+        new = (evap + add4(lambda k: keep[k] * near[k]) + heavy * q) / (out + rate(q) + heavy)
         return jnp.maximum(LEAN * new + (1 - LEAN) * old, 0), q
     q, old = jax.lax.fori_loop(0, sweeps[-1], sweep, (q, q))
     q = .5 * (q + old)
-    return rate(q) * q + (drop * around(q, m)).sum(1), jnp.clip(q / qs, 0, 1)
+    near = beside(q, m)
+    return (rate(q) * q + add4(lambda k: drop[k] * near[k])).reshape(-1), jnp.clip(q / qs, 0, 1).reshape(-1)
 
 
 def storms(key, t, V, Ta, sea, al):
@@ -340,11 +392,11 @@ def storms(key, t, V, Ta, sea, al):
     c = jax.random.randint(k[0], (N_STORMS,), 0, al.xyz.shape[0])
     size = jax.random.uniform(k[1], (N_STORMS,), minval=.09, maxval=.2)
     luck = jax.random.uniform(k[2], (N_STORMS,))
-    clash = jnp.linalg.norm((grad[c] * (Ta[nbr[c]] - Ta[c][:, None])[:, None, :]).sum(-1), axis=-1)
+    clash = jnp.linalg.norm((grad[:, :, c] * (Ta[nbr[c]] - Ta[c][:, None]).T[:, None]).sum(0), axis=0)
     tropical = jnp.clip((Ta[c] - 25) / 4, 0, 1) * sea[c] * jnp.clip(jnp.abs(lat[c]) * 8, 0, 1)
     power = luck ** 2 * jnp.maximum(1.3 * tropical, jnp.clip(clash / 45 - .25, 0, 1))
-    x = xyz[c] + V[c] * MS_TO_RAD_WEEK * .5 * (age - 1)
+    x = xyz[c] + V[:, c].T * MS_TO_RAD_WEEK * .5 * (age - 1)
     x = x / jnp.linalg.norm(x, axis=-1, keepdims=True)
-    d2 = 2 * (1 - xyz @ x.T)
-    shape = power / (1 + d2 / size ** 2) ** 3
-    return 4.0 * shape.sum(1), 16.0 * shape.max(1)
+    d2 = 2 * (1 - (x[:, :1] * xyz[:, 0] + x[:, 1:2] * xyz[:, 1] + x[:, 2:] * xyz[:, 2]))           # [storm, cell]
+    shape = power[:, None] / (1 + d2 / size[:, None] ** 2) ** 3
+    return 4.0 * shape.sum(0), 16.0 * shape.max(0)

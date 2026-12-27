@@ -166,8 +166,9 @@ def look(i: Idea, a, fits, aim, moves):
 
 
 def grow_seed(key, open_parts, stuff):
-    """Two or three blocks, one on the other or side by side."""
-    k = jax.random.split(key, 8)
+    """Two or three blocks, one on the other or side by side, as often as not laid so that they fit together."""
+    k = jax.random.split(key, 9)
+    fit = jax.random.uniform(k[8], (3,))
     u = jax.random.uniform(k[0], (8,))
     ground = jnp.asarray(XYZ)[:, 1] == 0
     full = jnp.zeros(NB, bool).at[_any(k[1], ground)].set(True)
@@ -179,7 +180,12 @@ def grow_seed(key, open_parts, stuff):
         full = full.at[spots[-1]].set(True)
     for j, s in enumerate(spots):
         p = _pick(u[j], open_parts.astype(jnp.float32))
-        b = jnp.stack([p, jax.random.randint(k[4 + j], (), 0, 6), _pick(u[3 + j], stuff[p])])
+        turn = jax.random.randint(k[4 + j], (), 0, 6)
+        if j:                                                 # in line with the join, or lying as the block beside it lies: see `ideas`
+            by = jnp.asarray(NBR)[s]
+            side = jnp.argmax((by[:, None] == jnp.stack(spots[:j])).any(1))
+            turn = jnp.where(fit[j] < .4, side ^ (turn & 1), jnp.where(fit[j] < .65, a[1, by[side]], turn))
+        b = jnp.stack([p, turn, _pick(u[3 + j], stuff[p])])
         a = a.at[:, s].set(jnp.where(j < n, b, 0).astype(jnp.int32))
     return a
 

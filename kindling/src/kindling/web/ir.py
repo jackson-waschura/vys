@@ -9,6 +9,7 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 from jax._src import core as jcore
+from jax._src import source_info_util
 from jax._src.random import prng
 
 MAX_TABLE = 1 << 17
@@ -199,6 +200,13 @@ def origin(v, depth=0):
     for d, k in zip(p["obatch"], p["ibatch"]):
         at[d] = batch[k]
     return s, a[tuple(at)]
+
+
+def place(info):
+    """Where a primitive was written, for the comments of the C source: the package's file it entered by, and the innermost line."""
+    fs = [f"{f.file_name.split('kindling/')[-1]}:{f.start_line}" for f in source_info_util.user_frames(info.traceback) if "src/kindling/" in f.file_name]
+    fs = [f for f in fs if not f.startswith(("web/", "world/"))]
+    return f"{fs[-1]} {fs[0]}" if fs else ""
 
 
 class Reader:
@@ -413,8 +421,6 @@ class _Scope:
 
     def eqn(self, e, x):
         name, p = e.primitive.name, e.params
-        s = e.source_info
-        top = self.where
         if name in CALLS:
             j = p.get(CALLS[name])
             j = j if j is not None else p.get("call_jaxpr", p.get("jaxpr"))
@@ -422,15 +428,13 @@ class _Scope:
                 j = j()
             jx, cs = _open(j)
             nc = len(x) - len(jx.invars)
-            self.where = f"{top}/{p.get('name', '')}" if name in ("jit", "pjit") else top
-            out = self.inline(jx, cs, x[nc:] if nc > 0 else x)
-            self.where = top
-            return out
+            return self.inline(jx, cs, x[nc:] if nc > 0 else x)
         f = getattr(self, "op_" + name.replace("-", "_"), None)
         out = [raw(v.aval) for v in e.outvars]
         keyed = any(is_key(a.aval) for a in (*e.invars, *e.outvars))
         if name in SAME:
             return x
+        self.where = place(e.source_info)
         if name in KEY_OPS:
             return self.keys(e, x)
         if keyed and name not in ("cond", "while", "scan"):
@@ -789,20 +793,43 @@ class _Scope:
         return self.emit("scan", x, out, dict(nc=nc, nr=nr, length=n, reverse=bool(p["reverse"])), [body])
 
 
+def _needs(body, wanted):
+    """Which inputs of a body the given results depend on."""
+    live = {v.n for v in wanted}
+    for n in reversed(body.nodes):
+        if any(v.n in live for v in n.outs):
+            live.update(v.n for v in n.ins)
+    return [v.n in live for v in body.ins]
+
+
 def _drop_outs(n, keep):
-    """Remove results of a control flow node that nobody reads."""
+    """Remove results of a control flow node that nobody reads, and what a loop carries along only for them."""
     if n.op == "cond":
         for b in n.bodies:
             b.outs = [o for o, k in zip(b.outs, keep) if k]
             prune(b)
         n.outs = [o for o, k in zip(n.outs, keep) if k]
-    elif n.op == "scan":
-        nr = n.p["nr"]
-        keep = [True] * nr + keep[nr:]
-        b = n.bodies[0]
-        b.outs = [o for o, k in zip(b.outs, keep) if k]
-        n.outs = [o for o, k in zip(n.outs, keep) if k]
-        prune(b)
+        return
+    b, nc = n.bodies[-1], n.p["nc"]
+    skip, before = (nc, nc) if n.op == "scan" else (n.p["nb"], nc + n.p["nb"])         # where the carry starts, in the body and in the node
+    nr = n.p["nr"] if n.op == "scan" else len(b.outs)
+    asked = [k for k in _needs(n.bodies[0], n.bodies[0].outs)[nc:]] if n.op == "while" else [False] * nr
+    carry, ys = [a or k for a, k in zip(asked, keep)], keep[nr:]
+    while True:
+        need = _needs(b, [o for o, k in zip(b.outs, carry + ys) if k])[skip:skip + nr]
+        more = [c or k for c, k in zip(carry, need)]
+        if more == carry:
+            break
+        carry = more
+    pick = lambda xs, at: [*xs[:at], *(x for x, k in zip(xs[at:at + nr], carry) if k), *xs[at + nr:]]
+    b.outs = [o for o, k in zip(b.outs, carry + ys) if k]
+    n.outs = [o for o, k in zip(n.outs, carry + ys) if k]
+    b.ins, n.ins = pick(b.ins, skip), pick(n.ins, before)
+    if n.op == "while":
+        n.bodies[0].ins = pick(n.bodies[0].ins, nc)
+    else:
+        n.p["nr"] = sum(carry)
+    prune(b)
 
 
 def prune(body):

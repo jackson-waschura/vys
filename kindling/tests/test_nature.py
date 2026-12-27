@@ -318,6 +318,14 @@ def test_coarse_and_fine_atmosphere_maps():
         assert (np.asarray(air.around(jnp.asarray(want), n)) == want[g.nbr]).all()
 
 
+def test_neighbours_are_the_same_whichever_way_they_are_read():
+    n = 8
+    x = jnp.asarray(np.random.default_rng(1).normal(size=6 * n * n).astype(np.float32))
+    want = np.asarray(x)[np.asarray(make_grid(n).nbr)]
+    np.testing.assert_array_equal(np.stack([np.asarray(b).reshape(-1) for b in air.beside(x, n)], 1), want)
+    np.testing.assert_array_equal(air.around(x, n), want)
+
+
 def test_shaking_from_events_fades_with_distance_and_size():
     w = grown()
     near = np.argsort(np.linalg.norm(G.xyz - G.xyz[100], axis=1))

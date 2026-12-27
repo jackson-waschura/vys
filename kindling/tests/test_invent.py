@@ -11,7 +11,7 @@ from kindling.core import config as K, events, know as kn
 from kindling.core.config import Cfg
 from kindling.core.names import EV, J, PART, PARTS
 from kindling.core.state import Design, empty_world
-from kindling.invent import edits, library, means, yard
+from kindling.invent import edits, library, means, spread, yard
 from kindling.workshop import evaluate, testbed
 from kindling.workshop.physics import measure
 
@@ -167,6 +167,20 @@ def test_know_how_travels_with_trade():
     assert 1 in at and not at & {2, 3} and invent.report(w)["by_trade"] >= 1
 
 
+def test_news_comes_with_visitors_and_sooner_to_those_who_need_it():
+    """Site 0 has a quern. Nothing is traded. 1 and 2 are near and 3 is weeks away; 1 and 3 long for flour, 2 does not."""
+    slot, D, S = 9, CFG.max_designs, CFG.max_sites
+    w = teach(plant(idle(world()), slot), jnp.arange(0, 160, 4), slot)
+    si = w.sites
+    w = w.replace(sites=si.replace(link=si.link.at[1:4, 0].set(0), cost=si.cost.at[1:4, 0].set(jnp.array([.3, .3, 12.])), traded=si.traded * 0))
+    known = jnp.zeros((S, w.ppl.know.shape[1]), jnp.uint32).at[0].set(kn.bit(jnp.int32(slot), w.ppl.know.shape[1]))
+    need = jnp.zeros((S, 8)).at[jnp.array([1, 3]), 0].set(9.)
+    air = w.learn.invent["air"].at[:, 0].add(1e-6)
+    f = lambda key: spread.go_round(w, CFG, key, known, known, jnp.zeros(D, jnp.int32), air, need)[1]
+    got = np.asarray(jax.jit(jax.vmap(f))(jax.random.split(jax.random.key(1), 4000))).mean(0)
+    assert got[1] > 1.5 * got[2] > 0 and got[1] > 5 * got[3] and got[0] == 0 and got[4:].max() == 0
+
+
 def test_only_dead_or_useless_blueprints_go_and_leave_no_trace():
     D = CFG.max_designs
     w = world()
@@ -257,3 +271,14 @@ def test_what_serves_far_better_does_not_wait_in_the_yard():
     far = (np.asarray(y["q"]) > 0) & main & (np.asarray(u) > 4 * np.asarray(m["have"]) + 1) & np.asarray(w.sites.alive)[:, None]
     known = np.asarray(m["have"]) > .15
     assert known.sum() >= 10 and far.sum() < .5 * known.sum()
+
+
+def test_a_small_tool_is_worth_showing_where_many_have_the_same_chore():
+    """It spares its owner half a day a week. One household's chore is not worth the fuss in a town of 100; everybody's is."""
+    w = world()
+    w = w.replace(sites=w.sites.replace(pop=w.sites.alive * 100.))
+    yd = yard.fresh(CFG.max_sites)
+    yd = {**yd, "q": yd["q"].at[:, 0].set(1.), "g": yd["g"].at[:, 0, 0].set(.5), "tries": yd["tries"].at[:, 0].set(30)}
+    mem = {**w.learn.invent, "yard": yd, "need": jnp.zeros((CFG.max_sites, 8)).at[0, 0].set(20.).at[1, 0].set(.6), "hands": jnp.full(CFG.max_sites, 9.)}
+    _, (s, m, yes, _) = invent._ripe(w, mem, 4)
+    assert set(np.asarray(s)[np.asarray(yes)]) == {0}

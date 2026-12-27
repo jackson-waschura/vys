@@ -160,6 +160,18 @@ def _int_range(v, depth=0):
     return None
 
 
+def _flags(v, depth=0):
+    """Is this a table of yes and no, or one multiplied by such a table? Most of it is then likely to be zero."""
+    n = v.node
+    if n is None or depth > 6:
+        return False
+    if n.op == "convert":
+        return n.ins[0].dtype == np.bool_
+    if n.op == "mul":
+        return any(_flags(w, depth + 1) for w in n.ins if w.shape == v.shape)
+    return n.op in ("broadcast", "reshape", "transpose", "slice", "copy") and _flags(n.ins[0], depth + 1)
+
+
 class Nest:
     """A nest of loops being filled with statements. `pre[d]` runs inside d loops, before the next one starts."""
 
@@ -475,6 +487,10 @@ def scalar(n, a, t):
                 return f"1.f / __builtin_sqrtf({a[0]})"
             if c == -1.:
                 return f"1.f / {a[0]}"
+            if c == 1.5:
+                return f"({a[0]} == -INFINITY ? INFINITY : {a[0]} * __builtin_sqrtf({a[0]}) + 0.f)"
+            if abs(c) <= 4:
+                return f"pow_small({a[0]}, {a[1] if e.dtype.kind == 'f' else '(float)' + a[1]})"
         return f"pow_({a[0]}, {a[1] if e.dtype.kind == 'f' else '(float)' + a[1]})"
     if op == "integer_pow":
         y = int(p["y"])
@@ -732,7 +748,8 @@ class Function:
             if t.kind == "f":
                 c = f"({c}) | (({x} != {x}) & ({best} == {best}))"
             i = N.ix(N.idx[ax])
-            N.pre[-1].append(f"if ({c}) {{ {best} = {x}; {at} = {i}; }}")
+            b = self.name()
+            N.pre[-1].append(f"const _Bool {b} = {c}; {best} = {b} ? {x} : {best}; {at} = {b} ? {i} : {at};")
             s, _ = N.addr(w, out, True)
             N.post[k].append(f"{s} = {at};")
         self.lines += N.render()
@@ -768,9 +785,17 @@ class Function:
                                   min(shape[d], 16), d < nw))
         free, con = [d for d in range(nw) if d != best], [d for d in range(nw, len(shape)) if d != best]
         order = free + con + ([best] if best is not None else [])
+        # rows of a matrix added up where a flag says so: ask the flag first. (Nothing times infinity is nothing here, not nan.)
+        for v, q, r in ((a, ia, ib), (b, ib, ia)):
+            wide = [d for d in range(nw) if d not in q and shape[d] >= 8]
+            if len(wide) == 1 and w.dtype.kind == "f" and _flags(v) and any(d >= nw and shape[d] > 1 for d in q):
+                order = [d for d in range(len(shape)) if d in q] + [d for d in range(nw) if d not in q and d != wide[0]] + wide
+                break
+        else:
+            wide = None
         N = Nest(self, shape, order)
-        x, _ = N.val(a, tuple(N.idx[k] for k in ia))
-        y, _ = N.val(b, tuple(N.idx[k] for k in ib))
+        x, dx = N.val(a, tuple(N.idx[k] for k in ia))
+        y, dy = N.val(b, tuple(N.idx[k] for k in ib))
         t = w.dtype
         out = N.idx[:nw]
         mul = f"{x} & {y}" if t == np.bool_ else f"{x} * {y}"
@@ -791,13 +816,17 @@ class Function:
             self.lines += I.render()
             s, _ = N.addr(w, out, True)
             N.last.append(f"{s} = {s} {'|' if kind == 'or' else '+'} {mul};")
+            if wide:
+                flag, d = (x, dx) if v is a else (y, dy)
+                if d < len(N.dims):
+                    N.pre[d].append(f"if ({flag} == 0) continue;")
         self.lines += N.render()
 
     def _key(self, v, x, flip=False):
         k = f"key_f({x})" if v.dtype.kind == "f" else f"(uint32_t){x}" if v.dtype.kind != "i" else f"key_i({x})"
         return f"~{k}" if flip else k
 
-    def _order(self, vs, dim, flip=False):
+    def _order(self, vs, dim, flip=False, most=None):
         """Loops over all other dimensions; leaves the order of each line in `perm`. Returns (nest, perm text)."""
         sh = vs[0].shape
         n = sh[dim]
@@ -812,6 +841,9 @@ class Function:
             x, _ = K.val(v, tuple(K.idx[d] if d == dim else O.idx[d] for d in range(len(sh))))
             K.last.append(f"((uint32_t*){keys})[{K.ix(K.idx[dim] + k * n)}] = {self._key(v, x, flip)};")
             body += K.render()
+        if most and most <= 16 and n > 24:
+            body.append(f"least_perm((const uint32_t*){keys}, {n}, {most}, (uint32_t*){perm}, (uint32_t*){tmp});")
+            return O, body, perm
         body.append(f"sort_perm((const uint32_t*){keys}, {len(vs)}, {n}, (uint32_t*){perm}, (uint32_t*){tmp});")
         return O, body, perm
 
@@ -838,7 +870,7 @@ class Function:
     def do_top_k(self):
         n = self.g.node
         dim = n.p["dim"]
-        O, body, perm = self._order(n.ins, dim, True)
+        O, body, perm = self._order(n.ins, dim, True, n.p["k"])
         puts = [(v, w) for v, w in zip((n.ins[0], None), n.outs) if w.n in self.plan.readers]
         self._sorted(O, body, perm, dim, n.p["k"], n.ins[0].shape, puts)
 
@@ -943,10 +975,11 @@ class Module:
         return top
 
     # -- bodies ---------------------------------------------------------------------------------------------------------
-    def entry(self, name, body, in_locs, free, targets, cold=False):
-        """cold: runs once in a while, so make it small rather than fast."""
+    def entry(self, name, body, in_locs, free, targets, cold=False, tidy=()):
+        """cold: runs once in a while, so make it small rather than fast. tidy: (place, count) of floats to pass through `tidy`."""
         out, self.cold = [], cold
         self.body(body, in_locs, free, targets, out, name)
+        out += [f"tidy((uint32_t*){l.text()}, {n});" for l, n in tidy]
         self.entries.append((name, out))
         self.t += 1
 
