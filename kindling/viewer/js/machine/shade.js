@@ -177,11 +177,13 @@ void main() {
     float sp = heat * 6., frost = vState.w, t = uFlow * sp * (1. - frost); vec2 q = vec2(p.x, p.y - t);
     if (sp < .4) q = p.xz + vec2(sin(uTime * .4) * .05, uTime * .12);
     float a = noise(vec3(q.x * 5., q.y * 2.2, uTime * .35)), b = noise(vec3(q.x * 15., q.y * 5., uTime * .8 + 4.));
-    float foam = smoothstep(.62, .9, a * .6 + b * .45 + .10 * sp - .08) * smoothstep(.3, 1.6, sp);
-    foam = max(foam, smoothstep(1.7, 3.2, sp) * smoothstep(.25, .75, noise(vec3(q.x * 13., q.y * 1.1, 3.))));
-    c = mix(c * .8, c * 1.5, b * .5) ; c = mix(c, c2, foam * .9);
+    float near = clamp(1.4 - length(fwidth(q)) * 7., 0., 1.), quick = smoothstep(.3, 1.6, sp), fall = smoothstep(1.7, 3.2, sp);
+    float foam = smoothstep(.70, .98, a * .6 + b * .45 + .06 * sp - .08) * quick * .8;
+    foam = max(foam, fall * smoothstep(.45, .9, noise(vec3(q.x * 13., q.y * 1.1, 3.))) * .8); foam = mix(.05 * quick + .2 * fall, foam, near);   // from afar its streaks run together
+    c *= mix(vec3(1.), vec3(.30, .52, .60), smoothstep(.48, .7, sp));                                  // running, it is the river's own water: as dark as that
+    c = mix(c * .8, c * 1.5, mix(.5, b, near) * .5); c = mix(c, c2, foam * .85);
     float calm = smoothstep(.4, .48, sp) * smoothstep(.7, .52, sp); c = mix(c, c * vec3(.19, .36, .44), calm);          // the river itself, as it comes into a dock: of the colour the globe gives it
-    N = normalize(N + vec3(a - .5, 0., b - .5) * .35); rough = .06; spec = mix(.5, .05, foam) * (1. - .6 * calm); wrap = .6;
+    N = normalize(N + vec3(a - .5, 0., b - .5) * .35); rough = .06; spec = mix(.5, .05, foam) * (1. - .6 * max(calm, smoothstep(.48, .7, sp))); wrap = .6;
     vec3 ice = mix(vec3(.62, .73, .78), vec3(.86, .92, .94), noise(p * 5.)); ice *= .82 + .18 * smoothstep(.0, .05, abs(noise(p * 3.) - .5));
     c = mix(c, ice, frost); alphaIce = frost; heat = 0.; ao = 1.;
   }
