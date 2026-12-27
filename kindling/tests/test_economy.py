@@ -633,6 +633,94 @@ def test_a_good_mill_is_not_torn_down_for_doing_its_job():
     assert WHEEL in np.asarray(a.machine[0]) and 20 in np.asarray(a.machine[0])
 
 
+def yards(w, kinds, copies):
+    on = w.sites.alive[:, None]
+    row = lambda x, none, t: jnp.where(on, jnp.array(list(x) + [none] * (6 - len(x)), t), none)
+    return edit(w, machine=row(kinds, -1, jnp.int32), count=row(copies, 0, jnp.float32), wear=jnp.zeros((CFG.max_sites, 6)))
+
+
+def designs(w, **rows):
+    """More designs in the library: d10=dict(lift=2., crew=1., wood=400) and so on; everyone understands them."""
+    lib, pr, ids = w.lib, w.lib.prof, [int(k[1:]) for k in rows]
+    for i, x in zip(ids, rows.values()):
+        x = dict(x)
+        crew, wood, temp, fuel = x.pop("crew", 1.), x.pop("wood", 300.), x.pop("temp", 0.), x.pop("fuel", 0.)
+        eff = jnp.zeros((8, 8))
+        for k, v in x.items():
+            eff = eff.at[:, E[k]].set(v)
+        pr = pr.replace(effect=pr.effect.at[i].set(eff), crew=pr.crew.at[i].set(crew), mass=pr.mass.at[i].set(0.).at[i, K.WOOD].set(wood),
+                        temp=pr.temp.at[i].set(temp), fuel=pr.fuel.at[i].set(fuel), burst=pr.burst.at[i].set(0.), ok=pr.ok.at[i].set(True))
+        lib = lib.replace(alive=lib.alive.at[i].set(True))
+    bits = functools.reduce(lambda a, b: a | b, [know.bit(jnp.int32(i), 16) for i in ids])
+    return w.replace(lib=lib.replace(prof=pr), ppl=w.ppl.replace(know=jnp.where(w.ppl.alive[:, None], w.ppl.know | bits, w.ppl.know)))
+
+
+wish = lambda **k: jnp.zeros((CFG.max_sites, 8)).at[:, jnp.array([E[e] for e in k])].set(jnp.array(list(k.values())))
+
+
+def build(w, hands=50.):
+    n = look(w)
+    f = jax.jit(lambda w, n: machines.build(w, n, jnp.zeros(CFG.max_sites), jnp.full(CFG.max_sites, hands), w.key)[0])
+    return f(w, n)
+
+
+def test_lukewarm_hearths_are_no_foundry():
+    """A machine that heats its charge no more than an open fire is built for what else it does, not by the dozen for ore."""
+    w = edit(designs(world(), d10=dict(smelt=.5, haul=2., temp=500.)), want=wish(smelt=.9, haul=.3), stock=world().sites.stock.at[:, SOFT].set(50.))
+    a = build(w)
+    assert 10 in np.asarray(a.machine[0]) and float(a.count[0].sum()) <= 3
+    # and a yard full of them is no reason to do without a real furnace
+    w = yards(edit(w, want=wish(smelt=.9), stock=w.sites.stock.at[:, HARD].set(50.)), [10], [90.])
+    w = w.replace(lib=w.lib.replace(prof=w.lib.prof.replace(fuel=w.lib.prof.fuel * 0)))
+    assert FURNACE in np.asarray(build(w).machine[0])
+
+
+def test_pumps_are_kept_through_a_wet_season():
+    """All yards taken. It rains, so twenty pumps stand idle; what they did in the dry months is remembered, and the yard of a
+    kind that does next to nothing all year goes instead."""
+    w = designs(world(), d10=dict(lift=4.), d11=dict(haul=.01), d12=dict(haul=.01), d13=dict(haul=.01), d14=dict(haul=.01), d15=dict(haul=.01), d20=dict(warm=60., crew=0.))
+    w = w.replace(sky=w.sky.replace(temp=w.sky.temp * 0 - 15.), water=w.water.replace(moist=w.water.moist * 0 + .9))
+    w = edit(yards(w, [10, 11, 12, 13, 14, 15], [20., 2, 2, 2, 2, 2]), want=wish(warm=.9))
+    S = CFG.max_sites
+    mem = dict(uid=w.sites.uid, air=jnp.full((S, 8), 1 / 8), hands=w.sites.labour[:, J["work"]], stands=w.sites.machine, stood=jnp.full((S, 6), 99),
+               earns=jnp.array([30., .1, .1, .1, .1, .1]) * jnp.ones((S, 1)))
+    a = build(w.replace(learn=w.learn.replace(invent=mem)))
+    assert 10 in np.asarray(a.machine[0]) and 20 in np.asarray(a.machine[0])
+    # whoever has no better place to put it must want it more than that
+    few = build(w.replace(learn=w.learn.replace(invent={**mem, "earns": mem["earns"] * 0 + 500.})))
+    assert np.array_equal(few.machine, w.sites.machine)
+
+
+def test_a_great_workshop_is_not_taken_apart_in_an_afternoon():
+    w = designs(world(), d10=dict(haul=.01, wood=900.), d20=dict(warm=60., crew=0.))
+    w = edit(yards(w.replace(sky=w.sky.replace(temp=w.sky.temp * 0 - 15.)), [10] * 6, [90.] * 6), want=wish(warm=.9))
+    assert np.array_equal(build(w, hands=5.).machine, w.sites.machine)
+    assert 20 in np.asarray(build(w, hands=500.).machine[0])
+
+
+def test_no_more_machines_than_people_to_work_them():
+    w = edit(designs(world(), d10=dict(lift=12., crew=2.)), want=wish(lift=.97))
+    w = w.replace(water=w.water.replace(moist=w.water.moist * 0 + .05), life=w.life.replace(farm=w.life.farm * 0 + .5))
+    w = edit(w, stock=w.sites.stock.at[:, K.WOOD].set(500.))
+    for _ in range(12):
+        w = w.replace(sites=build(w, hands=200.))
+    c = np.asarray((w.sites.count * (w.sites.machine == 10))[0].sum())
+    assert 1 <= c * 2 <= max(float(w.sites.labour[0, J["work"]]), 2)
+
+
+def test_the_best_runs_first_and_nothing_runs_at_a_loss():
+    w = designs(world(jobs=(J["work"],)), d10=dict(crush=.1, spin=3e-3, crew=1.), d11=dict(spin=3e-3, crew=1.), d12=dict(haul=.01, crew=5.))
+    w = yards(w, [10, 11, 12], [5., 5., 5.])
+    go = jax.jit(machines.run)
+    n = look(w)
+    load = lambda **k: n.replace(load=wish(**k))
+    share = np.asarray(go(w, load(crush=.5, spin=.015, haul=1.))[4][0])
+    assert share[0] > .9 and share[1] < .01                  # the mill's own spindle has done the spinning
+    assert share[2] == 0                                     # five people to spare a fiftieth of one
+    share = np.asarray(go(w, load(spin=.03))[4][0])
+    assert share[0] > .9 and share[1] > .9                   # where there is work for both, both run
+
+
 def test_ruins_keep_their_machines_and_forgotten_designs_vanish():
     w = with_machine(WHEEL)
     left = edit(w, alive=w.sites.alive.at[1].set(False))
@@ -643,7 +731,7 @@ def test_ruins_keep_their_machines_and_forgotten_designs_vanish():
 
 
 def test_library_is_surveyed_the_same_in_slices(monkeypatch):
-    w = crowded()
+    w = edit(crowded(), machine=jnp.full((CFG.max_sites, 6), -1), count=jnp.zeros((CFG.max_sites, 6)))
     n, S = look(w), CFG.max_sites
     f = lambda: jax.jit(lambda w, n: machines.build(w, n, jnp.zeros(S), jnp.full(S, 9.), w.key)[0])(w, n)
     a = f()

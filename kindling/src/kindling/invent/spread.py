@@ -6,7 +6,7 @@ import jax.numpy as jnp
 
 from ..core import config as K, know as kn
 from ..core.names import J, PART, T
-from ..economy.needs import LOAD_T, UNIT
+from ..economy.needs import LOAD_T, UNIT, melting
 from ..people import share_knowhow
 from ..people.learning import _nth_bit
 from ..people.tools import four_draws, seg_best
@@ -70,7 +70,7 @@ def go_round(w, cfg, key, known, top, live, air, need):
         news, air, need, pop, key = x
         news = kn.unpack(news, D) & lib.alive
         # judged by what it would do at home, in the water and wind there and for what is missed there
-        serves = jnp.minimum(jnp.einsum("p,dpe->de", air, lib.prof.effect) * UNIT, need).sum(-1) * lib.prof.ok
+        serves = jnp.minimum(melting(jnp.einsum("p,dpe->de", air, lib.prof.effect), lib.prof.temp @ air) * UNIT, need).sum(-1) * lib.prof.ok
         much = serves / (.02 * jnp.maximum(pop, 1) + .2)                                    # 1: a real help to everybody
         d = jnp.argmax(jnp.where(news, jnp.log(.1 + much) + jax.random.gumbel(key, (D,)), -jnp.inf))
         return d, much[d], news.any()

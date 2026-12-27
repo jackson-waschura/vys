@@ -209,6 +209,17 @@ def test_kinds_and_names_come_from_what_was_measured():
     assert int(yard.source_of(p.replace(fuel=p.fuel + 100), jnp.bool_(False))[0]) in (yard.FIRE,)
 
 
+def test_what_melts_nothing_is_no_furnace_and_runs_are_paid_for():
+    p = measured()
+    fire = p.replace(effect=jnp.zeros_like(p.effect).at[:, 4].set(2.).at[:, 5].set(.05), temp=jnp.full_like(p.temp, 1100.), fuel=p.fuel + 100)
+    text = lambda p: invent.kind_text(int(invent.kind_of(p, jnp.bool_(False))))
+    assert "furnace" in text(fire) and "furnace" not in text(fire.replace(temp=fire.temp * 0 + 600.))
+    # a machine of four jobs of which one is wanted takes a whole crew for that one
+    g, run = jnp.array([4., 4., 4., 4., 0, 0, 0, 0]), jnp.array([1.2, 0.])
+    u, _ = yard.saving(g, 0., run, 0., jnp.zeros(8).at[2].set(9.), 0., 2., 9.)
+    assert abs(float(u) - (4 * float(yard.minded(run, 9.)) - 1.2)) < 1e-4
+
+
 def test_changes_keep_to_the_parts_and_stuffs_on_hand():
     open_ = jnp.asarray(means.PRIMITIVE)
     stuff = jnp.zeros((len(PARTS), K.N_MATS)).at[:, jnp.array([0, 4])].set(1.)

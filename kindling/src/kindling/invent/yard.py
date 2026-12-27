@@ -58,7 +58,8 @@ def saving(g, heat, run, make, gap, hot, price, hands):
     # a hotter furnace than the place has opens new metals, not just more of the same (as economy judges it)
     boost = (heat > OPEN_FIRE) * jnp.clip((heat - 300) / 900, 0, 1.3) * (1 + jnp.clip((heat - jnp.maximum(hot, OPEN_FIRE)) / 300, 0, 2))
     add = jnp.minimum(g, gap)
-    used = jnp.clip(add.sum(-1) / jnp.maximum(g.sum(-1), 1e-6), 0, 1)
+    # one that gives four things of which one is wanted runs, and is minded, for that one
+    used = (add ** 2 / jnp.maximum(g, 1e-6)).sum(-1) / jnp.maximum(add.sum(-1), 1e-6)
     add = add.at[..., SMELT].multiply(boost) * minded(run, hands)[..., None]
     return add.sum(-1) - used * (run[..., 0] + price * run[..., 1]) - make, add
 

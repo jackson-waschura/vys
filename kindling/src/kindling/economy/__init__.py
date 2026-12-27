@@ -61,6 +61,7 @@ def step(w, cfg, g, key):
     si = w.sites
     n = needs.look(w, cfg, g)
     out, hot, cap, machine_gj, share, crew = machines.run(w, n)
+    earns = machines.earned(w, n, share)
 
     # hands: crafts get whoever is not minding a machine
     alive = si.alive.astype(jnp.float32)
@@ -104,7 +105,8 @@ def step(w, cfg, g, key):
     w, fitters = machines.wear(w, n, share, fitters, k[2])
     # prices and longing are judged on what machines gave this week, then acted on
     w = w.replace(sites=w.sites.replace(want=needs.new_want(w, n, out), value=needs.new_value(w, n, jnp.maximum(hot, n.blown))))
-    si, ev, fame = jax.lax.cond(w.step % machines.BUILD_EVERY == 1, lambda: machines.build(w, n, hot, fitters, k[3]),
+    w = machines.remember(w, earns)
+    si, ev, fame = jax.lax.cond(w.step % machines.BUILD_EVERY == 1, lambda: machines.build(w, n, hot, fitters, k[3], earns),
                                 lambda: (w.sites, w.ev, jnp.zeros_like(w.ppl.fame)))
     w = w.replace(sites=si, ev=ev, ppl=w.ppl.replace(fame=w.ppl.fame + fame))
     w = trade(w, cfg, g)

@@ -82,7 +82,8 @@ def whole_steps(take, heap, key):
     """`take` rounded up or down, by chance in proportion, to a step the number `heap` can hold. A big deposit is kept to the
     nearest half tonne or so, and a few kilos taken from it every week would otherwise never be missed."""
     C, M = heap.shape
-    step = jnp.exp2(jnp.floor(jnp.log2(jnp.maximum(heap, 1e-3))) - 23)
+    bits = jax.lax.bitcast_convert_type(jnp.maximum(heap, 1e-3).astype(jnp.float32), jnp.uint32) & 0x7f800000    # the power of two below it
+    step = jax.lax.bitcast_convert_type(bits, jnp.float32) * 2. ** -23
     u = jax.random.uniform(key, (M,)) + jnp.arange(C)[:, None] * .618034
     return jnp.floor(take / step + (u - jnp.floor(u))) * step
 

@@ -63,6 +63,7 @@ class Now:
     known: jnp.ndarray       # [S,R] bool, ways of making things remembered here
     sure: jnp.ndarray        # bool, something known here would pay in a fire hotter than an open one
     melts: jnp.ndarray       # [S, heats from an open fire up] t of charge a week worth melting in a furnace that hot
+    metal: jnp.ndarray       # [S, the same heats] ww a tonne of that charge gains by it, before the fuel
     blown: jnp.ndarray       # [S] C of the hottest pot of embers they can blow up
     fuel: jnp.ndarray        # [S,M] t of each fuel it eats per tonne of charge
     sells: jnp.ndarray       # [S,M] what a tonne is worth here or carried to the neighbour who longs for it most
@@ -110,13 +111,20 @@ def diggings(g, cell):
     return around, jnp.concatenate([jnp.ones((cell.shape[0], 1)), jnp.exp(-g.dist[cell] / 20)], 1)
 
 
+def melting(eff, temp):
+    """[..., E] effects of machines whose charge gets `temp` [...] hot: a fire no hotter than an open one melts nothing that a pit in
+    the ground would not. Whoever weighs machines must ask this, or a hundred lukewarm hearths pass for a foundry."""
+    return eff * jnp.where(jnp.arange(K.N_EFFECTS) == E["smelt"], (temp > OPEN_FIRE)[..., None], True)
+
+
 def at_food_machines(w, cell):
     """[S] people it takes to work the machines here that water fields and grind meal, as far as there is such work to do."""
     si, lib = w.sites, w.lib
     d = jnp.clip(si.machine, 0)
     cnt = jnp.where((si.machine >= 0) & lib.alive[d], si.count, 0.)
     wt = weights(w.water.speed[cell], w.sky.wind[cell], w.sky.temp[cell])
-    can = jnp.einsum("sp,skpe->ske", wt, lib.prof.effect[d]) * cnt[..., None] * UNIT                     # ww a week
+    can = melting(jnp.einsum("sp,skpe->ske", wt, lib.prof.effect[d]), jnp.einsum("sp,skp->sk", wt, lib.prof.temp[d]))
+    can = can * cnt[..., None] * UNIT                                                                    # ww a week
     todo = gap(si.want, si.pop * si.alive) + si.output * UNIT
     used = jnp.clip(todo / jnp.maximum(can.sum(1), 1e-6), 0, 1)
     main = jnp.argmax(can, -1)
@@ -193,9 +201,9 @@ def embers(w, cell):
 
 
 def melts(w, bk, known, price):
-    """[S, heats from an open fire up] t of charge a week worth putting through a furnace that hot: of what people here know how
-    to make by fire, the one there is most of to do, as far as it pays for the work. Nothing pays without end: as the product
-    piles up its price falls, and the furnace goes cold."""
+    """([S, heats from an open fire up] t of charge a week worth putting through a furnace that hot, the same: ww a tonne gains):
+    of what people here know how to make by fire, the one most is to be had from, as far as it pays for the work. Nothing pays
+    without end: as the product piles up its price falls, and the furnace goes cold."""
     pr = w.mats.props
     a, b = jnp.clip(bk.a, 0), jnp.clip(bk.b, 0)
     spare = w.sites.stock * jnp.where(roles.person_weeks(pr) > 20, .1, .5)
@@ -203,7 +211,9 @@ def melts(w, bk, known, price):
         gain, _, fa = recipes.edge(w, bk, jnp.full(known.shape[0], heat), price)
         fb = 1 - fa
         t = jnp.minimum(spare[:, a] / jnp.maximum(fa, 1e-3), jnp.where(fb > 1e-3, spare[:, b] / jnp.maximum(fb, 1e-3), 1e9))
-        return jnp.where(known & roles.by_fire(bk.proc) & (gain > 0), t * jnp.clip(gain / UNIT[E["smelt"]], 0, 1), 0.).max(1)
+        t = jnp.where(known & roles.by_fire(bk.proc) & (gain > 0), t * jnp.clip(gain / UNIT[E["smelt"]], 0, 1), 0.)
+        k = jnp.argmax(t * gain, 1)[:, None]
+        return jnp.take_along_axis(t, k, 1)[:, 0], jnp.maximum(jnp.take_along_axis(gain, k, 1)[:, 0], 0)
     return jax.vmap(at, out_axes=1)(jnp.asarray(recipes.HEATS[recipes.HEATS >= OPEN_FIRE]))
 
 
@@ -309,10 +319,11 @@ def look(w, cfg, g):
     more = recipes.edge(w, bk, jnp.full(S, 1e4), price)[0] - jnp.maximum(recipes.edge(w, bk, jnp.full(S, OPEN_FIRE), price)[0], 0)
     sure = (k & (more > 0) & roles.by_fire(bk.proc)).any(1)
     keen = jnp.where(si.head >= 0, w.ppl.temper[jnp.clip(si.head, 0), T["curious"]], 0.)
-    pays = jnp.minimum(melts(w, bk, k, price), .06 * pop[:, None]) * si.alive[:, None]
+    t, metal = melts(w, bk, k, price)
+    pays = jnp.minimum(t, .06 * pop[:, None]) * si.alive[:, None]
     load = load.at[:, E["smelt"]].set(jnp.where(sure, pays[:, -1], load[:, E["smelt"]] * (.35 + .35 * jnp.clip(keen, -1, 1))))
     return Now(cell, pop, need, temp, share, field, dry, source, ripe, crop_t, depth, seep, tool, hard, mult, heat_kw, clothes,
-               bk, k, sure, pays, *embers(w, cell), price, staple, seed, root, spun, load * si.alive[:, None])
+               bk, k, sure, pays, metal, *embers(w, cell), price, staple, seed, root, spun, load * si.alive[:, None])
 
 
 def tillable(farmhands, mult):

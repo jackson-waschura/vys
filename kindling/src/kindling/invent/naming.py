@@ -4,6 +4,7 @@ import numpy as np
 
 from ..core import config as K
 from ..core.names import EFFECTS, PARTS
+from ..economy.needs import melting
 from . import yard as Y
 
 _WORK = dict(crush="crusher", cut="cutter", lift="water raiser", warm="hearth", smelt="furnace", haul="hauler", press="press", spin="spinner")
@@ -12,8 +13,9 @@ _HEAT = ["warm", "hot", "fierce", "white-hot"]
 
 
 def _main(prof):
-    """(effect it is best at [...], second [...] or -1). Any fire warms a room; what else it does says more."""
-    v = prof.effect.max(-2) * Y.UNIT * jnp.ones(K.N_EFFECTS).at[EFFECTS.index("warm")].set(.15).at[EFFECTS.index("smelt")].set(.6)
+    """(effect it is best at [...], second [...] or -1). Any fire warms a room; what else it does says more. One that
+    melts nothing is no furnace."""
+    v = melting(prof.effect, prof.temp).max(-2) * Y.UNIT * jnp.ones(K.N_EFFECTS).at[EFFECTS.index("warm")].set(.15).at[EFFECTS.index("smelt")].set(.6)
     a = jnp.argmax(v, -1)
     v1 = jnp.take_along_axis(v, a[..., None], -1)
     rest = jnp.where(jnp.arange(K.N_EFFECTS) == a[..., None], 0., v)

@@ -52,6 +52,8 @@ def init(w, cfg, g=None):
     S = cfg.max_sites
     mem = dict(uid=jnp.full(S, -1, jnp.int32), weeks=jnp.zeros(S, jnp.int32), air=jnp.zeros((S, K.N_PROBES)).at[:, 0].set(1.),
                usual=jnp.zeros((S, K.N_MATS)), damp=jnp.zeros(S), need=jnp.zeros((S, K.N_EFFECTS)), hot=jnp.zeros(S), price=jnp.full(S, 2.), hands=jnp.zeros(S),
+               stands=jnp.full((S, K.MACHINE_SLOTS), -1, jnp.int32), stood=jnp.zeros((S, K.MACHINE_SLOTS), jnp.int32),
+               earns=jnp.zeros((S, K.MACHINE_SLOTS)),                     # what each kind in the yard has done; written by `economy`
                yard=yard.fresh(S), have=jnp.zeros((S, yard.N_NICHE)),
                known=jnp.zeros((S, K.KNOW_WORDS), jnp.uint32), top=jnp.zeros((S, K.KNOW_WORDS), jnp.uint32),
                met=jnp.zeros((S, N_PARTS), bool), live=jnp.zeros(cfg.max_designs, jnp.int32), last=jnp.full(cfg.max_designs, -1, jnp.int32),

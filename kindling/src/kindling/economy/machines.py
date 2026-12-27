@@ -9,7 +9,7 @@ from ..core.names import E, EV, J, P
 from ..nature.hazard import shaking
 from . import roles
 from .blend import weights
-from .needs import OPEN_FIRE, UNIT, gap
+from .needs import HEARTH, HEAT_GJ, OPEN_FIRE, UNIT, gap, melting
 from .recipes import heat_index
 from .util import emit_top
 
@@ -17,6 +17,13 @@ BUILD_EVERY = 4
 AT_ONCE = 1024           # sites that look through the library together
 TRIAL = .05              # t of charge a week that goes into a furnace just to see
 SCRAP = .5               # share of a dead machine's material that can be used again
+UNDO = .25               # work of taking a machine apart, as a share of the work of making it
+
+
+def prices(w, gains):
+    """[S,E] ww that a unit of each effect spares here. A hearth would burn dear wood too; what is melted is worth what it `gains` [S]."""
+    logs = jnp.minimum(w.sites.value[:, K.WOOD], 20)
+    return jnp.broadcast_to(UNIT, (logs.shape[0], K.N_EFFECTS)).at[:, E["warm"]].max(HEAT_GJ / HEARTH / 16 * logs).at[:, E["smelt"]].set(gains)
 
 
 def run(w, n):
@@ -28,29 +35,42 @@ def run(w, n):
     eff = jnp.einsum("sp,skpe->ske", wt, lib.prof.effect[d]) * on[..., None]
     temp = jnp.einsum("sp,skp->sk", wt, lib.prof.temp[d]) * on
     fuel = jnp.einsum("sp,skp->sk", wt, lib.prof.fuel[d]) * on * .016              # GJ/week a copy
-    eff = eff * (1 - .35 * si.wear)[..., None]
-    # a fire no hotter than an open one melts nothing that a pit in the ground would not
-    eff = eff.at[..., E["smelt"]].multiply(temp > OPEN_FIRE)
+    eff = melting(eff * (1 - .35 * si.wear)[..., None], temp)
     cnt = jnp.where(on, si.count, 0.)
     made = eff * cnt[..., None]
 
-    # no point turning a mill with nothing to grind: throttle to the busiest effect
-    # and no point firing a furnace that has nothing worth melting, beyond a small trial charge
+    # no point firing a furnace that has nothing worth melting, beyond a small trial charge. The hottest sets what can be made
     top = jnp.where(made[..., E["smelt"]] > 0, temp, 0.).max(1)
+    made = made.at[..., E["smelt"]].multiply(temp >= .9 * top[:, None])
     rung = jnp.clip(heat_index(top) - heat_index(OPEN_FIRE), 0, n.melts.shape[1] - 1)
-    worth_it = jnp.take_along_axis(n.melts, rung[:, None], 1)[:, 0]
+    worth_it, gains = (jnp.take_along_axis(x, rung[:, None], 1)[:, 0] for x in (n.melts, n.metal))
     load = n.load.at[:, E["smelt"]].set(jnp.maximum(worth_it, jnp.minimum(TRIAL, .06 * n.pop)))
-    util = jnp.where(made > 0, jnp.minimum(1, load[:, None, :] / jnp.maximum(made.sum(1, keepdims=True), 1e-6)), 0.).max(-1)
-    worth = (jnp.minimum(made, load[:, None, :]) * UNIT).sum(-1)
+    unit = prices(w, gains)
+    worth = (jnp.minimum(made, load[:, None, :]) * unit[:, None]).sum(-1)
     crew = lib.prof.crew[d] * cnt
-    # the crew goes to the machines that give most per hand
+    # the crew goes first to the machines that give most per hand
     o = jnp.argsort(-worth / (crew + .1), axis=1, stable=True)
-    need = jnp.take_along_axis(crew * util, o, 1)
-    hands = si.labour[:, J["work"], None]
-    got = jnp.clip((hands - (jnp.cumsum(need, 1) - need)) / jnp.maximum(need, 1e-6), 0, 1)
-    got = jnp.where(need > 0, got, 1.)
-    inv = jnp.argsort(o, axis=1, stable=True)
-    share = jnp.take_along_axis(got, inv, 1) * util
+
+    # what an hour of it costs: its crew could do other work, its fuel had to be felled
+    toil = .6 * crew + (fuel * cnt / 16) * jnp.minimum(si.value[:, K.WOOD], 20)[:, None]
+    trial = jnp.minimum(TRIAL, .06 * n.pop) / jnp.maximum(made[..., E["smelt"]].sum(1), 1e-6)
+
+    def turn(c, k):
+        """The best machine runs first, for as long as another hour of it saves more than it takes; the next has only what that
+        left undone. A spindle that turns with the millstone anyway leaves the spinning wheels little to do."""
+        left, hands = c
+        i = o[:, k][:, None]
+        m = jnp.take_along_axis(made, i[..., None], 1)[:, 0]
+        men, cost = (jnp.take_along_axis(x, i, 1)[:, 0] for x in (crew, toil))
+        most = jnp.where(men > 0, jnp.minimum(1, hands / jnp.maximum(men, 1e-6)), 1.)[:, None]
+        till = jnp.minimum(jnp.where(m > 0, left / jnp.maximum(m, 1e-6), 0.), most)                      # [S,E] where each of its jobs is done
+        net = (jnp.minimum(till[..., None] * m[:, None], left[:, None]) * unit[:, None]).sum(-1) - till * cost[:, None]
+        j = jnp.argmax(net, 1)[:, None]
+        x = jnp.where(jnp.take_along_axis(net, j, 1) > 0, jnp.take_along_axis(till, j, 1), 0.)
+        x = jnp.maximum(x, jnp.where(m[:, E["smelt"], None] > 0, jnp.minimum(trial[:, None], most), 0.))      # just to see
+        return (jnp.maximum(left - x * m, 0), jnp.maximum(hands - x[:, 0] * men, 0)), x[:, 0]
+    _, ran = jax.lax.scan(turn, (load, si.labour[:, J["work"]]), jnp.arange(d.shape[1]))
+    share = jnp.take_along_axis(ran.T, jnp.argsort(o, axis=1, stable=True), 1)
     # half the winter's firewood is off limits to machines
     have = (si.stock * roles.fuel_gj(w.mats.props)).sum(1)
     home = .5 * (n.heat_kw * .6048 / .35 + .08 * n.pop)
@@ -108,10 +128,10 @@ def wear(w, n, share, hands, key):
     age = (.2 + .8 * share) * frost * grit / jnp.maximum(lib.prof.life[d], 1)
     we = jnp.where(on, si.wear + age, 0.)
 
-    # mending needs someone who knows how it works, spare hands and spare parts
+    # mending needs someone who knows how it works, spare hands and spare parts, and is done to what is in use
     knows = known_here(w, si.machine)
     weight = mass_t.sum(-1) * cnt
-    fix = jnp.where(on & knows, jnp.clip(we - .15, 0, .06), 0.)
+    fix = jnp.where(on & knows & (share > .02), jnp.clip(we - .15, 0, .06), 0.)
     work = fix * (3 * weight + .2 * cnt)
     fix = fix * jnp.clip(hands / jnp.maximum(work.sum(1), 1e-6), 0, 1)[:, None]
     parts = (fix * cnt)[..., None] * .4 * mass_t
@@ -164,17 +184,19 @@ def survey(w, n, hot, G, wt, can):
 
     def one(x):
         wt, G, hot, labour, stock, machine, count, can, log = x
-        eff = jnp.tensordot(wt, pr.effect, (0, 1)) * UNIT                            # [D,E]
         temp, fuel = pr.temp @ wt, pr.fuel @ wt
+        eff = melting(jnp.tensordot(wt, pr.effect, (0, 1)), temp) * UNIT             # [D,E]
         # a hotter furnace than the site has opens new metals, not just more of the same
         heat = (temp > OPEN_FIRE) * jnp.clip((temp - 300) / 900, 0, 1.3) * (1 + jnp.clip((temp - jnp.maximum(hot, OPEN_FIRE)) / 300, 0, 2))
         boost = jnp.where(jnp.arange(K.N_EFFECTS) == E["smelt"], heat[:, None], 1.)
-        save = (jnp.minimum(eff, G) * boost).sum(-1)
+        add = jnp.minimum(eff, G)
+        save = (add * boost).sum(-1)
         # a machine nobody is free to mind is worth little more than its timber
         minding = (jnp.where(machine >= 0, count, 0.) * pr.crew[jnp.clip(machine, 0)]).sum()
         free = jnp.clip(labour / (minding + pr.crew + .01), 0, 1)
         save = save * jnp.where(pr.crew > 0, .1 + .9 * free, 1.)
-        use = jnp.clip(save / jnp.maximum(eff.sum(-1), 1e-6), 0, 1)                  # idle machines need no crew
+        # idle machines need no crew; one that gives four things of which one is wanted runs, and is minded, for that one
+        use = ((add ** 2 / jnp.maximum(eff, 1e-6)).sum(-1) / jnp.maximum(add.sum(-1), 1e-6))
         sc = save - use * (.6 * pr.crew + fuel / 1000 * log) - make - pr.burst * 8
         sc = jnp.where(can, sc, -1e9)
         none = uses @ (stock < .003).astype(jnp.float32) > 0
@@ -188,18 +210,63 @@ def survey(w, n, hot, G, wt, can):
     return jax.lax.map(one, x, batch_size=AT_ONCE)                                   # sites x designs x effects is too much at once
 
 
-def build(w, n, hot, hands, key):
+def earned(w, n, share):
+    """[S,6] ww each kind of machine here spares people this week, less its crew and its fuel."""
+    si, pr = w.sites, w.lib.prof
+    d, wt = jnp.clip(si.machine, 0), weights(w.water.speed[n.cell], w.sky.wind[n.cell], n.temp)
+    ran = jnp.where((si.machine >= 0) & si.alive[:, None], si.count * share, 0.)
+    gave = melting(jnp.einsum("sp,skpe->ske", wt, pr.effect[d]), jnp.einsum("sp,skp->sk", wt, pr.temp[d])) * ran[..., None]
+    use = jnp.minimum(1, n.load / jnp.maximum(gave.sum(1), 1e-6)).at[:, E["smelt"]].set(1.)        # no more was fired than pays
+    heat = jnp.where(gave[..., E["smelt"]] > 0, jnp.einsum("sp,skp->sk", wt, pr.temp[d]), 0.).max(1)
+    rung = jnp.clip(heat_index(heat) - heat_index(OPEN_FIRE), 0, n.metal.shape[1] - 1)[:, None]
+    unit = prices(w, jnp.take_along_axis(n.metal, rung, 1)[:, 0])
+    cost = .6 * pr.crew[d] + jnp.einsum("sp,skp->sk", wt, pr.fuel[d]) / 1000 * jnp.minimum(si.value[:, K.WOOD], 20)[:, None]
+    return jnp.maximum((gave * (use * unit)[:, None]).sum(-1) - ran * cost, 0)
+
+
+def remember(w, now):
+    """Towns know what each kind in their yards has done for them, [S,6] ww a week, averaged over the past year or for as long as it
+    stands. Kept with what `invent` remembers of a place."""
+    si, mem = w.sites, w.learn.invent
+    if "earns" not in mem:                                    # a world saved before this was kept, or one without inventors
+        return w
+    same = (mem["stands"] == si.machine) & (mem["uid"] == si.uid)[:, None] & (si.machine >= 0)
+    weeks = jnp.where(same, mem["stood"], 0)
+    old = jnp.where(same, mem["earns"], 0.)
+    r = jnp.maximum(1 / 40, 1 / (weeks + 1.))
+    return w.replace(learn=w.learn.replace(invent={**mem, "stands": si.machine, "stood": jnp.minimum(weeks + 1, 9999), "earns": old + (now - old) * r}))
+
+
+def usual(w, n, now):
+    """([S,8] air, [S] hands for machines, [S,6] what each kind has earned) over the past year. A mill is not judged by a dry week,
+    nor a pump by a wet one. `now` [S,6]: what the kinds earned this week."""
+    si, mem = w.sites, w.learn.invent
+    air, hands = weights(w.water.speed[n.cell], w.sky.wind[n.cell], n.temp), si.labour[:, J["work"]]
+    if "earns" not in mem:
+        return air, hands, now
+    old = mem["uid"] == si.uid
+    return (jnp.where(old[:, None], mem["air"], air), jnp.where(old, mem["hands"], hands),
+            jnp.where(old[:, None] & (mem["stands"] == si.machine), mem["earns"], now))
+
+
+def build(w, n, hot, hands, key, earns=None):
     """Every few weeks each site makes more of the most useful design its people understand and can supply.
-    `hands` [S]: weekly labour for it. What it wants but cannot supply raises the worth of the missing stuff.
+    `hands` [S]: weekly labour for it. `earns` [S,6]: what each kind here earned this week. What it wants but cannot supply raises the worth of the missing stuff.
     Returns (sites, events, fame earned by inventors [Q])."""
     si, lib = w.sites, w.lib
     S, D, row = si.pop.shape[0], lib.alive.shape[0], jnp.arange(si.pop.shape[0])
     wt = weights(w.water.speed[n.cell], w.sky.wind[n.cell], n.temp)
     mass_t = lib.prof.mass / 1000
     t = mass_t.sum(-1)
-    # what is still missing once the machines standing idle for want of hands are counted
-    each = jnp.einsum("sp,skpe->ske", wt, lib.prof.effect[jnp.clip(si.machine, 0)])
-    own = (jnp.where(si.machine >= 0, si.count, 0.)[..., None] * each).sum(1)
+    now = earned(w, n, jnp.ones((S, 6))) if earns is None else earns
+    air, crowd, year = usual(w, n, now)
+    m, cnt = jnp.clip(si.machine, 0), jnp.where(si.machine >= 0, si.count, 0.)
+    at = lambda wt, d: melting(jnp.einsum("sp,skpe->ske", wt, lib.prof.effect[d]), jnp.einsum("sp,skp->sk", wt, lib.prof.temp[d]))
+    # what is still missing once the machines standing idle for want of hands are counted, but not those that are not worth
+    # their crew and fuel
+    each = at(wt, m)
+    toil = .6 * lib.prof.crew[m] + jnp.einsum("sp,skp->sk", wt, lib.prof.fuel[m]) / 1000 * jnp.minimum(si.value[:, K.WOOD], 20)[:, None]
+    own = ((cnt * ((each * UNIT).sum(-1) > toil))[..., None] * each).sum(1)
     G = jnp.maximum(gap(si.want, n.pop) - jnp.maximum(own - si.output, 0) * UNIT, 0)
     # longing lingers, but nobody builds another mill in a week when those they have keep up
     G = G * jnp.clip((n.load - si.output) / (.1 * n.load + 1e-6), 0, 1)
@@ -212,35 +279,49 @@ def build(w, n, hot, hands, key):
     best = jnp.argmax(jnp.where(ok, psc, -1e9), 1)
     d, top, most = pick[row, best], psc[row, best], jnp.floor(copies[row, best])
     held = si.machine == d[:, None]
-    gives = jnp.einsum("sp,spe->se", wt, lib.prof.effect[d]) * UNIT
+    held_any = held.any(1)
+    gives = at(wt, d[:, None])[:, 0] * UNIT
     main = jnp.argmax(jnp.minimum(gives, G), 1)                                      # the job it is built for
     enough = jnp.ceil(G[row, main] / jnp.maximum(gives[row, main], 1e-6) * .5 - .1)
-    enough = jnp.maximum(enough, jnp.where(held.any(1), 0., 1.))                     # one that is too big still beats none
-    x = jnp.minimum(hands * BUILD_EVERY / (4 * t[d] + .5), jnp.minimum(most, jnp.minimum(enough, 50)))
+    enough = jnp.maximum(enough, jnp.where(held_any, 0., 1.))                        # one that is too big still beats none
+    # and no more than there are people to work it, after those that do the same job as well or better for each hand
+    have, crew = at(air, m) * UNIT, lib.prof.crew[m]
+    good = have[row, :, main] / (crew + .1) >= (at(air, d[:, None])[row, 0, main] * UNIT[main] / (lib.prof.crew[d] + .1))[:, None] * .999
+    busy = (cnt * crew * (good & (jnp.argmax(have, -1) == main[:, None]) | held)).sum(1)
+    free_hands = jnp.maximum(si.labour[:, J["work"]], crowd) - busy
+    minded = jnp.where(lib.prof.crew[d] > 0, jnp.floor(free_hands / jnp.maximum(lib.prof.crew[d], 1e-3)), 1e6)
+    enough = jnp.minimum(enough, jnp.maximum(minded, jnp.where(held_any, 0., 1.)))
+
+    # place: beside its own kind, else a free yard, else the yard of what serves least. A kind is judged by what it did over the
+    # past year, or this week if that is more: pumps are not worthless because it rains, nor a new mill because it is new
+    free = si.machine < 0
+    worth = jnp.maximum(year, now)
+    # taking it apart is work, and half of the stuff is lost. That has to be earned back in the newcomer's life
+    undo = UNDO * cnt * (4 * t[m] + .5)
+    wasted = (1 - SCRAP) * (1 - si.wear) * cnt * jnp.einsum("skm,sm->sk", mass_t[m], si.value)
+    worth = worth + (undo + wasted) / jnp.clip(lib.prof.life[d], 10, 500)[:, None]
+    budget = hands * BUILD_EVERY
+    worth = jnp.where(free, -1e12, jnp.where(undo < budget[:, None], worth, 1e12))
+    slot = jnp.where(held_any, jnp.argmax(held, 1), jnp.argmin(worth, 1))
+    old_w = worth[row, slot]
+    budget = budget - jnp.where(held_any | free[row, slot], 0., undo[row, slot])
+
+    x = jnp.minimum(jnp.maximum(budget, 0) / (4 * t[d] + .5), jnp.minimum(most, jnp.minimum(enough, 50)))
     num = jnp.where(ok[row, best], jnp.floor(x + jax.random.uniform(key, (S,)) * (x < 1)), 0.)
     num = jnp.minimum(num, most)
-
-    # place: beside its own kind, else a free yard, else scrap what serves least
-    free = si.machine < 0
-    # what a machine already does counts as well as what it could still add, or a mill good enough to end the
-    # longing for flour would be the first thing torn down
-    mine = jnp.minimum(each * si.count[..., None] * UNIT, (G + si.output * UNIT)[:, None, :]).sum(-1)
-    worth = jnp.where(free, -1e12, mine)
-    slot = jnp.where(held.any(1), jnp.argmax(held, 1), jnp.argmin(worth, 1))
-    old_w = worth[row, slot]
-    allow = held.any(1) | (old_w < -1e11) | (top * num > 1.5 * old_w + .2)
+    allow = held_any | (old_w < -1e11) | (top * num > 1.5 * old_w + .2)
     num = jnp.where(allow, num, 0.)
     did = num > 0
-    at = (jnp.arange(6) == slot[:, None]) & did[:, None]
-    scrap = at & ~free & ~held
+    put = (jnp.arange(6) == slot[:, None]) & did[:, None]
+    scrap = put & ~free & ~held
     back = SCRAP * ((si.count * scrap)[..., None] * mass_t[jnp.clip(si.machine, 0)]).sum(1)
-    cnt0 = jnp.where(at & held, si.count, 0.)
-    count = jnp.where(at, cnt0 + num[:, None], si.count)
-    we = jnp.where(at, si.wear * cnt0 / jnp.maximum(count, 1), si.wear)
+    cnt0 = jnp.where(put & held, si.count, 0.)
+    count = jnp.where(put, cnt0 + num[:, None], si.count)
+    we = jnp.where(put, si.wear * cnt0 / jnp.maximum(count, 1), si.wear)
     stock = jnp.maximum(si.stock - num[:, None] * mass_t[d], 0) + back
 
     world_n = segsum(jnp.where(si.machine >= 0, si.count, 0.).reshape(-1), si.machine.reshape(-1), D, 1.)[d]
-    ev = emit_top(w.ev, EV["machine_built"], si.cell, d, si.uid, jnp.clip(1 / (1 + .5 * world_n), .05, 1), did & ~held.any(1), 3)
+    ev = emit_top(w.ev, EV["machine_built"], si.cell, d, si.uid, jnp.clip(1 / (1 + .5 * world_n), .05, 1), did & ~held_any, 3)
     fame = segsum(jnp.where(did, .01 * jnp.minimum(num, 5), 0.),
                   jnp.where(did & (lib.maker[d] >= 0) & (w.ppl.uid[jnp.clip(lib.maker[d], 0)] == lib.maker_uid[d]), lib.maker[d], -1),
                   w.ppl.fame.shape[0], 1e-3)
@@ -249,7 +330,7 @@ def build(w, n, hot, hands, key):
     lack = (mass_t[dream] > 0) & (si.stock < 1.3 * mass_t[dream])
     pull = jnp.clip(ds * 30, 0, 200)[:, None] / jnp.maximum(t[dream], .05)[:, None]
     value = jnp.where((ds > 0)[:, None] & lack, jnp.maximum(si.value, jnp.minimum(pull, 1500)), si.value)
-    si = si.replace(machine=jnp.where(at, d[:, None], si.machine), count=count, wear=we, stock=stock, value=value)
+    si = si.replace(machine=jnp.where(put, d[:, None], si.machine), count=count, wear=we, stock=stock, value=value)
     return si, ev, fame
 
 
