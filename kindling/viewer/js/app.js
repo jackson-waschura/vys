@@ -32,8 +32,8 @@
 //
 // ctx   renderer scene camera data clock bus ui opts grid        as in docs/CONTRACTS.md, and
 //       tex       shared field textures: put ctx.tex.uniforms in a ShaderMaterial and paste FIELD_GLSL
-//       surface   surface.radius(vec3) world radius of the ground; surface.metres(vec3); region.js may set
-//                 surface.detail = (vec3, metres) => metres to add relief the camera and people then follow
+//       land      the one LandSource (land/index.js): ctx.land.now is the Land shown, null at first
+//       surface   surface.metres(vec3), surface.radius(vec3): the ground everything stands on, or the water of a lake
 //       rig       camera control: flyTo({dir, height_km, heading, tilt}), jump(...), inset, tool (below), height_km
 //       upload    upload.take(bytes) -> true if this rendered frame may still send that much to the GPU
 //       home      home(site uid, out) -> unit vector to the heart of a town, or null: what to fly to
@@ -58,7 +58,8 @@
 // The planet has radius 1, so 5 m is 1.7e-5 and 32-bit positions near the surface step by about 2 cm. three.js
 // multiplies camera and object matrices in doubles before sending them to the GPU, which gives camera-relative
 // precision for free IF vertices are small numbers. So for anything seen closer than a few km: put the object at an
-// anchor on the ground (object.position = anchor, `anchorAt` below) and keep vertices and instance offsets local.
+// anchor on the ground and keep vertices and instance offsets local. No frame may be built from north alone: there is
+// none at a pole (town.js `axes` has the guard).
 // In shaders use modelViewMatrix, never `modelMatrix * position - cameraPosition`.
 //
 // ==== Bus =====================================================================================================
@@ -82,9 +83,10 @@ import { CameraRig } from './camera.js';
 import { Grid, groundRadius } from './grid.js';
 import { FieldTextures } from './textures.js';
 import { Governor, ChipClock, SCALES, strideFor, sameGround } from './pace.js';
+import { LandSource, newWater, seats } from './land/index.js';
 
 export const LAYERS = ['globe', 'sky', 'flows', 'region', 'machines', 'people'];
-export const PANELS = ['timeline', 'stream', 'inspector', 'god', 'setup'];
+export const PANELS = ['timeline', 'compass', 'stream', 'inspector', 'god', 'setup'];
 
 /** Numbers layers may read as ctx.opts.tier.<name>. */
 export const TIERS = [
@@ -101,17 +103,6 @@ export const PHONE_TIERS = [
   { name: 'phone ultra', maxDpr: 2.6, detail: 1.5, shadows: true, instances: 1.5 }];
 export const isPhone = () => matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600;
 const UPLOAD = 2 * (1 << 20);
-
-/** Object3D matrix with +y up and -z towards north at a ground point; children are in world units around it. */
-export function anchorAt(object, dir, radius) {
-  const y = dir.clone().normalize(), x = new THREE.Vector3(-y.y, y.x, 0);
-  if (x.lengthSq() < 1e-12) x.set(0, 1, 0);
-  x.normalize();
-  object.matrixAutoUpdate = false;
-  object.matrix.makeBasis(x, y, new THREE.Vector3().crossVectors(x, y)).setPosition(y.multiplyScalar(radius));
-  object.matrixWorldNeedsUpdate = true;
-  return object;
-}
 
 export class App {
   constructor(canvas, uiRoot, opts = {}) {
@@ -148,14 +139,12 @@ export class App {
     const clock = this.clock = new Clock(bus);
     clock.live = data.live; clock.step0 = data.step0; clock.stepsPerFrame = data.stepsPerFrame;
     clock.setLength(data.frames);
-    const tmp = new Float64Array(3);
+    const source = this.land = new LandSource(grid), wet = newWater(); source.set(data.land(0));
     const surface = this.surface = {
-      detail: null,
       metres: v => {
-        const L = this.view?.land;
-        if (!L) return 0;
-        const m = grid.sample(L.height, v.x, v.y, v.z);
-        return surface.detail ? surface.detail(v, m) : m;
+        const L = source.now, raw = this.view?.land;
+        if (!L) return raw ? grid.sample(raw.height, v.x, v.y, v.z) : 0;        // only until the first land is built
+        const w = L.water(v.x, v.y, v.z, wet); return w.kind === 'lake' ? w.level : w.height;
       },
       radius: v => groundRadius(surface.metres(v))
     };
@@ -169,13 +158,14 @@ export class App {
     const app = this;
     this.ctx = {
       THREE, app, renderer: this.renderer, scene: this.scene, camera: this.camera, rig, data, clock, bus, ui: this.ui, opts: this.opts,
-      grid, tex: this.tex, surface, view: this.view, groundAt: (x, y) => this.groundAt(x, y),
+      grid, land: source, tex: this.tex, surface, view: this.view, groundAt: (x, y) => this.groundAt(x, y),
       // one item larger than the budget is let through when nothing else was sent this frame, so it cannot starve
       upload: { left: 0, fresh: true, take(bytes) { if (bytes > this.left && !this.fresh) return false; this.left -= bytes; this.fresh = false; return true; } }
     };
     this.chores = new Map(); this.starved = 0;
-    // the heart of a town, which a river keeps off the middle of its cell; the middle until region.js is in
-    this.ctx.home = (site, out) => { const s = this.data.sites[site]; return !s ? null : this.ctx.region?.home(site, out) || this.grid.dir(s.cell, out); };
+    // the heart of a town, where the land has it; the middle of its cell only until there is a land
+    let places = null; bus.on('data', e => { if (e.name === 'sites') places = null; });
+    this.ctx.home = (site, out) => { const s = data.sites[site]; if (!s) return null; const at = source.now?.seat((places?.has(+site) ? places : places = seats(data.sites)).get(+site)); return at ? out.set(at.dir[0], at.dir[1], at.dir[2]) : grid.dir(s.cell, out); };
     this.ctx.chore = (key, steps) => {
       if (this.opts.shot) { for (const it = steps(); !it.next().done;); return; }
       const c = this.chores.get(key); if (c?.run) c.then = steps; else this.chores.set(key, { steps, run: null, then: null });
@@ -243,14 +233,15 @@ export class App {
       const l = this.layers.find(x => x.name === name);
       if (l) { this.layers.splice(this.layers.indexOf(l), 1); try { l.dispose?.(); } catch (e) { console.warn(`${name}: dispose failed`, e); } }
       if (on) add(name, await load('layers', name));
-      if (name === 'globe') this.fallback.show(!this.layers.some(x => x.name === 'globe'));
+      if (name === 'globe') this.fallback.show(!this.layers.some(x => x.name === 'globe'), true);
     };
     await Promise.all([...LAYERS.map(n => ['layers', n]), ...PANELS.map(n => ['ui', n])].filter(([, n]) => !skip.includes(n)).map(async ([kind, name]) => {
       const layer = await load(kind, name);
       add(name, layer);
-      if (name === 'globe' && layer) this.fallback.show(false);
+      if (name === 'globe') this.fallback.show(!layer, true);
       if (name === 'timeline' && !layer) add('timeline', { name: 'transport', ...(await import('./fallback.js')).transport(this.ctx) });
     }));
+    if (skip.includes('globe')) this.fallback.show(true, true);
     this.loaded = true;
     this.warm();
     this.bus.on('quality', () => this.warm());
@@ -306,7 +297,7 @@ export class App {
     bus.on('goto', g => {
       if (g.frame !== undefined || g.step !== undefined) clock.seek(g.frame ?? clock.frameOfStep(g.step));
       const to = g.dir || (g.site !== undefined && this.ctx.home(g.site, dir)) || (g.cell >= 0 ? grid.dir(g.cell, dir) : null);
-      if (to || g.height_km) { this.touched = true; rig.flyTo({ dir: to || undefined, height_km: g.height_km, heading: g.heading, tilt: g.tilt }); }
+      if (to || g.height_km) { this.touched = true; rig.flyTo({ dir: to || undefined, height_km: g.height_km, heading: g.heading, tilt: g.tilt }).then(there => { if (there && this.opts.sun === 'fixed') this.sunTo = this.opts.hour; }); }
     });
     bus.on('god', a => { if (!data.send({ god: a, at_step: clock.follow ? null : Math.round(clock.step) })) this.ui.toast('This is a recording. Start a live planet to change it.'); });
     bus.on('toast', m => this.ui.toast(m));
@@ -358,7 +349,7 @@ export class App {
     const src = gl.getShaderSource(fs) || '', globe = /\buDyeA\b/.test(src) && /\buGeo\b/.test(src);
     console.error(`Shader failed${globe ? ' (globe)' : ''}: ${[(gl.getProgramInfoLog(program) || '').trim(), say(vs, 'vertex'), say(fs, 'fragment')].filter(Boolean).join('\n') || 'no reason given'}`);
     const l = globe && this.layers.find(x => x.name === 'globe');
-    if (l && !l.off) { l.off = true; try { l.dispose?.(); } catch { /* already broken */ } this.fallback.show(true); }
+    if (l && !l.off) { l.off = true; try { l.dispose?.(); } catch { /* already broken */ } this.fallback.show(true, true); }
   }
 
   groundAt(x, y) {
@@ -366,7 +357,7 @@ export class App {
     return this.rig.hit(x, y, v) ? { dir: v, cell: this.grid.locate(v.x, v.y, v.z) } : null;
   }
   /** Turn the sun until it is `hour` o'clock at the focus. */
-  setHour(hour) { this.sunTo = hour; }
+  setHour(hour) { this.sunTo = hour; if (this.opts.sun === 'fixed') this.opts.hour = this.held = hour; }
 
   setQuality(q, byHand = true) {
     q = Math.min(3, Math.max(0, q));
@@ -437,7 +428,7 @@ export class App {
     view.exact = !!a && a.i <= t && t <= b.i && b.i - a.i <= step;
     view.next = clock.playing && view.exact && b !== a && b.i + step <= last ? get(b.i + step) : null;
     data.focus(t, clock.dir, this.headSpeed, hurry || step >= data.every);
-    this.setLand(now);
+    this.setLand(now); this.land.set(view.land);
   }
   /** Has the pair chosen last been on screen, dye and all? */
   seen() {
@@ -460,17 +451,20 @@ export class App {
   }
 
   /** The sun stands still while you turn the globe, drifts slowly, and close to the ground keeps to a day of its
-   *  own: about four minutes long, most of it light. Seasons tilt it. */
+   *  own: about four minutes long, most of it light. Seasons tilt it. An hour that is held is the hour at the place where
+   *  it was set or where one jumped or flew to; the globe rolls under that sun like under any other, or day and night
+   *  would change places whenever a finger pulls it across a pole. */
   moveSun(dt) {
     const { view, clock, data, opts } = this, f = view.focus, c = data.manifest.causes || {};
     const lon = Math.atan2(f.y, f.x), wrap = x => Math.atan2(Math.sin(x), Math.cos(x));
     let local = wrap(lon - this.sunLon) * 12 / Math.PI + 12;                      // solar hour at the focus
-    if (opts.sun === 'fixed') this.sunLon = lon - (opts.hour - 12) * Math.PI / 12;
-    else if (this.sunTo !== undefined) {
+    if (opts.sun === 'fixed' && this.held !== opts.hour) { this.held = opts.hour; this.sunLon = lon - (opts.hour - 12) * Math.PI / 12; this.sunTo = undefined; }
+    else if (opts.sun !== 'fixed') this.held = undefined;
+    if (this.sunTo !== undefined) {
       const d = wrap((this.sunTo - local) * Math.PI / 12);
       this.sunLon -= d * Math.min(1, dt * 3);
       if (Math.abs(d) < .01) this.sunTo = undefined;
-    } else if (clock.playing) {
+    } else if (clock.playing && opts.sun !== 'fixed') {
       const near = Math.min(1, Math.max(0, (view.zoom - .3) / .3)), night = local < 6 || local > 18;
       this.sunLon -= dt * 2 * Math.PI / (300 - 60 * near) * (1 + near * (night ? 1.6 : -.2));
     }
@@ -506,7 +500,7 @@ export class App {
         if (l.fails >= 3) {
           l.off = true;
           console.warn(`${l.name} is switched off after three failures in a row`);
-          if (l.name === 'globe') { try { l.dispose?.(); } catch { /* already broken */ } this.fallback.show(true); }
+          if (l.name === 'globe') { try { l.dispose?.(); } catch { /* already broken */ } this.fallback.show(true, true); }
         }
       }
     }
@@ -546,7 +540,7 @@ export class App {
     this.stop(); this.ends.abort(); clearTimeout(this.warmer); this.watch?.disconnect();
     for (const l of this.layers) { try { l.dispose?.(); } catch (e) { console.warn(`${l.name}: dispose failed`, e); } }
     this.layers.length = 0;
-    this.rig?.dispose(); this.data?.dispose();
+    this.land?.dispose(); this.rig?.dispose(); this.data?.dispose();
     this.bus.map.clear();
     this.renderer.dispose(); this.renderer.forceContextLoss();
   }

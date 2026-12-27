@@ -6,7 +6,7 @@
 // and while a square is still on its way its place is drawn from the coarser one, which looks the same.
 import * as THREE from 'three';
 import { M, RELIEF, FACES, faceCoords } from '../grid.js';
-import { shoreOf } from '../land/rivers.js';
+import { shoreOf, M as LAST } from '../land/rivers.js';
 
 export const N = 32, G = N + 1, BASE = 2, DEEPEST = 15;           // cells along a square; the coarsest level; the finest
 export const INFO = 6, PTS = 512, PT = 3;                        // texels: of a row about a drawn square; points in a layer of the table of rivers; of a point
@@ -117,17 +117,25 @@ export class Squares {
       const a = start[k], b = start[k + 1]; if (b - a < 2) continue; let most = 0; for (let p = a; p < b; p++) if (A[p * 4 + 1] > most) most = A[p * 4 + 1]; if (most < least) continue;
       uv.length = 0; for (let p = a; p < b; p++) { const c = faceOn(F, X(p, 0), X(p, 1), X(p, 2)); uv.push(((c[0] + 1) / 2 * L - t.i) * N, ((c[1] + 1) / 2 * L - t.j) * N); }
       const quad = p => { const u = (uv[(p - a) * 2] + uv[(p - a) * 2 + 2]) / 2, v = (uv[(p - a) * 2 + 1] + uv[(p - a) * 2 + 3]) / 2; return (u >= N / 2 ? 1 : 0) + (v >= N / 2 ? 2 : 0); };
+      // a side stream ends inside the greater one, whose water covers it: how much of it is still to be seen at each of its last points
+      const into = land.rivers.end[reach[k]] === 1 ? land.rivers.next[reach[k]] : -1, cut = new Map();
+      if (into >= 0 && land.rivers.half[into * (LAST + 1) + Math.floor(land.rivers.join[reach[k]])] > sc * .25) for (let p = b - 1; p >= a && A[p * 4 + 3] > LAST - 3; p--) {
+        let d = 9; const c = land.rivers.join[reach[k]]; for (let g = -24; g <= 8; g++) { land.along(into, clamp(c + g / 16, 0, LAST), Q); d = Math.min(d, span3(X(p, 0) - Q[0], X(p, 1) - Q[1], X(p, 2) - Q[2])); } const w = Q[7];
+        const s = clamp((d / M / w - .55) / .5, 0, 1); if (s < 1) cut.set(p, s); else if (A[p * 4 + 3] < LAST - 1) break;
+      }
       // leave out points that hardly bend the line, sideways or up and down; never across the middle of the square
       const keep = [a]; for (let from = a; from < b - 1;) {
         let to = from + 1; const q0 = quad(from);
-        far: while (to < b - 1 && quad(to) === q0 && to - from < 40) { const e = to + 1, ex = X(e, 0) - X(from, 0), ey = X(e, 1) - X(from, 1), ez = X(e, 2) - X(from, 2), l2 = ex * ex + ey * ey + ez * ez; for (let p = from + 1; p < e; p++) { const px = X(p, 0) - X(from, 0), py = X(p, 1) - X(from, 1), pz = X(p, 2) - X(from, 2), s = clamp((px * ex + py * ey + pz * ez) / l2, 0, 1), dx = px - ex * s, dy = py - ey * s, dz = pz - ez * s; if ((dx * dx + dy * dy + dz * dz) / M / M > side || Math.abs(A[p * 4] - A[from * 4] - (A[e * 4] - A[from * 4]) * s) > high) break far; } to = e; }
+        far: while (to < b - 1 && quad(to) === q0 && to - from < 40 && !cut.has(to + 1) && !cut.has(to)) { const e = to + 1, ex = X(e, 0) - X(from, 0), ey = X(e, 1) - X(from, 1), ez = X(e, 2) - X(from, 2), l2 = ex * ex + ey * ey + ez * ez; for (let p = from + 1; p < e; p++) { const px = X(p, 0) - X(from, 0), py = X(p, 1) - X(from, 1), pz = X(p, 2) - X(from, 2), s = clamp((px * ex + py * ey + pz * ez) / l2, 0, 1), dx = px - ex * s, dy = py - ey * s, dz = pz - ez * s; if ((dx * dx + dy * dy + dz * dz) / M / M > side || Math.abs(A[p * 4] - A[from * 4] - (A[e * 4] - A[from * 4]) * s) > high) break far; } to = e; }
         keep.push(to); from = to;
       }
       const R = land.rivers, id = reach[k], len = R.len[id], sea = R.end[id] === 2 ? this.shore(land, id) : 1e9;
       for (let i = 0; i < keep.length; i++) {
         const p = keep[i], x = X(p, 0), y = X(p, 1), z = X(p, 2), e = keep[Math.min(keep.length - 1, i + 1)], b0 = keep[Math.max(0, i - 1)], up = A[p * 4], half = A[p * 4 + 1], u = A[p * 4 + 3], rr = 1 + Math.max(0, up) * RELIEF * M;
-        let tx = X(e, 0) - X(b0, 0), ty = X(e, 1) - X(b0, 1), tz = X(e, 2) - X(b0, 2), ax = y * tz - z * ty, ay = z * tx - x * tz, az = x * ty - y * tx; const l = 1 / (span3(ax, ay, az) || 1);
-        const above = t.up ? Math.max(A[p * 4 + 2], this.on(t.up, (t.i & 1) * N / 2 + uv[(p - a) * 2] / 2, (t.j & 1) * N / 2 + uv[(p - a) * 2 + 1] / 2)) : up; let off = sea > 1e8 ? 1 : half < sc && this.on(t, uv[(p - a) * 2], uv[(p - a) * 2 + 1]) < 0 ? 0 : clamp((sea - u) * len / 24 / (half * 2 + 6) + .6, 0, 1); for (const q of t.lakes) if (shoreOf(land.rivers.lakes, q, x, y, z, 0) < 0) off = 0;
+        let tx = X(e, 0) - X(b0, 0), ty = X(e, 1) - X(b0, 1), tz = X(e, 2) - X(b0, 2);
+        if (!i || i === keep.length - 1) { land.along(id, Math.min(LAST, u + .01), Q); tx = Q[0]; ty = Q[1]; tz = Q[2]; land.along(id, Math.max(0, u - .01), Q); tx -= Q[0]; ty -= Q[1]; tz -= Q[2]; }         // where the neighbour's part goes on, both must end along the same line
+        let ax = y * tz - z * ty, ay = z * tx - x * tz, az = x * ty - y * tx; const l = 1 / (span3(ax, ay, az) || 1);
+        const above = t.up ? Math.max(A[p * 4 + 2], this.on(t.up, (t.i & 1) * N / 2 + uv[(p - a) * 2] / 2, (t.j & 1) * N / 2 + uv[(p - a) * 2 + 1] / 2)) : up; let off = sea > 1e8 ? 1 : half < sc && this.on(t, uv[(p - a) * 2], uv[(p - a) * 2 + 1]) < 0 ? 0 : clamp((sea - u) * len / 24 / (half * 2 + 6) + .6, 0, 1); for (const q of t.lakes) if (shoreOf(land.rivers.lakes, q, x, y, z, 0) < 0) off = 0; if (cut.has(p)) off *= cut.get(p);
         out.push(x * rr - t.c[0], y * rr - t.c[1], z * rr - t.c[2], half, ax * l, ay * l, az * l, u * len / 24, above - up, off, A[p * 4 + 2], id % 97);
         if (i < keep.length - 1) seg.push(total + i, quad(p));
       }

@@ -14,7 +14,6 @@ import { RELIEF, M } from '../grid.js';
 import { shared } from '../shaders/globe-common.js';
 import { Baker, DyeBake } from '../shaders/globe-bake.js';
 import { VERT, FRAG, WATER_VERT, WATER_FRAG } from '../shaders/globe-surface.js';
-import { LandSource, newWater } from '../land/index.js';
 import { paintOf } from '../paint.js';
 import { Probe } from '../probe.js';
 import { Squares, N, DEEPEST, spacing } from './squares.js';
@@ -28,7 +27,7 @@ export async function create(ctx) {
   const baker = new Baker(renderer), limit = renderer.capabilities.maxTextureSize, gl = renderer.getContext(), layers = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS);
   const lohi = n => { const f = data.manifest.fields.find(x => x.name === n) || { lo: 0, hi: 1 }; return new THREE.Vector2(f.lo, f.hi); };
   const paint = paintOf(ctx);
-  const source = ctx.land ||= new LandSource(ctx.grid); if (view.land) source.set(view.land);
+  const source = ctx.land;
   const squares = new Squares(source, { slots: Math.min(layers, ctx.opts.quality < 2 ? 768 : 1200), points: Math.min(layers, 160) });
   const U = {
     ...tex.uniforms, ...sh.uniforms, ...paint.uniforms,
@@ -37,10 +36,6 @@ export async function create(ctx) {
     uPx: { value: .001 }, uDpr: { value: 1 }, uTime: { value: 0 }, uEyeH: { value: 900 }, uNightGlow: { value: 1.25 }, uEyeHi: { value: V3() }, uEyeLo: { value: V3() }, uRight: { value: rig.right }, uUp: { value: rig.up },
     uOver: { value: new THREE.Vector4(0, 0, 0, 0) }, uTemp: { value: lohi('temp') }, uDetail: { value: 1 }, uMask: { value: 0 }
   };
-
-  // what the camera, picking and everything that stands uses: the finest ground, or a lake's water
-  const wat = newWater(), follow = (p, m) => { const L = source.now; if (!L) return m; const w = L.water(p.x, p.y, p.z, wat); return w.kind === 'lake' ? w.level : w.height; };
-  if (ctx.surface) ctx.surface.detail = follow;
 
   // ---- one square of net, drawn once for every square of ground, with a skirt that hides hair cracks between neighbours
   const net = new THREE.InstancedBufferGeometry(); {
@@ -147,11 +142,11 @@ export async function create(ctx) {
   // The stand-in globe stays up until this one can be drawn whole: shaders built in the background, the first squares there.
   const pause = ms => new Promise(ok => setTimeout(ok, ms)), began = performance.now();
   if (renderer.compileAsync) { mesh.visible = water.visible = true; await Promise.race([renderer.compileAsync(scene, camera).catch(() => {}), pause(12000)]); mesh.visible = water.visible = false; }
-  for (let i = 0; i < 400 && squares.map.size < 96 && !ctx.app.closed; i++) { if (view.land) source.set(view.land); squares.take(200); await pause(30); }
+  for (let i = 0; i < 400 && squares.map.size < 96 && !ctx.app.closed; i++) { squares.take(200); await pause(30); }
   stats.terrainMs = performance.now() - began;
   return {
     update(view, dt) {
-      if (view.land) source.set(view.land); squares.take(ctx.app.opts.shot ? 64 : tier.take); squares.ease(ctx.app.opts.shot ? 9 : dt);
+      squares.take(ctx.app.opts.shot ? 64 : tier.take); squares.ease(ctx.app.opts.shot ? 9 : dt);
       if (view.a && tex.ready) soak(dt);
       overlay(dt);
       const hi = U.uEyeHi.value, lo = U.uEyeLo.value; hi.set(Math.fround(E.x), Math.fround(E.y), Math.fround(E.z)); lo.set(E.x - hi.x, E.y - hi.y, E.z - hi.z);
@@ -163,7 +158,7 @@ export async function create(ctx) {
     ready() { return source.settled && squares.calm && !!view.a && !!dye.has(view.a) && !!dye.has(view.b) && dye.has(view.a).face >= 6 && dye.has(view.b).face >= 6 && pair[0] === dye.has(view.a); },
     dispose() {
       offs.forEach(f => f()); offProbe(); squares.dispose(); scene.remove(mesh, water); net.dispose(); run.dispose(); mat.dispose(); water.material.dispose(); dye.dispose(); baker.dispose();
-      if (ctx.surface?.detail === follow) ctx.surface.detail = null; if (ctx.globe?.stats === stats) ctx.globe = null; if (ctx.app.closed) { source.dispose(); ctx.land = null; }
+      if (ctx.globe?.stats === stats) ctx.globe = null;
     }
   };
 

@@ -273,7 +273,7 @@ return a;
   }
   function nearest(dir) {
     const f = w.frame(), S = data.S, v = dir.clone(); let best = -1, d2 = 9;
-    if (f) for (let r = 0; r < f.sites.n; r++) { grid.dir(f.sites.at(r, S.cell), v); const q = v.distanceToSquared(dir); if (q < d2) { d2 = q; best = f.sites.at(r, S.uid); } }
+    if (f) for (let r = 0; r < f.sites.n; r++) { if (!ctx.home(f.sites.at(r, S.uid), v)) continue; const q = v.distanceToSquared(dir); if (q < d2) { d2 = q; best = f.sites.at(r, S.uid); } }
     return best < 0 ? h('p.dim', 'Nobody lives on this planet yet.') : h('p', 'Nearest settlement: ', site(best), `, ${count(2 * Math.asin(Math.min(1, Math.sqrt(d2) / 2)) * 300)} km away.`);
   }
 

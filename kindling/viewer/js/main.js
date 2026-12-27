@@ -119,7 +119,7 @@ async function start(place, more = {}) {
       mine.placed = true;
       const face = has ? dir : undefined;
       rig.jump({ dir: face, height_km: o.height, heading: o.heading === undefined ? undefined : o.heading * d, tilt: o.tilt === undefined ? undefined : o.tilt * d });
-      if (mine.opts.sun !== 'fixed' && has) mine.sunLon = Math.atan2(rig.focus.y, rig.focus.x) - (mine.opts.hour - 12) * Math.PI / 12;
+      if (has) mine.sunLon = Math.atan2(rig.focus.y, rig.focus.x) - (mine.opts.hour - 12) * Math.PI / 12;
     }
     mine.settled = 0;
   };
@@ -131,7 +131,7 @@ async function start(place, more = {}) {
   go(begin);
   // a river keeps a town off the middle of its cell: aim again once the land is here to tell, unless somebody has moved since
   if (begin.site !== undefined) {
-    const aim = () => { if (mine !== app || mine.touched || rig.flight) return; if (ctx.region && ctx.view.land && ctx.view.a) go({ site: begin.site }); else setTimeout(aim, 100); };
+    const aim = () => { if (mine !== app || mine.touched || rig.flight) return; if (ctx.land.now) go({ site: begin.site }); else setTimeout(aim, 100); };
     setTimeout(aim, 100);
   }
 
@@ -159,7 +159,7 @@ function where(a) {
   const { rig, clock } = a;
   if (!rig || !clock) return {};
   const f = rig.focus, d = 180 / Math.PI, r = (x, k) => +x.toFixed(k);
-  return { frame: r(clock.t, 2), lat: r(Math.asin(f.z) * d, 6), lon: r(Math.atan2(f.y, f.x) * d, 6), height: +rig.height_km.toPrecision(5), heading: r(rig.heading * d, 1) };
+  return { frame: r(clock.t, 2), lat: r(Math.asin(f.z) * d, 6), lon: r(Math.atan2(f.y, f.x) * d, 6), height: +rig.height_km.toPrecision(5), heading: r(rig.heading * d, 1), tilt: r(rig.tilt() * d, 1) };
 }
 const debug = ctx => import('./ui/debug.js').then(m => m.open(ctx), e => console.error('the debug panel did not load', e));
 addEventListener('hashchange', () => { if (location.hash === '#debug' && window.__kindling.ctx) debug(window.__kindling.ctx); });

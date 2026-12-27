@@ -36,7 +36,7 @@ void main() {
   float cell = S.z * ${f(Math.PI / 4 / M / 32)} * (1. + k), s = .06;                                       // metres between points: what the groves were asked for
   vec4 len = vec4(3100., 1130., 410., 130.), am = vec4(.62, .56, .44, .30), gone = 1. - smoothstep(vec4(1.), vec4(3.), len / cell); s += dot(gone, am * am);
   vWood = vec4(a.z, sqrt(s), b); vSlope = a.xy; vLand = vec4(h, wet, cell, 0.); vRel = rel; vHere = L.xyz + (rel - C.xyz) * ${f(1 / M)}; vFace = S.w; vAB = S.xy + position.xy / 32. * S.z;
-  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * (rel - D.xyz * (position.z * L.w)), 1.);
+  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * (rel + (p.xyz / max(length(p.xyz), 1e-9) * .8 - D.xyz) * (position.z * L.w)), 1.);          // the skirt leans outwards, under the neighbour: one that is seen edge-on has no depth to speak of, and shone through rivers
 }`;
 
 /** Shared by ground and rivers: the light of the cloth, the air, the end of the picture. */
@@ -254,7 +254,7 @@ void main() {
   float dist = length(rel), mpp = dist * uPx * ${f(1 / M)} * uDpr, half_ = a.w; vec3 V = -rel / dist, flat_ = V - d * dot(V, d); float ndv = max(dot(V, d), .06), l = length(flat_), along = l > 1e-4 ? abs(dot(b.xyz, flat_ / l)) : 0.;
   mpp *= mix(1., 1. / ndv, along * along);                                                    // seen from the side a river across the view is squeezed: keep its line
   float seen = max(half_, .75 * mpp), strength = pow(half_ / seen, .42), bank = min(half_ * .30 + .8, 5.) * smoothstep(1.2, .3, mpp), wide = seen + .7 * mpp + bank;
-  rel += b.xyz * (position.y * wide * ${f(M)}); rel -= rel / dist * min(dist * .001 + ${f(.04 * M)}, dist * .02);
+  rel += b.xyz * (position.y * wide * ${f(M)}); rel -= rel / dist * min(dist * .0015 + ${f(.04 * M)}, dist * .02);
   vRel = rel; vRun = vec4(b.w, position.y * wide, half_, c.y); vWide = vec4(seen, mpp, smoothstep(.20, .42, strength) * strength * info(row, 5).w, bank); vId = c.w;
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;

@@ -106,7 +106,7 @@ void main() {
   vec3 v = m + w * (position.y * min(tall, z * .4)); vec2 along = w.xy * z - m.xy * w.z; float al = length(along); along = al > 1e-4 * z ? along / al : vec2(0., 1.);
   v.xy += (vec2(along.y, -along.x) * position.x + along * position.y) * wide; v *= uMetre;
   vQ = position.xy;
-  vA = step(aSeed.w * .97 + .015, uBox.z) * smoothstep(1., .75, far) * smoothstep(1.2, 3., z) * mix(.55, .95, snow) * there;
+  vA = step(aSeed.w * .97 + .015, uBox.z) * smoothstep(1., .75, far) * smoothstep(1.2, 3., z) * mix(.55 * (1. - .8 * w.z * w.z), .95, snow) * there;            // rain seen end on is hardly seen
   float day = smoothstep(-.10, .20, dot(uUpward, uSunDir)); vC = mix(vec3(.26,.32,.44), mix(vec3(.80,.86,.90), vec3(.97), snow), day);
   gl_Position = vA < .004 || z <= .02 ? vec4(2., 2., 2., 1.) : projectionMatrix * vec4(v, 1.);
 }`;

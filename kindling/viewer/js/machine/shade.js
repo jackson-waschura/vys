@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { N_LOOKS } from './looks.js';
 import { tagFloats } from './kit.js';
+import { FADE_GLSL, soften } from '../shaders/fade.js';
 
 /** Rows of rigid motions. Row layout: texel 0 = state (4 floats), then 3 texels per body. */
 export class Bones {
@@ -44,9 +45,6 @@ void skin(out vec3 P, out vec3 N) {
 #endif
 }`;
 
-const DISSOLVE = `/** Leave out points in an even pattern until a share t of them is left. */
-void dissolve(float t) { if (t < .999) { ivec2 q = ivec2(gl_FragCoord.xy) & 7; int x = q.x ^ q.y, m = ((x & 1) << 5) | ((q.y & 1) << 4) | ((x & 2) << 2) | ((q.y & 2) << 1) | ((x & 4) >> 1) | ((q.y & 4) >> 2); if ((float(m) + .5) / 64. >= t) discard; } }
-`;
 /** Machines, docks and people are drawn before the ground (0), which they hide a good deal of. */
 export const FIRST = -3;
 
@@ -92,7 +90,8 @@ vec3 diffuseLight(vec3 P, vec3 N, float ao, float sh, float wrap) {
   }
   return L;
 }
-${DISSOLVE}vec3 finish(vec3 c) { c = max(c, 0.); vec3 x = max(c - .72, 0.); c = min(c, .72) + .28 * (1. - exp(-x / .28)); return c; }
+${FADE_GLSL}
+vec3 finish(vec3 c) { c = max(c, 0.); vec3 x = max(c - .72, 0.); c = min(c, .72) + .28 * (1. - exp(-x / .28)); return c; }
 `;
 
 const VERT = `${SKIN_VERT}
@@ -120,7 +119,7 @@ in vec3 vP, vN, vPat, vN0; in vec4 vCol, vCol2, vState; in vec3 vTag;
 flat in float vThere; uniform vec3 uDye; uniform float uSnow, uGlow, uWhite, uFlow; uniform int uOnly[5];
 out vec4 outColor;
 void main() {
-  dissolve(vThere); if (uWhite > .5) { outColor = vec4(1.); return; }
+  float there = thinned(vThere); if (uWhite > .5) { outColor = vec4(vec3(1.), there); return; }
   vec3 N = normalize(vN), V = normalize(uEye - vP), p = vPat, c = vCol.rgb, c2 = vCol2.rgb;
   float heat = vTag.x, ao = vTag.y, rough = vCol2.a, metal = 0., spec = .04, sh = 1., wrap = .15, alphaIce = 0.;
   int kind = int(vCol.a * 255. + .5);
@@ -213,7 +212,7 @@ void main() {
 #else
   if (uOnly[0] != 0) { int q = int(vTag.z * 255. + .5); float on = q > 0 && ((uOnly[1 + (q - 1) / 30] >> ((q - 1) % 30)) & 1) == 1 ? 1. : 0.; vec3 g = vec3(dot(col, vec3(.3, .5, .2))); col = on > .5 ? mix(col * 1.15, vec3(dot(col, vec3(.4, .5, .3))) * vec3(2.3, .62, .30) + vec3(.10, .012, .0), .55) : mix(g, vec3(.62, .57, .48), .35) * .62; }
 #endif
-  outColor = vec4(finish(col), 1.);
+  outColor = vec4(finish(col), there);
   #include <colorspace_fragment>
 }`.replace('#include <colorspace_fragment>', 'outColor = linearToOutputTexel(outColor);');
 
@@ -249,7 +248,7 @@ export class Yard {
   }
   defines(extra) { return { LAMPS: this.lamps, ...extra }; }
   material(bones, defines = {}) {
-    return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, defines: this.defines(defines), uniforms: { ...this.u, uBones: { value: bones.tex } }, vertexShader: VERT, fragmentShader: FRAG });
+    return soften(this.renderer, new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, defines: this.defines(defines), uniforms: { ...this.u, uBones: { value: bones.tex } }, vertexShader: VERT, fragmentShader: FRAG }));
   }
   depthMaterial(bones, defines = {}) {
     return new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, defines: this.defines(defines), uniforms: { uBones: { value: bones.tex }, uShadowMat: this.u.uShadowMat }, vertexShader: DEPTH_VERT, fragmentShader: DEPTH_FRAG, side: THREE.DoubleSide });
@@ -323,7 +322,7 @@ export class Cut {
     this.list = Array.from({ length: DOCKS * 4 }, () => new THREE.Vector4()); this.n = { value: 0 }; const f = base.fragmentShader, at = f.lastIndexOf('void main() {'), head = 'void main() {';
     this.mat = new THREE.ShaderMaterial({ uniforms: { ...base.uniforms, uDock: { value: this.list }, uDocks: this.n }, vertexShader: base.vertexShader, side: base.side, defines: base.defines, glslVersion: base.glslVersion, fragmentShader: `${f.slice(0, at)}
 uniform vec4 uDock[${DOCKS * 4}]; uniform int uDocks;                     // of each: place from the eye, share there; along the river, start; towards it, start; end, race, end, how much wider it gets
-${DISSOLVE.replace('void dissolve(float t) {', 'bool left_(float t) { if (t >= .999) return true;').replace('if (t < .999) {', '{').replace('if ((float(m) + .5) / 64. >= t) discard; }', 'return (float(m) + .5) / 64. < t; }')}
+bool left_(float t) { ivec2 q = ivec2(gl_FragCoord.xy) & 7; int x = q.x ^ q.y, m = ((x & 1) << 5) | ((q.y & 1) << 4) | ((x & 2) << 2) | ((q.y & 2) << 1) | ((x & 4) >> 1) | ((q.y & 4) >> 2); return (float(m) + .5) / 64. < t; }
 void docks() {
   for (int i = 0; i < uDocks; i++) {
     vec3 p = vRel - uDock[i * 4].xyz; vec4 X = uDock[i * 4 + 1], Q = uDock[i * 4 + 2], E = uDock[i * 4 + 3]; float q = dot(p, Q.xyz); if (q < Q.w || q > E.z) continue;

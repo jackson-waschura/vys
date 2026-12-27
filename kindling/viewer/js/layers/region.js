@@ -25,6 +25,7 @@ import { Cleared, homes, CAT, MAX, PAINT, KIND as ALL } from '../town.js';
 import { shape, span } from '../props.js';
 import { sortOf } from '../machine/compile.js';
 import * as G from '../shaders/region.js';
+import { soften } from '../shaders/fade.js';
 
 /** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
 const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
@@ -61,12 +62,13 @@ export function spec(c, X, Y, Z, land, ways, half) {
     break;
   }
   const bed = [-.5, -.25, 0, .25, .5].map(t => { const l = t * c.length * M, x = Y.x + X.x * l, y = Y.y + X.y * l, z = Y.z + X.z * l; return (land.height(x, y, z) - c.level) * RELIEF; });
-  const shore = [-1, 1].map(e => { const l = (c.sea ? e * (c.back || 4) : e * (c.length / 2 + 3)) * M; return (land.height(Y.x + X.x * l, Y.y + X.y * l, Y.z + X.z * l) - c.level) * RELIEF; });
-  return { kind: c.kind, back: c.back, shore, sea: !!c.sea, length: c.length, half: half + .35, deck: (c.deck - c.level) * RELIEF, bed, ramps, stone: c.half > 5 || (c.use ?? 0) > .6 };
+  // under a landing, from the bank outwards: the highest ground over its whole width
+  const wide = half + .35, under = (c.kind === 'bridge' ? [] : c.sea ? [-1] : [-1, 1]).map(e => { const a = c.sea ? -(c.back || 4) - 1 : e * (c.length / 2 + 3), b = c.sea ? 11 : e * (c.length / 2 - Math.min(5, c.length * .12)), n = Math.max(3, Math.round(Math.abs(b - a) / 2)), out = []; for (let i = 0; i <= n; i++) { const x = a + (b - a) * i / n; let top = -9; for (const k of [-1, -.5, 0, .5, 1]) { const p = [Y.x, Y.y, Y.z].map((v, q) => v + (X.getComponent(q) * x + Z.getComponent(q) * wide * k) * M); top = Math.max(top, (land.height(...p) - c.level) * RELIEF); } out.push([x, top]); } return out; });
+  return { kind: c.kind, sea: !!c.sea, under, length: c.length, half: wide, foot: half * .86, deck: (c.deck - c.level) * RELIEF, bed, ramps, stone: c.half > 5 || (c.use ?? 0) > .6 };
 }
 
 export function create(ctx) {
-  const { scene, data, grid, tex, view, rig, bus } = ctx, sh = shared(ctx), source = ctx.land ||= new LandSource(grid), paint = paintOf(ctx), probe = ctx.probe ||= new Probe();
+  const { scene, renderer, data, grid, tex, view, rig, bus } = ctx, sh = shared(ctx), source = ctx.land ||= new LandSource(grid), paint = paintOf(ctx), probe = ctx.probe ||= new Probe();
   const cellKm = grid.cell_km, S = data.S, E = rig.eye, group = new THREE.Group(), cloth = new THREE.Scene(); group.name = 'region'; scene.add(group);
   const lohi = n => { const f = data.manifest.fields.find(x => x.name === n) || { lo: 0, hi: 1 }; return new THREE.Vector2(f.lo, f.hi); };
   let T = TIER[ctx.opts.quality], places = seats(data.sites), tick = 0;
@@ -80,7 +82,7 @@ export function create(ctx) {
   const stats = { towns: 0, items: 0, trees: 0, standing: 0, squares: 0, rebuilds: 0, treeMs: 0, get paintMs() { return paint.ms; } };
   const make = (geo, vertexShader, fragmentShader, order, extra = {}, own = {}, into = group) => {
     const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({ uniforms: { ...U, ...own }, vertexShader, fragmentShader, ...extra }));
-    m.frustumCulled = false; m.renderOrder = order; m.visible = false; into.add(m); return m;
+    if (fragmentShader === G.TREE_FRAG) soften(renderer, m.material); m.frustumCulled = false; m.renderOrder = order; m.visible = false; into.add(m); return m;
   };
   const soft = { transparent: true, depthWrite: false }, dye = { transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor };
 
@@ -99,7 +101,7 @@ export function create(ctx) {
     done(...meshes) { for (const g of this.geos) g.instanceCount = this.n; for (const m of meshes) m.visible = this.n > 0; if (this.n) { this.buf.clearUpdateRanges(); this.buf.addUpdateRange(0, this.n * this.stride); this.buf.needsUpdate = true; } }
   }
   const plane = () => { const p = new THREE.PlaneGeometry(1, 1), g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', p.attributes.position); g.setIndex(p.index); g.instanceCount = 0; return g; };
-  const solid = new THREE.ShaderMaterial({ defines: { OPENS: 1, FADES: 1 }, uniforms: U, vertexShader: G.BUILD_VERT, fragmentShader: G.BUILD_FRAG });
+  const solid = soften(renderer, new THREE.ShaderMaterial({ defines: { OPENS: 1, FADES: 1 }, uniforms: U, vertexShader: G.BUILD_VERT, fragmentShader: G.BUILD_FRAG }));
   const pools = {}, meshes = {};
   for (const k of KIND) { const g = shape(k); pools[k] = new Pool([g, shape(k, true)]); const m = meshes[k] = new THREE.Mesh(g, solid); m.frustumCulled = false; m.renderOrder = 3; m.visible = false; group.add(m); }
   const paintPool = new Pool([plane()], STEP, 1024), streetPool = new Pool([plane()], 16, 512), flatPool = new Pool([plane()], STEP, 1024), glowPool = new Pool([plane()], STEP, 512);
@@ -149,7 +151,7 @@ export function create(ctx) {
     for (const st of p.streets || []) {
       const q = st.pts.filter((a, i) => !i || span3(a[0] - st.pts[i - 1][0], a[1] - st.pts[i - 1][1]) > .3), n = q.length, seed = seedOf(uid, p.ways.length, 3); if (n < 2) continue; let s = 0; const side = [];
       for (let i = 0; i < n; i++) { const a = q[Math.max(0, i - 1)], b = q[i], c = q[Math.min(n - 1, i + 1)]; let ux = b[0] - a[0], uz = b[1] - a[1], vx = c[0] - b[0], vz = c[1] - b[1]; const l = span3(ux, uz), m = span3(vx, vz); if (l) { ux /= l; uz /= l; } if (m) { vx /= m; vz /= m; } let nx = -(uz + vz), nz = ux + vx; const k = span3(nx, nz) || 1; nx /= k; nz /= k; const w = l && m ? Math.min(1.8, 1 / Math.max(.3, nx * -vz + nz * vx)) : 1; side.push(nx * w, nz * w); }
-      for (let i = 1; i < n; i++) { const a = q[i - 1], b = q[i], l = span3(b[0] - a[0], b[1] - a[1]); p.ways.push([a[0], a[1], b[0], b[1], side[i * 2 - 2], side[i * 2 - 1], side[i * 2], side[i * 2 + 1], 0, st.width, st.cat ?? CAT.home, Math.max(0, b[3] ?? 0), s, s += l, seed, (i === 1 ? 1 : 0) + (i === n - 1 ? 2 : 0)]); }
+      for (let i = 1; i < n; i++) { const a = q[i - 1], b = q[i], l = span3(b[0] - a[0], b[1] - a[1]); p.ways.push([a[0], a[1], b[0], b[1], side[i * 2 - 2], side[i * 2 - 1], side[i * 2], side[i * 2 + 1], 0, st.width, st.cat ?? CAT.home, Math.max(0, b[3] ?? 0), s, s += l, seed, (i === 1 ? 1 : 0) + (i === n - 1 ? 2 : 4 * (1 + Math.max(0, Math.floor(q[i + 1][3] ?? 0))))]); }
     }
     p.cleared = new Cleared(p); p.reach = p.wide || 700;
   }
@@ -357,7 +359,7 @@ export function create(ctx) {
   }
 
   // ---- bridges and landings: one mesh each, built when it comes near ------------------------------------------------------------------------------------
-  const bridgeKind = own => new THREE.ShaderMaterial({ uniforms: { ...U, ...own }, vertexShader: G.SPAN_VERT, fragmentShader: G.BUILD_FRAG, defines: { FADES: 1 }, side: THREE.DoubleSide });
+  const bridgeKind = own => soften(renderer, new THREE.ShaderMaterial({ uniforms: { ...U, ...own }, vertexShader: G.SPAN_VERT, fragmentShader: G.BUILD_FRAG, defines: { FADES: 1 }, side: THREE.DoubleSide }));
   const sample = new THREE.Mesh(new THREE.BufferGeometry(), bridgeKind({})), small = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });      // only to have their shaders built ahead
   const spans = new Map(); let spansAt = -1, spansLand = null;
   /** A way over the sea needs a landing at both its ends, straight on from where the road stops. */
@@ -384,7 +386,6 @@ export function create(ctx) {
     town: uid => { const s = byUid.get(uid); return s?.plan && s.radius > 0 ? s : null; },
     /** Is the town laid out for the land as it lies now? Until then it stands as it stood before. */
     settled: uid => { const p = plans.get(uid); return !p || !p.wait && p.land === source.now; },
-    home(uid, out) { const s = seatOf(uid); if (s) return out.set(s.dir[0], s.dir[1], s.dir[2]); const c = data.sites[uid]?.cell; return c === undefined ? null : grid.dir(c, out); },
     place(uid, x, z, out) { const p = plans.get(uid)?.plan; if (!p) return null; return out.copy(p.at.dir).addScaledVector(p.at.X, x * M).addScaledVector(p.at.Z, z * M).normalize(); },
     yard(uid, design, copy = 0) { const p = plan(uid, 2); if (!p) return null; const k = kindOf(data.designById.get(design)), own = p.works[WORK[k] + 2] || [], w = own.length ? own : p.works[5] || [], y = w[copy % Math.max(1, w.length)]; return y ? { x: y.x, z: y.z, up: y.up, yaw: y.yaw, kind: k, r: y.r ?? 8 } : null; }
   };
@@ -430,7 +431,7 @@ export function create(ctx) {
 
   return {
     update(vw, dt) {
-      source.set(view.land); if (!view.a || !view.land || !tex.ready) { group.visible = false; return; }
+      if (!view.a || !view.land || !tex.ready) { group.visible = false; return; }
       const dist = rig.dist * RADIUS_KM; tick++; group.visible = dist < REACH; if (!group.visible) { if (byUid.size) for (const s of slots) if (s.uid >= 0) release(s); if (dirty) fill(); paint.update(view, shot()); return; }
       U.uTime.value = view.time % 3600; U.uNow.value = (performance.now() - began) / 1000;          // the planet's clock may stand still; what fades in must not wait for it
       U.uEyeH.value = view.height_km; U.uPxM.value = 2 * Math.tan(rig.fov * Math.PI / 360) / (view.h * view.dpr) / M;

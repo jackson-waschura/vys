@@ -29,7 +29,7 @@ export function create(ctx) {
     const f = w.frame();
     exact = false;
     if (!f) return false;
-    const S = data.S, home = (uid, cell, out) => ctx.region?.home?.(uid, out) || (cell >= 0 ? grid.dir(cell, out) : null);
+    const S = data.S, home = (uid, cell, out) => ctx.home(uid, out) || (cell >= 0 ? grid.dir(cell, out) : null);
     if (who.kind === 'person') {
       const r = w.personRow(who.id, f);
       if (ctx.crew?.where?.(who.id, goal)) { exact = true; seat = r ? r.get('site_uid') : seat; return true; }

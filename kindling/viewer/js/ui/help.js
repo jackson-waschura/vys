@@ -6,7 +6,7 @@ export function create(ctx) {
   const key = (k, t) => [h('kbd', k), h('span', t)], col = (c, t) => h('p', h('i.swatch', { style: `background:${c}` }), t);
   const body = h('div.scroll', { tabIndex: -1 }, h('div.pad',
     h('p.lead', 'Nobody wrote what happens here. The planet grows from a dozen causes, and people try to live on it.'),
-    h('h3', 'Moving about'), h('div.keys', touch ? [key('One finger', 'turn the planet'), key('Two fingers', 'pinch to go closer, move together to tilt or turn'), key('Tap', 'ask about whatever is there'), key('Tap twice', 'go closer')]
+    h('h3', 'Moving about'), h('div.keys', touch ? [key('One finger', 'turn the planet'), key('Two fingers', 'pinch to go closer, move together to tilt or turn'), key('Tap', 'ask about whatever is there'), key('Tap twice', 'go closer. Keep the second tap down and slide to go closer or farther with one thumb'), key('Compass', 'there when the view is turned: a tap puts north up')]
       : [key('Drag', 'turn the planet'), key('Scroll', 'go closer, all the way to a workshop'), key('Right drag', 'tilt and turn the view'), key('Click', 'ask about whatever is there')]),
     h('h3', 'Time'), h('p', 'The woven band is the whole history. It is as tall as the population, squeezed so that small beginnings show, and dyed in the colours of the peoples. The gold thread is the number of machines. Stitches below it are events: longer ones mattered more, red ones hurt.'),
     h('p', { style: 'margin-top:8px' }, 'Drag along the band to travel. Move your finger up while dragging to go in smaller steps. The narrow tape under it moves season by season. Time slows down as you go closer to the ground.'),

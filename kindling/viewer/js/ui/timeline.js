@@ -207,10 +207,11 @@ export function create(ctx) {
   const lower = t => { let a = 0, b = order.length; while (a < b) { const m = a + b >> 1; clock.frameOfStep(order[m].step) <= t ? a = m + 1 : b = m; } return a; };
 
   /** From low down, the settlement in the picture and how many live there. The label of whoever is followed says it already. */
+  const heart = ctx.rig.focus.clone();
   function here() {
     const km = ctx.rig.height_km, f = km < 24 && !ctx.follow?.now ? w.frame() : null; if (!f) return null;
-    const S = data.S, X = ctx.grid.xyz, p = ctx.rig.focus; let best = Math.cos((3 + km * .4) / RADIUS_KM), r0 = -1;
-    for (let r = 0; r < f.sites.n; r++) { const c = f.sites.at(r, S.cell) * 3, d = X[c] * p.x + X[c + 1] * p.y + X[c + 2] * p.z; if (d > best) { best = d; r0 = r; } }
+    const S = data.S, p = ctx.rig.focus; let best = Math.cos((3 + km * .4) / RADIUS_KM), r0 = -1;
+    for (let r = 0; r < f.sites.n; r++) { if (!ctx.home(f.sites.at(r, S.uid), heart)) continue; const d = heart.dot(p); if (d > best) { best = d; r0 = r; } }
     return r0 < 0 ? null : [w.site(f.sites.at(r0, S.uid)), f.sites.at(r0, S.pop)];
   }
 

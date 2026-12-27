@@ -132,7 +132,7 @@ const DO = {
     for (const h of [.12, .35, 1, 2.5]) for (const [e, n] of h < .5 ? [[0, 0], [1, 0], [0, 1], [-1, 0], [0, -1]] : [[0, 0]]) {
       const d = h * 1.1 / 300 * 180 / Math.PI, lat = Math.max(-90, Math.min(90, at.lat + n * d)); await B.go({ frame: at.frame, lat, lon: at.lon + e * d * .5 / Math.max(.02, Math.cos(at.lat * Math.PI / 180)), km: h, tilt: 0 });
       const s = await B.take({ masks: ['sea', 'river', 'road', 'bridge', 'field', 'house', 'tree', 'works', 'machine', 'cart', 'person'], items: ALL, heights: ['all', 'river'], ...(e || n ? {} : { nudge: .02, holes: true }) }), note = `${km(s)}, straight down${e || n ? `, ${Math.abs(e || n)} step ${e ? e > 0 ? 'east' : 'west' : n > 0 ? 'north' : 'south'}` : ''}`;
-      judge(R, [C.dry(s), C.standing(s), C.lifelike(s.items, s.cam), C.apart(s.items), C.roadClear(s), C.fieldClear(s), C.riverEnds(s)].flat(), note, s); if (h < .5) judge(R, [C.decks(s), C.ends(s), C.onRoad(s), C.groundTrue(s), C.banks(s)].flat(), note, s);
+      judge(R, [C.told(s), h === 1 && j.p.uid !== undefined ? C.F('a town is there', 3, s.items.some(t => t.kind === 'house' && t.alpha > .5) && s.items.some(t => t.kind === 'road') ? 0 : 1, 0, 'towns missing', 'houses and streets') : null, C.dry(s), C.standing(s), C.lifelike(s.items, s.cam), C.apart(s.items), C.roadClear(s), C.fieldClear(s), C.riverEnds(s)].flat(), note, s); if (h < .5) judge(R, [C.decks(s), C.ends(s), C.onRoad(s), C.groundTrue(s), C.banks(s)].flat(), note, s);
       if (s.masks.river && h >= 1) judge(R, runs(s), note, s); if (s.nudge) await marks(B, R, s, note); i++;
     }
     // then down onto every bridge and every place where a road meets water, aiming again on the way, in case it moves

@@ -25,7 +25,7 @@ export function create(ctx) {
     const c = w.cell(e);
     if (c < 0) return;
     const b = beats[next++ % beats.length];
-    grid.dir(c, b.dir); b.uid = e.site_uid; b.on = true; b.until = performance.now() + 5200; b.el.classList.toggle('dark', w.dark(e));
+    e.site_uid >= 0 && ctx.home(e.site_uid, b.dir) || grid.dir(c, b.dir); b.uid = e.site_uid; b.on = true; b.until = performance.now() + 5200; b.el.classList.toggle('dark', w.dark(e));
     b.label.textContent = D.mode === 'wide' && e.site_uid >= 0 ? w.site(e.site_uid) : '';
   })];
   const put = p => {

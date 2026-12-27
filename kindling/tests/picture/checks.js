@@ -97,6 +97,13 @@ function dry(shot) {
   for (const [k, c] of Object.entries(count)) out.push(F(`${k} in water`, 5, c.bad.length, 0, 'things', c.bad.length ? `${c.bad.length} of ${c.n} (${c.bad[0].what}), up to ${dist(Math.min(c.deep, 1e6))} from the bank` : `${c.n} dry`, c.bad.length ? { box: { x: c.bad[0].px - 6, y: c.bad[0].py - 6, w: 12, h: 12 } } : {}));
   return out;
 }
+/** What a layer says it draws is really in the picture: a kind that is told of but covers nothing would pass every other check. */
+function told(shot) {
+  const by = {}, { W, H, mpp } = shot.cam; for (const t of shot.items || []) {
+    const m = shot.masks[t.kind], r = Math.max(t.size[0], t.size[2]) / mpp / 2; if (!m || t.mark || t.alpha < .9 || r < 2.5 || t.kind === 'road' || t.kind === 'river' || t.px < 8 || t.py < 8 || t.px >= W - 8 || t.py >= H - 8) continue;
+    const c = by[t.kind] ||= { n: 0, none: [] }, k = Math.min(12, Math.ceil(r) + 2); c.n++; let there = false; for (let y = -k; y <= k && !there; y++) for (let x = -k; x <= k; x++) { const X = Math.floor(t.px) + x, Y = Math.floor(t.py) + y; if (X >= 0 && Y >= 0 && X < W && Y < H && m.a[Y * W + X] > 100) { there = true; break; } } if (!there) c.none.push(t); }
+  return Object.entries(by).map(([k, c]) => F(`told and drawn: ${k}`, 3, c.none.length, 0, 'things', c.none.length ? `${c.none.length} of ${c.n} are not in the picture (${c.none[0].what})` : `all ${c.n} there`, c.none.length ? { box: { x: c.none[0].px - 6, y: c.none[0].py - 6, w: 12, h: 12 } } : {}));
+}
 /** Law 5: a deck lies along the road, over the water, and both ends are dry and joined to a road. Straight above, from the masks alone. */
 function decks(shot) {
   const { bridge, road, sea, river } = shot.masks, out = []; if (!bridge || !road) return out; const { W, H } = bridge, mpp = shot.cam.mpp, R = regions(bridge, v => v >= ON), at = (m, x, y) => m ? Math.max(0, sample(m, x, y)) : 0, wet = (x, y) => Math.max(at(sea, x, y), at(river, x, y));
@@ -190,4 +197,4 @@ function seam(I, pairs) { const step = l => { const d = []; for (const [p, q] of
 /** Pixel of a world point in a kept camera; null when behind the planet or the eye. */
 function project(C, p) { const x = p.x - C.eye[0], y = p.y - C.eye[1], z = p.z - C.eye[2], a = C.axes, q = C.proj, X = a[0] * x + a[1] * y + a[2] * z, Y = a[4] * x + a[5] * y + a[6] * z, Z = a[8] * x + a[9] * y + a[10] * z; if (Z >= 0 || p.x * C.eye[0] + p.y * C.eye[1] + p.z * C.eye[2] < p.x * p.x + p.y * p.y + p.z * p.z) return null; return [((q[0] * X + q[8] * Z) / -Z * .5 + .5) * C.W, (.5 - (q[5] * Y + q[9] * Z) / -Z * .5) * C.H]; }
 
-module.exports = { steady, lean, pops, same, jumps, seen, width, thickness, constant, lifelike, dry, decks, deckHigh, standing, groundTrue, banks, descends, apart, roadClear, fieldClear, riverEnds, ends, onRoad, grows, flicker, holes, sparks, seam, project, F, LIMIT, LAND, REAL, STEP, median, quant, dist };
+module.exports = { told, steady, lean, pops, same, jumps, seen, width, thickness, constant, lifelike, dry, decks, deckHigh, standing, groundTrue, banks, descends, apart, roadClear, fieldClear, riverEnds, ends, onRoad, grows, flicker, holes, sparks, seam, project, F, LIMIT, LAND, REAL, STEP, median, quant, dist };

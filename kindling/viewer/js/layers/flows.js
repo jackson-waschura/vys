@@ -12,7 +12,7 @@
 // week, that is drawn as a great route, and a cart stands for a small load.
 //
 // ctx.opts.authority   falsy | true | uid of a person or of a tree's root: arcs from towns to their leader's town
-// ctx.opts.trade === false hides trade;  ctx.opts.marks === false hides event marks and town marks
+// ctx.opts.trade === false hides the threads of trade and what travels, never the roads;  ctx.opts.marks === false hides event marks and town marks
 // ctx.roads            the roads there are: see ways.js, "for everybody"
 // ctx.flows            {stats, authority(uid|true|null), routeOf(uidA, uidB) -> way | null, towns: [{uid, dir, pop, x, y, px, r, face, show, seen}]}
 import * as THREE from 'three';
@@ -22,6 +22,7 @@ import { LandSource, wayAt, newWater } from '../land/index.js';
 import { shape } from '../props.js';
 import { Ways, Line, SEA } from '../ways.js';
 import * as G from '../shaders/flows.js';
+import { soften } from '../shaders/fade.js';
 
 /** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
 const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
@@ -64,7 +65,7 @@ export function create(ctx) {
   const stats = { pairs: 0, ways: 0, queue: 0, roads: 0, points: 0, carts: 0, loads: 0, marks: 0, arcs: 0, linesMs: 0 };
   const over = { transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor }, ink = { ...over, depthTest: false };
   const KIND = new Map();                                 // mesh -> what the probe calls it
-  const mesh = (g, vert, frag, order, kind, extra = over) => { const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: U, vertexShader: vert, fragmentShader: frag, ...extra })); m.frustumCulled = false; m.renderOrder = order; m.visible = false; g.instanceCount = 0; group.add(m); KIND.set(m, kind); return m; };
+  const mesh = (g, vert, frag, order, kind, extra = over) => { const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: U, vertexShader: vert, fragmentShader: frag, ...extra })); if (frag === G.ROLL_FRAG) soften(ctx.renderer, m.material); m.frustumCulled = false; m.renderOrder = order; m.visible = false; g.instanceCount = 0; group.add(m); KIND.set(m, kind); return m; };
   /** An instanced mesh with vec4 attributes from one interleaved array. */
   function instanced(base, names, max, vert, frag, order, kind, extra) {
     const g = new THREE.InstancedBufferGeometry(); for (const n of ['position', 'normal', 'aPart']) if (base.attributes[n]) g.setAttribute(n, base.attributes[n]); if (base.index) g.setIndex(base.index);
@@ -129,7 +130,7 @@ export function create(ctx) {
   function lay(dist) {
     const t0 = performance.now(); ref[0] = E.x; ref[1] = E.y; ref[2] = E.z; laidDist = rig.dist; laidT = view.t; laidMix = view.mix; growing = false; spare = shot ? 1e9 : 60; roads.n = trade.n = 0; let nr = 0, nw = 0; const snow = view.a.field('snow');
     const every = ctx.opts.trade !== false;
-    if (every) for (const q of ways.pieces.values()) {
+    for (const q of ways.pieces.values()) {
       const l = q.line, deck = l.bridge ? 1 : 0,          // a bridge is built by region.js; a ford is a road like any other, only paler where the water runs over it
         half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true; const s = snow && dist < 60 ? snow[grid.locate(l.mid[0], l.mid[1], l.mid[2])] / 255 : 0;
       const h = q.home;                                  // 0 at the start, 1 at the end, -1 nowhere: at which end there is a town. Metres along run evenly between points, so any few of them will do
@@ -241,7 +242,7 @@ export function create(ctx) {
         s *= clamp(smooth(.05, .3, (e.score ?? .5) + smooth(260, 60, km) * .4), 0, 1); if (age >= 1) continue;
         const r = groundRadius(at.up), rx = ux * r - E.x, ry = uy * r - E.y, rz = uz * r - E.z, away = span3(rx, ry, rz), P1 = pxw * away / rig.dist;
         const real = (m.km ? m.km * (.55 + .45 * (e.mag ?? .5)) : .20 * (.7 + .5 * (e.mag ?? .5))) / RADIUS_KM, R = Math.max(real, m.px * P1 * (.7 + .6 * (e.mag ?? .5))), Rpx = R / P1;
-        const calm = m.km ? smooth(5, 1.6, Rpx / view.h) * .85 + .15 : smooth(.75, .4, Rpx / view.h) * (m.s === 6 ? smooth(6, 30, km) : m.s === 8 || m.s === 9 ? smooth(2, 12, km) : smooth(.12, .5, km));   // signs for a map; on the grass a blot reads as dirt and a slash as paint
+        const calm = m.km ? smooth(5, 1.6, Rpx / view.h) * .85 + .15 : smooth(.30, .12, Rpx / view.h) * (m.s === 6 ? smooth(6, 30, km) : m.s === 8 || m.s === 9 ? smooth(2, 12, km) : smooth(.8, 3, km));   // signs for a map; on the grass a blot reads as dirt and a slash as paint
         if (m.c === 'folk') { if (x.hue === null) { const q = view.a.sites.find(x.uid), q2 = q < 0 ? view.b.sites.find(x.uid) : -1; if (q >= 0) x.hue = view.a.sites.at(q, S.folk); else if (q2 >= 0) x.hue = view.b.sites.at(q2, S.folk); } sh.folkColor(x.hue ?? .12, rgb); } else { rgb[0] = m.c[0]; rgb[1] = m.c[1]; rgb[2] = m.c[2]; }
         if (s * calm > .01 && nm < MAXM && dtE >= 0) {
           const o = nm++ * 16, a = marks.a; a[o] = rx; a[o + 1] = ry; a[o + 2] = rz; a[o + 3] = Math.min(R, .6); a[o + 4] = ux; a[o + 5] = uy; a[o + 6] = uz; a[o + 7] = 0; a[o + 8] = m.s; a[o + 9] = age; a[o + 10] = s * calm; a[o + 11] = x.seed; a[o + 12] = rgb[0]; a[o + 13] = rgb[1]; a[o + 14] = rgb[2]; a[o + 15] = Rpx;
@@ -316,7 +317,7 @@ export function create(ctx) {
   let asked = 0, laidAt = 0, laidVersion = -1, laidTrade; const look = { x: 0, y: 0, z: 0, dist: 1, eye: E };
   return {
     update(vw, dt) {
-      if (view.land) source.set(view.land); group.visible = !!(view.a && view.land); if (!group.visible) return; if (only !== null) mask(null);
+      group.visible = !!(view.a && view.land); if (!group.visible) return; if (only !== null) mask(null);
       const dist = rig.dist * RADIUS_KM; U.uEye.value.copy(E); U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km; U.uPx.value = view.px / rig.dist; U.uPxM.value = view.px / rig.dist / view.dpr / M; U.uDark.value = 1 - view.day;
       U.uTrade.value = smooth(9, 30, dist); U.uFarther.value = .002 + .006 * smooth(6, 60, dist); snowNow = dist < 14 ? view.a.field('snow')[grid.locate(rig.focus.x, rig.focus.y, rig.focus.z)] / 255 : 0; U.uLamps.value = smooth(45, 160, dist); U.uOpen.value = smooth(1.3, .6, dist);
       const wasLand = ways.land; ways.tell(view, dt);

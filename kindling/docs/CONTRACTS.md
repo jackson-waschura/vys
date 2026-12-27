@@ -198,14 +198,14 @@ four of six planets; almost no raids; deaths of infancy 21%, hunger 21%, illness
 
 The first real review, on the Pixel 10, found: carts on roads that run under rivers; houses, trees and towns that
 change size and drift apart as the camera moves; rivers missing from afar, then present, then somewhere else, close
-up; and a camera that jams at the poles. Causes: `course.js larger()` enlarges things (and their distances from the
-town's middle) with camera distance; `shaders/globe-bake.js riverLines`, `course.js rivers` and `town.js` each work
-out a different river; drawn coasts and heights come from other formulas than those things stand on; roads never ask
-where water is; `camera.js` steers relative to north and clamps latitude. None is a detail to patch. The laws:
+up; and a camera that jams at the poles. Causes, all gone now: `course.js larger()` enlarged things (and their distances from the
+town's middle) with camera distance; `shaders/globe-bake.js riverLines`, `course.js rivers` and `town.js` each worked
+out a different river; drawn coasts and heights came from other formulas than those things stood on; roads never asked
+where water was; `camera.js` steered relative to north and clamped latitude. The laws that keep them away:
 
 1. **One place.** Everything on the planet has one position, worked out from the recording and the time shown. The
    camera is never an input: not its distance, direction, quality tier, nor the order in which places were visited.
-2. **One size.** Everything is drawn in true metres at every height. `larger()` and every `K` like it go away. People
+2. **One size.** Everything is drawn in true metres at every height. Nothing may grow with the camera's distance. People
    about 1.7 m, doors 2 m, cottages 4-6 m tall, a cart 3 m long, broad trees 8-18 m, roads 3-6 m, machine blocks as the
    workshop has them. Heights of the *ground* keep the one constant exaggeration RELIEF. What is too small to see is not enlarged.
    Only **map marks** may be sized in pixels, and must look like ink on a map, never like the object itself: town
@@ -251,8 +251,8 @@ them to the GPU). Heights and lengths are metres. `up` is metres above the sea, 
 ### The source
 ```js
 import { LandSource, seats, wayAt, cover, soft, COVER_GLSL, newWater } from './land/index.js';
-const source = ctx.land ||= new LandSource(ctx.grid);   // whoever comes first makes it. It has 2 workers, 3 where there are 6 cores
-source.set(view.land);                                  // every picture if you like: the same ground costs next to nothing
+const source = ctx.land;                                // the app makes the one source, tells it `view.land` in every picture and closes it: layers only read.
+                                                        // It has 2 workers, 3 where there are 6 cores. In a test without the app: new LandSource(grid), and call `set` yourself
 source.early.then(six => {});                           // the whole planet, 6 squares of level 0 with n 128, before the first Land: no rivers yet.
                                                         // null if the Land was there first
 const off = source.on((land, changed) => {});           // each new Land, and at once if there is one
@@ -359,8 +359,18 @@ source.set(edited);                                                    // the ch
 One core of a desktop with nothing else to do; a phone takes 3 to 5 times as long. The early squares 0.5 s, a Land about 1 s, both in the worker. `height` 2 to 6 us, `water` 5 to 8, `seat` one `height`.
 A square of level 0 with n 128 about 30 ms, others 3 to 5 with n 32, the trees of a square 30, the fields of a town 50. Not in a frame: more than about 300 calls of `water`. A Land is 23 MB, once in the page and once in each worker.
 
-`viewer/js/probe.js`: `ctx.probe ||= new Probe()`, see its head. To be deleted once unused: `course.js`, `layers/ground.js`, `shaders/globe-bake.js`'s
-heights and rivers, `metresAt` in `shaders/region.js`, `eased` in `shaders/globe-surface.js`, the river in `town.js`.
+`viewer/js/probe.js`: `ctx.probe ||= new Probe()`, see its head.
+
+## The one viewer (`viewer/js/app.js`): what holds the parts together
+
+- `ctx.land`, `ctx.surface` (`metres(dir)`: the height or the lake's level there, below 0 in the sea) and `ctx.home(uid, out)` (where a town stands) belong to the app and are there before any layer.
+- **When a layer fails** the others go on. Without the globe (its shaders refused, or `?without=globe`) `fallback.js` draws the same land from the same squares, simply: `show(true, true)` means for good, then it refines
+  up to level 12 as you come near, with rivers as ribbons, so that towns, roads and people still stand on it. Until the globe is ready it shows the planet in six coarse squares.
+- **Fading things in and out** (`shaders/fade.js`): `thinned(share)` in the shader and `soften(renderer, material)` on the material. A thing that stands is thinned over the samples of a pixel where the screen has several,
+  and in a fine pattern where it has one. Standing things never use blending: they would need sorting.
+- **The hour**: an hour that is held is tied to the place looked at when it is chosen, after a jump and at the end of a flight, never while the camera moves: carrying the sun along flipped day and night at the poles.
+- `opts.trade === false` hides trade threads and travellers; roads stay, because they are part of the land.
+- The compass (`ui/compass.js`) is a panel like the others; a tap turns north up.
 
 ## Who gives what, fifth round (each of globe, town, region, flows, near writes one paragraph; read the others')
 
@@ -422,8 +432,7 @@ height; nothing grows with the camera. The colour of woods from afar is the glob
   between 1.1 and 1.6 km, and seen from above always before they begin to fade, since paint fades softly and a standing thing only in dots. The cloth is there from 190 km, in full from 80 km.
 - `tests/viewer_region.mjs` measures the shapes and every bridge of a recording without a browser. The probe's `up` of a house or mill counts its walls, which go on down into the ground (and up to .6 m of a mill's into the bank).
 - `ctx.region`: `town(uid)` -> `{uid, dir, X, Z, up, radius (m), plan, counts}` or null, `counts[cat]` being how many of each category stand now (fractions while one is going up); `yard(uid, design, copy)` ->
-  `{x, z, up, yaw, kind, r}`; `place(uid, x, z, out)`, `home(uid, out)` -> unit vector; `kindOf(design)` (= `sortOf`); `settled(uid)`; `stats`. There is no `K` any more.
-- I no longer use `laying` and `hearthOf`: the last lines of `town.js` that hand them on, and `town_old.js`, can go. So can `course.js` and `layers/ground.js`, which nobody imports.
+  `{x, z, up, yaw, kind, r}`; `place(uid, x, z, out)` -> unit vector; `kindOf(design)` (= `sortOf`); `settled(uid)`; `stats`. There is no `K` any more.
 
 ## Town plans (`viewer/js/town.js`): owner "town"
 

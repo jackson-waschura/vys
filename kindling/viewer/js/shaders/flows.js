@@ -27,7 +27,7 @@ void main() {
   float wide = max(half_ * M, .75 * px) + .5 * px; vec3 flat_ = normalize(cross(d, along)), seen = normalize(cross(V, along)); if (dot(flat_, seen) < 0.) seen = -seen;
   rel += normalize(mix(seen, flat_, smoothstep(.5, 2., half_ * M / px))) * side * wide * miter + d * lean * M;
   rel += d * min(dist * .0014, 1.5 * M);                              // the ground far off is drawn a little coarser than it is: stay on top of it
-  rel *= 1. - uNear * M / max(dist, 4. * M) - uFarther;
+  rel *= 1. - (uNear + min(abs(lean) * 1.2, 1.5)) * M / max(dist, 4. * M) - uFarther;       // where the ground is steep it bulges between the points of the road: nearer to the eye, at the same place in the picture
   vQ = vec2(side * wide / px, wide / px); vRel = rel; gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
 /** How much of a pixel is covered at y pixels from the middle of a strip that is `wide` pixels from middle to its outermost edge. */
@@ -79,10 +79,10 @@ void main() {
   vRel = aAt.xyz + (f * p.x + u * p.y + s * p.z) * M; vN = f * n.x + u * n.y + s * n.z; vD = up; vObj = position; vFolk = aC.rgb; vS = vec4(aC.a, 0., 1., aUp.w * .8); vT = vec4(.3, 0., 10., 0.); vP = vec4(aPart.yz, position.y + 1.2, n.y); vPart = aPart.x; vThere = aAt.w;
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * vRel, 1.);
 }`;
-export const ROLL_FRAG = Region.BUILD_FRAG.replace(/void main\(\)\s*{/, `flat in float vThere; ${FLAT}
+export const ROLL_FRAG = Region.BUILD_FRAG.replace('float there = 1.;', '').replace(/void main\(\)\s*{/, `flat in float vThere; ${FLAT}
 void main() {
-  if (vThere < .995 && vThere <= fract(52.9829 * fract(dot(floor(gl_FragCoord.xy), vec2(.06711, .00584))))) discard;
-  if (uFlat > .5) { gl_FragColor = vec4(1.); return; }`);
+  float there = thinned(vThere);
+  if (uFlat > .5) { gl_FragColor = vec4(vec3(1.), there); return; }`);
 
 /** People on the move: a stroke of dye that grows from where they set out to where they arrive. */
 export const MARCH_VERT = lineVert('flat out vec4 vT; flat out vec3 vC; flat out float vPx, vKm; out float vDay;', `vT = vec4(Q.xyz, R.w); vC = folkDye(R.x); vDay = dayAt(d); vT.w *= vFace; half_ = min((Q.y > .5 ? 7. : 5.) * px, R.y / 300. * .08) / M; vPx = half_ * M / px; vKm = half_ * M * 300000.;`);
@@ -152,16 +152,16 @@ export const MARK_FRAG = `precision highp float; ${NOISE_GLSL}${SMALL}
 uniform float uTime; in vec2 vQ; flat in vec4 vM, vC; in float vDay;
 float ring(float r, float at, float w) { float x = (r - at) / w; return exp(-x * x); }
 void main() {
-  int k = int(vM.x + .5); float age = vM.y, s = vM.z, seed = vM.w, r = length(vQ), th = atan(vQ.y, vQ.x), aa = 1.5 / vC.w, dark = 1. - vDay, a = 0., glow = 0.;
+  int k = int(vM.x + .5); float age = vM.y, s = vM.z, seed = vM.w, r = length(vQ), th = atan(vQ.y, vQ.x), aa = 1.5 / vC.w, dark = 1. - vDay, a = 0., glow = 0.;            // fine: how wide a drawn line is, however large the sign: a wide ring lies like a stain on the land
   if (r > 1.) discard;
-  vec3 np = vec3(vQ * 2.2, seed * 16.), c = vC.rgb; float n = noise(np).w, n2 = noise(np * 2.7).w, n3 = noise(np * 7.).w, open = 1. - pow(1. - age, 3.);
+  vec3 np = vec3(vQ * 2.2, seed * 16.), c = vC.rgb; float fine = min(.02, 2.6 / vC.w), n = noise(np).w, n2 = noise(np * 2.7).w, n3 = noise(np * 7.).w, open = 1. - pow(1. - age, 3.);
   if (k == 0) {                                  // something made or begun: a bloom of gold thread
     float R = .22 + .62 * open, spokes = pow(.5 + .5 * cos(th * 12. + seed * 6.), 5.);
-    a = ring(r, R, .022 + aa) * .9 + ring(r, R * .62, .016 + aa) * .5 + spokes * smoothstep(R, R * .55, r) * smoothstep(R * .22, R * .4, r) * .75 + smoothstep(.12, .05, r) * .9; a *= pow(1. - age, .8);
+    a = ring(r, R, fine + aa * .5) * .9 + ring(r, R * .62, fine * .8 + aa * .5) * .5 + spokes * smoothstep(R, R * .55, r) * smoothstep(R * .22, R * .4, r) * .75 + smoothstep(.12, .05, r) * .9; a *= pow(1. - age, .8);
     c = mix(c, vec3(1.,.93,.72), .35 * spokes + smoothstep(.12, .0, r)); glow = .9;
   } else if (k == 1) {                          // the ground shakes: rings run outwards for as long as you look
-    float z = 0.; for (int i = 0; i < 4; i++) { float p = fract(uTime * .30 + float(i) * .25); z += ring(r * (1. + n * .05), p, .012 + aa + p * .012) * (1. - p) * (1. - p); }
-    float crack = smoothstep(.05 + aa, .0, abs(noise(vec3(vQ * 1.6, seed * 9. + 2.)).w)) * smoothstep(.26, .06, r); a = max(z, crack * .6) * (1. - age * .8); c = mix(vec3(.20,.13,.13), vec3(.62,.24,.14), smoothstep(.3, 0., r)); glow = .15;
+    float z = 0.; for (int i = 0; i < 4; i++) { float p = fract(uTime * .30 + float(i) * .25); z += ring(r * (1. + n * .05), p, min(.0035, fine * .4) + aa * .4) * (1. - p) * (1. - p); }                // fine lines of ink: broad ones lay like a stain on land and sea
+    float crack = smoothstep(min(.05, fine * 1.2) + aa, .0, abs(noise(vec3(vQ * 1.6, seed * 9. + 2.)).w)) * smoothstep(.26, .06, r); a = max(z, crack * .6) * (1. - age * .8); c = mix(vec3(.20,.13,.13), vec3(.62,.24,.14), smoothstep(.3, 0., r)); glow = .15;
   } else if (k == 2) {                          // fire: a ragged burnt patch with a living edge
     float R = .25 + .55 * sqrt(age), e = r + n * .30 + n2 * .16, burnt = smoothstep(R + .02, R - .22, e) * (.86 + .3 * n2 + .2 * n3); float edge = ring(e, R - .03, .05 + aa) * (1. - age) * sat(.62 + n3 * .9);
     float flick = .82 + .18 * sin(uTime * 7. + n3 * 5.); a = max(burnt * .72 * (1. - age * .6), edge); c = mix(vec3(.13,.09,.09), mix(vec3(.86,.27,.07), vec3(1.,.70,.28), sat(n3 + .4)) * flick, edge / max(a, .01)); glow = edge;
@@ -178,9 +178,9 @@ void main() {
     float R = .16 + .50 * open, fing = noise(vec3(cos(th), sin(th), seed * 4.) * 2.6).w * .30 + noise(vec3(cos(th), sin(th), seed * 7.) * 6.).w * .12, e = r - fing, in0 = smoothstep(R, R - .05 - aa, e); float dry = ring(e, R - .03, .03 + aa);
     a = (in0 * (.62 - .25 * age) + dry * .3) * pow(1. - age, .6); c = mix(c, c * .55, dry);
   } else if (k == 7) {                          // where a stone fell
-    float flash = exp(-age * 26.), R = .12 + .80 * open; a = ring(r, R, .02 + aa + .03 * age) * (1. - age) + smoothstep(.30, .05, r + n * .10) * .85 * (1. - age * .4) + flash; c = mix(mix(vec3(.17,.10,.09), vec3(1.,.55,.18), smoothstep(.22, .0, r) * (1. - age)), vec3(1.,.96,.85), sat(flash * 1.4)); glow = flash + smoothstep(.22, 0., r) * (1. - age);
+    float flash = exp(-age * 26.), R = .12 + .80 * open; a = ring(r * (1. + n * .04), R, fine + aa * .5) * (1. - age) + smoothstep(.30, .05, r + n * .10) * .85 * (1. - age * .4) + flash; c = mix(mix(vec3(.17,.10,.09), vec3(1.,.55,.18), smoothstep(.22, .0, r) * (1. - age)), vec3(1.,.96,.85), sat(flash * 1.4)); glow = flash + smoothstep(.22, 0., r) * (1. - age);
   } else if (k == 8) {                          // blows struck
-    float z = 0.; for (int i = 0; i < 4; i++) { float an = seed * 6. + float(i) * .83 + (i > 1 ? .5 : 0.), h = hash1(seed * 31. + float(i)); vec2 u = vec2(cos(an), sin(an)), q = vec2(dot(vQ, u), dot(vQ, vec2(-u.y, u.x)) + (h - .5) * .24), l = vec2(.62 + .2 * h, .045); z = max(z, smoothstep(1., .55, length(q / l)) * smoothstep(0., .12, age * 3. - float(i) * .22 + .15)); }
+    float z = 0.; for (int i = 0; i < 4; i++) { float an = seed * 6. + float(i) * .83 + (i > 1 ? .5 : 0.), h = hash1(seed * 31. + float(i)); vec2 u = vec2(cos(an), sin(an)), q = vec2(dot(vQ, u), dot(vQ, vec2(-u.y, u.x)) + (h - .5) * .24), l = vec2(.62 + .2 * h, .045); z = max(z, smoothstep(1., .78, length(q / l)) * smoothstep(0., .12, age * 3. - float(i) * .22 + .15)); }
     float spat = smoothstep(.62, .72, n3 + .5) * smoothstep(.9, .3, r); a = max(z, spat * .6) * (1. - age); c = mix(vec3(.50,.07,.07), vec3(.97,.88,.74), z * smoothstep(.8, 1., z) * .5); glow = .25;
   } else if (k == 9) {                          // a people parts: a seam tears
     vec2 u = vec2(cos(seed * 6.28), sin(seed * 6.28)); float x = dot(vQ, u), y = dot(vQ, vec2(-u.y, u.x)) + n * .16 + n3 * .05, gap = .02 + .20 * open * (1. - x * x); float tear = smoothstep(gap + aa, gap - aa, abs(y)) * smoothstep(1., .7, abs(x)), st = smoothstep(.35, .6, abs(fract(x * 11.) - .5) * 2.) * ring(abs(y), gap + .06, .035 + aa); a = max(tear * .85, st * .8) * (1. - age) * step(r, .95); c = mix(c, vec3(.15,.09,.10), tear);

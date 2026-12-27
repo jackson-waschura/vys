@@ -5,6 +5,7 @@ import { RELIEF, M } from '../grid.js';
 import { FIELD_GLSL } from '../textures.js';
 import { NOISE_GLSL, LIGHT_GLSL } from './globe-common.js';
 import { CLOTH_GLSL } from '../paint.js';
+import { FADE_GLSL } from './fade.js';
 
 const f = x => x.toExponential(9);
 const MATH = /* glsl */`
@@ -12,9 +13,7 @@ const MATH = /* glsl */`
 #define RELIEF ${f(RELIEF)}
 float sat(float x) { return clamp(x, 0., 1.); }
 float hash1(float x) { return fract(sin(x * 12.9898) * 43758.5453); }
-float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-/** Dissolves pixel by pixel: true where a thing that is there to the share a is to be left out. */
-bool gone(float a) { return a < .996 && fract(52.9829 * fract(dot(floor(gl_FragCoord.xy), vec2(.06711, .00584)))) >= a; }`, VMATH = MATH.replace(/\/\*\* Diss[\s\S]*/, '');
+float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`, VMATH = MATH;
 /** Colours that a thing keeps whether it stands or is painted. */
 const COLOURS = /* glsl */`
 vec3 roofOf(float seed, float wealth, vec3 folk) {
@@ -93,7 +92,7 @@ void main() {
 }`;
 
 export const BUILD_FRAG = `precision highp float;
-${MATH}${LIGHT_GLSL}${COLOURS}
+${MATH}${LIGHT_GLSL}${COLOURS}${FADE_GLSL}
 uniform float uTime, uPxM, uAlone;
 in vec3 vRel, vN, vD, vObj; flat in vec3 vFolk; flat in vec4 vS, vT; in vec4 vP; flat in float vPart;
 #ifdef OPENS
@@ -103,10 +102,11 @@ flat in float vOpen;
 flat in float vFade;
 #endif
 void main() {
+  float there = 1.;
 #ifdef FADES
-  if (gone(vFade)) discard;
+  there = thinned(vFade);
 #endif
-  if (uAlone > .5) { gl_FragColor = vec4(1.); return; }
+  if (uAlone > .5) { gl_FragColor = vec4(vec3(1.), there); return; }
 #ifdef OPENS
   if (vOpen > .02 && vP.z > 1.1 + 1.2 * fract(sin(dot(floor(vObj.xz * 1.3), vec2(12.9, 78.2))) * 437.5) * .5 && vOpen > fract(52.9829 * fract(dot(floor(gl_FragCoord.xy), vec2(.06711, .00584))))) discard;
 #endif
@@ -157,7 +157,7 @@ void main() {
   vec3 c = light(mix(col, col * 1.12 + .03, far), mix(N, vD, far * .6), vD, mix(ao, 1., far));
   c += (vec3(1.,.50,.19) * (.045 * (1. - smoothstep(0., 7., vP.z)) + .018) + vec3(1.,.60,.27) * (.14 + .30 * fract(seed * 23.)) * far) * vS.z * dark * (1. - ruin);
   c += emit * mix(.10, 1., dark);
-  gl_FragColor = vec4(haze(c, vRel, vD, .4), 1.);
+  gl_FragColor = vec4(haze(c, vRel, vD, .4), there);
 }`;
 
 
@@ -237,13 +237,13 @@ void main() {
 
 /** Streets: one ribbon, piece after piece, mitred where two pieces meet and round at both ends. */
 export const STREET_VERT = `${CLOTH}
-in vec4 aA, aB, aC, aV;       // from x z, to x z | mitres there, 1 = across | slot width category index | metres along, there and here, seed, ends (1 begins, 2 ends)
+in vec4 aA, aB, aC, aV;       // from x z, to x z | mitres there, 1 = across | slot width category index | metres along, there and here, seed, ends (1 begins, 2 ends, + 4 x (1 + index of the next piece): it ends here until that is there)
 out vec3 vQ; flat out vec4 vI; flat out vec4 vB;
 void main() {
   Town t = town(aC.x); float n = countOf(t, aC.z), alive = sat(n - aC.w), was = sat(n * t.a.x - aC.w), vis = max(alive, was * (1. - t.a.y)) * t.show;
   if (vis <= .003 || uOnly > -.5 && abs(uOnly - 5.) > .1) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float half_ = aC.y * .5, seen = max(half_, uTexel * .6), out_ = seen * 1.3 + uTexel, e = position.x + .5; vec2 a = aA.xy, b = aA.zw, d = normalize(b - a + 1e-5);
-  float first = step(.5, mod(aV.w, 2.)), last = step(1.5, aV.w), past = (e < .5 ? -first : last) * out_;
+  float first = step(.5, mod(aV.w, 2.)), last = max(step(1.5, mod(aV.w, 4.)), step(3.5, aV.w) * step(max(n, n * t.a.x) - floor(aV.w / 4.) + 1., .5)), past = (e < .5 ? -first : last) * out_;
   vec2 p = mix(a, b, e) + mix(aB.xy, aB.zw, e) * (position.y * 2. * out_) + d * past; float s = mix(aV.x, aV.y, e) + past;
   vQ = vec3(position.y * 2. * out_, s, first > .5 && e < .5 || last > .5 && e > .5 ? 1. : 0.); vI = vec4(seen, half_ / seen * vis, first > .5 ? aV.x : -1e6, last > .5 ? aV.y : 1e6); vB = vec4(aV.z, max(uTexel, uFine), t.b.z, t.c.y);
   gl_Position = lie(t, p);
@@ -369,12 +369,12 @@ void main() {
   vRel = rel; vN = X * nn.x + d * nn.y + Z * nn.z; vD = d; vCol = col; vY = position.y / uTall; vW = vec2(F0.g, seed);
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
-export const TREE_FRAG = `precision highp float; ${MATH}${LIGHT_GLSL}
+export const TREE_FRAG = `precision highp float; ${MATH}${LIGHT_GLSL}${FADE_GLSL}
 in vec3 vRel, vN, vD, vCol; in float vY; flat in vec2 vW; flat in float vFade; uniform float uAlone;
 void main() {
-  if (gone(vFade)) discard; if (uAlone > .5) { gl_FragColor = vec4(1.); return; }
+  float there = thinned(vFade); if (uAlone > .5) { gl_FragColor = vec4(vec3(1.), there); return; }
   vec3 N = normalize(vN); float up = dot(N, vD); vec3 col = mix(vCol, vec3(.940,.945,.950), smoothstep(.42, .62, vW.x + (vW.y - .5) * .08) * smoothstep(.05, .6, up) * .9);
-  col *= .9 + .22 * smoothstep(0., 1., up); gl_FragColor = vec4(haze(light(col, N, vD, mix(.66, 1.05, sat(vY))), vRel, vD, .4), 1.);
+  col *= .9 + .22 * smoothstep(0., 1., up); gl_FragColor = vec4(haze(light(col, N, vD, mix(.66, 1.05, sat(vY))), vRel, vD, .4), there);
 }`;
 /** Trees in the ground cloth: crowns where they are too small to stand (CROWN), and the shadows of all. */
 export const STAMP_VERT = `${FIELD_GLSL}${VMATH}${CLOTH_GLSL}${TREE_SHARED}${TALL}${TREE_ATTR}

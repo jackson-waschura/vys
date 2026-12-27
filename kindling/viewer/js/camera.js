@@ -32,7 +32,7 @@ const even = x => { const r = .36, f = t => r * t * t * t * (1 - t / 2); return 
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 export const zoomOf = km => clamp(Math.log(FAR_KM / km) / Math.log(FAR_KM / NEAR_KM), 0, 1);
 
-/** East along the ground at `dir`. On the very pole, where there is none, the same choice as anchorAt() in app.js. */
+/** East along the ground at `dir`. On the very pole, where there is none, always the same choice. */
 export function eastAt(dir, out) {
   out.set(-dir.y, dir.x, 0);
   return out.lengthSq() < 1e-12 ? out.set(0, 1, 0) : out.normalize();

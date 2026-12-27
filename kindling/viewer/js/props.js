@@ -176,18 +176,25 @@ const LOW = {
   cart(s) { s.box(0, .5, 0, 3.2, 1.3, 1.7, PART.load, PART.load, .8); s.box(3.7, .4, 0, 2.2, 1.2, .75, PART.trunk); }
 };
 /** A bridge with its ramps, or a landing for a ferry, as one mesh. Metres: x over the water, z along it, y up from the water's level.
- *  o: {kind, sea, length, half: half the width, deck: height, bed: five heights under it, ramps: two lists of [x, y, z, ground], stone, steep: how far each end of a landing slopes} */
+ *  o: {kind, sea, length, half: half the width, deck: height, bed: five heights under it, ramps: two lists of [x, y, z, ground], foot: half the width where a ramp meets the road, stone, under: for each landing its places from the land outwards, [x, ground]} */
 export function span(o) {
   const s = new Shape(), w = o.half, K = o.stone ? S : T, rail = (a, b) => { for (const y of o.stone ? [] : [.55, 1]) s.beam([a[0], a[1] + y, a[2]], [b[0], b[1] + y, b[2]], .11, T); if (o.stone) wallOf(a, b, -.1, .85, .32); s.box(a[0], a[1] - .2, a[2], o.stone ? .5 : .17, o.stone ? 1.2 : 1.32, o.stone ? .5 : .17, K); };
   const wallOf = (a, b, lo, hi, thick, lo2 = lo) => { const dx = b[0] - a[0], dz = b[2] - a[2], l = Math.hypot(dx, dz) || 1, nx = -dz / l * thick / 2, nz = dx / l * thick / 2, P = (p, k, y) => [p[0] + nx * k, p[1] + y, p[2] + nz * k]; s.quad(P(a, 1, lo), P(b, 1, lo2), P(b, 1, hi), P(a, 1, hi), K); s.quad(P(b, -1, lo2), P(a, -1, lo), P(a, -1, hi), P(b, -1, hi), K); s.quad(P(a, 1, hi), P(b, 1, hi), P(b, -1, hi), P(a, -1, hi), K); };
   if (o.kind !== 'bridge') {                                   // a landing: planks from the bank down to the water, on posts, and two posts to tie up at
-    for (const e of o.sea ? [-1] : [-1, 1]) { const x0 = o.sea ? -(o.back || 4) - 1 : e * (o.length / 2 + 3), x1 = o.sea ? 7 : e * (o.length / 2 - Math.min(5, o.length * .12)), y0 = Math.max(o.shore?.[e < 0 ? 0 : 1] ?? .6, .35) + .08, a = Math.min(x0, x1), b = Math.max(x0, x1), ya = a === x0 ? y0 : .35, yb = a === x0 ? .35 : y0; s.quad([a, ya, w], [b, yb, w], [b, yb, -w], [a, ya, -w], T); for (const z of [w, -w]) { wallOf([a, ya, z], [b, yb, z], -.28, .02, .14); s.box(x1, -2.5, z, .24, 3.9, .24, T); s.box((x0 + x1) / 2, -2.5, z, .22, 3, .22, T); } }
+    // the deck lies over the ground wherever that is, never falls steeply, and ends low over the water; `under`: [x, ground] along it, landwards first
+    for (const [e, under] of o.under.entries()) {
+      const n = under.length, y = under.map(p => p[1] + .12); for (let i = n - 2; i >= 0; i--) y[i] = Math.max(y[i], y[i + 1]); for (let i = 1; i < n; i++) y[i] = Math.max(y[i], .5, y[i - 1] - .30 * Math.abs(under[i][0] - under[i - 1][0]));
+      for (let i = 0; i + 1 < n; i++) {
+        const k = under[i][0] < under[i + 1][0] ? i : i + 1, l = i + i + 1 - k, a = under[k][0], b = under[l][0]; s.quad([a, y[k], w], [b, y[l], w], [b, y[l], -w], [a, y[k], -w], T);
+        for (const z of [w, -w]) { wallOf([a, y[k], z], [b, y[l], z], -.28, .02, .14); const last = i === n - 2, x = under[i + 1][0], foot = Math.min(under[i + 1][1], -.4) - 1.2; if (last || i % 2 && under[i + 1][1] < y[i + 1] - .3) s.box(x, foot, z, .24, y[i + 1] - foot + (last ? .9 : 0), .24, T); }
+      }
+    }
     return plainOf(s);
   }
   // the middle line from the foot of one ramp to the foot of the other; at each point the ground under it and whether water is there
   const [A, B] = o.ramps.length === 2 && o.ramps[0].length && o.ramps[1].length ? o.ramps : [[[-o.length / 2, o.deck, 0, o.deck - 1]], [[o.length / 2, o.deck, 0, o.deck - 1]]], line = [...A].reverse().map(p => [...p]), L = line[line.length - 1], N = B[0], n = Math.max(1, Math.min(9, Math.round(Math.hypot(N[0] - L[0], N[2] - L[2]) / (o.stone ? 9 : 5.5))));
   const first = line.length - 1; for (let i = 1; i < n; i++) { const t = i / n, b = o.bed[Math.round(t * 4)]; line.push([L[0] + (N[0] - L[0]) * t, L[1] + (N[1] - L[1]) * t, L[2] + (N[2] - L[2]) * t, b]); } const last = line.length; for (const p of B) line.push([...p]);
-  const side = line.map((p, i) => { const a = line[Math.max(0, i - 1)], b = line[Math.min(line.length - 1, i + 1)], dx = b[0] - a[0], dz = b[2] - a[2], l = Math.hypot(dx, dz) || 1; return [-dz / l * w, dx / l * w]; }), at = (i, k, y = 0) => [line[i][0] + side[i][0] * k, line[i][1] + y, line[i][2] + side[i][1] * k];
+  const foot = o.foot || w, side = line.map((p, i) => { const a = line[Math.max(0, i - 1)], b = line[Math.min(line.length - 1, i + 1)], dx = b[0] - a[0], dz = b[2] - a[2], l = Math.hypot(dx, dz) || 1, W = i && i < line.length - 1 ? w : line.length > 3 ? foot : w; return [-dz / l * W, dx / l * W]; }), at = (i, k, y = 0) => [line[i][0] + side[i][0] * k, line[i][1] + y, line[i][2] + side[i][1] * k];
   for (let i = 0; i + 1 < line.length; i++) {
     const wet = i >= first && i < last, j = i + 1, top = [at(i, 1), at(j, 1), at(j, -1), at(i, -1)]; s.quad(...top, wet && !o.stone ? T : PART.earth);
     if (!wet) { for (const k of [1, -1]) { const lo = p => Math.min(-.3, line[p][3] - line[p][1] - 1.2); const a = at(i, k), b = at(j, k); if (k > 0) s.quad([a[0], a[1] + lo(i), a[2]], [b[0], b[1] + lo(j), b[2]], b, a, S); else s.quad([b[0], b[1] + lo(j), b[2]], [a[0], a[1] + lo(i), a[2]], a, b, S); if (line[i][1] - line[i][3] > .9 && line[j][1] - line[j][3] > .5) rail(at(i, k * .94), at(j, k * .94)); } continue; }

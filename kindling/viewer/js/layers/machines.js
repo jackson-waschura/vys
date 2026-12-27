@@ -195,7 +195,6 @@ export function create(ctx) {
   return {
     update(vw, dt) {
       const dist = rig.dist / M / 1000;                                        // km
-      if (view.land) source.set(view.land);
       if (!view.a || !source.now || !data.designs.length || !data.mats.length || dist > FAR * (group.visible ? 1.1 : 1)) { if (group.visible || machines.length || busy) clear(); uid = -1; return; }
       if (!yard) kit();
       if (tick++ % 12 === 0 || uid < 0 && !busy) {
@@ -218,7 +217,8 @@ export function create(ctx) {
       for (const m of machines) {
         m.come = still() ? 1 : cl(m.come + (m.leaving ? -dt : dt) * 1.6, 0, 1); if (m.leaving && m.come <= 0) gone = true; const t = far * m.come;
         if (Math.abs(t - m.there) > .01 || t !== m.there && (t === 0 || t === 1)) { m.there = t; m.part.misc.array[m.slot * 4 + 2] = t; m.part.misc.needsUpdate = true; if (m.pit) { m.pit.misc.array[2] = t; m.pit.misc.needsUpdate = true; m.pit.count(t > 0 ? 1 : 0); } }
-        m.fast += (m.goal - m.fast) * e; m.fire += (m.goalFire - m.fire) * e; m.frost += (m.goalFrost - m.frost) * e; m.T += dt * m.fast;
+        m.fast += (m.goal - m.fast) * e; m.fire += (m.goalFire - m.fire) * e; m.frost += (m.goalFrost - m.frost) * e; m.T += dt * m.fast; if (still()) { m.fast = m.goal; m.fire = m.goalFire; m.frost = m.goalFrost; m.T = time * m.fast; }          // one picture alone: by the clock, not by how many came before
+       
         B.state(m.row, m.T, m.fast, .15 + .85 * m.fire, m.frost); m.m.pose(m.T, B.data, B.at(m.row));
         drive(puffs, m.rows, m.m, m.T, time + m.row * 3.1, m.fast * t, m.fire * t, m.frost, dark);
         for (const l of m.lights) { if (l.torch && dark < .02) continue; l.near = Math.hypot(m.x - W.focus[0], m.z - W.focus[2]); order.push(l); }
