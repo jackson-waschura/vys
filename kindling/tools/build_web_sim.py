@@ -51,6 +51,8 @@ def main():
         m, info = sim.module(cfg, whole=not a.packages)
     except ir.Unsupported as e:
         sys.exit(f"build_web_sim: {e}")
+    from kindling.economy.needs import OPEN_FIRE
+    info["book"]["open_fire"] = OPEN_FIRE            # what viewer/sim/book.js calls a furnace must be hotter
     print(f"{cfg}\nrules from {info['source']}: {', '.join(info['packages'])}; read in {time.time() - t:.0f} s", flush=True)
     t = time.time()
     lay = m.build(out / "kindling.wasm", names=a.debug, meta=info)

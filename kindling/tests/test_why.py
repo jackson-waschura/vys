@@ -250,6 +250,15 @@ def test_a_near_tie_counts_as_both():
     assert x.where[-1]["does"].tolist() == [0, 1 | 1 << 7, *[0] * 6]
 
 
+def test_a_lukewarm_hearth_is_no_smelter():
+    w = empty_world(CFG, jax.random.PRNGKey(0))
+    eff = jnp.zeros_like(w.lib.prof.effect).at[:2, :, 4].set(9.).at[:2, :, 2].set(1.)
+    s = w.sites.replace(alive=jnp.arange(8) < 2, machine=w.sites.machine.at[jnp.arange(2), 0].set(jnp.arange(2)), count=w.sites.count.at[:2, 0].set(1.))
+    w = w.replace(lib=w.lib.replace(prof=w.lib.prof.replace(effect=eff, temp=w.lib.prof.temp.at[0].set(700.).at[1].set(1100.))), sites=s)
+    x = rerun.carry_on(rerun.lane(w, rerun.change(), 1), CFG, 3, systems=SYSTEMS)
+    assert x.where[-1]["does"].tolist()[:2] == [1 << 2, 1 << 4]
+
+
 def test_changes_touch_one_thing(monkeypatch):
     monkeypatch.undo()
     w = empty_world(CFG, jax.random.PRNGKey(0))

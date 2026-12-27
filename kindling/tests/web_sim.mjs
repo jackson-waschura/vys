@@ -38,7 +38,7 @@ if (what === 'dump') {
       f('new.id')[r] = 5 + r; f('new.step')[r] = m.step; f('new.maker_uid')[r] = 1; f('new.site_uid')[r] = 0;
       f('new.parent').set([r ? 5 : -1, -1], r * 2);
       for (let i = 0; i < 120; i++) { v[0][r * 120 + i] = i * 7 % 5; v[1][r * 120 + i] = i % 3; v[2][r * 120 + i] = i % 6; f('new.prof.omega')[r * 120 + i] = Math.sin(i + r) * 9; }
-      for (let i = 0; i < 64; i++) f('new.prof.effect')[r * 64 + i] = Math.abs(Math.sin(i * 3 + r)) * (i % 8 === 2 + r ? 40 : 1);
+      for (let i = 0; i < 64; i++) f('new.prof.effect')[r * 64 + i] = Math.abs(Math.sin(i * 3 + r)) * (i % 8 === (r ? 4 : 2) ? r ? 4000 : 40 : 1);      // the second would melt most, but is too cool
       for (let i = 0; i < 8; i++) { f('new.prof.power')[r * 8 + i] = i === 2 ? 900.123 : 3.21; f('new.prof.temp')[r * 8 + i] = 20 + i / 3; }
       for (let i = 0; i < 48; i += 5) f('new.prof.mass')[r * 48 + i] = i * 1.2345;
       f('new.prof.life')[r] = 123.456; f('new.prof.crew')[r] = r; f('new.prof.burst')[r] = .00123456;
@@ -86,6 +86,23 @@ if (what === 'god') {
 if (what === 'words') {
   const { describeMaterial, describeDesign, describeAction } = await import('../viewer/sim/words.js'), [file] = rest, q = JSON.parse(fs.readFileSync(file));
   console.log(JSON.stringify({ mats: q.mats.map(p => describeMaterial(p, layout.names.props)), designs: q.designs.map(d => describeDesign(d.part, d, layout)), acts: q.acts.map(describeAction) }));
+}
+
+// a book fed by hand with places and peoples whose first names are the same
+if (what === 'names') {
+  const { Book } = await import('../viewer/sim/book.js'), q = JSON.parse(rest[0]), W = 6;
+  const b = new Book({ layout, f: () => q.xyz }, q.seed);
+  for (const [uid, cell, step] of q.sites) b.addSite(uid, cell, step, q.folk);
+  const name = u => b.sites.get(u).name, out = { sites: q.sites.map(s => name(s[0])) };
+  b.present = new Set(q.sites.map(s => s[0]));
+  out.near = q.weeks.map(w => b.near(q.cell, w));
+  b.sites.get(q.sites[0][0]).ended_step = 9;
+  b.sites.delete(q.sites[1][0]);
+  b.addSite(q.sites[1][0], 5, 10, q.folk);
+  out.after = name(q.sites[1][0]);
+  q.roots.forEach((r, i) => b.allegiance(Float32Array.from([i, 0, 50, q.folk, r, r]), 1, W, 13 * i));
+  out.peoples = q.roots.map(r => b.peoples.get(r).name);
+  console.log(JSON.stringify(out));
 }
 
 // the same history twice, back in time, and on again

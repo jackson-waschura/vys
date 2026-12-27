@@ -69,6 +69,12 @@ def _nest(a, n=4):
     return [_nest(v, n) for v in a] if a.ndim > 1 else [_r(v, n) for v in a]
 
 
+def useful(effect, temp):
+    """The effects of a machine that are of use to anyone: a charge no hotter than an open fire melts nothing."""
+    from ..economy.needs import melting
+    return np.asarray(melting(np.asarray(effect, np.float32), np.asarray(temp, np.float32)))
+
+
 def power_source(effect, power, fuel, crew):
     """What drives a machine, read off the workshop probes: what it does in still air tells hand and fire from water
     and wind."""
@@ -102,7 +108,7 @@ class Book:
         self.rose = {}                                # person uid -> event id
         self.root2pid, self.site2pid, self.present = {}, {}, set()
         self.steps_ended = {}                         # site uid -> step from a site_abandoned event
-        self._spots = None                            # (uids, unit vectors) of the living sites
+        self._spots = None                            # (uids, unit vectors, founding steps) of the living sites
         self.dropped = 0
         self.warned = set()
         self.buried = set()                           # uids whose leader_dies has been told
@@ -196,9 +202,13 @@ class Book:
     def add_site(self, uid, cell, founded, folk):
         uid = int(uid)
         if uid not in self.sites:
-            self.sites[uid] = {"name": names.site(uid, float(folk), self.seed), "cell": int(cell),
+            self.sites[uid] = {"name": self.site_name(uid, folk), "cell": int(cell),
                                "founded_step": int(founded), "ended_step": None, "folk": _r(folk)}
             self._touch("sites", uid)
+
+    def site_name(self, uid, folk):
+        """A place never takes the name of one where people still live."""
+        return names.unused(names.site, uid, float(folk), self.seed, {s["name"] for s in self.sites.values() if s["ended_step"] is None})
 
     def add_design(self, d):
         i = int(d["id"])
@@ -206,10 +216,11 @@ class Book:
             return
         prof, block = jax.tree.map(_finite, d["prof"]), d["design"]
         eff = np.asarray(prof.effect)
-        best = eff.max(0) * WORTH
+        use = useful(eff, prof.temp)
+        best = use.max(0) * WORTH
         src = power_source(eff, prof.power, prof.fuel, float(prof.crew))
         maker, step = int(d["maker_uid"]), int(d["step"])
-        name, what = self.call_it(maker, src, eff)
+        name, what = self.call_it(maker, src, eff, prof.temp)
         text = ""
         if self.describe_design:
             text = self._try("describe_design", self.describe_design, block, prof) or ""
@@ -218,7 +229,7 @@ class Book:
             unit = ["t crushed a week", "t cut a week", "thousand tonne-metres of water lifted a week", "kW of warmth",
                     "t smelted a week", "kW of pull", "t pressed a week", "t spun a week"][e]
             n = int((np.asarray(block.part) > 0).sum())
-            text = f"{n} parts" + (f"; up to {_r(eff[:, e].max(), 3)} {unit}" if best.max() > 0 else "")
+            text = f"{n} parts" + (f"; up to {_r(use[:, e].max(), 3)} {unit}" if best.max() > 0 else "")
         mass = np.asarray(prof.mass)
         flat = lambda x: [int(v) for v in np.asarray(x).reshape(-1)]
         self.designs[i] = {"id": i, "name": name, "text": text, "step": step, "site_uid": int(d["site_uid"]),
@@ -230,9 +241,9 @@ class Book:
                            "source": src, "what": what, "mass": {int(m): _r(mass[m], 3) for m in np.nonzero(mass > 0)[0]}}
         self._touch("designs", i)
 
-    def call_it(self, maker, src, eff):
+    def call_it(self, maker, src, eff, temp):
         """(name, plain kind) of a machine: whose it is, what drives it, and the work it saves people the most of."""
-        best = np.asarray(eff).max(0) * WORTH
+        best = useful(eff, temp).max(0) * WORTH
         what = f"{src} {_MAKES[I.EFFECTS[int(best.argmax())]] if best.max() > 0 else 'contraption'}".strip()
         k = self.made[maker, what]
         self.made[maker, what] += 1
@@ -418,7 +429,7 @@ class Book:
             if heir is None:
                 folk = max(tops[t], key=lambda z: z[1])[2]
                 heir = t if t not in self.peoples else max(self.peoples) + (1 << 24)
-                self.peoples[heir] = {"name": names.people(heir, folk, self.seed), "folk": _r(folk), "founded_step": step,
+                self.peoples[heir] = {"name": names.unused(names.people, heir, float(folk), self.seed, {p["name"] for p in self.peoples.values()}), "folk": _r(folk), "founded_step": step,
                                       "ended_step": None, "roots": [], "from": tally.most_common(1)[0][0] if tally else None}
             self.peoples[heir]["roots"].append([step, t])
             self.changed.add("peoples")
@@ -610,7 +621,7 @@ class Book:
              "god_act": ("A hand from outside", e.get("_said") or "Something changed that no cause on this planet explains."),
              }.get(k)
         if t is None or k == "god_act":
-            near = f"damages {where}" if e["site_uid"] >= 0 and k in _NATURE else self._near(e["cell"])
+            near = f"damages {where}" if e["site_uid"] >= 0 and k in _NATURE else self._near(e["cell"], e["step"])
             word = {"freeze": "hard freeze", "fire": "wildfire", "quake": "earthquake", "meteor": "meteor strike"}.get(k, k)
             t = (f"{t[0]} {near}", t[1]) if t else (f"{word} {near}", f"{word} {near}.")
             if k == "god_act" and e["uid"] >= 0:
@@ -620,15 +631,18 @@ class Book:
         title, text = (s[0].upper() + s[1:] for s in t)
         return title, f"{y[0].upper() + y[1:]}. {text}"
 
-    def _near(self, cell):
-        """Where on the map, in terms of the closest living site."""
+    def _near(self, cell, step):
+        """Where on the map, in terms of the closest living site that stood in that week: a season's events are told at its
+        end, when others may have been founded."""
         if cell < 0 or not self.present or self.cfg is None:
             return "in the wilds"
         xyz = make_grid(self.cfg.n_face).xyz
         if self._spots is None:
             us = np.array(sorted(self.present))
-            self._spots = us, xyz[[self.sites[int(u)]["cell"] for u in us]]
-        d = self._spots[1] @ xyz[cell]
+            self._spots = us, xyz[[self.sites[int(u)]["cell"] for u in us]], np.array([self.sites[int(u)]["founded_step"] for u in us])
+        d = np.where(self._spots[2] <= step, self._spots[1] @ xyz[cell], -np.inf)
+        if not np.isfinite(d).any():
+            return "in the wilds"
         i = int(d.argmax())
         u, d = int(self._spots[0][i]), float(d[i])
         km = math.acos(min(max(d, -1.), 1.)) * K.RADIUS_KM

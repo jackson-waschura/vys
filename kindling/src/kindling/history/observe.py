@@ -329,7 +329,13 @@ def site_power(w):
     c, d = jnp.clip(s.cell, 0), jnp.clip(s.machine, 0)
     wt = _weather_weights(w.water.speed[c], w.sky.wind[c], w.sky.temp[c])
     n = jnp.where((s.machine >= 0) & s.alive[:, None], s.count, 0.)
-    could = jnp.einsum("sp,skpe->ske", wt, prof.effect[d]) * n[..., None]
+    could = jnp.einsum("sp,skpe->ske", wt, prof.effect[d])
+    try:
+        from ..economy.needs import melting
+        could = melting(could, jnp.einsum("sp,skp->sk", wt, prof.temp[d]))          # a lukewarm hearth has no part in what was smelted
+    except ImportError:
+        pass
+    could = could * n[..., None]
     done = jnp.where(could > 0, s.output[:, None] / jnp.maximum(could.sum(1, keepdims=True), 1e-9), 0.).max(-1)
     return (n * jnp.einsum("sp,skp->sk", wt, prof.power[d]) * jnp.clip(done, 0, 1)).sum(1) / 1e3
 

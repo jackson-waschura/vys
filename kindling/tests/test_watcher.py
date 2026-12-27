@@ -209,6 +209,70 @@ def test_a_place_that_lives_by_one_good():
     assert not [e for f in range(20) for e in season(b, f, frames(.1)) if e["story"] == "one_good"]
 
 
+def test_who_ate_is_counted_over_the_years():
+    """The number of people in 'For three years ...' is the usual one of those years, not that of the last day."""
+    def told(size):
+        b = full()
+        town = lambda n: dict(uid=0, pop=n, led=10, sells=0, sole=.9, sold=.5, food_in=.8, farmers=.1)
+        return [e for f, n in enumerate(size) for e in season(b, f, rows(town(n), dict(uid=1, pop=60, led=10))) if e["story"] == "one_good"]
+    e, = told([30] * 11 + [55])
+    assert "what the 30 or so people of" in e["text"]
+    assert not told([25] * 11 + [55])                          # another place by now
+    assert len(told([25] * 11 + [55] * 12)) == 1               # told once that has held
+
+
+def test_a_machine_bursting_again_and_again_is_one_story():
+    b = full()
+    b.designs[2], b.designs[3] = design(2, 10, 1.), design(3, 10, 1.)
+    say(b, 20, ("machine_built", 0, 2, 0, .5))
+    weeks, told = [100 + 30 * i for i in range(10)], []
+    for f in range(1, 110):
+        n = len(b.events)
+        for s in weeks:
+            if 13 * (f - 1) < s <= 13 * f:
+                say(b, s, ("machine_burst", 0, 2, 0, .4))
+        if f == 12:
+            say(b, 150, ("machine_burst", 1, 2, 1, .4), ("machine_burst", 0, 3, 0, .4))       # another place, another machine
+        season(b, f, rows(dict(uid=0, pop=200, d0=2, n0=3), dict(uid=1, pop=150)))
+        told += [e for e in b.events[n:] if e["kind"] == "machine_burst"]
+    assert [e.get("story") for e in told] == [None, None, None, "bursts", "bursts", "bursts_over"]
+    first, _, _, a, c, end = told
+    assert "three times" in a["text"] and "eight times" in c["text"] and "three copies" in c["text"]
+    assert "ten times" in end["text"] and "From year 2 to year 8" in end["text"] and end["step"] > weeks[-1] + 520 and first["id"] in end["causes"]
+    assert sum(x[2] == EV["machine_burst"] for x in b.notices) == 9          # each is still on record, week by week
+    later, = say(b, 2000, ("machine_burst", 0, 2, 0, .4))                    # years after, it is news again
+    assert "story" not in later
+
+
+def test_a_row_of_bursts_ends_with_the_place():
+    b = full()
+    b.designs[2] = design(2, 10, 1.)
+    say(b, 20, ("machine_built", 0, 2, 0, .5))
+    for i in range(4):
+        say(b, 100 + i, ("machine_burst", 0, 2, 0, .4))
+    told = [e for f in range(8, 20) for e in season(b, f, rows(*[dict(uid=0, pop=200)] * (f < 12), dict(uid=1, pop=150)))]
+    assert [e["story"] for e in told if e["kind"] == "machine_burst"] == ["bursts", "bursts_over"]
+    assert "has none left" in told[0]["text"] and "Nobody lives at" in told[-1]["text"] and not b.warned
+
+
+def test_a_machine_too_cool_to_melt_is_best_at_something_else():
+    from kindling.economy import needs
+    assert links.OPEN_FIRE == needs.OPEN_FIRE
+    d = design(2, 0, 50., effect=words.SMELT)
+    d["effect"][0][2] = 1.
+    d["temp"] = [700.] * 8
+    assert words.best(d) == (2, 1.)
+    d["temp"] = [20.] * 7 + [900.]
+    assert words.best(d) == (2, 1.)                            # hot where nothing lies in it
+    d["temp"][0] = 701.
+    assert words.best(d) == (words.SMELT, 50.)
+    # rows of an older recording may say it is kept for melting: nobody is told so
+    b = full()
+    b.designs[2] = design(2, 0, 1.)
+    b.designs[2]["effect"][1][words.SMELT] = .3
+    assert not [e for f in range(12) for e in season(b, f, rows(*(dict(uid=u, pop=50, led=5, d0=2, n0=9, u0=words.SMELT) for u in range(4)))) if e["story"] == "other_use"]
+
+
 def test_a_place_empties_and_comes_back():
     b = full()
     size = [80] * 20 + [30] * 12 + [85] * 8 + [80] * 8
@@ -380,7 +444,7 @@ def test_a_copy_is_the_50th_only_once():
 
 
 def test_a_burst_machine_is_as_old_as_it_was_last_set_up():
-    b = full()
+    b = book()                                                 # without a teller every one has an entry of its own
     b.designs[2] = design(2, 10, 1.)
     say(b, 90, ("machine_built", 0, 2, 0, .5))
     a, = say(b, 90 + 52 * 14, ("machine_burst", 0, 2, 0, .4))

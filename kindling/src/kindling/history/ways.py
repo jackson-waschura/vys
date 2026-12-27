@@ -54,7 +54,7 @@ def ways(w, cfg, g):
     # the use that saves the most work is what a machine is kept for
     d = jnp.clip(s.machine, 0)
     wt = weights(w.water.speed[n.cell], w.sky.wind[n.cell], n.temp)
-    made = jnp.einsum("sp,skpe->ske", wt, w.lib.prof.effect[d]) * (jnp.where(s.machine >= 0, s.count, 0.) * w.lib.alive[d])[..., None]
+    made = needs.melting(jnp.einsum("sp,skpe->ske", wt, w.lib.prof.effect[d]), jnp.einsum("sp,skp->sk", wt, w.lib.prof.temp[d])) * (jnp.where(s.machine >= 0, s.count, 0.) * w.lib.alive[d])[..., None]
     used = made * jnp.minimum(1, n.load / jnp.maximum(made.sum(1), 1e-9))[:, None] * needs.UNIT
     use = jnp.where(used.max(-1) > 1e-3, jnp.argmax(used, -1), -1)
 

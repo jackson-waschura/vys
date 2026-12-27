@@ -237,8 +237,35 @@ def ran(tmp_path_factory):
 def test_book_matches_python(ran):
     _, want, got = ran
     assert any(e.get("act") for e in want["events"]) and want["cast"] and len(want["designs"]) >= 2
+    assert not any("furnace" in d["what"] for d in want["designs"] if d["id"] == 6)
     for k in want:
         assert parity.near(want[k], got[k]), k + HINT
+
+
+@built
+def test_names_and_nearest_places_match_python():
+    """Namesakes are too rare to turn up in a short run."""
+    from kindling.core.config import Cfg
+    from kindling.history import names
+    from kindling.history.book import Book
+    folk, cfg = float(np.float32(.2)), Cfg(8, 64, 8, 8, 8, 4)
+
+    def twins(make):
+        seen = {}
+        return next((v, u) for u in range(9999) if (v := seen.setdefault(make(u, folk, 3), u)) != u)
+    sites, roots = [[u, c, s] for u, c, s in zip(twins(names.site), (0, 100), (0, 20))], twins(names.people)
+    xyz = make_grid(cfg.n_face).xyz
+    q = dict(seed=3, folk=folk, sites=sites, cell=100, weeks=[-1, 19, 20], roots=roots, xyz=np.asarray(xyz, float).reshape(-1).tolist())
+    got = json.loads(parity.node("names", SIM, json.dumps(q)))
+    b = Book(3, cfg)
+    for u, c, s in sites:
+        b.add_site(u, c, s, folk)
+    b.present = {s[0] for s in sites}
+    want = dict(sites=[b.site(s[0]) for s in sites], near=[b._near(100, w) for w in q["weeks"]], after=names.site(sites[1][0], folk, 3))
+    for i, r in enumerate(roots):
+        b._allegiance(np.float32([[i, 0, 50, folk, r, r]]), 13 * i)
+    want["peoples"] = [b.peoples[r]["name"] for r in roots]
+    assert got == want and len(set(want["sites"])) == len(set(want["peoples"])) == 2 and len(set(want["near"])) == 3
 
 
 def test_state_drops_numbers_too_small_to_be_normal(tmp_path):

@@ -18,6 +18,7 @@ from ..core import config as K, events, know
 from ..core.grid import make_grid
 from ..core.names import EV
 from ..core.struct import struct
+from ..economy.needs import melting
 from . import words
 
 CHUNK = K.STEPS_PER_SEASON
@@ -103,10 +104,10 @@ def _runner(cfg, systems):
                 w = f(w, cfg, g, jax.random.fold_in(key, i))
         return w.replace(step=w.step + 1)
 
-    def good_at(effect):
+    def good_at(prof, d):
         """What a machine is good at, one bit per effect: its best and anything at least half as useful. Two uses often
         come so close that a hair decides which is called the best."""
-        use = effect.max(-2) * _WORTH
+        use = melting(prof.effect[d], prof.temp[d]).max(-2) * _WORTH
         top = use.max(-1, keepdims=True)
         return (((use >= .5 * top) & (top > 0)) << jnp.arange(K.N_EFFECTS)).sum(-1).astype(jnp.int32)
 
@@ -115,13 +116,13 @@ def _runner(cfg, systems):
         e, d = w.ev, jnp.clip(w.ev.a, 0, cfg.max_designs - 1)
         on = jnp.arange(K.EVENTS_PER_STEP) < e.n
         return {"step": jnp.broadcast_to(w.step, e.kind.shape), "kind": jnp.where(on, e.kind, 0), "cell": e.cell, "a": e.a, "b": e.b,
-                "mag": e.mag, "does": jnp.where((e.kind[:, None] == _DESIGN).any(1), good_at(w.lib.prof.effect[d]), 0),
+                "mag": e.mag, "does": jnp.where((e.kind[:, None] == _DESIGN).any(1), good_at(w.lib.prof, d), 0),
                 "props": w.mats.props[jnp.clip(e.a, 0, K.N_MATS - 1)]}
 
     def places(w):
         """Who lives where, and what the machines standing there are good at."""
         s = w.sites
-        use = good_at(w.lib.prof.effect[jnp.clip(s.machine, 0, cfg.max_designs - 1)])                    # [S, 6]
+        use = good_at(w.lib.prof, jnp.clip(s.machine, 0, cfg.max_designs - 1))                    # [S, 6]
         use = jnp.where((s.machine >= 0) & (s.count > 0) & s.alive[:, None], use, 0)
         does = (((use[..., None] >> jnp.arange(K.N_EFFECTS)) & 1).max(1) << jnp.arange(K.N_EFFECTS)).sum(1)
         return {"cell": jnp.where(s.alive, s.cell, -1), "founded": s.founded, "pop": jnp.where(s.alive, s.pop, 0), "does": does}

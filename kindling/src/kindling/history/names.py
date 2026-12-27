@@ -2,9 +2,11 @@
 styles nearest its folk, in proportion to closeness. Cousins therefore sound alike and a people that drifts apart
 slowly starts to sound different, with no sudden border anywhere on the ring.
 
-Pure functions of their arguments: the same uid, folk and seed always give the same name.
+Pure functions of their arguments: the same uid, folk and seed always give the same name. Two uids can get the same one;
+`unused` then goes on to the next name of the later one.
 """
 import functools
+import itertools
 import math
 
 # onsets | vowels | middles between syllables | endings of a person | endings of a place | endings of a people
@@ -82,8 +84,9 @@ def _join(a, b):
     return a + b
 
 
-def _word(kind, uid, folk, seed, ending, long):
-    for salt in range(20):
+def _word(kind, uid, folk, seed, ending, long, again=0):
+    """again: how many earlier names were already taken by others."""
+    for salt in range(20 * again, 20 * again + 20):
         d = _Dice(seed, kind, uid, salt)
         s = _style(d, folk, seed)
         w = _join(d.pick(s[0]), d.pick(s[1]))
@@ -105,14 +108,19 @@ def person(uid, folk=0.0, seed=0):
 
 
 @functools.lru_cache(maxsize=1 << 14)
-def site(uid, folk=0.0, seed=0):
-    return _word(2, uid, folk, seed, 4, .35)
+def site(uid, folk=0.0, seed=0, again=0):
+    return _word(2, uid, folk, seed, 4, .35, again)
 
 
 @functools.lru_cache(maxsize=1 << 14)
-def people(uid, folk=0.0, seed=0):
+def people(uid, folk=0.0, seed=0, again=0):
     """A whole people, e.g. 'the Tavelin'. uid is that of the person at the top when it first formed."""
-    return "the " + _word(3, uid, folk, seed, 5, .2)
+    return "the " + _word(3, uid, folk, seed, 5, .2, again)
+
+
+def unused(make, uid, folk, seed, taken):
+    """The first name by `make` (site or people) that is not in `taken`."""
+    return next(n for again in itertools.count() if (n := make(uid, folk, seed, again)) not in taken)
 
 
 def planet(seed):

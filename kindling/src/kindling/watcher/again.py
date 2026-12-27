@@ -3,7 +3,8 @@
     python -m kindling.watcher.again runs/x [--out runs/x-again]      (--out: a copy that shares the big files)
 
 The events of the recording, and the small ones it had folded away, are put through the same `Book` calls the recorder
-makes, frame by frame. God actions, people and places stay as they are; machines are named anew.
+makes, frame by frame. God actions and people stay as they are. Machines are named anew, and so are a place that had the name
+of one still lived in and a people that had the name of an earlier one.
 """
 import os
 import shutil
@@ -59,12 +60,14 @@ def retell(run_dir, stories=True):
             d = made[j] = dict(made[j])
             meet(d["maker_uid"])                               # shown in no frame yet, perhaps
             if "effect" in d:                                  # a machine is called by the work it saves most, as today
-                d["name"], d["what"] = b.call_it(d["maker_uid"], d["source"], d["effect"])
+                d["name"], d["what"] = b.call_it(d["maker_uid"], d["source"], d["effect"], d["temp"])
             b.designs[d["id"]] = d
             b._touch("designs", made[j]["id"])
             j += 1
         while k < len(first) and first[k][1]["founded_step"] <= step:
-            b.sites[first[k][0]] = {**first[k][1], "ended_step": None}
+            u, s = first[k]
+            twin = any(x["name"] == s["name"] and x["ended_step"] is None for x in b.sites.values())
+            b.sites[u] = {**s, "ended_step": None, **({"name": b.site_name(u, s["folk"])} if twin else {})}
             k += 1
         for s in b.sites:
             end = sites[s]["ended_step"]
@@ -91,7 +94,7 @@ def retell(run_dir, stories=True):
     for u in b.cast:
         b.cast[u]["text"] = b.life(u)
         if "people" in everyone[u]:
-            b.cast[u]["people"] = everyone[u]["people"]
+            b.cast[u].setdefault("people", everyone[u]["people"])
     return b
 
 
@@ -148,6 +151,11 @@ def write(book, run_dir, out=None):
         if v.get("verdict") not in (None, "luck", "unclear") and v.get("headline"):
             e["score"] = max(e["score"], .75 if "would have had" in v["headline"] else .6)
             e["text"] += " " + v["headline"]
+    for what, told in ("sites", book.sites), ("peoples", book.peoples):       # only the names: all else was right
+        was = store.read_json(run_dir / f"{what}.json", {}) or {}
+        new = {k: {**v, "name": told[int(k)]["name"]} if int(k) in told else v for k, v in was.items()}
+        if new != was:
+            store.write_atomic(run_dir / f"{what}.json", store.dumps(new))
     m = store.read_json(run_dir / "manifest.json")
     m["mats"] = book.mats
     book.changed = {"events", "notices", "cast", "designs"}

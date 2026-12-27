@@ -70,7 +70,10 @@ export class Book {
       temper: new Array(this.L.names.temper.length).fill(0), text: '', folk: r_(folk), seen_step: step, site_uid: -1, stub: true });
   }
   addSite(uid, cell, founded, folk) {
-    if (!this.sites.has(uid)) this.sites.set(uid, { name: this.names.site(uid, folk), cell, founded_step: founded, ended_step: null, folk: r_(folk) });
+    if (this.sites.has(uid)) return;
+    // a place never takes the name of one where people still live
+    const living = new Set([...this.sites.values()].filter(s => s.ended_step === null).map(s => s.name));
+    this.sites.set(uid, { name: this.names.unused('site', uid, folk, living), cell, founded_step: founded, ended_step: null, folk: r_(folk) });
   }
   addDesign(r) {
     const f = k => this.m.f('notes.new.' + k), i = f('id')[r];
@@ -82,7 +85,7 @@ export class Book {
     const still = p[0], water = Math.max(p[1], p[2]), wind = Math.max(p[3], p[4]);
     const src = Math.max(water, wind) > 1.2 * still + 1e-9 ? (water >= wind ? 'river' : 'wind') : crew > 0 && still > 0 && fuel[0] <= 0 ? 'hand'
       : Math.max(...fuel) > 0 ? 'fire' : '';
-    const maker = f('maker_uid')[r], step = f('step')[r], [name, what] = this.callIt(maker, src, eff, NP, NE), part = row('design.part'), mass = row('prof.mass');
+    const maker = f('maker_uid')[r], step = f('step')[r], [name, what] = this.callIt(maker, src, eff, temp, NP, NE), part = row('design.part'), mass = row('prof.mass');
     this.designs.set(i, { id: i, name, text: describeDesign(part, { effect: eff, mass, temp, fuel, power, crew, life, burst, ok: f('prof.ok')[r] }, this.L), step,
       site_uid: f('site_uid')[r], maker_uid: maker, parent: Array.from(row('parent')).filter(x => x >= 0), part: Array.from(part),
       orient: Array.from(row('design.orient')), mat: Array.from(row('design.mat')), omega: Array.from(row('prof.omega'), x => r_(x, 3)),
@@ -91,8 +94,10 @@ export class Book {
       mass: Object.fromEntries(Array.from(mass, (x, m) => [m, r_(x, 3)]).filter(([m]) => mass[m] > 0)) });
   }
   /** [name, plain kind] of a machine: whose it is, what drives it, and the work it saves people the most of. */
-  callIt(maker, src, eff, NP, NE) {
-    const best = Array.from({ length: NE }, (_, e) => { let x = -Infinity; for (let p = 0; p < NP; p++) x = Math.max(x, eff[p * NE + e]); return x * this.WORTH[e]; });
+  callIt(maker, src, eff, temp, NP, NE) {
+    // a charge no hotter than an open fire melts nothing (economy.needs.melting)
+    const smelt = this.L.names.effects.indexOf('smelt'), use = (p, e) => e !== smelt || temp[p] > this.L.book.open_fire ? eff[p * NE + e] : 0;
+    const best = Array.from({ length: NE }, (_, e) => { let x = -Infinity; for (let p = 0; p < NP; p++) x = Math.max(x, use(p, e)); return x * this.WORTH[e]; });
     let e = 0;
     for (let k = 1; k < NE; k++) if (best[k] > best[e]) e = k;
     const what = `${src} ${best[e] > 0 ? this.L.book.makes[this.L.names.effects[e]] : 'contraption'}`.trim(), key = `${maker},${what}`, k = this.made.get(key) || 0, ORD = this.L.book.ordinal;
@@ -206,7 +211,8 @@ export class Book {
         const folk = tops.get(t).reduce((a, z) => z[1] > a[1] ? z : a)[2];
         heir = this.peoples.has(t) ? Math.max(...this.peoples.keys()) + (1 << 24) : t;
         const from = [...tally].reduce((a, z) => !a || z[1] > a[1] ? z : a, null);
-        this.peoples.set(heir, { name: this.names.people(heir, folk), folk: r_(folk), founded_step: step, ended_step: null, roots: [], from: from ? from[0] : null });
+        const used = new Set([...this.peoples.values()].map(p => p.name));
+        this.peoples.set(heir, { name: this.names.unused('people', heir, folk, used), folk: r_(folk), founded_step: step, ended_step: null, roots: [], from: from ? from[0] : null });
       }
       this.peoples.get(heir).roots.push([step, t]);
       taken.add(heir); now.set(t, heir);
@@ -308,7 +314,7 @@ export class Book {
       collapse: () => [`${where} collapses`, `${where} falls apart.`],
       god_act: () => ['A hand from outside', e.said || 'Something changed that no cause on this planet explains.'] }[k])?.();
     if (!t || k === 'god_act') {
-      const near = e.site_uid >= 0 && G.nature.has(k) ? `damages ${where}` : this.near(e.cell);
+      const near = e.site_uid >= 0 && G.nature.has(k) ? `damages ${where}` : this.near(e.cell, e.step);
       const word = { freeze: 'hard freeze', fire: 'wildfire', quake: 'earthquake', meteor: 'meteor strike' }[k] || k;
       t = t ? [`${t[0]} ${near}`, t[1]] : [`${word} ${near}`, `${word} ${near}.`];
       if (k === 'god_act' && e.uid >= 0) t = [`A hand from outside reaches ${who}`, `${t[1]} It was ${who} of ${where}.`];
@@ -316,14 +322,18 @@ export class Book {
     }
     return [cap(t[0]), `${cap(this.year(e.step))}. ${cap(t[1])}`];
   }
-  near(cell) {
+  /** Where on the map, in terms of the closest living place that stood in that week. */
+  near(cell, step) {
     if (cell < 0 || !this.present.size) return 'in the wilds';
     const X = this.xyz();
     let u = -1, best = -Infinity;
     for (const s of [...this.present].sort((a, b) => a - b)) {
-      const c = this.sites.get(s).cell, d = X[c * 3] * X[cell * 3] + X[c * 3 + 1] * X[cell * 3 + 1] + X[c * 3 + 2] * X[cell * 3 + 2];
+      const { cell: c, founded_step } = this.sites.get(s);
+      if (founded_step > step) continue;
+      const d = X[c * 3] * X[cell * 3] + X[c * 3 + 1] * X[cell * 3 + 1] + X[c * 3 + 2] * X[cell * 3 + 2];
       if (d > best) { best = d; u = s; }
     }
+    if (u < 0) return 'in the wilds';
     const km = Math.acos(clip(best, -1, 1)) * this.L.radius_km;
     return km < 15 ? `at ${this.site(u)}` : km < 60 ? `near ${this.site(u)}` : `${Number(whole(km / 10)) * 10} km from ${this.site(u)}`;
   }

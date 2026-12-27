@@ -201,8 +201,8 @@ def other_use(T, book, c, now):
         if use == i or len(places) < 3 or n < .7 * sum(t.values()) or n < 4 * len(places):
             continue
         x = book.designs[d]
-        side = max(p[use] for p in x["effect"])
-        if words.HANDS[i] * amount < 1.25 * words.HANDS[use] * side:
+        side = words.tops(x)[use]
+        if side <= 0 or words.HANDS[i] * amount < 1.25 * words.HANDS[use] * side:
             continue                                           # as good at both: only its name says otherwise
         runs = {u for (e, _), w in where.items() if e == d for u in w if u in now.pop}
         yield dict(kind="machine_built", key=f"other_use:{i}:{use}", mag=min(len(places) / max(len(now.pop), 1) + .2, 1), design=d, uid=x["maker_uid"], causes=[book.born_of.get(d, -1)],
@@ -287,6 +287,42 @@ def obituary(T, book, c, now):
                    f"{book.person(u)} dies at {(died - p['born_step']) // YEAR}. {count(len(where)).capitalize()} places run the {x.get('what') or 'machine'} {book.person(u)} worked out {_years(died - x['step'])} before."))
 
 
+def bursts(T, book, c, now):
+    """The same machine bursts at one place again and again: one entry that grows, instead of one for every copy."""
+    for d, u in sorted({(e["design"], e["site_uid"]) for e in c.recent["machine_burst"] if e["step"] > now.step - YEAR}):
+        v = c.bursts(d, u, now.step)
+        level = _level(len(v), [3, 8, 16, 32, 64])
+        if not level or u not in now.pop:
+            continue
+        name, at, left = book.design(d), book.site(u), now.mach.get(d, {}).get(u, 0)
+        yield dict(kind="machine_burst", key=f"bursts:{d}:{u}:{v[0]['step']}#{level}", mag=min(len(v) / 20, 1), design=d, site=u, touch=now.pop[u], causes=_entries(v), say=(
+            f"{name} keeps bursting at {at}" if level == 1 else f"{name} bursts at {at} for the {ordinal(len(v))} time",
+            f"Copies of {name} have burst at {at} {_times(len(v))} in {_years(max(v[-1]['step'] - v[0]['step'], 60))}.",
+            f"{at} still has {many(round(left), 'copy', 'copies')}." if left >= .5 else f"{at} has none left today."))
+
+
+def bursts_over(T, book, c, now):
+    """How a row of bursts ended: ten years without one, or nobody left there."""
+    if now.step % YEAR:
+        return
+    for key in sorted(k for k in T.told if k.startswith("bursts:") and k.replace("bursts", "bursts_over", 1) not in T.told):
+        d, u, start = map(int, key.split(":")[1:])
+        v = [e for e in c.recent["machine_burst"] if (e["design"], e["site_uid"]) == (d, u) and e["step"] >= start]
+        v = c.bursts(d, u, next((a["step"] for a, b in zip(v, v[1:]) if b["step"] - a["step"] > 10 * YEAR), v[-1]["step"])) if v else []
+        if not v or (u in now.pop and now.step - v[-1]["step"] <= 10 * YEAR):
+            continue
+        name, at, left = book.design(d), book.site(u), now.mach.get(d, {}).get(u, 0)
+        yield dict(kind="machine_burst", key=key.replace("bursts", "bursts_over", 1), mag=min(len(v) / 20, 1), design=d, site=u, touch=now.pop.get(u), causes=_entries(v), say=(
+            f"{name} no longer bursts at {at}", f"From year {v[0]['step'] // YEAR + 1} to year {v[-1]['step'] // YEAR + 1} copies of {name} burst at {at} {_times(len(v))}.",
+            f"Nobody lives at {at} any more." if u not in now.pop else
+            f"For ten years none has, though {many(round(left), 'copy', 'copies')} still stand{'s' if round(left) == 1 else ''} there." if left >= .5 else "None has for ten years, and none stands there today."))
+
+
+def _entries(v):
+    """Ids of the events of a row that have entries of their own."""
+    return [e["id"] for e in v if e.get("id", -1) >= 0][:4]
+
+
 def machine_town(T, book, c, now):
     """A small place with most of the planet's machine power."""
     seasons = T.last(8)
@@ -321,18 +357,20 @@ def one_good(T, book, c, now):
         sold = np.mean([s.get(u, "sold") for s in seasons if int(s.get(u, "sells")) == g])
         back, came = np.mean([max(s.get(u, "sold"), 0) for s in seasons]), np.mean([max(s.get(u, "bought") or 0, 0) for s in seasons])
         meal = next((m["props"][P["food"]] for m in reversed(book.mats) if m["slot"] == g and "props" in m), 0)       # person-weeks in a kg
-        if back < max(.002, .1 * came) or 0 < 1000 * back * meal < .25 * food * now.pop[u]:        # no price for what comes in
+        sizes = [s.pop[u] for s in seasons]
+        folk, grown = float(np.median(sizes)), now.pop[u] > 2 * min(sizes)         # who ate over those years, not who is there today
+        if back < max(.002, .1 * came) or 0 < 1000 * back * meal < .25 * food * folk:        # no price for what comes in
             if food < .5:
                 continue
             fed_free.append(u)
-            if sum(1 for k in T.told if k.startswith("kept:")) >= 2 or lately(u, "one_good", "traders"):
+            if grown or sum(1 for k in T.told if k.startswith("kept:")) >= 2 or lately(u, "one_good", "traders"):
                 continue
             yield dict(kind="trade_opened", story="kept", key=f"kept:{u}", mag=min(food, 1), site=u, touch=now.pop[u], say=(
-                f"{book.site(u)} is fed by others", f"For three years {_share(food)} of what the {_n(now.pop[u])} people of {book.site(u)} eat has come from other places, and {'next to nothing' if back < .002 or g < 0 else f'only {weight(back)} a week'} went back."))
+                f"{book.site(u)} is fed by others", f"For three years {_share(food)} of what the {_n(folk)} or so people of {book.site(u)} eat has come from other places, and {'next to nothing' if back < .002 or g < 0 else f'only {weight(back)} a week'} went back."))
             continue
         if g < 0 or g in (2, 3) or sold < .002:
             continue
-        eat = f"For three years {_share(food)} of what the {_n(now.pop[u])} people of {book.site(u)} eat has come from other places."
+        eat = f"For three years {_share(food)} of what the {_n(folk)} or so people of {book.site(u)} eat has come from other places."
         less = f"Only {_share(farm)} of their working hours go into finding food." if farm < .4 else ""
         if sole:
             say = f"{book.site(u)} lives by selling {book.plain_stuff(g)}", eat, f"Most of what they send in return is {stuff(book, g)}, {weight(sold)} a week.", less
@@ -342,7 +380,7 @@ def one_good(T, book, c, now):
             fed_by_trade.append(u)
             if sum(1 for k in T.told if k.startswith("traders:")) >= 2:
                 continue                                       # one is a story, the third is a way of life: told below
-        if (f"traders:{u}" if sole else f"one_good:{u}") in T.told or lately(u, "kept"):
+        if (f"traders:{u}" if sole else f"one_good:{u}") in T.told or grown or lately(u, "kept"):
             continue                                           # what it pays with has changed, not how it lives
         yield dict(kind="trade_opened", story="one_good" if sole else "traders", key=f"{'one_good' if sole else 'traders'}:{u}", mag=min(food, 1), site=u, touch=now.pop[u], say=say)
     n, level = len(fed_free), _level(len(fed_free), [3, 8, 16, 40])
@@ -833,5 +871,5 @@ def _told(c, v, cell):
     return [e["id"] for k in ("raid", "conquest") for e in c.recent[k] if e["cell"] == cell and e["step"] in steps and "id" in e and e["id"] >= 0][:4]
 
 
-_RULES = [spread, overtaken, other_use, extinct, inventor, cradle, obituary, machine_town, one_good, ware, hub, craft_town, hungry, alone, downfall,
+_RULES = [spread, overtaken, other_use, extinct, bursts, bursts_over, inventor, cradle, obituary, machine_town, one_good, ware, hub, craft_town, hungry, alone, downfall,
           comeback, eclipse, moving, deep, flat, house, people_rise, people_fall, people_end, restless, raiders, feud, feud_over]

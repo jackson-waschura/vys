@@ -39,11 +39,12 @@ export class Names {
     }
     return a + b;
   }
-  word(kind, uid, folk, ending, long) {
-    const key = `${kind},${uid},${folk}`, hit = this.cache.get(key);
+  /** again: how many earlier names were already taken by others. */
+  word(kind, uid, folk, ending, long, again = 0) {
+    const key = `${kind},${uid},${folk},${again}`, hit = this.cache.get(key);
     if (hit) return hit;
     let w = '';
-    for (let salt = 0; salt < 20; salt++) {
+    for (let salt = 20 * again; salt < 20 * again + 20; salt++) {
       const d = new Dice(this.seed, kind, uid, salt);
       let s = this.style(d, folk);
       const first = d.pick(s[0]);
@@ -64,8 +65,12 @@ export class Names {
   }
   lastPick(d, folk, ending) { return d.pick(this.style(d, folk)[ending]); }
   person(uid, folk = 0) { return this.word(1, uid, folk, 3, .55); }
-  site(uid, folk = 0) { return this.word(2, uid, folk, 4, .35); }
-  people(uid, folk = 0) { return 'the ' + this.word(3, uid, folk, 5, .2); }
+  site(uid, folk = 0, again = 0) { return this.word(2, uid, folk, 4, .35, again); }
+  people(uid, folk = 0, again = 0) { return 'the ' + this.word(3, uid, folk, 5, .2, again); }
+  /** The first name of a 'site' or a 'people' that is not in the set `taken`. */
+  unused(make, uid, folk, taken) {
+    for (let again = 0; ; again++) { const n = this[make](uid, folk, again); if (!taken.has(n)) return n; }
+  }
   planet() { return this.word(4, this.seed, new Dice(this.seed, 5).unit(), 4, .3); }
   mineral(slot) {
     const d = new Dice(this.seed, slot, 6);

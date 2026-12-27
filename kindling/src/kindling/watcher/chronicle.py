@@ -27,9 +27,9 @@ STAKE = dict(first_people=.7, site_founded=.6, site_abandoned=.75, invention=.85
 # Stories found in the frames, by name: (stake, what the reader files it under)
 STORY = dict(spread=.9, overtaken=1, other_use=1, extinct=.8, inventor=.85, cradle=.95, obituary=.85, one_good=1, traders=.95, kept=1, ware=.9, hub=.9,
              deep=.95, flat=.95, house=.95, comeback=.92, downfall=.92, people_rise=.95, people_fall=1, people_end=.9, eclipse=.85, restless=.85, feud=.95, feud_over=.85,
-             machine_town=.95, craft_town=.85, hungry=.9, alone=.85, moving=.6, raiders=.95)
+             machine_town=.95, craft_town=.85, hungry=.9, alone=.85, moving=.6, raiders=.95, bursts=.9, bursts_over=.75)
 _THEME = {k: t for t, ks in dict(
-    machines="invention first_of_kind machine_built machine_burst machine_worn_out knowhow_lost new_material spread overtaken other_use extinct inventor cradle obituary machine_town",
+    machines="invention first_of_kind machine_built machine_burst machine_worn_out knowhow_lost new_material spread overtaken other_use extinct inventor cradle obituary machine_town bursts bursts_over",
     rule="leader_rises leader_dies split merge raid conquest collapse deep flat house people_rise people_fall people_end restless raiders feud feud_over",
     living="first_people site_founded site_abandoned trade_opened pop_record famine cold_deaths epidemic mine_dry one_good traders kept ware hub comeback downfall eclipse craft_town hungry alone moving",
     ground="quake eruption flood drought freeze fire meteor").items() for k in ks.split()}
@@ -168,6 +168,12 @@ class Chronicle:
         cut = max((i for i in range(1, len(rows)) if rows[i][0] - rows[i - 1][0] > 10 * YEAR), default=0)
         return rows[cut:] if not rows or e["step"] - rows[-1][0] <= 10 * YEAR else []
 
+    def bursts(self, design, site, step):
+        """Every time copies of a machine have burst at a place, up to that week, oldest first. Ten quiet years end the row."""
+        rows = [e for e in self.recent["machine_burst"] if (e["design"], e["site_uid"]) == (design, site) and e["step"] <= step]
+        cut = max((i for i in range(1, len(rows)) if rows[i]["step"] - rows[i - 1]["step"] > 10 * YEAR), default=0)
+        return rows[cut:] if not rows or step - rows[-1]["step"] <= 10 * YEAR else []
+
     def foes(self, book, e):
         """The last raid between the peoples of two sites, if any."""
         p, q = book.site2pid.get(e["a"]), book.site2pid.get(e["b"])
@@ -240,6 +246,8 @@ class Chronicle:
             d = book.designs.get(e["design"])
             lately = any("id" in x and e["step"] - x["step"] < 5 * YEAR for x in list(self.recent[k])[-200:])
             return not (d and (k, sub) not in self.local and e["step"] - d["step"] >= 30 * YEAR) or lately
+        if k == "machine_burst":
+            return bool(self.bursts(e["design"], e["site_uid"], e["step"]))       # the row it belongs to is told instead (stories.bursts)
         if k == "machine_worn_out":
             return m <= .5 or book.copies.get(e["design"], 0) > 1
         if k in ("invention", "first_of_kind"):

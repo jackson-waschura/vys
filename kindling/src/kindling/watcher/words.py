@@ -3,11 +3,12 @@ for `mag` can be turned back into them or a frame shows them; where a kind of ev
 apart, the words stay general. Say what happened, how large it was, and why it mattered if the record shows it."""
 import math
 from ..core import config as K
-from ..core.names import PROCESSES
+from ..core.names import EFFECTS, PROCESSES
 from ..history.book import WORTH
-from .links import eruption_size, god_kind
+from .links import OPEN_FIRE, eruption_size, god_kind
 
 YEAR = K.STEPS_PER_YEAR
+SMELT = EFFECTS.index("smelt")
 _ORD = {2: "second", 3: "third", 4: "fourth", 5: "fifth", 6: "sixth", 7: "seventh", 8: "eighth", 9: "ninth", 10: "tenth"}
 _COUNT = "no one two three four five six seven eight nine ten eleven twelve".split()
 _HIGH = ["curious", "bold", "greedy", "loyal", "patient", "harsh", "restless", "born teacher"]
@@ -176,9 +177,16 @@ def _after(causes, e, book):
 
 # --- machines -----------------------------------------------------------------------------------------------------------
 
+def tops(d):
+    """The most a design does of each effect. A charge no hotter than an open fire melts nothing (economy.needs.melting)."""
+    top = [max(p[i] for p in d["effect"]) for i in range(8)]
+    top[SMELT] = max((p[SMELT] for p, t in zip(d["effect"], d["temp"]) if t > OPEN_FIRE), default=0.)
+    return top
+
+
 def best(d):
     """(index of what a design is best at, its best amount)."""
-    top = [max(p[i] for p in d["effect"]) for i in range(8)]
+    top = tops(d)
     i = max(range(8), key=lambda i: top[i] * WORTH[i])
     return i, top[i]
 

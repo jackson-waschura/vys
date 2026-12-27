@@ -10,7 +10,8 @@ import pytest
 from kindling.core.config import Cfg
 from kindling.core.grid import make_grid
 from kindling.core.names import EVENTS
-from kindling.core.state import Learn, empty_world
+from kindling.core.names import E as EFFECT
+from kindling.core.state import Learn, Profile, empty_design, empty_world
 from kindling.history import Recorder, Recording, ReplayDiverged, branch, names, observe, replay, resume, standin, store, verify
 from kindling.history.book import Book
 from kindling.history.observe import SITE_FIELDS, quantise
@@ -412,6 +413,100 @@ def test_stories_say_who_did_what():
     # a place founded and given up between two frames still has an entry
     a_frame(b, 7, [("site_founded", 77, 6, -1, .2), ("site_abandoned", 77, 6, -1, .2)], rows_of((1, 50, 9)))
     assert b.sites[6]["cell"] == 77 and b.sites[6]["ended_step"] == 91
+
+
+def a_machine(i, temp=20., **effects):
+    eff = np.zeros((8, 8), np.float32)
+    for k, v in effects.items():
+        eff[:, EFFECT[k]] = v
+    z = np.zeros(8, np.float32)
+    prof = Profile(effect=eff, temp=np.broadcast_to(np.float32(temp), 8), fuel=z + 9, crew=np.float32(0), mass=np.zeros(48, np.float32), life=np.float32(99), burst=np.float32(0),
+                   power=z, omega=np.zeros((6, 5, 4), np.float32), ok=True)
+    return dict(id=i, prof=prof, design=jax.tree.map(np.asarray, empty_design()), maker_uid=-1, step=5, site_uid=1, parent=np.array([-1, -1]))
+
+
+def test_only_what_melts_something_is_a_furnace():
+    b = Book(3, CFG)
+    b.add_design(a_machine(1, 700., smelt=50., lift=1.))
+    b.add_design(a_machine(2, 701., smelt=50., lift=1.))
+    b.add_design(a_machine(3, 300., smelt=50.))
+    # as hot as a furnace in a gale only, where it melts little: the rest of the year it lifts water
+    b.add_design(a_machine(4, [20.] * 7 + [900.], smelt=[50.] * 7 + [.1], lift=1.))
+    assert [b.designs[i]["what"] for i in (1, 2, 3, 4)] == ["fire water lifter", "fire furnace", "fire contraption", "fire water lifter"]
+    assert "smelted" not in b.designs[1]["text"] and "50.0 t smelted" in b.designs[2]["text"] and b.designs[1]["effect"][0][EFFECT["smelt"]] == 50
+
+
+def test_lukewarm_hearths_do_not_count_as_smelters_in_a_frame():
+    """The power shown, and what a machine is kept for, go by what the economy lets it do."""
+    import test_economy as T
+    from kindling.history.ways import WAYS, ways
+    w = T.yards(T.designs(T.world(), d10=dict(smelt=50., haul=.5, temp=500.)), [10, T.FURNACE], [2., 1.])
+    w = T.edit(w, want=T.wish(smelt=5., haul=5.), stock=w.sites.stock.at[:, T.HARD].set(50.))
+    w = w.replace(lib=w.lib.replace(prof=w.lib.prof.replace(power=w.lib.prof.power * 0 + 1000.)),
+                  sites=w.sites.replace(output=(w.sites.output * 0).at[:, EFFECT["smelt"]].set(1.)))
+    np.testing.assert_allclose(observe.site_power(w)[0], 1., rtol=1e-3)           # the furnace does all it can, the hearths nothing
+    use = np.asarray(ways(w, T.CFG, T.G))[0, [WAYS.index("u0"), WAYS.index("u1")]]
+    assert use[0] != EFFECT["smelt"] == use[1]
+
+
+def namesakes(make, folk, seed, n=4000):
+    """Two uids whose first names are the same."""
+    seen = {}
+    for u in range(n):
+        v = seen.setdefault(make(u, folk, seed), u)
+        if v != u:
+            return v, u
+    raise AssertionError("no two alike")
+
+
+def test_no_two_living_places_share_a_name():
+    b = Book(3, CFG)
+    u, v = namesakes(names.site, .2, 3)
+    b.add_site(u, 10, 0, .2)
+    b.add_site(v, 20, 5, .2)
+    assert b.site(u) == names.site(u, .2, 3) != b.site(v) and b.site(v) == names.site(v, .2, 3, 1)
+    b = Book(3, CFG)
+    b.add_site(u, 10, 0, .2)
+    b.sites[u]["ended_step"] = 4
+    b.add_site(v, 20, 5, .2)
+    assert b.site(v) == names.site(v, .2, 3)                    # nobody lives at the first any more
+
+
+def test_no_two_peoples_ever_share_a_name():
+    b = Book(3, CFG)
+    u, v = namesakes(names.people, float(np.float32(.2)), 3)
+    a_frame(b, 0, [], rows_of((1, 50, u)))
+    a_frame(b, 1, [], rows_of((2, 50, v)))
+    assert b.peoples[u]["ended_step"] == 13 and b.peoples[u]["name"] == names.people(u, float(np.float32(.2)), 3) != b.peoples[v]["name"]
+
+
+def test_the_nearest_place_was_there_already():
+    b = Book(3, CFG)
+    b.add_site(1, 0, 0, .2)
+    b.add_site(2, 100, 20, .2)
+    b.present = {1, 2}
+    a_frame(b, 1, [("flood", 100, -1, -1, .5)], rows_of((1, 50, 7), (2, 30, 7)))
+    assert b.site(1) in b.events[-1]["title"]                  # week 13
+    assert b.site(1) in b._near(100, 19) and b.site(2) in b._near(100, 20)
+    assert b._near(100, -1) == "in the wilds"
+
+
+def test_a_recording_told_again_gives_namesakes_names_of_their_own(run, tmp_path):
+    from kindling import watcher
+    from kindling.watcher import again
+    a, d = tmp_path / "a", tmp_path / "b"
+    shutil.copytree(run[0], a)
+    s = store.read_json(a / "sites.json")
+    x, y = sorted((u for u in s if s[u]["ended_step"] is None), key=lambda u: s[u]["founded_step"])[:2]
+    s[y]["name"] = s[x]["name"]
+    store.write_atomic(a / "sites.json", store.dumps(s))
+    again.write(watcher.retell(a), a, d)
+    t = store.read_json(d / "sites.json")
+    assert t[x] == s[x] and t[y]["name"] != s[x]["name"] and {k: v for k, v in t.items() if k != y} == {k: v for k, v in s.items() if k != y}
+    assert {**t[y], "name": ""} == {**s[y], "name": ""}
+    for p in (p for p in a.rglob("*") if p.suffix in (".bin", ".zip", ".npz", ".gz")):
+        assert p.read_bytes() == (d / p.relative_to(a)).read_bytes()
+    assert store.read_json(d / "peoples.json") == store.read_json(a / "peoples.json")          # these had names of their own
 
 
 def test_foreign_words_cannot_spoil_the_files(tmp_path):
