@@ -441,9 +441,13 @@ height; nothing grows with the camera. The colour of woods from afar is the glob
   ```
   `uPaintOnly` is 1 while the probe shows one kind that is painted (`paint.shows(kind)`): then the ground is drawn as white times `p.a`. At most one of the three is painted anew in a picture; which spot lies where is worked out
   from two floats a number, exact to millimetres. A painter in it uses `CLOTH_GLSL` (`onCloth`) and `paint.brush`.
-- **What is seen from where** (lowest quality; farther on better ones): houses stand up to 3.6 km from the eye and dissolve into their painted roofs from 2.3 km; every tree up to
-  .8 km, then the first of the thinning order, each fading over 1.7 times its distance, the last gone at 9 km (nearer where woods are very thick: `thin`, worked out from the picture alone); standing trees go over to painted crowns
-  between 1.1 and 1.6 km, and seen from above always before they begin to fade, since paint fades softly and a standing thing only in dots. The cloth is there from 190 km, in full from 80 km.
+- **What is seen from where.** Which trees, houses and bridges there are never depends on the quality, only how they are drawn: houses stand up to 3.6 km from the eye (farther on better phones) and dissolve into their painted
+  roofs from 2.3 km; trees stand up to 1.9 km from the eye (3.2 km on the best) and go over to painted crowns, all of them, until a crown is some two pixels wide: each fades by itself between 2.7 and 7.5 km (`seenTo` in
+  `shaders/region.js`), and the ground's own colour of woods goes on alone. Bridges go between 4.8 and 7.5 km. The cloth is there from 190 km, in full from 80 km.
+- **Woods.** At every place of `source.trees` stand one grown tree and, within 8 m, two younger ones, or a closed wood would be a park. For each square a row for each of them goes to the graphics chip once and
+  is worked out again only when its towns, its own stretches of road or its forest changed; what stands near the eye is gathered anew as the camera moves. A square whose neighbour is not there yet thins out towards it.
+  Needle or broad is decided by latitude and height (`needles` in `shaders/region.js`), never by the hour; broad trees and larches turn in autumn. Whoever paints woods from afar should use the same share and the mean of `leafOf`.
+- **Snow** on fields, yards and the worn ground of towns is the ground's own: where it lies the paint goes, down to faint furrows.
 - `tests/viewer_region.mjs` measures the shapes and every bridge of a recording without a browser. The probe's `up` of a house or mill counts its walls, which go on down into the ground (and up to .6 m of a mill's into the bank).
 - `ctx.region`: `town(uid)` -> `{uid, dir, X, Z, up, radius (m), plan, counts}` or null, `counts[cat]` being how many of each category stand now (fractions while one is going up); `yard(uid, design, copy)` ->
   `{x, z, up, yaw, kind, r}`; `place(uid, x, z, out)` -> unit vector; `kindOf(design)` (= `sortOf`); `settled(uid)`; `stats`. There is no `K` any more.

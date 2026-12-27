@@ -227,8 +227,9 @@ void main() {
     // ground that many feet have worn: the town's own tint from far off
     vec2 w = vec2(noise(vec3(q * .011, seed * 9.)).w, noise(vec3(q * .031, seed * 5.)).w); float r = length(q / h) + w.x * .34 + w.y * .16; a = smoothstep(1., .25, r) * mix(.44, .74, smoothstep(1.2, 6., px)) * (1. + n2 * .3 * smoothstep(3., 1., px)); col = mix(EARTH, vFolk, .10) * (.97 + w.y * .10);
   } else { a = smoothstep(0., 4., edge) * .5; col = vec3(.55,.62,.38); }
-  float white = smoothstep(.40, .60, vB.z + n * .07 + n2 * .03); if (type == 1) white *= .5; if (type == 5) white *= .42;                       // trodden snow is no longer white: so a town is found in winter too
-  col = mix(col, vec3(.935,.940,.945), white * .92);
+  float white = smoothstep(.40, .60, vB.z + n * .07 + n2 * .03); if (type == 1) white *= .6; if (type == 5) white *= .5;                       // trodden snow is no longer white: so a town is found in winter too
+  // snow is the ground's own: where it lies the paint goes, down to faint furrows and trodden ways. White of its own beside another white looked like sheets of paper
+  float bare = 1. - white * (type == 2 ? .90 : .72); a *= bare; col = mix(col, col * .62 + .14, white * .6);
   col = mix(col, vec3(.42,.46,.32), vI.w * .55); col = mix(col, vec3(.16,.13,.13), vC.w * .4);
   a *= vI.z; if (a < .004) discard; lay(col, a);
 }`;
@@ -327,36 +328,43 @@ void main() {
 export const GLOW_FRAG = `precision highp float; in vec2 vQ; in vec3 vC; void main() { float r = clamp(1. - length(vQ), 0., 1.); gl_FragColor = vec4(vC * r * r, 1.); }`;
 
 // ---- woods and wayside plants ----------------------------------------------------------------------------------------------
-/** (How much farther the last sight of a tree is than the first full one) squared. */
-export const SPREAD = 2.8;
+// Metres from the eye. A crown is painted up to where it is some two pixels wide; then the ground's own colour of woods, which has the same mean, goes on
+// alone. Each fades by itself over 1.6 times its distance, the last of the list first, so that neither a belt nor a step is seen. The same on every phone.
+const FIRST = 4700, LAST = 2700, YOUNG_AT = 1500, FADE = 1.6;
+export const WOOD_FAR = FIRST * FADE, YOUNG_FAR = YOUNG_AT * 1.35 * FADE, SHADE_FAR = 1700, EDGE = 260, YOUNG = .5;                 // EDGE: how wide the ragged rim of a wood is whose next square is not there yet; YOUNG: young trees stand up to that share of the distance of old ones
+const step01 = x => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+/** Opacity of a tree, whether standing or painted: rank 0..1 in the list, 1 and more for a young one; d metres from the eye. */
+export const seenTo = (rank, d) => { const D = rank < 1 ? FIRST + (LAST - FIRST) * rank : YOUNG_AT * 1.35; return 1 - step01((d - D) / (D * (FADE - 1))); };
+/** How much a place is one for needle trees (half of them where this is .5): z of its direction, metres above the sea. The share of them is about smoothstep(.2, .8, this). */
+export const needles = (z, up) => Math.abs(z) * 1.25 + up / 3800 - .36;
 /** The parts that a tree standing and a tree painted share: whether it is there, how large and of what colour. */
 const TREE_SHARED = /* glsl */`
-uniform vec2 uTemp; uniform vec3 uEye; uniform float uTime, uNow; uniform vec4 uThin;            // uThin: metres from the eye up to which every tree is shown, where the last ones fade; where standing trees begin to dissolve, and have
+uniform vec2 uTemp; uniform vec3 uEye; uniform float uTime, uNow; uniform vec4 uThin;            // uThin.zw: metres from the eye where standing trees begin to dissolve, and have
 vec3 leafOf(float seed, float needle, vec4 F0, vec4 F1) {
   float temp = mix(uTemp.x, uTemp.y, F0.r); vec3 col = mix(vec3(.345,.465,.315), vec3(.560,.590,.340), fract(seed * 11.)) * (.9 + .22 * fract(seed * 31.));
-  if (needle > .5) { col = mix(vec3(.285,.410,.315), vec3(.395,.485,.335), fract(seed * 11.)); col = mix(col, vec3(.36,.38,.36), smoothstep(-8., -25., temp) * .6); }
-  else { col = mix(col, mix(vec3(.76,.50,.24), vec3(.70,.36,.22), fract(seed * 17.)), smoothstep(11., 5., temp) * smoothstep(-6., 2., temp) * .85); col = mix(col, vec3(.440,.405,.370), smoothstep(1., -8., temp) * .85); }
+  if (needle > .5) { col = mix(vec3(.285,.410,.315), vec3(.395,.485,.335), fract(seed * 11.)); col = mix(col, vec3(.690,.545,.270), step(fract(seed * 19.), .30) * smoothstep(9., 4., temp) * smoothstep(-8., 0., temp) * .8); col = mix(col, vec3(.36,.38,.36), smoothstep(-8., -25., temp) * .6); }          // larches turn too
+  else { col = mix(col, mix(vec3(.76,.50,.24), vec3(.70,.36,.22), fract(seed * 17.)), smoothstep(11., 5., temp + (fract(seed * 43.) - .5) * 5.) * smoothstep(-6., 2., temp) * .74); col = mix(col, vec3(.530,.525,.530), smoothstep(3., -3., temp) * .92); }
   col = mix(col, vec3(.22,.19,.18), smoothstep(.35, .8, F1.a) * .6); return mix(col, vec3(.50,.43,.33), smoothstep(.3, .8, F1.b) * .5);
 }
-/** Where this tree goes over from standing to painted: each at its own distance, so that no belt of half dissolved ones is seen, and, seen from above, before it begins to fade: paint fades softly, a standing thing only in dots. steep: how much from above, 1 straight down. */
-float lies(float seed, float rank, float steep) { return min(mix(uThin.z, uThin.w * .88, seed), uThin.x * .95 / sqrt(max(rank, .01)) * mix(1.8, 1., smoothstep(.70, .94, steep))); }
+/** Where this tree goes over from standing to painted: each at its own distance, so that no belt of half dissolved ones is seen; seen from above sooner, as nobody can tell the two apart there. steep: how much from above, 1 straight down. */
+float lies(float seed, float young, float steep) { return mix(uThin.z, uThin.w * .88, seed) * mix(1., ${YOUNG}, young) * mix(1., .36, smoothstep(.62, .92, steep)); }
 /** Trees grow up over the years in which the forest passes the least they need. */
 float grown(float least, float forest) { return smoothstep(0., .035, forest - least); }
 /** A square of trees that has just been worked out comes in softly. */
 float come(float born) { return smoothstep(0., .9, uNow - born); }
-/** Farther out only the first of the list are shown. Each fades by itself, over two thirds as far again as it is seen in full. */
-float shown(float rank, float d) { float s = uThin.x * uThin.x * ${SPREAD} / (d * d * max(rank, .001)); return smoothstep(1., ${SPREAD}, s) * (1. - smoothstep(uThin.y * .62, uThin.y, d)); }`;
-const TREE_ATTR = 'in vec4 aT, aU;       // offset from the anchor (unit sphere), metres above the sea | size 0..1, least forest, rank 0..1 (- 2: a needle tree), when it was first drawn\n';
+/** As seenTo in this file. */
+float shown(float rank, float d) { float D = rank < .9999 ? mix(${FIRST}., ${LAST}., rank) : ${f(YOUNG_AT * 1.35)}; return 1. - smoothstep(D, D * ${FADE}, d); }`;
+const TREE_ATTR = 'in vec4 aT, aU;       // offset from the anchor (unit sphere), metres above the sea | size 0..1, least forest, 1: a needle tree | standing: + 2 a young one, when it was first drawn | painted: + 2 x the side (1..4) whose neighbour it waits for, rank 0..1 (1: young)\n';
 /** Height of a tree in metres from its size 0..1. */
 const TALL = `float tallOf(float size, float needle) { float s = size * size * (3. - 2. * size); return needle > .5 ? mix(7., 18., s) : mix(6., 16.5, s); }`;
 export const TREE_VERT = `${FIELD_GLSL}${VMATH}${TREE_SHARED}${TALL}${TREE_ATTR} in vec4 aPart;
 uniform vec3 uAt; uniform float uWild, uTall; uniform vec4 uWildAt;
-out vec3 vRel, vN, vD, vCol; out float vY; flat out vec2 vW; flat out float vFade;
+out vec3 vRel, vN, vD, vCol; out float vY; flat out vec3 vW; flat out float vFade;
 void main() {
-  vec3 rel0 = uAt + aT.xyz, d = normalize(uEye + rel0); float seed = fract(aU.x * 7.13 + aU.y * 3.7), away = length(rel0 + d * (aT.w * RELIEF * M)) / M, needle = step(aU.z, -.5), rank = aU.z + 2. * needle;
+  vec3 rel0 = uAt + aT.xyz, d = normalize(uEye + rel0); float seed = fract(aU.x * 7.13 + aU.y * 3.7), away = length(rel0 + d * (aT.w * RELIEF * M)) / M, needle = mod(aU.z, 2.);
   vec4 F1 = field(1, d), F0 = field(0, d); float vis, s, temp = mix(uTemp.x, uTemp.y, F0.r);
   if (uWild > .5) { vFade = 1. - smoothstep(.72, 1., length(rel0 + d * (aT.w * RELIEF * M) - uWildAt.xyz) / uWildAt.w); vis = step(aU.y, .25 + .55 * F0.a * smoothstep(-6., 6., temp)) * smoothstep(0., .4, vFade); s = .55 + .75 * aU.x; vFade = step(.01, vis); s *= vis; }
-  else { vis = grown(aU.y, F1.r); vFade = shown(rank, away) * come(aU.w); { float e = lies(fract(seed * 7.7), aU.z + 2. * needle, -dot(rel0 + d * (aT.w * RELIEF * M), d) / (away * M)); vFade *= 1. - smoothstep(e, e * 1.05, away); } s = tallOf(aU.x, needle) / uTall * mix(.35, 1., vis); }
+  else { vis = grown(aU.y, F1.r); vFade = come(aU.w); { float e = lies(fract(seed * 7.7), step(1.5, aU.z), -dot(rel0 + d * (aT.w * RELIEF * M), d) / (away * M)); vFade *= 1. - smoothstep(e * .86, e * 1.06, away); } s = tallOf(aU.x, needle) / uTall * mix(.35, 1., vis); }
   if (vis <= .01 || vFade <= 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float yaw = seed * 6.2832, c = cos(yaw), n = sin(yaw), leaf = step(8.5, aPart.x) * step(aPart.x, 9.5); vec3 p = position; float wide = mix(.86, 1.16, fract(seed * 5.3)); p.xz *= wide;
   p.xz += vec2(sin(uTime * 1.1 + seed * 40.), cos(uTime * .9 + seed * 30.)) * p.y * p.y * .0032;
@@ -366,30 +374,30 @@ void main() {
   if (uWild < .5 && needle < .5 && leaf > .5) rel = mix(rel, root + d * (3.6 * s * M), smoothstep(1., -8., temp) * .22);
   if (uWild > .5) col = mix(mix(vec3(.80,.68,.42), vec3(.56,.62,.34), smoothstep(.15, .5, F0.a)), vec3(.62,.54,.42), smoothstep(6., -4., temp));
   if (leaf < .5) col = aPart.x < 4. ? vec3(.62,.58,.55) : vec3(.40,.32,.26);
-  vRel = rel; vN = X * nn.x + d * nn.y + Z * nn.z; vD = d; vCol = col; vY = position.y / uTall; vW = vec2(F0.g, seed);
+  vRel = rel; vN = X * nn.x + d * nn.y + Z * nn.z; vD = d; vCol = col; vY = position.y / uTall; vW = vec3(F0.g, seed, mix(.74, .9, needle));          // snow slips off bare twigs
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
 export const TREE_FRAG = `precision highp float; ${MATH}${LIGHT_GLSL}${FADE_GLSL}
-in vec3 vRel, vN, vD, vCol; in float vY; flat in vec2 vW; flat in float vFade; uniform float uAlone;
+in vec3 vRel, vN, vD, vCol; in float vY; flat in vec3 vW; flat in float vFade; uniform float uAlone;
 void main() {
   float there = thinned(vFade); if (uAlone > .5) { gl_FragColor = vec4(vec3(1.), there); return; }
-  vec3 N = normalize(vN); float up = dot(N, vD); vec3 col = mix(vCol, vec3(.940,.945,.950), smoothstep(.42, .62, vW.x + (vW.y - .5) * .08) * smoothstep(.05, .6, up) * .9);
+  vec3 N = normalize(vN); float up = dot(N, vD); vec3 col = mix(vCol, vec3(.940,.945,.950), smoothstep(.42, .62, vW.x + (vW.y - .5) * .08) * smoothstep(.05, .6, up) * vW.z);
   col *= .9 + .22 * smoothstep(0., 1., up); gl_FragColor = vec4(haze(light(col, N, vD, mix(.66, 1.05, sat(vY))), vRel, vD, .4), there);
 }`;
 /** Trees in the ground cloth: crowns where they are too small to stand (CROWN), and the shadows of all. */
 export const STAMP_VERT = `${FIELD_GLSL}${VMATH}${CLOTH_GLSL}${TREE_SHARED}${TALL}${TREE_ATTR}
-uniform vec3 uAt, uAtC, uLamp; uniform float uDay; out vec2 vQ; flat out vec4 vC; flat out vec3 vL; flat out float vPx;
+uniform vec3 uAt, uAtC, uLamp; uniform float uDay, uBorn; uniform vec4 uSide; out vec2 vQ; flat out vec4 vC; flat out vec3 vL; flat out float vPx;
 void main() {
-  vec3 rel0 = uAt + aT.xyz, d = normalize(uEye + rel0); vec4 F1 = field(1, d), F0 = field(0, d); float seed = fract(aU.x * 7.13 + aU.y * 3.7), away = length(rel0 + d * (aT.w * RELIEF * M)) / M, needle = step(aU.z, -.5), vis = grown(aU.y, F1.r), a = shown(aU.z + 2. * needle, away) * come(aU.w);
+  vec3 rel0 = uAt + aT.xyz, d = normalize(uEye + rel0); vec4 F1 = field(1, d), F0 = field(0, d); float seed = fract(aU.x * 7.13 + aU.y * 3.7), away = length(rel0 + d * (aT.w * RELIEF * M)) / M, needle = mod(aU.z, 2.), vis = grown(aU.y, F1.r), a = shown(aU.w, away) * come(aU.z < 1.5 ? uBorn : max(uBorn, uSide[int(aU.z * .5 + .01) - 1]));
   if (uOnly > -.5 && abs(uOnly - 3.) > .1) vis = 0.;
 #ifdef CROWN
-  { float e = lies(fract(seed * 7.7), aU.z + 2. * needle, -dot(rel0 + d * (aT.w * RELIEF * M), d) / (away * M)); a *= smoothstep(e * .86, e * 1.04, away); }
+  { float e = lies(fract(seed * 7.7), step(.9999, aU.w), -dot(rel0 + d * (aT.w * RELIEF * M), d) / (away * M)); a *= smoothstep(e * .66, e * 1.02, away); }          // it goes slowly from under the tree that stands on it
 #else
-  if (uOnly > -.5) vis = 0.;
+  if (uOnly > -.5) vis = 0.; if (aU.w > .9999) a *= 1. - smoothstep(${f(SHADE_FAR * .6)}, ${f(SHADE_FAR)}, away);          // the shadow of a young tree is soon too small
 #endif
   if (vis <= .01 || a <= .003) { gl_Position = vec4(2., 2., 2., 1.); return; }
-  float tall = tallOf(aU.x, needle) * mix(.35, 1., vis), r = tall * (needle > .5 ? .24 : .40) * mix(.86, 1.16, fract(seed * 5.3)); vec3 X = uCX, Z = uCZ; vec2 L = vec2(dot(uLamp, X), dot(uLamp, Z)) / max(dot(uLamp, d), .35), q = position.xy * 2.; vPx = uTexel / r;
-  vec3 col = mix(leafOf(seed, needle, F0, F1), vec3(.940,.945,.950), smoothstep(.42, .62, F0.g + (seed - .5) * .08) * .75);
+  float tall = tallOf(aU.x, needle) * mix(.35, 1., vis), r = tall * (needle > .5 ? .30 : .40) * mix(.86, 1.16, fract(seed * 5.3)); vec3 X = uCX, Z = uCZ; vec2 L = vec2(dot(uLamp, X), dot(uLamp, Z)) / max(dot(uLamp, d), .35), q = position.xy * 2.; vPx = uTexel / r;
+  vec3 col = mix(leafOf(seed, needle, F0, F1), vec3(.940,.945,.950), smoothstep(.42, .62, F0.g + (seed - .5) * .08) * mix(.62, .75, needle));
 #ifdef CROWN
   q *= 1. + vPx; vQ = q; q *= r; vL = vec3(L, 0.); vC = vec4(col, a);
 #else

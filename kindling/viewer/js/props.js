@@ -134,7 +134,7 @@ const MAKE = {
   bush(s) { s.knot(0, .7, 0, 1.15, .95, PART.leaf, 2); },
   // ---- woods and wayside ----
   broad(s) { s.turned([[.42, -.6], [.3, 2]], 3, PART.trunk); s.knot(-.2, 4.7, .1, 2.5, 2.7, PART.leaf, 1); s.knot(1.55, 3.4, .9, 1.75, 1.6, PART.leaf, 4); s.knot(-1.2, 3.2, -1.2, 1.7, 1.5, PART.leaf, 7); },
-  conifer(s) { s.turned([[.32, -.6], [.24, 1.7]], 4, PART.trunk); fir(s, [[2.1, 1.1], [1.75, 1.45], [.95, 3.7]], 7, 0); fir(s, [[1.7, 3.1], [1.4, 3.45], [.62, 5.7]], 7, .07); fir(s, [[1.2, 5.1], [.95, 5.45], [0, 8.6]], 7, .03); },
+  conifer(s) { s.turned([[.32, -.6], [.24, 1.7]], 4, PART.trunk); fir(s, [[2.6, 1.1], [2.2, 1.45], [1.15, 3.7]], 7, 0); fir(s, [[2.1, 3.1], [1.75, 3.45], [.75, 5.7]], 7, .07); fir(s, [[1.45, 5.1], [1.15, 5.45], [0, 8.6]], 7, .03); },
   snag(s) { s.beam([0, -.6, 0], [.35, 4.6, .1], .42, PART.trunk); s.beam([.15, 2.4, 0], [1.7, 4.1, .5], .2, PART.trunk); s.beam([.2, 3, 0], [-1.1, 4.7, -.6], .18, PART.trunk); },
   tuft(s) { for (let i = 0; i < 5; i++) { const a = i * 1.2566, c = Math.cos(a), n = Math.sin(a), h = .75 + (i % 3) * .2; s.tri([c * .1 - n * .13, 0, n * .1 + c * .13], [c * .1 + n * .13, 0, n * .1 - c * .13], [c * .5, h, n * .5], PART.leaf, [[0, 0], [0, 0], [0, h]], [[c * .3, .95, n * .3], [c * .3, .95, n * .3], [c * .5, .85, n * .5]]); s.tri([c * .1 + n * .13, 0, n * .1 - c * .13], [c * .1 - n * .13, 0, n * .1 + c * .13], [c * .5, h, n * .5], PART.leaf, [[0, 0], [0, 0], [0, h]], [[c * .3, .95, n * .3], [c * .3, .95, n * .3], [c * .5, .85, n * .5]]); } },
   rock(s) { s.knot(0, .15, 0, .9, .6, PART.stone, 3); },
@@ -170,9 +170,9 @@ const LOW = {
   bush(s) { s.turned([[.8, 0], [1.1, .8], [0, 1.6]], 4, PART.leaf); },
   broad(s) {
     const lobe = (x, y, z, rings, sides, phase) => { const from = s.p.length; s.turned(rings, sides, PART.leaf, x, z, phase); for (let i = from; i < s.p.length; i += 3) { const a = s.p[i] - x, b = s.p[i + 1] - y, c = s.p[i + 2] - z, l = Math.hypot(a, b, c) || 1; s.n[i] = a / l; s.n[i + 1] = b / l; s.n[i + 2] = c / l; } };      // lit as if it were round
-    lobe(-.1, 3.3, 0, [[2.55, 2.6], [1.95, 5.9], [0, 7.2]], 7, 0); lobe(1.75, 2.2, .95, [[1.6, 2.4], [0, 4.8]], 5, .1);
+    lobe(-.1, 3.3, 0, [[2.55, 2.6], [1.95, 5.9], [0, 7.2]], 8, 0); lobe(1.75, 2.2, .95, [[1.6, 2.4], [0, 4.8]], 5, .1);
   },
-  conifer(s) { fir(s, [[2.1, 1.1], [.95, 4.7]], 5, 0); fir(s, [[1.5, 4], [0, 8.6]], 5, .1); },
+  conifer(s) { fir(s, [[2.6, 1.1], [1.15, 4.7]], 5, 0); fir(s, [[1.85, 4], [0, 8.6]], 5, .1); },
   cart(s) { s.box(0, .5, 0, 3.2, 1.3, 1.7, PART.load, PART.load, .8); s.box(3.7, .4, 0, 2.2, 1.2, .75, PART.trunk); }
 };
 /** A bridge with its ramps, or a landing for a ferry, as one mesh. Metres: x over the water, z along it, y up from the water's level.
@@ -210,6 +210,11 @@ export function span(o) {
   return plainOf(s);
 }
 const plainOf = s => { const g = s.build(), o = new THREE.BufferGeometry(); for (const k in g.attributes) o.setAttribute(k, g.attributes[k]); return o; };
-/** far = true: the plain version, for things a few pixels tall. */
-export function shape(name, far = false) { const s = new Shape(), make = far && LOW[name] || MAKE[name]; make(s); return s.build(); }
+/** Trees some tens of pixels tall and less, of which there are thousands. */
+const LAST = {
+  broad(s) { const from = s.p.length; s.turned([[2.6, 2.3], [2.2, 5.6], [0, 7.3]], 5, PART.leaf); for (let i = from; i < s.p.length; i += 3) { const a = s.p[i], b = s.p[i + 1] - 3.6, c = s.p[i + 2], l = Math.hypot(a, b, c) || 1; s.n[i] = a / l; s.n[i + 1] = b / l; s.n[i + 2] = c / l; } },
+  conifer(s) { fir(s, [[2.45, 1.1], [0, 8.6]], 5, 0); }
+};
+/** far: true or 1: the plain version, for things a few pixels tall; 2: the plainest, where there is one. */
+export function shape(name, far = false) { const s = new Shape(), make = far > 1 && LAST[name] || far && LOW[name] || MAKE[name]; make(s); return s.build(); }
 export const SHAPES = Object.keys(MAKE);

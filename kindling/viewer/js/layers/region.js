@@ -30,13 +30,11 @@ import { soften } from '../shaders/fade.js';
 /** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
 const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
 const COLS = 12, STEP = 12, SLOTS = 96;
-// by quality: towns laid out; metres from the eye where houses are but roofs in the cloth; every tree up to `all`, the last at `far`,
-// standing ones up to `stand`, in full up to `full`; room for trees painted and for each kind standing; plants by the wayside
+// by quality: towns laid out; metres from the eye where houses are but roofs in the cloth; where trees are but crowns in it, and up to where
+// they have every twig; plants by the wayside. Which houses, trees and bridges there are never depends on the quality, only how they are drawn
 const TIER = [
-  { towns: 40, house: 3600, all: 800, stand: 1800, far: 9000, full: 170, trees: 15000, up: 7000, tufts: 700 },
-  { towns: 60, house: 4600, all: 1100, stand: 2500, far: 10000, full: 260, trees: 20000, up: 10000, tufts: 1600 },
-  { towns: 80, house: 6000, all: 1500, stand: 3400, far: 12000, full: 500, trees: 30000, up: 15000, tufts: 3600 },
-  { towns: 96, house: 8000, all: 2000, stand: 4600, far: 15000, full: 900, trees: 40000, up: 20000, tufts: 5200 }];
+  { towns: 40, house: 3600, stand: 1900, full: 130, tufts: 700 }, { towns: 60, house: 4600, stand: 1900, full: 150, tufts: 1600 },
+  { towns: 80, house: 6000, stand: 1900, full: 160, tufts: 3600 }, { towns: 96, house: 8000, stand: 3200, full: 400, tufts: 5200 }], SPAN = 6000;     // metres: bridges go at the same distance on every phone
 // how far a shape reaches from its middle and how tall it is (for its shadow; negative: none), seen from above: length along x, along z, what roof (see ROOF_FRAG; -1 none), and which kind it is to the probe
 const BODY = {
   hut: [3, 4.6, 7, 7, 2, 1], gable: [4.1, 5.6, 7.2, 9.6, 0, 1], hip: [4.9, 6, 9, 11, 1, 1], store: [3.9, 7.4, 7.6, 9, 1, 1], hall: [7.4, 11, 13, 19.4, 1, 1], shed: [3.8, 3.2, 8, 6.4, 1, 2], mill: [4.6, 6.6, 8.2, 9.2, 0, 2], windmill: [3, 11, 5.4, 5.4, 2, 2],
@@ -79,7 +77,7 @@ export function create(ctx) {
     ...tex.uniforms, ...sh.uniforms, ...paint.brush, uRight: { value: rig.right }, uUp: { value: rig.up }, uSite: { value: siteTex }, uEye: { value: rig.eye }, uTime: { value: 0 }, uNow: { value: 0 }, uEyeH: { value: 900 }, uPxM: { value: 1 }, uTemp: { value: lohi('temp') },
     uLook: { value: new THREE.Vector4(0, 0, 0, 0) }, uStand: { value: T.house }, uThin: { value: new THREE.Vector4() }, uLamp: { value: new THREE.Vector3(0, 0, 1) }, uDay: { value: 1 }, uAlone: { value: 0 }
   };
-  const stats = { towns: 0, items: 0, trees: 0, standing: 0, squares: 0, rebuilds: 0, treeMs: 0, get paintMs() { return paint.ms; } };
+  const stats = { towns: 0, items: 0, trees: 0, standing: 0, squares: 0, rebuilds: 0, treeMs: 0, stepMs: 0, steps: 0, slow: {}, get paintMs() { return paint.ms; } };
   const make = (geo, vertexShader, fragmentShader, order, extra = {}, own = {}, into = group) => {
     const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({ uniforms: { ...U, ...own }, vertexShader, fragmentShader, ...extra }));
     if (fragmentShader === G.TREE_FRAG) soften(renderer, m.material); m.frustumCulled = false; m.renderOrder = order; m.visible = false; into.add(m); return m;
@@ -127,7 +125,7 @@ export function create(ctx) {
   const ledger = () => { const num = e => typeof e.kind === 'number' ? e.kind : data.manifest.names.events.indexOf(e.kind); harm = data.events.filter(e => HARM[num(e)] && e.cell >= 0).map(e => ({ kind: num(e), cell: e.cell, uid: e.site_uid, t: (e.step - data.step0) / data.stepsPerFrame, mag: e.mag || .3 })); };
 
   // ---- plans ---------------------------------------------------------------------------------------------------------------
-  const plans = new Map();             // uid -> {seat, land: asked for in this land, wait: promise, plan: the finished one, kept until a newer is there}
+  let laid = 0; const plans = new Map();             // uid -> {seat, land: asked for in this land, wait: promise, plan: the finished one, kept until a newer is there}
   /** The plan of a town, or null while it is on its way. Asks again when the land changed; until the answer comes the old one stands. */
   function plan(uid, urgency) {
     let p = plans.get(uid); if (!p) plans.set(uid, p = { seat: places.get(uid), land: null, wait: null, plan: null });
@@ -137,7 +135,7 @@ export function create(ctx) {
   }
   /** From a plan to rows for the buffers. The fourth place of each is left for the town's slot. */
   function ready(p, uid, seat) {
-    const X = p.X, Z = p.Z; p.at = { dir: new THREE.Vector3(...seat.dir), X: new THREE.Vector3(...X), Z: new THREE.Vector3(...Z), up: seat.up };
+    const X = p.X, Z = p.Z; p.no = ++laid; p.at = { dir: new THREE.Vector3(...seat.dir), X: new THREE.Vector3(...X), Z: new THREE.Vector3(...Z), up: seat.up };
     p.by = new Map(); p.flat = []; p.glow = []; p.smoke = []; let i = 0;
     for (const [k, x, z, yaw, size, height, cat, index, seed, up] of p.items) {
       const b = BODY[k], c = cat + (LIGHT.has(k) ? .25 : 0), high = up - seat.up, row = [x, z, yaw, 0, size, height, c, index, seed, high, b[0], b[1]]; i++; let list = p.by.get(k); if (!list) p.by.set(k, list = []); list.push(row);
@@ -265,79 +263,154 @@ export function create(ctx) {
   }
 
   // ---- woods -------------------------------------------------------------------------------------------------------------------------------
-  // Every place where a tree can stand comes from the land module, in squares some 900 m wide, each a list in the order of leaving out.
-  // From these a list for the GPU is gathered, a little in each picture: what is in view and near enough to show.
-  const SQ = 512, squares = new Map(), v = new THREE.Vector3(), O = new Float64Array(3), up2 = [0, 0, 0];
-  const wood = { sets: [0, 1].map(() => ({ at: new THREE.Vector3(), n: 0, near: [0, 0], far: [0, 0] })), live: 0, job: null, eye: new THREE.Vector3(9, 9, 9), back: new THREE.Vector3(), key: '', list: [], missing: 0, cap: 0, up: 0, dist: 0, thin: 1, all: 0 };
-  const treeOwn = { uAt: { value: new THREE.Vector3() }, uAtC: { value: new THREE.Vector3() } }, flatGeo = plane(), crowns = make(flatGeo, G.STAMP_VERT, G.STAMP_FRAG, 7, { ...dye, defines: { CROWN: 1 } }, treeOwn, cloth), shades = make(flatGeo, G.STAMP_VERT, G.STAMP_FRAG, 6, dye, treeOwn, cloth);
-  const treeKinds = ['broad', 'conifer'].map((name, i) => { const own = { ...treeOwn, uWild: { value: 0 }, uWildAt: { value: new THREE.Vector4() }, uTall: { value: i ? 8.6 : 7.4 } }, full = make(shape(name), G.TREE_VERT, G.TREE_FRAG, 3, {}, own), plain = new THREE.Mesh(shape(name, true), full.material); plain.frustumCulled = false; plain.renderOrder = 3; plain.visible = false; group.add(plain); return { full, plain }; });
-  const stamps = [null, null], standing = [[null, null], [null, null]], fresh = n => new THREE.InstancedInterleavedBuffer(new Float32Array(n * 8), 8).setUsage(THREE.DynamicDrawUsage);
-  function roomForTrees() { if (wood.cap === T.trees && wood.up === T.up) return; wood.cap = T.trees; wood.up = T.up; wood.job = null; wood.key = ''; for (const i of [0, 1]) { stamps[i] = fresh(T.trees); standing[i] = [fresh(T.up), fresh(T.up)]; wood.sets[i].n = 0; wood.sets[i].near = [0, 0]; wood.sets[i].far = [0, 0]; } showTrees(0); }
-  const bindTrees = (g, buf, from) => { g.setAttribute('aT', new THREE.InterleavedBufferAttribute(buf, 4, from * 8)); g.setAttribute('aU', new THREE.InterleavedBufferAttribute(buf, 4, from * 8 + 4)); g._maxInstanceCount = undefined; };
-  function showTrees(i) {
-    wood.live = i; const s = wood.sets[i]; bindTrees(flatGeo, stamps[i], 0); flatGeo.instanceCount = s.n;
-    treeKinds.forEach((k, q) => { bindTrees(k.full.geometry, standing[i][q], 0); k.full.geometry.instanceCount = s.near[q]; bindTrees(k.plain.geometry, standing[i][q], wood.up - s.far[q]); k.plain.geometry.instanceCount = s.far[q]; });
-    stats.trees = s.n; stats.standing = s.near[0] + s.near[1] + s.far[0] + s.far[1]; paint.touch();
-  }
+  // Every place where a tree can stand comes from the land module, in squares some 900 m wide; beside each stand two younger ones, or a
+  // closed wood would be a park. What may grow of it now, clear of roads and towns, is worked out once for each square and stays with the
+  // graphics chip: as crowns and shadows in the ground cloth, all of them, up to where a crown is smaller than two pixels and the ground's own colour of
+  // woods takes over. Only what is near enough to stand up is gathered anew as the camera moves. No number that decides which trees
+  // are there depends on the quality: that only says how far they stand up.
+  const SQ = 512, squares = new Map(), v = new THREE.Vector3(), O = new Float64Array(3), up2 = [0, 0, 0], ROW = 8, KEEP = G.EDGE;
+  const wood = { sets: [0, 1].map(() => ({ at: new THREE.Vector3(), n: null, rows: 0 })), live: 0, job: null, eye: new THREE.Vector3(9, 9, 9), back: new THREE.Vector3(), key: '', list: [], missing: 0, stale: 0, dist: 0 };
+  const fresh = n => new THREE.InstancedInterleavedBuffer(new Float32Array(n * ROW), ROW).setUsage(THREE.DynamicDrawUsage), bindTrees = (g, buf, from = 0) => { g.setAttribute('aT', new THREE.InterleavedBufferAttribute(buf, 4, from * ROW)); g.setAttribute('aU', new THREE.InterleavedBufferAttribute(buf, 4, from * ROW + 4)); g._maxInstanceCount = undefined; };
+  // painted: one mesh a square and kind of paint, one material for all; standing: broad and needle trees, each near, farther and far
+  const stampOwn = { uAt: { value: new THREE.Vector3() }, uAtC: { value: new THREE.Vector3() }, uBorn: { value: 0 }, uSide: { value: new THREE.Vector4() } }, stampOf = [{}, { CROWN: 1 }].map(defines => new THREE.ShaderMaterial({ uniforms: { ...U, ...stampOwn }, vertexShader: G.STAMP_VERT, fragmentShader: G.STAMP_FRAG, defines, ...dye })), woodCloth = new THREE.Group(); cloth.add(woodCloth); for (const m of stampOf) { const q = new THREE.Mesh(plane(), m); q.visible = false; woodCloth.add(q); }          // two that are never drawn, so that the shaders are built ahead
+  const treeAt = { uAt: { value: new THREE.Vector3() } }, treeKinds = ['broad', 'conifer'].map((name, i) => { const own = { ...treeAt, uWild: { value: 0 }, uWildAt: { value: new THREE.Vector4() }, uTall: { value: i ? 8.6 : 7.4 } }, full = make(shape(name), G.TREE_VERT, G.TREE_FRAG, 3, {}, own), more = [1, 2].map(far => { const m = new THREE.Mesh(shape(name, far), full.material); m.frustumCulled = false; m.renderOrder = 3; m.visible = false; group.add(m); return m; }); return [full, ...more]; });
   const cone = { tx: 0, ty: 0 };
   /** Is the spot p (unit vector, metres up) in the picture, give or take `room` metres? */
   function inView(x, y, z, up, room, most) {
     const r = 1 + up * RELIEF * M, X = (x * r - E.x) / M, Y = (y * r - E.y) / M, Z = (z * r - E.z) / M; if (X * X + Y * Y + Z * Z > most * most) return false;
     const { right: a, up: b, back: c } = rig, d = -(X * c.x + Y * c.y + Z * c.z), w = Math.max(d, 0); room += w * .06; return d > -room && Math.abs(X * a.x + Y * a.y + Z * a.z) < w * cone.tx + room && Math.abs(X * b.x + Y * b.y + Z * b.z) < w * cone.ty + room;
   }
+  function drop(s) { if (s.wait) source.forget(s.wait); s.mesh?.forEach(m => { woodCloth.remove(m); m.geometry.dispose(); }); s.mesh = s.buf = null; squares.delete(s.key); }
+  const keyOf = (f, i, j) => (f * SQ + j) * SQ + i;
   /** Which squares of trees are in the picture; asks for those that are not here yet. */
   function look(dist) {
-    const L = wood.list; L.length = 0; wood.missing = 0; const step = 620, reach = Math.min(T.far, dist * 1000 * (.6 + 6 * Math.sin(rig.tilt()) ** 2) + 1000), n = Math.ceil(reach / step), Y = rig.focus, X = rig.right, up = Math.max(0, ctx.surface.metres(Y)), seen = tick; v.crossVectors(X, Y);
+    const L = wood.list; L.length = 0; wood.missing = 0; const step = 620, reach = Math.min(G.WOOD_FAR, dist * 1000 * (.6 + 6 * Math.sin(rig.tilt()) ** 2) + 1000), n = Math.ceil(reach / step), Y = rig.focus, X = rig.right, up = Math.max(0, ctx.surface.metres(Y)), seen = tick; v.crossVectors(X, Y);
     for (let j = -n; j <= n; j++) for (let i = -n; i <= n; i++) {
-      const a = i * step * M, b = j * step * M; let x = Y.x + X.x * a + v.x * b, y = Y.y + X.y * a + v.y * b, z = Y.z + X.z * a + v.z * b; const l = 1 / Math.sqrt(x * x + y * y + z * z); x *= l; y *= l; z *= l; if (!inView(x, y, z, up, 700 + dist * 60, T.far + 700)) continue;
-      const fc = faceCoords(x, y, z), qi = clamp(Math.floor((fc.a + 1) / 2 * SQ), 0, SQ - 1), qj = clamp(Math.floor((fc.b + 1) / 2 * SQ), 0, SQ - 1), key = (fc.f * SQ + qj) * SQ + qi; let s = squares.get(key); if (s?.seen === seen) continue;
-      if (!s) { s = { key, f: fc.f, i: qi, j: qj, t: null, wait: null, land: null, dir: new Float64Array(3), road: null, roadAt: -1, towns: '' }; dirs(s.f, (qi + .5) / SQ * 2 - 1, (qj + .5) / SQ * 2 - 1, s.dir); squares.set(key, s); }
+      const a = i * step * M, b = j * step * M; let x = Y.x + X.x * a + v.x * b, y = Y.y + X.y * a + v.y * b, z = Y.z + X.z * a + v.z * b; const l = 1 / Math.sqrt(x * x + y * y + z * z); x *= l; y *= l; z *= l; if (!inView(x, y, z, up, 1000 + dist * 60, G.WOOD_FAR + 700)) continue;
+      const fc = faceCoords(x, y, z), qi = clamp(Math.floor((fc.a + 1) / 2 * SQ), 0, SQ - 1), qj = clamp(Math.floor((fc.b + 1) / 2 * SQ), 0, SQ - 1), key = keyOf(fc.f, qi, qj); let s = squares.get(key); if (s?.seen === seen) continue;
+      if (!s) { s = { key, f: fc.f, i: qi, j: qj, t: null, tv: 0, more: null, wait: null, land: null, dir: new Float64Array(3), dx: [0, 0, 0], dz: [0, 0, 0], sign: '', born: undefined, side: new THREE.Vector4(), n: 0, both: 0, top: -1, room: 0, buf: null, mesh: null }; dirs(s.f, (qi + .5) / SQ * 2 - 1, (qj + .5) / SQ * 2 - 1, s.dir); squares.set(key, s); }
       s.seen = seen; const r = 1 + up * RELIEF * M; s.away = span3(s.dir[0] * r - E.x, s.dir[1] * r - E.y, s.dir[2] * r - E.z) / M; L.push(s);
     }
     L.sort((a, b) => a.away - b.away);
     for (const s of L) {
-      if (s.land !== source.now) { s.land = source.now; const w = s.wait = source.trees(s.f, 9, s.i, s.j, 12 + s.away / 400); w.then(t => { if (s.wait !== w) return; s.wait = null; if (t && t !== s.t) { s.t = t; s.v = (s.v || 0) + 1; } }); }
-      if (s.wait) wood.missing++;
+      if (s.land !== source.now) { s.land = source.now; const w = s.wait = source.trees(s.f, 9, s.i, s.j, 12 + s.away / 400); w.then(t => { if (s.wait !== w) return; s.wait = null; if (!t) s.land = null; else if (t !== s.t) { s.t = t; s.tv++; s.more = null; } }); }
+      if (s.wait || !s.t) wood.missing++;
     }
-    for (const [k, s] of squares) if (s.seen !== seen && (s.wait || squares.size > 160)) { if (s.wait) source.forget(s.wait); squares.delete(k); if (squares.size < 120 && !s.wait) break; }
+    if (squares.size > 160) for (const s of [...squares.values()]) if (s.seen !== seen) { drop(s); if (squares.size < 120) break; }
+    for (const s of squares.values()) if (s.seen !== seen && s.wait) drop(s);
     stats.squares = L.length;
   }
-  /** Which small boxes of a square a road runs through: a tree there would stand in it. */
-  function roadsIn(s) {
-    const V = ctx.roads?.version ?? 0; if (s.roadAt === V) return s.road; s.roadAt = V; const set = s.road = new Set(), [cx, cy, cz] = s.dir; if (!ctx.roads) return set;
-    ctx.roads.each(r => { const w = r.way, D = w.dir; let near = 0; for (let i = 0; i < w.n; i++) {
-      const o = i * 3, dx = D[o] - cx, dy = D[o + 1] - cy, dz = D[o + 2] - cz, d = dx * dx + dy * dy + dz * dz; if (i && (d < (750 * M) ** 2 || near)) { const ex = D[o] - D[o - 3], ey = D[o + 1] - D[o - 2], ez = D[o + 2] - D[o - 1], k = Math.ceil(span3(ex, ey, ez) / M / 4); if (k < 300) for (let q = 0; q <= k; q++) { const t = q / k - 1; mark(set, D[o] + ex * t, D[o + 1] + ey * t, D[o + 2] + ez * t); } } near = d < (750 * M) ** 2; } });
-    return set;
+
+  // Roads: which stretches run through which square is noted once for each way, a bit in each picture, and a square asks only for its own
+  const lanes = new Map(), ways = new Map(), laneOf = { version: -1, job: null, serial: 0 };           // square -> Map(number of a way -> [way, points]); road -> {way, no, at: its squares}
+  function* survey() {
+    const now = new Set(); let work = 0; const list = []; ctx.roads?.each(r => list.push(r.way));
+    for (const w of list) {
+      now.add(w); if (ways.has(w)) continue; const e = { no: ++laneOf.serial, at: new Set() }, D = w.dir, put = (x, y, z, i) => { const fc = faceCoords(x, y, z), p = (fc.a + 1) / 2 * SQ, q = (fc.b + 1) / 2 * SQ, m = .03; for (const a of [p - m, p + m]) for (const b of [q - m, q + m]) { const I = Math.floor(a), J = Math.floor(b); if (I < 0 || J < 0 || I >= SQ || J >= SQ) continue; const k = keyOf(fc.f, I, J); let L = lanes.get(k); if (!L) lanes.set(k, L = new Map()); let p = L.get(e.no); if (!p) L.set(e.no, p = [w]); if (p[p.length - 1] !== i || p.length === 1) p.push(i); e.at.add(k); } };
+      for (let i = 1; i < w.n; i++) { const o = i * 3, ex = D[o] - D[o - 3], ey = D[o + 1] - D[o - 2], ez = D[o + 2] - D[o - 1], k = Math.ceil(span3(ex, ey, ez) / M / 90); for (let q = 0; q <= k; q++) { const t = q / Math.max(1, k) - 1; put(D[o] + ex * t, D[o + 1] + ey * t, D[o + 2] + ez * t, i); if ((++work & 31) === 0) yield; } }
+      ways.set(w, e);
+    }
+    for (const [w, e] of ways) if (!now.has(w)) { for (const k of e.at) { const L = lanes.get(k); L?.delete(e.no); if (L && !L.size) lanes.delete(k); } ways.delete(w); yield; }
   }
   const BOX = 6 * M, box = (x, y, z) => (Math.floor(x / BOX) + 60000) * 1.44e10 + (Math.floor(y / BOX) + 60000) * 1.2e5 + Math.floor(z / BOX) + 60000;
   const mark = (set, x, y, z) => { for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) set.add(box(x + a * BOX * .7, y + b * BOX * .7, z + c * BOX * .7)); };
-  const tree = (a, o, x, y, z, up, size, least, rank, born) => { a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = up; a[o + 4] = size; a[o + 5] = least; a[o + 6] = rank; a[o + 7] = born; };
-  function* gather(dist) {
-    const J = 1 - wood.live, set = wood.sets[J], A = stamps[J].array, B = standing[J], fa = view.a.field('forest'), fb = view.b.field('forest'), at = set.at.copy(rig.focus), room = 25 + dist * 110; let n = 0, total = 0, work = 0; const up3 = [0, 0], near = [0, 0], far = [0, 0], towns = [];
-    for (const s of wood.list.slice()) {
-      const t = s.t; if (!t) continue; if (s.born === undefined) { s.born = shot() ? -99 : U.uNow.value + .2; if (!shot()) wood.fresh = performance.now() + 1500; } const share = (wood.all * 1.1 / Math.max(1, s.away - 660)) ** 2, most = Math.min(t.n, Math.ceil(t.n * Math.min(1, share * G.SPREAD) + 1)), road = roadsIn(s); towns.length = 0; for (const q of slots) if (q.uid >= 0 && q.plan && span3(q.dir.x - s.dir[0], q.dir.y - s.dir[1], q.dir.z - s.dir[2]) < (q.plan.reach + 700) * M) towns.push(q); yield;
-      for (let k = 0; k < most; k++) {
-        if ((++work & 63) === 0) yield; const o3 = k * 3, x = t.dir[o3], y = t.dir[o3 + 1], z = t.dir[o3 + 2], least = t.least[k], up = t.up[k]; if (!inView(x, y, z, up, room, T.far)) continue; const h = 1 + up * RELIEF * M, away = span3(x * h - E.x, y * h - E.y, z * h - E.z) / M; if (k / t.n > (wood.all * 1.13 / away) ** 2 * G.SPREAD) continue;      // too late in the list to be seen from here
-        if (Math.max(grid.sample(fa, x, y, z), grid.sample(fb, x, y, z)) / 255 + .01 < least || road.size && road.has(box(x, y, z))) continue; let off = false; const id = t.id[k], side = 32768, i = id % side, j = Math.floor(id / side) % side, needle = Math.abs(z) * 1.25 + up / 3800 + (seedOf(i >> 5, j >> 5, 7) - .5) * .5 + (seedOf(i, j, 9) - .5) * .22 > .62 ? 1 : 0, big = t.size[k] ** 2 * (3 - 2 * t.size[k]), crown = 1 + (needle ? .24 * mixf(7, 20, big) : .4 * mixf(6, 16.5, big));
-        for (const q of towns) { const dx = (x - q.dir.x) / M, dy = (y - q.dir.y) / M, dz = (z - q.dir.z) / M, a = dx * q.X.x + dy * q.X.y + dz * q.X.z, b = dx * q.Z.x + dy * q.Z.y + dz * q.Z.z, R = q.plan.reach + 8; const d2 = a * a + b * b; if (d2 < R * R && (d2 < (q.radius * 1.5) ** 2 && seedOf(t.id[k], 77) > .10 + .9 * smooth(q.radius * .75, q.radius * 1.5, Math.sqrt(d2)) || q.plan.cleared.at(a, b, q.held, crown, q.counts[0]))) { off = true; break; } } if (off) continue;
-        const rank = k / t.n - 2 * needle;
-        total++; if (n < T.trees) tree(A, n++ * 8, x - at.x, y - at.y, z - at.z, up, t.size[k], least, rank, s.born);
-        if (away < Math.min(T.stand * 1.05, wood.all * 1.8 / Math.sqrt(k / t.n + .001)) && up3[needle]++ < T.up) tree(B[needle].array, (away < T.full ? near[needle]++ : T.up - 1 - far[needle]++) * 8, x - at.x, y - at.y, z - at.z, up, t.size[k], least, rank, s.born);
+  /** Which small boxes of a square a road runs through: a tree there would stand in it. */
+  function* roadsIn(s) {
+    const L = lanes.get(s.key); if (!L) return null; const set = new Set(), [cx, cy, cz] = s.dir; let work = 0;
+    for (const [w, ...at] of L.values()) for (const i of at) { const D = w.dir, o = i * 3, ex = D[o] - D[o - 3], ey = D[o + 1] - D[o - 2], ez = D[o + 2] - D[o - 1], k = Math.ceil(span3(ex, ey, ez) / M / 4); for (let q = 0; q <= k; q++) { const t = q / k - 1, x = D[o] + ex * t, y = D[o + 1] + ey * t, z = D[o + 2] + ez * t; if (span3(x - cx, y - cy, z - cz) < 800 * M) { mark(set, x, y, z); if ((++work & 31) === 0) yield; } } }
+    return set;
+  }
+  /** The two younger trees beside each place: {dir, up, least, size}, twice as many as places. The ground between two places is asked for on a net of 33 x 33 points; near water each is asked for by itself. */
+  function* younger(s, t) {
+    const N = 32, land = source.now, h = new Float32Array((N + 1) ** 2), b = new Float32Array((N + 1) ** 2), m = { n: t.n * 2, dir: new Float64Array(t.n * 6), up: new Float32Array(t.n * 2), least: new Float32Array(t.n * 2).fill(9), size: new Float32Array(t.n * 2) }, p = new Float64Array(3); let W = null, work = 0; if (!land) return null;
+    for (let y = 0; y <= N; y++) for (let x = 0; x <= N; x++) { dirs(s.f, (s.i + x / N) / SQ * 2 - 1, (s.j + y / N) / SQ * 2 - 1, p); W = land.water(p[0], p[1], p[2], W || undefined); h[y * (N + 1) + x] = W.height; b[y * (N + 1) + x] = W.kind ? -1 : W.bank; if ((++work & 7) === 0) yield; }
+    const at = (x, y, z) => { const c = faceCoords(x, y, z), u = clamp(((c.a + 1) / 2 * SQ - s.i) * N, 0, N - .001), w = clamp(((c.b + 1) / 2 * SQ - s.j) * N, 0, N - .001), i = Math.floor(u), j = Math.floor(w), o = j * (N + 1) + i; near = Math.min(b[o], b[o + 1], b[o + N + 1], b[o + N + 2]); const fu = u - i, fw = w - j; bend = Math.abs(h[o] - h[o + 1] - h[o + N + 1] + h[o + N + 2]); return (h[o] * (1 - fu) + h[o + 1] * fu) * (1 - fw) + (h[o + N + 1] * (1 - fu) + h[o + N + 2] * fu) * fw; }; let near = 0, bend = 0; const steep = () => bend > .25;          // the net tells the ground between two trees only where it is smooth
+    for (let k = 0; k < t.n; k++) {
+      const x = t.dir[k * 3], y = t.dir[k * 3 + 1], z = t.dir[k * 3 + 2], id = t.id[k], i = id % 32768, j = Math.floor(id / 32768), turn = seedOf(i, j, 51) * 6.2832, base = at(x, y, z), rough = Math.abs(base - t.up[k]) > .08, l = Math.sqrt(x * x + y * y) || 1e-9; if ((++work & 31) === 0) yield;
+      for (let q = 0; q < 2; q++) {
+        const o = k * 2 + q, a = turn + q * (2.2 + 1.6 * seedOf(i, j, 52)), r = (5 + 2.6 * seedOf(i, j, 53 + q)) * M, e = Math.cos(a) * r, n = Math.sin(a) * r; let X = x - y / l * e - z * x / l * n, Y = y + x / l * e - z * y / l * n, Z = z + l * n; const f = 1 / Math.sqrt(X * X + Y * Y + Z * Z); X *= f; Y *= f; Z *= f;
+        let up = t.up[k] + at(X, Y, Z) - base; if (near < 34 || rough || steep()) { W = land.water(X, Y, Z, W); if ((++work & 7) === 0) yield; if (W.kind || W.bank < 7) continue; up = W.height; }
+        m.dir[o * 3] = X; m.dir[o * 3 + 1] = Y; m.dir[o * 3 + 2] = Z; m.up[o] = up; m.size[o] = .02 + .5 * seedOf(i, j, 55 + q) * (.4 + .6 * t.size[k]); m.least[o] = Math.min(.99, t.least[k] + .01 + .05 * seedOf(i, j, 57 + q));
       }
     }
-    { const full = Math.max(total / T.trees, up3[0] / T.up, up3[1] / T.up); const thin = full > .88 || wood.thin < 1 ? clamp(wood.thin * Math.sqrt(.88 / Math.max(full, .1)), .2, 1) : wood.thin; wood.again = Math.abs(thin - wood.thin) > .008; if (wood.again) wood.thin = thin; } set.n = n; set.near = near; set.far = far; const send = (b, from, k) => { if (k) b.addUpdateRange(from * 8, k * 8); }, all = [stamps[J], ...B]; for (const b of all) b.clearUpdateRanges(); send(stamps[J], 0, n); for (const q of [0, 1]) { send(B[q], 0, near[q]); send(B[q], T.up - far[q], far[q]); } for (const b of all) if (b.updateRanges.length) b.needsUpdate = true; showTrees(J); stats.thin = wood.thin; stats.wanted = total; stats.up = up3.join();
+    return m;
   }
+  /** What town may have cleared something in this square, and what decides it. */
+  function townsBy(s) { s.towns ||= []; s.towns.length = 0; let k = ''; for (const q of slots) if (q.uid >= 0 && q.plan && q.near < 14 && span3(q.dir.x - s.dir[0], q.dir.y - s.dir[1], q.dir.z - s.dir[2]) < (q.plan.reach + 700) * M) { s.towns.push(q); k += `|${q.uid}:${q.plan.no}:${q.sign}`; } return k; }
+  const ask = new Float64Array(3);
+  /** The most forest on record now in and about a square. */
+  function most(s) { let top = 0; const fa = view.a.field('forest'), fb = view.b.field('forest'); for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { dirs(s.f, clamp((s.i + .5 + i * .5) / SQ * 2 - 1, -1, 1), clamp((s.j + .5 + j * .5) / SQ * 2 - 1, -1, 1), ask); top = Math.max(top, grid.sample(fa, ...ask), grid.sample(fb, ...ask)); } return top / 255; }
+  const NEAR2 = G.YOUNG_FAR + 700;                                  // metres from the eye within which the younger trees are worked out
+  /** What a square is built from now. When this says something else than it did, it is out of date. */
+  function signOf(s) { const r = lanes.get(s.key), top = most(s); if (!(top + .015 < s.top && top > s.top - .16)) s.aim = Math.min(1, top + .07); return `${s.tv}|${s.away < NEAR2 || s.both ? 2 : 1}|${s.aim.toFixed(3)}|${r ? [...r.keys()].join() : ''}${townsBy(s)}`; }
+  /** Broad or needle: by how cold it is there all the year, in groves, never by the hour. The ground's colour of woods goes by the same: `needles` in shaders/region.js. */
+  const groves = (i, j, L, n) => { const x = i / L, y = j / L, a = Math.floor(x), b = Math.floor(y), u = smooth(0, 1, x - a), w = smooth(0, 1, y - b); return mixf(mixf(seedOf(a, b, n), seedOf(a + 1, b, n), u), mixf(seedOf(a, b + 1, n), seedOf(a + 1, b + 1, n), u), w) - .5; };
+  const needleAt = (z, up, i, j) => G.needles(z, up) + groves(i + j * .4, j - i * .4, 37, 7) * .8 + groves(i - j * .7, j + i * .7, 13, 8) * .4 + (seedOf(i, j, 9) - .5) * .5 > .5 ? 1 : 0;
+  // one square is built at a time, so all are written on the same sheet
+  let sheet = null, heap = null, tag = null; const desk = n => sheet && sheet.length >= n * ROW ? sheet : sheet = new Float32Array(n * ROW);
+  /** All that may grow in a square: a row for the graphics chip each, main trees first, in the order in which to leave them out. */
+  function* build(s, sign) {
+    const t = s.t, two = s.away < NEAR2 || !!s.both, top = s.aim, towns = s.towns.slice(); if (two && !s.more) s.more = yield* younger(s, t); if (s.t !== t) return; const road = yield* roadsIn(s), rows = desk(t.n * (two ? 3 : 1)), [cx, cy, cz] = s.dir; let work = 0, both = 0, n = 0;
+    const half = Math.PI / 4 / SQ / M, edge = (x, y, z, id) => { const c = faceCoords(x, y, z), a = (c.a + 1) / 2 * SQ - s.i, b = (c.b + 1) / 2 * SQ - s.j, d = Math.min(a, 1 - a, b, 1 - b) * 2 * half; return d > KEEP * seedOf(id, 61) ? 0 : d === a * 2 * half ? 1 : d === (1 - a) * 2 * half ? 2 : d === b * 2 * half ? 3 : 4; };
+    for (const [q, from] of two && s.more ? [[t, 0], [s.more, 1]] : [[t, 0]]) {
+      for (let k = 0; k < q.n; k++) {
+        if ((++work & 127) === 0) yield; const least = q.least[k]; if (least > top) continue; const o3 = k * 3, x = q.dir[o3], y = q.dir[o3 + 1], z = q.dir[o3 + 2], up = q.up[k], id = t.id[from ? k >> 1 : k], i = id % 32768, j = Math.floor(id / 32768) % 32768, needle = needleAt(z, up, i, j);
+        if (road?.has(box(x, y, z))) continue; const big = q.size[k] ** 2 * (3 - 2 * q.size[k]), crown = 1 + (needle ? .30 * mixf(7, 18, big) : .4 * mixf(6, 16.5, big)); let off = false;
+        for (const w of towns) { const dx = (x - w.dir.x) / M, dy = (y - w.dir.y) / M, dz = (z - w.dir.z) / M, a = dx * w.X.x + dy * w.X.y + dz * w.X.z, b = dx * w.Z.x + dy * w.Z.y + dz * w.Z.z, R = w.plan.reach + 8, d2 = a * a + b * b; if (d2 < R * R && (d2 < (w.radius * 1.5) ** 2 && seedOf(id, 77) > .10 + .9 * smooth(w.radius * .75, w.radius * 1.5, Math.sqrt(d2)) || w.plan.cleared.at(a, b, w.held, crown, w.counts[0]))) { off = true; break; } } if (off) continue;
+        const o = n++ * ROW; rows[o] = x - cx; rows[o + 1] = y - cy; rows[o + 2] = z - cz; rows[o + 3] = up; rows[o + 4] = q.size[k]; rows[o + 5] = least; rows[o + 6] = needle + 2 * edge(x, y, z, id); rows[o + 7] = from ? 1 : k / t.n;
+      }
+      if (!from) both = n;
+    }
+    if (squares.get(s.key) !== s) return;            // out of sight meanwhile; else, only now does it change what is shown
+    if (!s.buf || s.room < n || s.room > n * 3 + 2000) { s.mesh?.forEach(m => m.geometry.dispose()); s.room = Math.ceil(n * 1.15) + 64; s.buf = fresh(s.room); if (!s.mesh) s.mesh = [0, 1].map(crown => { const m = new THREE.Mesh(plane(), stampOf[crown]); m.frustumCulled = false; m.renderOrder = 6 + crown; m.onBeforeRender = () => { const a = stampOwn; a.uAt.value.set(s.dir[0] - E.x, s.dir[1] - E.y, s.dir[2] - E.z); a.uAtC.value.set(s.dir[0] - middle.x, s.dir[1] - middle.y, s.dir[2] - middle.z); a.uBorn.value = s.born; a.uSide.value.copy(s.side); stampOf[crown].uniformsNeedUpdate = true; }; woodCloth.add(m); return m; }); for (const m of s.mesh) bindTrees(m.geometry, s.buf); }
+    s.buf.array.set(rows.subarray(0, n * ROW)); s.buf.clearUpdateRanges(); if (n) { s.buf.addUpdateRange(0, n * ROW); s.buf.needsUpdate = true; } s.n = n; s.main = both; s.both = two ? 1 : 0; s.top = top; s.sign = sign; if (s.born === undefined) { s.born = shot() ? -99 : U.uNow.value + .2; if (!shot()) wood.fresh = performance.now() + 1500; } wood.turn = (wood.turn || 0) + 1; paint.touch();
+  }
+  const middle = new THREE.Vector3();                   // of the level of the cloth that is painted now
+  /** How far a square's neighbours are: the wood thins out towards one that is not there yet, instead of ending at a ruler's edge. */
+  function sides(s) { let changed = false; for (let k = 0; k < 4; k++) { const i = s.i + [-1, 1, 0, 0][k], j = s.j + [0, 0, -1, 1][k]; let at = s.born; if (i >= 0 && j >= 0 && i < SQ && j < SQ) { const q = squares.get(keyOf(s.f, i, j)); at = !q ? -99 : q.born !== undefined ? q.born : 1e9; }          // one that is not even asked for is far outside the picture
+      if (at !== s.side.getComponent(k)) { s.side.setComponent(k, at); changed = true; if (at < 1e8 && at > U.uNow.value - 2) wood.fresh = performance.now() + 1500; } } if (changed) wood.turn = (wood.turn || 0) + 1; }
+  /** Those that are near enough to stand up, for the graphics chip. */
+  function* gather(dist) {
+    const J = 1 - wood.live, set = wood.sets[J], at = set.at.copy(rig.focus), room = 25 + dist * 110, far = T.stand * 1.05, count = [0, 0, 0, 0, 0, 0]; let work = 0, n = 0; tag ||= new Uint8Array(4000);
+    for (const s of wood.list.slice()) {
+      if (!s.buf || s.away > far + 700) continue; const A = s.buf.array, [cx, cy, cz] = s.dir, ox = cx - at.x, oy = cy - at.y, oz = cz - at.z;
+      for (let k = 0; k < s.n; k++) {
+        if ((++work & 127) === 0) { yield; if (s.buf?.array !== A) break; } const o = k * ROW, x = A[o] + cx, y = A[o + 1] + cy, z = A[o + 2] + cz, up = A[o + 3], c = A[o + 6]; if (!inView(x, y, z, up, room, far)) continue; const h = 1 + up * RELIEF * M, away = span3(x * h - E.x, y * h - E.y, z * h - E.z) / M, young = A[o + 7] >= 1; if (young && away > far * G.YOUNG) continue;
+        const needle = c % 2, side = Math.floor(c / 2), born = side ? Math.max(s.born, s.side.getComponent(side - 1)) : s.born; if (born > 1e8) continue; if (n >= tag.length || !heap) { const a = tag, b = heap; if (b) { tag = new Uint8Array(a.length * 2); tag.set(a); } heap = new Float32Array(tag.length * ROW); if (b) heap.set(b); }
+        const q = needle * 3 + (away < T.full ? 0 : away < T.full + 300 ? 1 : 2), p = n * ROW; count[q]++; tag[n++] = q; heap[p] = A[o] + ox; heap[p + 1] = A[o + 1] + oy; heap[p + 2] = A[o + 2] + oz; heap[p + 3] = up; heap[p + 4] = A[o + 4]; heap[p + 5] = A[o + 5]; heap[p + 6] = needle + (young ? 2 : 0); heap[p + 7] = born;
+      }
+    }
+    // sorted by kind and distance: six runs in one buffer
+    if (!set.buf || set.rows < n) { if (set.buf) for (const k of treeKinds) for (const m of k) m.geometry.dispose(); set.rows = Math.ceil(n * 1.3) + 500; set.buf = fresh(set.rows); yield; }
+    const from = [0]; for (let q = 0; q < 5; q++) from.push(from[q] + count[q]); const to = from.slice(), B = set.buf.array; for (let k = 0; k < n; k++) { if ((k & 511) === 511) yield; const a = k * ROW, b = to[tag[k]]++ * ROW; for (let e = 0; e < ROW; e++) B[b + e] = heap[a + e]; }
+    set.n = [count.slice(0, 3), count.slice(3)]; set.from = [from.slice(0, 3), from.slice(3)]; if (n) { set.buf.clearUpdateRanges(); set.buf.addUpdateRange(0, n * ROW); set.buf.needsUpdate = true; }
+    wood.live = J; stats.standing = n; showTrees(); paint.touch();
+  }
+  function showTrees() { const s = wood.sets[wood.live]; if (!s.buf) return; treeKinds.forEach((k, q) => k.forEach((m, f) => { if (m.from !== s.from[q][f] || m.buf !== s.buf) { bindTrees(m.geometry, s.buf, m.from = s.from[q][f]); m.buf = s.buf; } m.geometry.instanceCount = s.n[q][f]; })); }
   let clearKey = '', treesOn = false;
+  const tidy = () => { wood.job = null; wood.key = ''; treesOn = false; woodCloth.visible = false; wood.missing = wood.stale = 0; wood.list.length = 0; for (const k of treeKinds) for (const m of k) m.visible = false; };
   function woods(dist) {
-    { const aim = T.all * wood.thin; wood.all = !wood.all || shot() ? aim : wood.all + clamp(aim - wood.all, -aim * .02, aim * .02); } U.uThin.value.set(wood.all, T.far, T.stand * .62, T.stand); const on = dist * 1000 < T.far * 1.15 && !!source.now, set = wood.sets[wood.live]; if (!on) { wood.job = null; wood.key = ''; treesOn = false; for (const k of treeKinds) k.full.visible = k.plain.visible = false; return; }
-    cone.ty = Math.tan(rig.fov * Math.PI / 360) * (1.02 + 2 * Math.max(Math.abs(rig.shift.y) / view.h, Math.abs(rig.shift.x) / view.w)); cone.tx = cone.ty * view.w / view.h; const moved = span3(E.x - wood.eye.x, E.y - wood.eye.y, E.z - wood.eye.z) / M;
-    if (tick % 5 === 0 || shot() || moved > dist * 200) look(dist);
-    if (tick % 20 === 0 || !clearKey || shot()) { clearKey = `${ctx.roads?.version}`; for (const s of slots) if (s.uid >= 0 && s.near < 14) clearKey += `|${s.uid}:${s.plan?.v}:${Array.from(s.held, x => Math.ceil(x)).join()}:${Math.ceil(s.counts[0])}`; }
-    let k = wood.now; if (tick % 5 === 0 || shot() || !k) { k = `${view.a.i}|${view.b.i}|${clearKey}|${T.all * wood.thin}`; for (const s of wood.list) if (s.t) k += '|' + s.key + ':' + s.v; wood.now = k; }
-    if (!wood.job && (k !== wood.key && (shot() || ctx.app.headSpeed < 3 || moved > dist * 60) || moved > dist * 60 || rig.back.dot(wood.back) < .9985 || Math.abs(Math.log(dist / (wood.dist || 1))) > .12)) { wood.key = k; wood.eye.copy(E); wood.back.copy(rig.back); wood.dist = dist; wood.job = gather(dist); wood.again = false; }
-    if (wood.job) { const t0 = performance.now(), until = t0 + (shot() ? 1e9 : ctx.app.phone ? 2.2 : 2.5); do if (wood.job.next().done) { wood.job = null; break; } while (performance.now() < until); stats.treeMs = Math.max(stats.treeMs * .98, performance.now() - t0); }
-    const s = wood.sets[wood.live], a = treeOwn.uAt.value; a.set(s.at.x - E.x, s.at.y - E.y, s.at.z - E.z); treesOn = s.n > 0; treeKinds.forEach((k, q) => { k.full.visible = s.near[q] > 0; k.plain.visible = s.far[q] > 0; });
-    if (performance.now() < (wood.fresh || 0) || Math.abs(view.t - (wood.t ?? -9)) > .3) { wood.t = view.t; paint.touch(); }
+    U.uThin.value.set(0, 0, T.stand * .62, T.stand); if (!(dist * 1000 < G.WOOD_FAR * 1.1 && source.now)) { if (treesOn || wood.list.length) tidy(); return; }
+    cone.ty = Math.tan(rig.fov * Math.PI / 360) * (1.02 + 2 * Math.max(Math.abs(rig.shift.y) / view.h, Math.abs(rig.shift.x) / view.w)); cone.tx = cone.ty * view.w / view.h; const moved = span3(E.x - wood.eye.x, E.y - wood.eye.y, E.z - wood.eye.z) / M, now = shot();
+    if (tick % 5 === 0 || now || !wood.list.length || moved > dist * 200) look(dist);
+    if (tick % 20 === 0 || !clearKey || now) { clearKey = `${ctx.roads?.version}`; for (const s of slots) if (s.uid >= 0 && s.near < 14) { s.sign = `${Array.from(s.held, x => Math.ceil(x)).join()}:${Math.ceil(s.counts[0])}:${Math.round(s.radius / 6)}`; clearKey += `|${s.uid}:${s.plan?.no}:${s.sign}`; } }
+    if (!laneOf.job && ctx.roads && laneOf.version !== ctx.roads.version) { laneOf.version = ctx.roads.version; laneOf.job = survey(); }
+    const t0 = performance.now(), until = t0 + (now ? 1e9 : ctx.app.phone ? 2.2 : 2.5), run = (job, what) => { for (let a = t0; ;) { const done = job.next().done, b = performance.now(); stats.steps++; if (b - a > 4) stats.slow[what] = (stats.slow[what] || 0) + 1; if (b - a > stats.stepMs) stats.stepMs = b - a; if (done) return true; if (b >= until) return false; a = b; } };
+    if (laneOf.job && run(laneOf.job, 'roads')) laneOf.job = null;
+    // squares that are out of date, the nearest first
+    if (!wood.make && (tick % 4 === 0 || now)) { wood.stale = 0; wood.line = []; for (const s of wood.list) if (s.t && !laneOf.job) { const k = signOf(s); if (k !== s.sign) { wood.stale++; wood.line.push([s, k]); } } }
+    while (performance.now() < until && (wood.make || wood.line?.length)) { if (!wood.make) { const [s, k] = wood.line.shift(); if (!squares.has(s.key)) continue; wood.make = build(s, k); } if (!run(wood.make, 'square')) break; wood.make = null; wood.stale = Math.max(0, wood.stale - 1); }
+    for (const s of wood.list) if (s.buf) sides(s);
+    if (!wood.job && (moved > dist * 60 || rig.back.dot(wood.back) < .9985 || Math.abs(Math.log(dist / (wood.dist || 1))) > .12 || wood.turn !== wood.had)) { wood.had = wood.turn; wood.eye.copy(E); wood.back.copy(rig.back); wood.dist = dist; wood.job = gather(dist); }
+    if (wood.job && (now || performance.now() < until) && run(wood.job, 'standing')) wood.job = null; stats.treeMs = Math.max(stats.treeMs * .98, performance.now() - t0);
+    const s = wood.sets[wood.live]; treeAt.uAt.value.set(s.at.x - E.x, s.at.y - E.y, s.at.z - E.z); treesOn = woodCloth.visible = true; treeKinds.forEach((k, q) => k.forEach((m, f) => { m.visible = !!s.buf && s.n[q][f] > 0; })); stats.trees = 0; for (const q of wood.list) stats.trees += q.n;
+    if (performance.now() < (wood.fresh || 0) || Math.abs(view.t - (wood.t ?? -9)) > .3 ) { wood.t = view.t; paint.touch(); }
+  }
+  /** Before a level of the cloth is painted: which squares lie in it, and how much of each. */
+  function layWoods(l, texel) {
+    middle.copy(l.y); const on = treesOn && texel < 5; woodCloth.visible = on; if (!on) return; const r = groundRadius(l.up); for (const m of woodCloth.children) m.visible = false;
+    for (const s of wood.list) { if (!s.buf || !s.n) continue; const [x, y, z] = s.dir, w = x * l.y.x + y * l.y.y + z * l.y.z, reach = l.half + 760 * M; if (Math.abs(x * l.x.x + y * l.x.y + z * l.x.z) / w > reach || Math.abs(x * l.z.x + y * l.z.y + z * l.z.z) / w > reach) continue;
+      const near = Math.max(0, span3(x * r - E.x, y * r - E.y, z * r - E.z) / M - 760), n = near > G.YOUNG_FAR ? s.main : s.n; if (near > G.WOOD_FAR || !n) continue; s.mesh.forEach((m, crown) => { m.visible = true; m.geometry.instanceCount = crown || near < G.SHADE_FAR ? n : s.main; }); }
   }
 
   // ---- grass and stones by the wayside, within some 100 m ----------------------------------------------------------------------------------------
@@ -359,7 +432,7 @@ export function create(ctx) {
   }
 
   // ---- bridges and landings: one mesh each, built when it comes near ------------------------------------------------------------------------------------
-  const bridgeKind = own => soften(renderer, new THREE.ShaderMaterial({ uniforms: { ...U, ...own }, vertexShader: G.SPAN_VERT, fragmentShader: G.BUILD_FRAG, defines: { FADES: 1 }, side: THREE.DoubleSide }));
+  const bridgeKind = own => soften(renderer, new THREE.ShaderMaterial({ uniforms: { ...U, uStand: { value: SPAN }, ...own }, vertexShader: G.SPAN_VERT, fragmentShader: G.BUILD_FRAG, defines: { FADES: 1 }, side: THREE.DoubleSide }));
   const sample = new THREE.Mesh(new THREE.BufferGeometry(), bridgeKind({})), small = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });      // only to have their shaders built ahead
   const spans = new Map(); let spansAt = -1, spansLand = null;
   /** A way over the sea needs a landing at both its ends, straight on from where the road stops. */
@@ -368,7 +441,7 @@ export function create(ctx) {
     for (const [i, j, k] of [[a, a - 1, id], [b, b + 1, id + '>']]) { if (j < 0 || j >= w.n) continue; const D = w.dir, x = D[i * 3] - D[j * 3], y = D[i * 3 + 1] - D[j * 3 + 1], z = D[i * 3 + 2] - D[j * 3 + 2], l = span3(x, y, z); if (l > 0) list.push([k, { ...c, id: k, show: c.show, place: D.slice(i * 3, i * 3 + 3), dir: [x / l, y / l, z / l], back: Math.min(16, l / M), length: 0 }]); }
   }
   function bridges(dist) {
-    const all = ctx.roads?.crossings, near = T.house * 1.3; if (!all || dist * 1000 > near) { for (const b of spans.values()) b.mesh.visible = false; return; }
+    const all = ctx.roads?.crossings, near = SPAN * 1.3; if (!all || dist * 1000 > near) { for (const b of spans.values()) b.mesh.visible = false; return; }
     if (spansAt !== ctx.roads.version || spansLand !== source.now || tick % 15 === 0) {
       spansAt = ctx.roads.version; if (spansLand !== source.now) { spansLand = source.now; for (const b of spans.values()) b.old = true; } let built = 0; const list = []; for (const [id, c] of all) { if (c.kind === 'ford') continue; if (c.sea) landings(id, c, list); else list.push([id, c]); } const there = new Set(list.map(e => e[0]));
       for (const [id, c] of list) { const [x, y, z] = c.place, away = span3(x - E.x, y - E.y, z - E.z) / M; let b = spans.get(id); if (away > near * 1.2 || b && !b.old && b.version === c.deck + c.length || !shot() && built) continue; built++; if (b) { group.remove(b.mesh); b.mesh.geometry.dispose(); b.mesh.material.dispose(); }
@@ -402,10 +475,11 @@ export function create(ctx) {
       it.id = `${s.uid}:${i}`; it.size[0] = b[2] * (k === 'weir' ? size : Math.max(size, .4)); it.size[1] = b[1] * height; it.size[2] = b[3] * (k === 'weir' ? 1 : size); if (it.size[1] <= 0) it.size[1] = 1.3; visit(it); }); }
     if (kind === 'field') for (const s of byUid.values()) { const o = s.slot * COLS * 4; s.plan.ground.forEach((g, i) => { if (g[10] !== PAINT.field) return; it.alpha = stands(o, g[6], g[7]) * rows[o + 3] * (1 - clamp(rows[o + 12] - g[9], 0, 1)); if (it.alpha < .02) return; put(s, g[0], g[1], null, g[2]); it.what = 'field'; it.id = `${s.uid}:f${g[7]}`; it.size[0] = g[4]; it.size[1] = 0; it.size[2] = g[5]; visit(it); }); }
     if (kind === 'road') for (const s of byUid.values()) { const o = s.slot * COLS * 4; s.plan.ways.forEach((g, i) => { it.alpha = stands(o, g[10], g[11]) * rows[o + 3]; if (it.alpha < .02) return; put(s, (g[0] + g[2]) / 2, (g[1] + g[3]) / 2, null, Math.atan2(-(g[3] - g[1]), g[2] - g[0])); it.what = 'street'; it.id = `${s.uid}:s${i}`; it.size[0] = g[13] - g[12]; it.size[1] = 0; it.size[2] = g[9]; visit(it); }); }
-    if (kind === 'tree' && treesOn) { const s = wood.sets[wood.live], A = stamps[wood.live].array; for (let i = 0; i < s.n; i++) {
-      const o = i * 8, x = A[o] + s.at.x, y = A[o + 1] + s.at.y, z = A[o + 2] + s.at.z, needle = A[o + 6] < -.5, rank = A[o + 6] + (needle ? 2 : 0), f = mixf(grid.sample(view.a.field('forest'), x, y, z), grid.sample(view.b.field('forest'), x, y, z), view.mix) / 255, vis = smooth(0, .035, f - A[o + 5]); if (vis < .02) continue; it.dir.set(x, y, z); const r = groundRadius(A[o + 3]), d = span3(x * r - E.x, y * r - E.y, z * r - E.z) / M;
-      it.alpha = smooth(1, G.SPREAD, (wood.all / d) ** 2 * G.SPREAD / Math.max(rank, .001)) * (1 - smooth(T.far * .62, T.far, d)); if (it.alpha < .02) continue; const q = A[o + 4], h = mixf(needle ? 7 : 6, needle ? 18 : 16.5, q * q * (3 - 2 * q)) * mixf(.35, 1, vis); it.up = (A[o + 3] - Math.max(0, ctx.surface.metres(it.dir))) * RELIEF; it.what = needle ? 'conifer' : 'broad'; it.id = 't' + Math.round((x + 1) / M / 2) + ',' + Math.round((y + 1) / M / 2) + ',' + Math.round((z + 1) / M / 2); it.yaw = 0; it.size[0] = it.size[2] = h * (needle ? .48 : .8); it.size[1] = h; visit(it); } }
-    if (kind === 'bridge') for (const b of spans.values()) { if (!b.mesh.visible) continue; const d = b.own.uAt.value.length() / M; it.alpha = 1 - smooth(T.house * .8, T.house * 1.25, d); if (it.alpha < .02) continue; if (b.c.kind === 'ferry' && !b.c.sea) {                     // two landings and nothing between them
+    if (kind === 'tree' && treesOn) for (const s of wood.list) for (let i = 0, A = s.buf?.array; i < s.n; i++) {
+      const o = i * ROW, x = A[o] + s.dir[0], y = A[o + 1] + s.dir[1], z = A[o + 2] + s.dir[2], side = Math.floor(A[o + 6] / 2), needle = A[o + 6] % 2; if (side && s.side.getComponent(side - 1) > 1e8) continue;
+      const f = mixf(grid.sample(view.a.field('forest'), x, y, z), grid.sample(view.b.field('forest'), x, y, z), view.mix) / 255, vis = smooth(0, .035, f - A[o + 5]); if (vis < .02) continue; it.dir.set(x, y, z); const r = groundRadius(A[o + 3]), d = span3(x * r - E.x, y * r - E.y, z * r - E.z) / M;
+      it.alpha = G.seenTo(A[o + 7], d); if (it.alpha < .02) continue; const q = A[o + 4], h = mixf(needle ? 7 : 6, needle ? 18 : 16.5, q * q * (3 - 2 * q)) * mixf(.35, 1, vis); it.up = (A[o + 3] - Math.max(0, ctx.surface.metres(it.dir))) * RELIEF; it.what = needle ? 'conifer' : 'broad'; it.id = 't' + Math.round(x / M * 4) + ',' + Math.round(y / M * 4) + ',' + Math.round(z / M * 4); it.yaw = 0; it.size[0] = it.size[2] = h * (needle ? .6 : .8); it.size[1] = h; visit(it); }
+    if (kind === 'bridge') for (const b of spans.values()) { if (!b.mesh.visible) continue; const d = b.own.uAt.value.length() / M; it.alpha = 1 - smooth(SPAN * .8, SPAN * 1.25, d); if (it.alpha < .02) continue; if (b.c.kind === 'ferry' && !b.c.sea) {                     // two landings and nothing between them
       it.what = 'ferry'; it.yaw = yawOf(b.c); it.size[0] = 12; it.size[1] = 1.2; it.size[2] = (ctx.roads?.half?.(b.c.use ?? .5) ?? 2) * 2 + .7; it.up = 0; for (const e of [-1, 1]) { it.dir.set(...b.c.place); for (let k = 0; k < 3; k++) it.dir.setComponent(k, it.dir.getComponent(k) + e * b.c.dir[k] * b.c.length / 2 * M); it.dir.normalize(); it.id = b.id + (e < 0 ? '<' : '>'); visit(it); } continue; }
       it.dir.set(...b.c.place); it.up = (b.c.deck - Math.max(0, ctx.surface.metres(it.dir))) * RELIEF; it.what = b.c.kind; it.id = b.id; it.yaw = yawOf(b.c); it.size[0] = b.c.length; it.size[1] = 1.2; it.size[2] = (ctx.roads?.half?.(b.c.use ?? .5) ?? 2) * 2 + .7; visit(it); }
   }
@@ -414,16 +488,16 @@ export function create(ctx) {
   function mask(kind) {
     masked = kind; U.uAlone.value = kind === null ? 0 : 1; const all = new Map(); group.traverse(o => { if (o.isMesh) all.set(o, true); });
     if (kind === null) { for (const [o] of all) if (o.layers.mask === 0) o.layers.set(0); paint.only(null); return; }
-    const on = new Set(kind === 'tree' ? treeKinds.flatMap(k => [k.full, k.plain]) : kind === 'bridge' ? [...spans.values()].map(b => b.mesh) : kind === 'house' || kind === 'works' ? KIND.filter(k => BODY[k][5] === KINDS[kind]).map(k => meshes[k]) : []);
+    const on = new Set(kind === 'tree' ? treeKinds.flat() : kind === 'bridge' ? [...spans.values()].map(b => b.mesh) : kind === 'house' || kind === 'works' ? KIND.filter(k => BODY[k][5] === KINDS[kind]).map(k => meshes[k]) : []);
     for (const [o] of all) if (on.has(o)) o.layers.set(0); else o.layers.disableAll(); paint.only(KINDS[kind] ?? 99);
     if (paint.shows(kind)) { const g = scene.getObjectByName('ground'); if (g) g.visible = true; }                    // what is painted is seen on the globe's ground, which hides for kinds it does not know
   }
 
-  const offs = [bus.on('data', e => { if (e.name === 'sites') census(); if (e.name === 'events') ledger(); if (e.name === 'designs') kinds.clear(); }), bus.on('quality', q => { T = TIER[q]; U.uStand.value = T.house; roomForTrees(); wild.land = null; dirty = true; }),
+  const offs = [bus.on('data', e => { if (e.name === 'sites') census(); if (e.name === 'events') ledger(); if (e.name === 'designs') kinds.clear(); }), bus.on('quality', q => { T = TIER[q]; U.uStand.value = T.house; wood.had = -1; wild.land = null; dirty = true; }),
     () => unprobe()];
   const examined = () => probe.register('region', { kinds: ['house', 'works', 'tree', 'field', 'road', 'bridge'], items, mask }); let unprobe = examined(), last = false;
-  paint.prepare = (l, texel) => { crowns.visible = shades.visible = treesOn && texel < 5; const a = wood.sets[wood.live].at; treeOwn.uAtC.value.set(a.x - l.y.x, a.y - l.y.y, a.z - l.y.z); };
-  census(); ledger(); roomForTrees();
+  paint.prepare = layWoods;
+  census(); ledger();
   const lamp = new THREE.Vector3(), w1 = new THREE.Vector3(); const began = performance.now(); let plainTowns = false, wasStanding = '';
   /** The lamp of a map maker, top left, leaning towards the sun: the same as `lampDir` in the shaders. */
   function light() {
@@ -459,9 +533,9 @@ export function create(ctx) {
       return best === null || d < .12 ? null : { kind: 'site', id: best, distance: bd + 2 };                    // people and machines win when they are hit exactly
     },
     warm() { return [[cloth, small], [sample, null]]; },
-    ready() { return !group.visible || !dirty && !waiting && source.settled && !wood.job && !(wood.again && wood.list.length) && !(wood.list.length && wood.missing) && !wild.job && performance.now() > (wood.fresh || 0) && paint.ready; },
+    ready() { return !group.visible || !dirty && !waiting && source.settled && !laneOf.job && !wood.job && !wood.make && !wood.stale && !wood.missing && (!treesOn || wood.turn === wood.had) && !wild.job && performance.now() > (wood.fresh || 0) && paint.ready; },
     dispose() {
-      offs.forEach(f => f()); scene.remove(group); sample.geometry.dispose(); sample.material.dispose(); small.dispose(); for (const root of [group, cloth]) root.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); for (const k of KIND) for (const g of pools[k].geos) g.dispose(); siteTex.dispose(); paint.uniforms.uPaintOn.value = 0; if (ctx.app.closed) paint.dispose(); paint.scene = null; paint.kinds.clear(); paint.prepare = null; if (ctx.region === api) ctx.region = null;
+      offs.forEach(f => f()); scene.remove(group); sample.geometry.dispose(); sample.material.dispose(); small.dispose(); for (const root of [group, cloth]) root.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); for (const m of stampOf) m.dispose(); for (const k of KIND) for (const g of pools[k].geos) g.dispose(); siteTex.dispose(); paint.uniforms.uPaintOn.value = 0; if (ctx.app.closed) paint.dispose(); paint.scene = null; paint.kinds.clear(); paint.prepare = null; if (ctx.region === api) ctx.region = null;
     }
   };
 }
