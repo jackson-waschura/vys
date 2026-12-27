@@ -59,3 +59,11 @@ def test_every_place_has_room(measured):
 def test_steps_are_small(measured):
     # the best of four goes at each step; quiet machines stay near 1 ms, a busy one is given room
     assert max(o["step"] for o in measured["lands"]) < 5
+
+
+def test_a_town_reads_well_from_above():
+    # paths run into their yards and straight home, streets end at houses, no yard is bare, mills stand at the river, what hides the view steps aside
+    if not (ROOT / "runs/tot/manifest.json").exists() or not (ROOT / "runs/tot/sites.json").exists():
+        pytest.skip("no recording at hand")
+    r = subprocess.run(["node", ROOT / "tests/picture/town.mjs", ROOT / "runs/tot", "12"], capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]

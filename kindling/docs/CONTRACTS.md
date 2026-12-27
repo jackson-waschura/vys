@@ -462,13 +462,17 @@ sea of the ground right there: draw at `groundRadius(up)`. No `K`. `at(plan, x, 
 - `items`: `[kind, x, z, yaw, size, height, cat, index, seed, up]`, the kinds of `props.js`. No bridges: those are the crossings of the ways (flows).
 - `streets`: `{pts: [[x, z, up, on]..], width, cat, kind: 'road' | 'lane' | 'path'}`: lines to draw as **one ribbon each**, rounded at the ends (region). The stretch to point k is there while the
   count of `cat` exceeds its `on`. A street of kind 'road' lies exactly on the last stretch of a real road between towns, so its paving simply covers the road that flows draws (same middle line, a little wider).
-  `pts[0]` is the end nearer to the hearth and `on` never falls along a line. So at any count the streets hang together from the hearth outwards. Paths belong to a work (`cat` 2 to 5, or 7 for the pit).
+  `pts[0]` is the end nearer to the hearth and `on` never falls along a line. So at any count the streets hang together from the hearth outwards. Paths belong to a work (`cat` 2 to 5, or 7 for the pit); each begins on the bare
+  earth of its yard, 6 m from the middle, and goes the shortest way to the hearth, over the grass or on by what is trodden already. A street of the town comes together with the house at its end.
+- `idle`: like `items` (kinds `pile`, `stack`, `heap`): what lies in the middle of a yard as long as no machine is drawn there. *region* leaves it out where one is (`aside.js`). One or two more things at the edge of a yard are plain `items`.
 - `paint`: `[type, x, z, yaw, length, width, cat, index, seed, up, until]` for yards, squares, gardens (`green`), fields, pits. A field whose place is wanted by houses later is gone when the count of
   homes exceeds `until`; `plan.eaten[homes]` says how many are gone, to be added to the count of fields tilled.
 - Heights: a mill's `up` is .62 above its river's `level`, and its wheel (local +x) dips into the water; a jetty lies .3 above the level, a boat on it. `FOOT[kind]` = `[x0, z0, x1, z1]` at size 1 is the ground a thing
   is given: shapes in `props.js` must stay inside it.
-- `works[cat]`: `{x, z, yaw, up, r, gate}`: level places kept free for machines (r = 8 m), near to what they need; the path ends at `gate`. At the water also `level` and `half` of the river; yaw + 90 degrees (local +x) looks at
-  the water, the middle is 10 m from its edge, and 9 m to each side along the bank are free. A town may have fewer than 8 places at the water, very rarely none: there `works[2]` lies by a street, without `level`.
+- `works[cat]`: `{x, z, yaw, up, r, gate}`: level places kept free for machines (r = 8 m), near to what they need; the path leaves it at `gate`. At the water also `level` and `half` of the river; yaw + 90 degrees (local +x) looks at
+  the water, the middle is 10 m from its edge, and 9 m to each side along the bank are free. A town by a river nearly always has 4 to 8 places at the water, however the river runs; if none: there `works[2]` lies by a street, without `level`.
+- `aside.js`: what steps aside for whoever looks at a town. `hides(box, eye, spot)`: does a house hide the spot, or stand about the eye? `new Aside().update(..)` once a picture; `uniforms` and `ASIDE_GLSL`
+  (`goneOf`, `idleOf`) for the shaders. A house goes as a whole, platform and shadow too, within a third of a second, and nothing is cut through.
 - `walk`: the streets as a connected graph with heights; `route(plan, from, to, counts)` -> `[[x, z, up]..]` along them, from door to door and over decks; `up` is null beside the streets (take the
   ground's). Ask once per walk: about 1 ms.
 - `new Cleared(plan).at(x, z, counts)` -> '' | 'house' | 'street' | 'field' | 'garden' | 'works': what trees and grass must keep off. `plan.wide`: metres from the seat to the farthest thing.
