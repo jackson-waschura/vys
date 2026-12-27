@@ -129,7 +129,7 @@ void main() {
   col = mix(col, leaf * (1. + crown.w * .42 + mid * .22 + small * .16) * mix(1., .92, floor_), wood * mix(.92, .70, floor_));
 
   // ---- standing on it: grass in clumps, dry patches, bare earth, the odd flower ----
-  float turf = smoothstep(18., 2.5, mpp) * ground;        // slowly, or the land turns grey between the map and the meadow
+  float turf = sat(log2(48. / mpp) / 6.) * ground;        // evenly over many steps of coming closer, or the land changes colour between the map and the meadow
   if (turf > 0.) {
     vec4 g1 = w5, g2 = w6, g3 = w7, g4 = w8; float gs = g4.w;
     if (mpp < .07) gs = gs * .7 + (noise(vHere.zxy * vec3(4., 8., 4.)).w * .55 + noise(vHere * vec3(16., 8., 16.)).w * .45 * smoothstep(.03, .012, mpp)) * smoothstep(.07, .03, mpp);          // blades
@@ -163,7 +163,7 @@ void main() {
   vec3 white = vec3(.930,.936,.938); col = mix(col, white, thin * .28); col = mix(col, white, snow * (.92 - .25 * a - wood * .42));
 
   // ---- fields, streets, yards, roofs from afar: region's ground cloth
-  { vec4 p = painted(vRel); p *= ground; if (uPaintOnly > .5) { if (p.a < .004) discard; gl_FragColor = vec4(vec3(p.a), 1.); return; } col = col * (1. - p.a) + p.rgb; }
+  float cloth = 0.; { vec4 p = painted(vRel); p *= ground; cloth = p.a; if (uPaintOnly > .5) { if (p.a < .004) discard; gl_FragColor = vec4(vec3(p.a), 1.); return; } col = col * (1. - p.a) + p.rgb; }
 
   // ---- sea and lakes, as deep as they are
   float ice = 0.;
@@ -199,7 +199,7 @@ void main() {
       vec4 k = fieldUV(3, fuv); float s = length(k.xy - .50196), hu = folkHue(k), live = smoothstep(.045, .10, s); c = mix(land, folkDye(hu) * mix(1., relief, .5), live * (.50 + .30 * F2.g) * ground);
       vec4 kx = field(3, normalize(fd + T1 * cell * .10)), ky = field(3, normalize(fd + T2 * cell * .10)); vec2 q0 = normalize(k.xy - .50196 + 1e-5), qx = normalize(kx.xy - .50196 + 1e-5), qy = normalize(ky.xy - .50196 + 1e-5);
       c = mix(c, vec3(.16,.12,.11), smoothstep(.05, .35, max(1. - dot(q0, qx), 1. - dot(q0, qy)) * live) * .7);
-    } else { float on = smoothstep(.03, .16, v); c = mix(land * (id == 5 ? .72 : 1.), ramp(id, stepped) * mix(1., relief, .45), on * (id == 5 ? .78 : .74) * ground); c = mix(c, id == 5 ? vec3(1.,.90,.62) : vec3(.30,.09,.11), contour * on * .35 * ground); }
+    } else { float on = smoothstep(.03, .16, v) * (1. - .75 * cloth); c = mix(land * (id == 5 ? .72 : 1.), ramp(id, stepped) * mix(1., relief, .45), on * (id == 5 ? .78 : .74) * ground); c = mix(c, id == 5 ? vec3(1.,.90,.62) : vec3(.30,.09,.11), contour * on * .35 * ground); }
     col = mix(col, c, over);
   }
   if (uOver.w > 0.) {                                            // a second measure on top, as sized stitches
@@ -213,7 +213,7 @@ void main() {
   if (uEyeH > 30.) G += noise(d * 13. + noise(d * 5.).xyz).xyz * .055 * smoothstep(30., 300., uEyeH);                       // the drape of the silk
   G += (w2.xyz * .06 + w3.xyz * .10 + w4.xyz * .13 + w5.xyz * .14 + w6.xyz * .15 + w7.xyz * .16 + w8.xyz * .13) * ground * (1. - snow * .6) * (.5 + rock) + crown.xyz * wood * .55 * (1. - floor_) + w7.xyz * .16 * (1. - ground);
   // woods stand up from the ground like stitches on silk: lit on one side, a shadow on the other
-  { vec3 dx = dFdx(vRel), dy = dFdy(vRel), r1 = cross(dy, d), r2 = cross(d, dx); float det = dot(dx, r1); vec3 up = (r1 * clamp(dFdx(wood), -.6, .6) + r2 * clamp(dFdy(wood), -.6, .6)) / (abs(det) < fw * fw * .02 ? 1e9 : det) * max(${f(14 * M)}, fw * .55) * (1. - floor_) * smoothstep(620., 120., mpp) * mix(.40, 1., smoothstep(15., 70., mpp)); G += up / (1. + length(up) * .8); }
+  { vec3 dx = dFdx(vRel), dy = dFdy(vRel), r1 = cross(dy, d), r2 = cross(d, dx); float det = dot(dx, r1); vec3 up = (r1 * clamp(dFdx(wood), -.6, .6) + r2 * clamp(dFdy(wood), -.6, .6)) / (abs(det) < fw * fw * .02 ? 1e9 : det) * max(${f(14 * M)}, fw * .55) * (1. - floor_) * smoothstep(620., 120., mpp) * mix(.40, 1., smoothstep(15., 70., mpp)); up /= 1. + length(up) * .8; G += up * (dot(up, lampDir(d)) < 0. ? .55 : 1.); }
   G -= d * dot(G, d); G /= 1. + length(G) * .42; vec3 N = normalize(d - G), lamp = lampDir(d);
   float lit = dot(N, lamp) / max(.25, dot(d, lamp)), shade = .40 + .62 * pow(clamp(lit, 0., 1.75), 1.15); shade *= 1. + (bend * .16 * far_ - .02) * ground;
   // weave: over-under threads, always a few pixels wide

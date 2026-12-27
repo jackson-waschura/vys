@@ -23,6 +23,13 @@ try {
     const settle = async (height, x = null) => { window.__kindling.go({ height, ...(x || {}) }); for (let i = 0; i < 600; i++) { ctx.rig.update(.016); L.update(view, .016); if (i > 2 && L.ready()) return true; await new Promise(k => setTimeout(k, 20)); } return false; };
     // 1. every recorded cell is on its side of the shore
     let wrong = 0; const X = grid.xyz, h = view.land.height; for (let c = 0; c < grid.C; c++) { const u = ctx.land.now.height(X[c * 3], X[c * 3 + 1], X[c * 3 + 2]); if ((h[c] > 0) !== (u > 0) && Math.abs(h[c]) > 1) wrong++; } o.cells = grid.C; o.wrongSide = wrong;
+    // 1b. the drawn shore is where the land has it, in steps between points, and two squares side by side agree on it
+    { const { shoreline, N } = await import('./js/layers/squares.js'), { dirs, faceCoords } = await import('./js/grid.js'), now = ctx.land.now, m = N + 3, d = [0, 0, 0], e = {}, far = []; o.shoreSeam = 0;
+      for (const level of [3, 5, 7]) { const L = 2 ** level, step = 2 / L / N, inland = 2 * grid.n / L / N; let some = 0;
+        for (let tr = 0; tr < 600 && some < 6; tr++) { const c = (tr * 7919) % grid.C; if (h[c] > 0 === h[grid.nbr[c * 4]] > 0) continue; const { f, a, b } = faceCoords(X[c * 3], X[c * 3 + 1], X[c * 3 + 2]), i = Math.floor((a + 1) / 2 * L), j = Math.floor((b + 1) / 2 * L), q = now.tile(f, level, i, j, N), w = (v, u, t = q) => shoreline(t.h, t.coast, v * m + u, inland); some++;
+          if (i + 1 < L) { const t = now.tile(f, level, i + 1, j, N); for (let v = 1; v <= N + 1; v++) o.shoreSeam = Math.max(o.shoreSeam, Math.abs(w(v, N + 1) - w(v, 1, t))); }
+          for (let v = 1; v <= N; v++) for (let u = 1; u <= N; u++) { const g = v * m + u; if (q.h[g] < 0 === q.h[g + 1] < 0) continue; let lo = 0, hi = 1; for (let k = 0; k < 12; k++) { const t = (lo + hi) / 2; dirs(f, -1 + i * 2 / L + (u - 1 + t) * step, -1 + j * 2 / L + (v - 1) * step, d); if (now.look(d[0], d[1], d[2], q.scale, null, e) < 0 === q.h[g] < 0) lo = t; else hi = t; } const A = w(v, u), B = w(v, u + 1); far.push(Math.abs(A / (A - B) - lo)); } } }
+      o.shores = far.length; o.shoreOff = far.reduce((x, y) => x + y, 0) / far.length; }
     // 2. no holes: over a glaring background, looking straight down, no pixel of it may shine through; and squares stay few
     const hidden = ctx.scene.children.filter(c => c.visible && c.name !== 'ground' && c.name !== 'rivers'), W = gl.drawingBufferWidth, H = gl.drawingBufferHeight, px = new Uint8Array(W * H * 4); o.patches = {}; o.holes = {}; o.calm = {}; o.rivers = {}; o.off = 0; let land = 0; for (let c = 0; c < grid.C; c++) if (h[c] > h[land]) land = c;
     const at = { cell: land }; let segs = 0;

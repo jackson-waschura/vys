@@ -36,9 +36,9 @@ export class Squares {
   early(six) {
     const k = EARLY / N, M0 = EARLY + 3;
     for (const q of six) for (let j = 0; j < k; j++) for (let i = 0; i < k; i++) {
-      if (this.map.has(keyOf(q.face, BASE, i, j))) continue; const h = new Float32Array(m * m), rgba = new Uint8Array(m * m * 4), c = new Uint32Array(rgba.buffer), C = new Uint32Array(q.rgba.buffer, q.rgba.byteOffset, M0 * M0); let lo = 1e9, hi = -1e9;
-      for (let v = 0, o = 0; v < m; v++) for (let u = 0; u < m; u++, o++) { const s = (j * N + v) * M0 + i * N + u; h[o] = q.h[s]; c[o] = C[s]; lo = Math.min(lo, h[o]); hi = Math.max(hi, h[o]); }
-      this.put({ face: q.face, level: BASE, i, j, h, rgba, lo, hi, scale: spacing(BASE), rivers: null }, true);
+      if (this.map.has(keyOf(q.face, BASE, i, j))) continue; const h = new Float32Array(m * m), coast = new Float32Array(m * m), rgba = new Uint8Array(m * m * 4), c = new Uint32Array(rgba.buffer), C = new Uint32Array(q.rgba.buffer, q.rgba.byteOffset, M0 * M0); let lo = 1e9, hi = -1e9;
+      for (let v = 0, o = 0; v < m; v++) for (let u = 0; u < m; u++, o++) { const s = (j * N + v) * M0 + i * N + u; h[o] = q.h[s]; coast[o] = q.coast[s]; c[o] = C[s]; lo = Math.min(lo, h[o]); hi = Math.max(hi, h[o]); }
+      this.put({ face: q.face, level: BASE, i, j, h, coast, rgba, lo, hi, scale: spacing(BASE), rivers: null }, true);
     }
   }
   changed(changed) { for (const t of this.map.values()) if (this.source.touched(changed, t)) { t.stale = true; if (t.level === BASE) this.want(t.face, BASE, t.i, t.j, 1); } if (!this.based) { this.based = true; for (let f = 0; f < 6; f++) for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) this.want(f, BASE, i, j, 1); } }
@@ -83,12 +83,12 @@ export class Squares {
     for (let u = 0; u < m; u++) { X[u] = Math.tan((a0 + (u - 1) * step) * QUARTER); Y[u] = Math.tan((b0 + (u - 1) * step) * QUARTER); }
     const f0 = FACES[F], f1 = FACES[F + 1], f2 = FACES[F + 2], u0 = FACES[F + 3], u1 = FACES[F + 4], u2 = FACES[F + 5], v0 = FACES[F + 6], v1 = FACES[F + 7], v2 = FACES[F + 8];
     for (let v = 0, o = 0; v < m; v++) for (let u = 0; u < m; u++, o += 3) { const s = X[u], w = Y[v], x = f0 + u0 * s + v0 * w, y = f1 + u1 * s + v1 * w, z = f2 + u2 * s + v2 * w, l = 1 / Math.sqrt(x * x + y * y + z * z); D[o] = x * l; D[o + 1] = y * l; D[o + 2] = z * l; }
-    const mid = ((1 + N / 2) * m + 1 + N / 2) * 3, cx = t.c[0] = D[mid], cy = t.c[1] = D[mid + 1], cz = t.c[2] = D[mid + 2], P = this.P, A = this.A, S = 1 / spacing(t.level); let p = t.slot * G * G * 4;
+    const mid = ((1 + N / 2) * m + 1 + N / 2) * 3, cx = t.c[0] = D[mid], cy = t.c[1] = D[mid + 1], cz = t.c[2] = D[mid + 2], P = this.P, A = this.A, S = 1 / spacing(t.level), inland = 2 * this.source.grid.n / L / N; let p = t.slot * G * G * 4;
     // lakes that reach into this square: their water stands above the bed that the land gives
     const R = this.source.now?.rivers, lakes = R?.lakes, near = []; if (lakes) for (let i = 0; i < lakes.length; i += 5) if (span3(lakes[i] - cx, lakes[i + 1] - cy, lakes[i + 2] - cz) < lakes[i + 3] * 1.5 + 1.2 / L) near.push(i); t.lakes = near;
     for (let v = 1; v <= G; v++) for (let u = 1; u <= G; u++, p += 4) {
       const o = v * m + u, k = o * 3, x = D[k], y = D[k + 1], z = D[k + 2], e = h[o]; let wet = -e; for (const i of near) { const s = shoreOf(lakes, i, x, y, z, q.scale); if (s < .3) wet = lakes[i + 4] - e; }
-      const r = 1 + Math.max(0, e + Math.max(0, wet)) * RELIEF * M; P[p] = x * r - cx; P[p + 1] = y * r - cy; P[p + 2] = z * r - cz; P[p + 3] = wet < 0 ? -Math.log1p(wet * -.5) : Math.log1p(wet * .5);           // log: a cliff beside a shallow would else make steps in the shore
+      const r = 1 + Math.max(0, e + Math.max(0, wet)) * RELIEF * M; P[p] = x * r - cx; P[p + 1] = y * r - cy; P[p + 2] = z * r - cz; P[p + 3] = near.length && wet > 0 && e > 0 ? Math.log1p(wet * .5) : shoreline(h, q.coast, o, inland);
       // rise per run towards higher ground, over all eight neighbours, or sharp ridges get teeth; along the two tangents of the face (`faceTangents` in the shaders)
       const e1 = Math.max(h[o + 1], -400), e2 = Math.max(h[o - 1], -400), e3 = Math.max(h[o + m], -400), e4 = Math.max(h[o - m], -400), c1 = Math.max(h[o + 1 + m], -400), c2 = Math.max(h[o - 1 + m], -400), c3 = Math.max(h[o + 1 - m], -400), c4_ = Math.max(h[o - 1 - m], -400), hu = ((e1 - e2) * 2 + c1 - c2 + c3 - c4_) * M / 4, hv = ((e3 - e4) * 2 + c1 + c2 - c3 - c4_) * M / 4, i = k + 3, j = k - 3, g = k + m * 3, n = k - m * 3;
       const ax = D[i] - D[j], ay = D[i + 1] - D[j + 1], az = D[i + 2] - D[j + 2], bx = D[g] - D[n], by = D[g + 1] - D[n + 1], bz = D[g + 2] - D[n + 2], px = by * z - bz * y, py = bz * x - bx * z, pz = bx * y - by * x, qx = y * az - z * ay, qy = z * ax - x * az, qz = x * ay - y * ax, w = 1 / (x * (ay * bz - az * by) + y * (az * bx - ax * bz) + z * (ax * by - ay * bx));
@@ -186,9 +186,16 @@ export class Squares {
   up(x, y, z) {
     const { f, a, b } = faceCoords(x, y, z), l = 1 << BASE, u = (a + 1) / 2, v = (b + 1) / 2; let t = this.map.get(keyOf(f, BASE, clamp(Math.floor(u * l), 0, l - 1), clamp(Math.floor(v * l), 0, l - 1))); if (!t) return NaN;
     for (;;) { const L = 2 ** (t.level + 1), q = (clamp(Math.floor(u * L), 0, L - 1) & 1) + 2 * (clamp(Math.floor(v * L), 0, L - 1) & 1), k = t.kids[q]; if (!k || k.drawn < this.tick - 1) break; t = k; }
-    const L = 2 ** t.level, U = (u * L - t.i) * N, V = (v * L - t.j) * N, i = clamp(Math.floor(U), 0, N - 1), j = clamp(Math.floor(V), 0, N - 1), o = (t.slot * G * G + j * G + i) * 4 + 3, w = this.P[o], h = this.on(t, U, V); return Math.max(0, h + (w > 0 ? Math.expm1(w) * 2 : 0));
+    const L = 2 ** t.level, U = (u * L - t.i) * N, V = (v * L - t.j) * N, h = this.on(t, U, V), R = this.source.now?.rivers; for (const i of t.lakes) if (R && shoreOf(R.lakes, i, x, y, z, t.scale) < 0 && R.lakes[i + 4] > h) return R.lakes[i + 4]; return Math.max(0, h);
   }
   dispose() { this.gone = true; this.off(); for (const w of this.wanted.values()) this.source.forget(w.p); for (const t of [this.pos, this.att, this.river, this.table]) t.dispose(); this.map.clear(); }
+}
+/** How deep under water (+) or how high above it (-) a point is, as the logarithm of metres. Beside the shore it is how far off
+ *  the shore is, times how deep the water is thereabouts: heights would make steps where a cliff stands by a shallow.
+ *  inland: what `coast` grows by from one point to the next, going straight inland. */
+export function shoreline(h, coast, o, inland) {
+  const e = h[o], c = coast[o]; let n = 0, g = 0; for (let v = -m; v <= m; v += m) for (let k = o + v - 1; k <= o + v + 1; k++) if (h[k] < 0) { n++; g += Math.log1p(h[k] * -.5); }
+  return n && n < 9 && c < 0 === e < 0 ? -Math.max(.02, g / n) * clamp(c / inland, -1, 2) || -1e-5 : e < 0 ? Math.log1p(e * -.5) : -Math.log1p(e * .5);
 }
 const kid = new Float64Array(3), ab = [0, 0], Q = new Float64Array(8);
 function middle(f, a, b, out) { const F = f * 9, s = Math.tan(a * QUARTER), w = Math.tan(b * QUARTER), x = FACES[F] + FACES[F + 3] * s + FACES[F + 6] * w, y = FACES[F + 1] + FACES[F + 4] * s + FACES[F + 7] * w, z = FACES[F + 2] + FACES[F + 5] * s + FACES[F + 8] * w, l = 1 / Math.sqrt(x * x + y * y + z * z); out[0] = x * l; out[1] = y * l; out[2] = z * l; }

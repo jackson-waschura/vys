@@ -274,7 +274,7 @@ the land shown go on coming meanwhile.
 
 ### Ground: the globe, and the region close up
 `source.tile(face, level, i, j, n = 32, urgency = level)`: the square (i, j) of 2^level x 2^level on a cube face ->
-`{face, level, i, j, n, m, scale, lo, hi, h, rgba, rivers}`. `h` (Float32, metres) and `rgba` have m x m points, m = n + 3: the (n+1) x (n+1) corners and one row
+`{face, level, i, j, n, m, scale, lo, hi, h, coast, rgba, rivers}`. `h` (Float32, metres), `coast` (Float32, 0 on the shore, below 0 at sea, about 1 half a cell inland: cut shores by this, by height they get saw teeth) and `rgba` have m x m points, m = n + 3: the (n+1) x (n+1) corners and one row
 more all round, for normals. Corner (u, v) is at `(v + 1) * m + u + 1`; its direction is `dirs(face, -1 + (i + u / n) * 2 / 2 ** level, -1 + (j + v / n) * 2 / 2 ** level)`.
 Neighbours of one level meet exactly; hang skirts between levels. **Split each small square from (u+1, v) to (u, v+1)**, as three's PlaneGeometry does:
 rivers are laid on just those triangles. rgba: r the shore (128 is the line, 255 half a cell inland), g water, b groves, a valley floor (0 hills, 255 meadow by the water).

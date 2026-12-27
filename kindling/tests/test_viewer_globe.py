@@ -30,6 +30,12 @@ def test_every_cell_on_its_side_of_the_shore(result):
     assert result["wrongSide"] == 0
 
 
+def test_the_drawn_shore_is_the_lands(result):
+    assert result["shores"] > 100
+    assert result["shoreOff"] < .1, result["shoreOff"]      # mean, in steps between points; cutting it by height gave .2, seen as saw teeth
+    assert result["shoreSeam"] == 0
+
+
 def test_ground_comes_and_has_no_holes(result):
     assert all(result["calm"].values()), result["calm"]
     assert not any(result["holes"].values()), result["holes"]
