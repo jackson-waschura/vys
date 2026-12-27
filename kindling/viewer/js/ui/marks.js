@@ -48,7 +48,7 @@ export function create(ctx) {
   const tags = new Map(), boxes = [], hard = [], list = [], SIDES = [[1, 0], [-1, 0], [0, -1], [0, 1]]; let laidAt = 0, panelsAt = -1e9, still = !!ctx.app.opts.shot;
   const tagOf = q => { let t = tags.get(q.uid); if (!t) { const el = h('div.name', w.site(q.uid)); root.append(el); tags.set(q.uid, t = { q, el, w: 0, h: 0, side: 0, on: false, great: -1, gone: 0 }); } return t; };
   /** From the spot to the middle of the near edge of its name, in pixels. */
-  const offOf = q => Math.max(q.r + 5, 75 * q.px + 9);
+  const offOf = q => Math.max(q.r + 5, 75 * q.px + 9, chosen && q.uid === ring.uid ? 28 : 0);
   const boxOf = (t, side, out) => { const q = t.q, [sx, sy] = SIDES[side], o = offOf(q); out[0] = q.x + sx * o - (sx < 0 ? t.w : sx ? 0 : t.w / 2); out[1] = q.y + sy * o - (sy < 0 ? t.h : sy ? 0 : t.h / 2); out[2] = out[0] + t.w; out[3] = out[1] + t.h; return out; };
   const hits = (a, b, room) => a[0] < b[2] + room && a[2] > b[0] - room && a[1] < b[3] + room && a[3] > b[1] - room;
   function panels(now) {

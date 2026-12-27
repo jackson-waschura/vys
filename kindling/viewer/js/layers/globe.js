@@ -132,9 +132,9 @@ export async function create(ctx) {
     debugDye: () => pair[0]?.frame && pair[1]?.frame ? pair[0].frame.i + (pair[1].frame.i - pair[0].frame.i) * U.uDyeMix.value : null };
   build(ctx.opts.quality);
 
-  // ---- for the picture exam: what is water, and every stretch of river that is drawn
+  // ---- for the picture exam: what is water, what is wood by its colour, and every stretch of river that is drawn
   let masked = null; const ends = [new Float64Array(3), new Float64Array(3)], item = { kind: 'river', id: '', what: 'river', dir: new Float64Array(3), up: 0, size: [0, 0, 0], yaw: 0, alpha: 1, mark: false };
-  const offProbe = (ctx.probe ||= new Probe()).register('globe', { kinds: ['sea', 'river'], mask(kind) { masked = kind; U.uMask.value = kind === 'sea' ? 1 : kind === 'river' ? 2 : 0; show(); },
+  const offProbe = (ctx.probe ||= new Probe()).register('globe', { kinds: ['sea', 'river', 'wood'], mask(kind) { masked = kind; U.uMask.value = kind === 'sea' ? 1 : kind === 'river' ? 2 : kind === 'wood' ? 3 : 0; show(); },
     items(kind, visit) {
       if (kind !== 'river') return; const { R, seg: s } = squares;
       for (let k = 0; k < squares.segs; k++) {
@@ -142,7 +142,7 @@ export async function create(ctx) {
         const [a, b] = ends, d = item.dir; let l = 0, w = 0; for (let i = 0; i < 3; i++) { d[i] = a[i] + b[i]; l += d[i] * d[i]; w += (a[i] - b[i]) ** 2; } l = 1 / Math.sqrt(l); for (let i = 0; i < 3; i++) d[i] *= l; const o = p * 12; item.id = `${R[o + 11]}/${R[o + 7].toFixed(0)}/${d[0].toFixed(5)}`; item.size[0] = Math.sqrt(w) / M; item.size[2] = R[o + 3] * 2; visit(item);
       }
     } });
-  function show() { const on = squares.count > 0; mesh.visible = on && (masked === null || masked === 'sea' || paint.shows(masked)); water.visible = on && squares.segs > 0 && (masked === null || masked === 'river'); }
+  function show() { const on = squares.count > 0; mesh.visible = on && (masked === null || masked === 'sea' || masked === 'wood' || paint.shows(masked)); water.visible = on && squares.segs > 0 && (masked === null || masked === 'river'); }
 
   // The stand-in globe stays up until this one can be drawn whole: shaders built in the background, the first squares there.
   const pause = ms => new Promise(ok => setTimeout(ok, ms)), began = performance.now();

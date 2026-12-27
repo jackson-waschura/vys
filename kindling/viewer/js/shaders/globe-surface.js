@@ -124,6 +124,7 @@ void main() {
   leaf = mix(leaf, vec3(.400,.390,.360), smoothstep(1., -10., temp) * .65);
   vec4 crown = wood > .02 && mpp < 60. ? wave(TURN * at, 131.) * .5 + wave(at * TURN, 53.) * .7 + (mpp < 13. ? wave(TURN * at.zxy, 23.) : vec4(0.)) : vec4(0.);          // tree tops, some 15 m apart
   wood = mix(wood, smoothstep(.30, .70, wood + crown.w * .45), smoothstep(34., 12., mpp) * smoothstep(1.2, 3.5, mpp));                    // its edge is made of trees
+  if (uMask == 3) { gl_FragColor = vec4(vec3(wood), 1.); return; }
   float floor_ = smoothstep(6., 1.6, mpp);                                                                // lower down the trees themselves stand there, on a dark floor
   col = mix(col, leaf * (1. + crown.w * .42 + mid * .22 + small * .16) * mix(1., .92, floor_), wood * mix(.92, .70, floor_));
 
@@ -212,7 +213,7 @@ void main() {
   if (uEyeH > 30.) G += noise(d * 13. + noise(d * 5.).xyz).xyz * .055 * smoothstep(30., 300., uEyeH);                       // the drape of the silk
   G += (w2.xyz * .06 + w3.xyz * .10 + w4.xyz * .13 + w5.xyz * .14 + w6.xyz * .15 + w7.xyz * .16 + w8.xyz * .13) * ground * (1. - snow * .6) * (.5 + rock) + crown.xyz * wood * .55 * (1. - floor_) + w7.xyz * .16 * (1. - ground);
   // woods stand up from the ground like stitches on silk: lit on one side, a shadow on the other
-  { vec3 dx = dFdx(vRel), dy = dFdy(vRel), r1 = cross(dy, d), r2 = cross(d, dx); float det = dot(dx, r1); vec3 up = (r1 * clamp(dFdx(wood), -.6, .6) + r2 * clamp(dFdy(wood), -.6, .6)) / (abs(det) < fw * fw * .02 ? 1e9 : det) * max(${f(14 * M)}, fw * .55) * (1. - floor_) * smoothstep(400., 150., mpp) * mix(.40, 1., smoothstep(15., 70., mpp)); G += up / (1. + length(up) * .8); }
+  { vec3 dx = dFdx(vRel), dy = dFdy(vRel), r1 = cross(dy, d), r2 = cross(d, dx); float det = dot(dx, r1); vec3 up = (r1 * clamp(dFdx(wood), -.6, .6) + r2 * clamp(dFdy(wood), -.6, .6)) / (abs(det) < fw * fw * .02 ? 1e9 : det) * max(${f(14 * M)}, fw * .55) * (1. - floor_) * smoothstep(620., 120., mpp) * mix(.40, 1., smoothstep(15., 70., mpp)); G += up / (1. + length(up) * .8); }
   G -= d * dot(G, d); G /= 1. + length(G) * .42; vec3 N = normalize(d - G), lamp = lampDir(d);
   float lit = dot(N, lamp) / max(.25, dot(d, lamp)), shade = .40 + .62 * pow(clamp(lit, 0., 1.75), 1.15); shade *= 1. + (bend * .16 * far_ - .02) * ground;
   // weave: over-under threads, always a few pixels wide

@@ -41,7 +41,7 @@ in vec2 vQ; in vec3 vRel, vD; in vec4 vR; in float vS, vFace, vHalf;       // vR
 void main() {
   float near = smoothstep(2.5, 9., vQ.y), x = vQ.x / max(vQ.y - .5, .5), m = x * vHalf, fm = fwidth(m), fine = near * smoothstep(1.3, .4, fwidth(vS)), n = noise(vec3(vS * .11, m * .45, 3.)).w, n2 = noise(vec3(vS * .73, m * 1.3, 9.)).w, y = abs(m + n * .35 * fine);
   float edge = mix(strip(vQ), smoothstep(vHalf + .1 + fm * .5, vHalf - .75 - fm * .5, y + n2 * .35 * fine), near);
-  vec3 col = mix(vec3(.60,.485,.34), vec3(.70,.60,.46), vR.y);
+  vec3 col = mix(vec3(.64,.53,.385), vec3(.72,.62,.475), vR.y);
   col = mix(vec3(.36,.255,.175), col, .25 + .75 * smoothstep(1.1, 4., vQ.y));                      // a hair of it is drawn darker, or it is lost on dry ground
   float shoulder = near * smoothstep(vHalf - .95, vHalf - .25, y); col = mix(col, vec3(.50,.42,.29), .45 * shoulder);
   float rut = smoothstep(.42, .10, abs(y - 1.2)) , grass = smoothstep(.55, .1, y) * (1. - vR.y);

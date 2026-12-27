@@ -92,7 +92,7 @@ export class Ways {
       const W = p.way; if (!W) continue; p.go = p.from === p.a ? p.there : p.here; p.back = p.from === p.a ? p.here : p.there;
       for (let i = 0; i < W.pieces.length; i++) {
         const { key, s, len } = W.pieces[i]; let q = this.pieces.get(key);
-        if (!q) { let a = 0, b; while (a + 1 < W.n && W.s[a] < s - .01) a++; b = a; while (b + 1 < W.n && W.s[b] < s + len - .01) b++; const m = b - a + 1; if (m < 2) continue; this.pieces.set(key, q = { key, line: this.stretch(W, a, b), alive: 0, stamp: 0, show: 0, use: 0, len }); fresh++; }
+        if (!q) { let a = 0, b; while (a + 1 < W.n && W.s[a] < s - .01) a++; b = a; while (b + 1 < W.n && W.s[b] < s + len - .01) b++; const m = b - a + 1; if (m < 2) continue; this.pieces.set(key, q = { key, line: this.stretch(W, a, b), alive: 0, stamp: 0, show: 0, use: 0, len, home: i && i < W.pieces.length - 1 ? null : (i ? W.dir.slice(W.n * 3 - 3) : W.dir.slice(0, 3)) }); fresh++; }
         if (q.stamp !== this.round) { q.stamp = this.round; q.show = q.use = 0; } if (p.show > q.show) q.show = p.show; if (p.use > q.use) q.use = p.use; n++;
       }
       for (const c of W.crossings) { let x = this.crossings.get(c.id); if (!x || x.deck !== c.deck || x.length !== c.length || x.place[0] !== c.place[0]) this.crossings.set(c.id, x = { ...c, use: 0, show: 0, stamp: 0 }), fresh++; if (x.stamp !== this.round) { x.stamp = this.round; x.show = x.use = 0; } x.show = Math.max(x.show, p.show); x.use = Math.max(x.use, p.use); }

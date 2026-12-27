@@ -167,7 +167,7 @@ export class Squares {
   row(t, q, c, i, j) {
     if (this.count >= this.rows) return; const o = this.count * INFO * 4, I = this.info, E = this.eye, level = q < 0 ? t.level : t.level + 1, up = q < 0 ? t.up : t, L = 2 ** level, near = this.near[level - 1] * this.tight;
     I[o] = c[0] - E.x; I[o + 1] = c[1] - E.y; I[o + 2] = c[2] - E.z; I[o + 3] = t.slot;
-    if (up) { I[o + 4] = up.c[0] - E.x; I[o + 5] = up.c[1] - E.y; I[o + 6] = up.c[2] - E.z; I[o + 7] = up.slot; I[o + 8] = near * .60; I[o + 9] = near * .985; I[o + 10] = q < 0 ? t.born * t.born * (3 - 2 * t.born) : -1; I[o + 11] = q < 0 ? t.q : q; }
+    if (up) { I[o + 4] = up.c[0] - E.x; I[o + 5] = up.c[1] - E.y; I[o + 6] = up.c[2] - E.z; I[o + 7] = up.slot; I[o + 8] = near * .52; I[o + 9] = near * .985; I[o + 10] = q < 0 ? t.born * t.born * (3 - 2 * t.born) : -1; I[o + 11] = q < 0 ? t.q : q; }
     else { I[o + 4] = I[o]; I[o + 5] = I[o + 1]; I[o + 6] = I[o + 2]; I[o + 7] = t.slot; I[o + 8] = 1e6; I[o + 9] = 2e6; I[o + 10] = 1; I[o + 11] = -1; }
     if (q < 0 && t.wetAt < 1) t.wetAt = this.still ? 1 : Math.min(1, t.wetAt + this.dt / .9);
     I[o + 12] = -1 + i * 2 / L; I[o + 13] = -1 + j * 2 / L; I[o + 14] = 2 / L; I[o + 15] = t.face; for (let k = 0; k < 3; k++) I[o + 16 + k] = (c[k] / M) % 1024; I[o + 19] = Math.PI / 2 / L / N * .8; I[o + 20] = c[0]; I[o + 21] = c[1]; I[o + 22] = c[2]; I[o + 23] = t.wetAt;

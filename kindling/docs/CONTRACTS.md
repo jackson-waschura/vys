@@ -385,7 +385,7 @@ between places; boats lying at a jetty are the town's), `trade`, `townmark`; als
   across: with a phone's lens from some 40 km down to 16 km. So the town's tint, squares and roofs must already be there, as faint as their size makes them, at 40 km.
 - Draw order: roads 1.5, carts 3, trade and marks above 6. Country roads lie a hair nearer to the eye than the ground (0.1 m + 0.2 % of the distance, more from orbit).
 
-**globe** (`layers/globe.js`, `layers/sky.js`, `shaders/globe-*.js`, `textures.js`). I draw *all ground and all water, at every height* from orbit to your feet, and answer the probe for `sea` (lakes too) and `river`.
+**globe** (`layers/globe.js`, `layers/squares.js`, `layers/sky.js`, `shaders/globe-*.js`, `textures.js`). I draw *all ground and all water, at every height* from orbit to your feet, and answer the probe for `sea` (lakes too), `river` and `wood` (the colour of woods; the trees are region's).
 The ground is the land module's own squares (`source.tile`, n 32), nothing else; rivers are the lines that come with those squares: true width, never under about 1.5 px, with moving water, beds and wet banks close up.
 Nobody else draws ground, sea, lakes, rivers, banks or shores, or cuts a hole in mine (`ctx.globe.cut` and `ctx.globe.land` go away, and so does the ground patch and river of region).
 - *You get* (as soon as my layer is there):

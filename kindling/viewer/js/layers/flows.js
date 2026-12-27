@@ -132,7 +132,8 @@ export function create(ctx) {
     if (every) for (const q of ways.pieces.values()) {
       const l = q.line, deck = l.bridge ? 1 : 0,          // a bridge is built by region.js; a ford is a road like any other, only paler where the water runs over it
         half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true; const s = snow && dist < 60 ? snow[grid.locate(l.mid[0], l.mid[1], l.mid[2])] / 255 : 0;
-      if (put(roads, l, (a, o, i) => { a[o + 4] = half; a[o + 5] = l.kind[i] === SEA ? 0 : l.kind[i] && !deck ? strength * .5 : strength; a[o + 6] = q.use; a[o + 7] = l.kind[i] ? deck : 0; a[o + 10] = s; a[o + 11] = 0; }, dist < 1.5)) nr++;
+      const h = q.home, D = l.dir, open = h ? smooth(1.3, .6, dist) : 0;                 // close by, a road runs out into the square of the town
+      if (put(roads, l, (a, o, i) => { a[o + 4] = half; a[o + 5] = l.kind[i] === SEA ? 0 : (l.kind[i] && !deck ? strength * .5 : strength) * (open ? 1 - open * smooth(36, 12, span3(D[i * 3] - h[0], D[i * 3 + 1] - h[1], D[i * 3 + 2] - h[2]) / M) : 1); a[o + 6] = q.use; a[o + 7] = l.kind[i] ? deck : 0; a[o + 10] = s; a[o + 11] = 0; }, dist < 1.5)) nr++;
     }
     if (every && U.uTrade.value > .01) for (const p of ways.list) {
       const l = p.line, w = p.go + p.back; if (!l || !w) continue; const strength = ways.tread(w) * p.alive; if (strength < .01) continue; const use = ways.use(w), ha = hueOf(p.from), hb = hueOf(p.to), L = p.way.length;
