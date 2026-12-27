@@ -1,0 +1,976 @@
+diff -ru -x __pycache__ work-old/src/kindling/economy/__init__.py work/src/kindling/economy/__init__.py
+--- work-old/src/kindling/economy/__init__.py	2026-12-26 20:12:01.587940591 +0000
++++ work/src/kindling/economy/__init__.py	2026-12-26 20:29:08.155152821 +0000
+@@ -14,7 +14,7 @@
+ import jax.numpy as jnp
+ 
+ from ..core import config as K
+-from ..core.names import E, EFFECTS, J, P, PL, PROCESSES
++from ..core.names import E, J, P, PL, PROCESSES
+ from . import links, machines, make, needs
+ from .blend import blend, weights
+ from .market import trade
+@@ -89,11 +89,10 @@
+     stock = make.rot(w, n, stock)
+     # a spindle without fibre and a mill without grain stand still, however many there are: what is written down is the work
+     # done, or a village would take pride in its idle wheels and make more of them
+-    done = n.load.at[:, E["crush"]].add(ran[:, PROCESSES.index("crush")] / .3 + 12 * make.MINE_T * si.labour[:, J["mine"]])
+-    done = done.at[:, E["spin"]].add(ran[:, PROCESSES.index("spin")]).at[:, E["press"]].add(ran[:, PROCESSES.index("press")])
+-    done = done.at[:, E["smelt"]].set(ran[:, PROCESSES.index("heat")] + machines.TRIAL * (hot > 0))
+-    counted = jnp.array([e not in ("cut", "haul") for e in EFFECTS])
+-    done = jnp.where(counted, jnp.minimum(out, done), out)
++    did = needs.split(n, out)[:, :2].sum(1)
++    for p, e, per in (("crush", "crush", needs.CRUSHED), ("spin", "spin", 1.), ("press", "press", 1.)):
++        did = did.at[:, E[e]].add(ran[:, PROCESSES.index(p)] / per)
++    done = jnp.minimum(out, did.at[:, E["smelt"]].set(ran[:, PROCESSES.index("heat")] + machines.TRIAL * (hot > 0)))
+     on = si.alive
+     w = w.replace(sites=w.sites.replace(
+         stock=jnp.where(on[:, None], stock, si.stock), house=house, warm=jnp.where(on, warm, 0.),
+@@ -107,5 +106,9 @@
+     si, ev, fame = jax.lax.cond(w.step % machines.BUILD_EVERY == 1, lambda: machines.build(w, n, hot, fitters, k[3]),
+                                 lambda: (w.sites, w.ev, jnp.zeros_like(w.ppl.fame)))
+     w = w.replace(sites=si, ev=ev, ppl=w.ppl.replace(fame=w.ppl.fame + fame))
++    if "rate" in w.learn.invent:         # people who tinker know what the work around them is worth
++        mem = w.learn.invent
++        slow = jnp.where((mem["uid"] == w.sites.uid)[:, None], 1 / 40, 1.)
++        w = w.replace(learn=w.learn.replace(invent={**mem, "rate": mem["rate"] + (n.rate - mem["rate"]) * slow}))
+     w = trade(w, cfg, g)
+     return links.roads(w, cfg, g)
+diff -ru -x __pycache__ work-old/src/kindling/economy/machines.py work/src/kindling/economy/machines.py
+--- work-old/src/kindling/economy/machines.py	2026-12-26 20:12:01.587884412 +0000
++++ work/src/kindling/economy/machines.py	2026-12-26 23:12:24.344195912 +0000
+@@ -34,34 +34,52 @@
+     cnt = jnp.where(on, si.count, 0.)
+     made = eff * cnt[..., None]
+ 
+-    # no point turning a mill with nothing to grind: throttle to the busiest effect
+-    # and no point firing a furnace that has nothing worth melting, beyond a small trial charge
++    # the hottest furnace sets what can be made; the others stand by
+     top = jnp.where(made[..., E["smelt"]] > 0, temp, 0.).max(1)
+-    rung = jnp.clip(heat_index(top) - heat_index(OPEN_FIRE), 0, n.melts.shape[1] - 1)
+-    worth_it = jnp.take_along_axis(n.melts, rung[:, None], 1)[:, 0]
+-    load = n.load.at[:, E["smelt"]].set(jnp.maximum(worth_it, jnp.minimum(TRIAL, .06 * n.pop)))
+-    util = jnp.where(made > 0, jnp.minimum(1, load[:, None, :] / jnp.maximum(made.sum(1, keepdims=True), 1e-6)), 0.).max(-1)
+-    worth = (jnp.minimum(made, load[:, None, :]) * UNIT).sum(-1)
++    made = made.at[..., E["smelt"]].multiply(temp >= .9 * top[:, None])
++    rung = jnp.clip(heat_index(top) - heat_index(OPEN_FIRE), 0, n.melts.shape[1] - 1)[:, None]
++    t, ww = (jnp.take_along_axis(x, rung, 1)[:, 0] for x in (n.melts, n.metal))
++    task = n.task.at[:, 2, E["smelt"]].set(t)
++    pay = n.pay.at[:, 2, E["smelt"]].set(ww / jnp.maximum(t, 1e-9))
++    o = jnp.argsort(-pay, axis=1, stable=True)                                      # the best use of an hour first
++    task, pay = jnp.take_along_axis(task, o, 1), jnp.take_along_axis(pay, o, 1)
++    trial = jnp.minimum(TRIAL, .06 * n.pop) / jnp.maximum(made[..., E["smelt"]].sum(1), 1e-9)
++
+     crew = lib.prof.crew[d] * cnt
+-    # the crew goes to the machines that give most per hand
+-    o = jnp.argsort(-worth / (crew + .1), axis=1, stable=True)
+-    need = jnp.take_along_axis(crew * util, o, 1)
+-    hands = si.labour[:, J["work"], None]
+-    got = jnp.clip((hands - (jnp.cumsum(need, 1) - need)) / jnp.maximum(need, 1e-6), 0, 1)
+-    got = jnp.where(need > 0, got, 1.)
+-    inv = jnp.argsort(o, axis=1, stable=True)
+-    share = jnp.take_along_axis(got, inv, 1) * util
++    heat = fuel * cnt                                                               # GJ a week
++    toil = .6 * crew + heat / 16 * jnp.minimum(si.value[:, K.WOOD], 20)[:, None]
+     # half the winter's firewood is off limits to machines
+     have = (si.stock * roles.fuel_gj(w.mats.props)).sum(1)
+-    home = .5 * (n.heat_kw * .6048 / .35 + .08 * n.pop)
+-    burn = (fuel * cnt * share).sum(1)
+-    lit = jnp.clip((have - home) / jnp.maximum(burn, 1e-6), 0, 1)[:, None]
+-    share = share * jnp.where(fuel > 0, lit, 1.)
+-    out = (made * share[..., None]).sum(1)
++    spare = jnp.maximum(have - .5 * (n.heat_kw * .6048 / .35 + .08 * n.pop), 0)
++    alone = (jnp.minimum(made[:, :, None], task[:, None]) * pay[:, None]).sum((2, 3)) - toil
++    order = jnp.argsort(-alone / (crew + .1), axis=1, stable=True)
++
++    def turn(c, k):
++        """The best machine runs first, for as long as another hour saves more work than it takes; the next has what is left."""
++        task, hands, spare = c
++        i = order[:, k][:, None]
++        m = jnp.take_along_axis(made, i[..., None], 1)[:, 0]                        # [S,E]
++        men, gj, cost = (jnp.take_along_axis(x, i, 1)[:, 0] for x in (crew, heat, toil))
++        upto = jnp.cumsum(task, 1)                                                  # [S,3,E]
++        most = jnp.minimum(1, jnp.minimum(hands / jnp.maximum(men, 1e-6), spare / jnp.maximum(gj, 1e-6)))
++        x = jnp.where(m[:, None] > 0, upto / jnp.maximum(m[:, None], 1e-9), 0.).reshape(m.shape[0], -1)       # where some task is done
++        x = jnp.minimum(x, most[:, None])                                           # [S,3E]
++        does = lambda x: jnp.clip(x[..., None, None] * m[:, None, None] - (upto - task)[:, None], 0, task[:, None])
++        net = (does(x) * pay[:, None]).sum((2, 3)) - x * cost[:, None]
++        j = jnp.argmax(net, 1)[:, None]
++        run = jnp.where(jnp.take_along_axis(net, j, 1)[:, 0] > 0, jnp.take_along_axis(x, j, 1)[:, 0], 0.)
++        run = jnp.maximum(run, jnp.where(m[:, E["smelt"]] > 0, jnp.minimum(most, trial), 0.))        # just to see
++        did = does(run[:, None])[:, 0]
++        return (task - did, hands - run * men, spare - run * gj), (run, did.sum(1))
++    _, (ran, did) = jax.lax.scan(turn, (task, si.labour[:, J["work"]], spare), jnp.arange(si.machine.shape[1]))
++    share = jnp.take_along_axis(ran.T, jnp.argsort(order, axis=1, stable=True), 1)
++    # what is counted is the work done: a spindle on a millstone's axle gives nothing where there is thread enough
++    out = did.sum(0)
+     smelting = made[..., E["smelt"]] * share
++    out = out.at[:, E["smelt"]].set(smelting.sum(1))
+     hot = jnp.where(smelting > 1e-3, temp, 0.).max(1)
+     cap = jnp.where(temp >= .9 * hot[:, None], smelting, 0.).sum(1)
+-    return out, hot, cap, (fuel * cnt * share).sum(1), share, (crew * share).sum(1)
++    return out, hot, cap, (heat * share).sum(1), share, (crew * share).sum(1)
+ 
+ 
+ def known_here(w, d):
+@@ -153,21 +171,24 @@
+     return w.replace(sites=si, ppl=pp, ev=ev), hands
+ 
+ 
+-def survey(w, n, hot, G, wt, can):
++def survey(w, n, hot, G, wt, rate, can):
+     """What each site makes of the whole library, one site at a time: (its 6 best designs [S,6], their worth [S,6],
+     best design whose materials it may lack [S], that worth [S]).
+-    Worth is ww per week a copy would save, after its crew, its fuel and the work of making it."""
++    Worth is ww per week a copy would save, after its crew, its fuel, the work of making it and what its stuff is worth here."""
+     si, lib, pr = w.sites, w.lib, w.lib.prof
+     t = pr.mass.sum(-1) / 1000
+     make = (4 * t + .5) / jnp.clip(pr.life, 10, 500)
+     uses = (pr.mass > .5).astype(jnp.float32)                                        # kg
+ 
+     def one(x):
+-        wt, G, hot, labour, stock, machine, count, can, log = x
+-        eff = jnp.tensordot(wt, pr.effect, (0, 1)) * UNIT                            # [D,E]
++        wt, G, hot, labour, stock, machine, count, can, log, rate, value, sure, ladder = x
++        eff = jnp.tensordot(wt, pr.effect, (0, 1)) * rate                            # [D,E]
+         temp, fuel = pr.temp @ wt, pr.fuel @ wt
+         # a hotter furnace than the site has opens new metals, not just more of the same
+         heat = (temp > OPEN_FIRE) * jnp.clip((temp - 300) / 900, 0, 1.3) * (1 + jnp.clip((temp - jnp.maximum(hot, OPEN_FIRE)) / 300, 0, 2))
++        rung = jnp.clip(heat_index(temp) - heat_index(OPEN_FIRE), 0, ladder.shape[0] - 1)
++        # where people know what they want to make, a fire is worth what can be made in it, and something for what might be
++        heat = jnp.where(sure, jnp.maximum(ladder[rung] / jnp.maximum(ladder[-1], 1e-9), .3 * heat), heat)
+         boost = jnp.where(jnp.arange(K.N_EFFECTS) == E["smelt"], heat[:, None], 1.)
+         save = (jnp.minimum(eff, G) * boost).sum(-1)
+         # a machine nobody is free to mind is worth little more than its timber
+@@ -178,33 +199,52 @@
+         sc = save - use * (.6 * pr.crew + fuel / 1000 * log) - make - pr.burst * 8
+         sc = jnp.where(can, sc, -1e9)
+         none = uses @ (stock < .003).astype(jnp.float32) > 0
+-        best, pick = jax.lax.top_k(jnp.where(none, -1e9, sc), 6)
++        # half of the stuff is lost when it is worn out. What lies about in heaps costs nothing, what is short is dear
++        stuff = (1 - SCRAP) * (pr.mass @ value) / 1000 / jnp.clip(pr.life, 10, 500)
++        best, pick = jax.lax.top_k(jnp.where(none, -1e9, sc - stuff), 6)
+         dream = jnp.argmax(sc)
+         return pick, best, dream, sc[dream]
+ 
+-    x = (wt, G, hot, si.labour[:, J["work"]], si.stock, si.machine, si.count, can, jnp.minimum(si.value[:, K.WOOD], 20))
++    x = (wt, G, hot, si.labour[:, J["work"]], si.stock, si.machine, si.count, can, jnp.minimum(si.value[:, K.WOOD], 20), rate, si.value,
++         n.sure, n.metal)
+     if si.pop.shape[0] <= AT_ONCE:
+         return jax.vmap(one)(x)
+     return jax.lax.map(one, x, batch_size=AT_ONCE)                                   # sites x designs x effects is too much at once
+ 
+ 
++def usual_air(w, n):
++    """[S,8] A mill is judged by a year's water and wind, not by this week's: the memory of it is kept by `invent`."""
++    now = weights(w.water.speed[n.cell], w.sky.wind[n.cell], n.temp)
++    mem = w.learn.invent
++    return jnp.where((mem["uid"] == w.sites.uid)[:, None], mem["air"], now) if "air" in mem else now
++
++
++def usual_rate(w, n):
++    """[S,E] Nor is it judged by this week's prices: what a unit of its work has been worth over the year."""
++    mem = w.learn.invent
++    return jnp.where((mem["uid"] == w.sites.uid)[:, None], mem["rate"], n.rate) if "rate" in mem else n.rate
++
++
+ def build(w, n, hot, hands, key):
+     """Every few weeks each site makes more of the most useful design its people understand and can supply.
+     `hands` [S]: weekly labour for it. What it wants but cannot supply raises the worth of the missing stuff.
+     Returns (sites, events, fame earned by inventors [Q])."""
+     si, lib = w.sites, w.lib
+     S, D, row = si.pop.shape[0], lib.alive.shape[0], jnp.arange(si.pop.shape[0])
+-    wt = weights(w.water.speed[n.cell], w.sky.wind[n.cell], n.temp)
++    wt, rate = usual_air(w, n), usual_rate(w, n)
+     mass_t = lib.prof.mass / 1000
+     t = mass_t.sum(-1)
+     # what is still missing once the machines standing idle for want of hands are counted
+     each = jnp.einsum("sp,skpe->ske", wt, lib.prof.effect[jnp.clip(si.machine, 0)])
+     own = (jnp.where(si.machine >= 0, si.count, 0.)[..., None] * each).sum(1)
+-    G = jnp.maximum(gap(si.want, n.pop) - jnp.maximum(own - si.output, 0) * UNIT, 0)
+-    # longing lingers, but nobody builds another mill in a week when those they have keep up
+-    G = G * jnp.clip((n.load - si.output) / (.1 * n.load + 1e-6), 0, 1)
++    G = jnp.maximum(gap(si.want, n.pop) - jnp.maximum(own - si.output, 0) * rate, 0)
++    # longing lingers, but nobody builds another mill in a week when those they have keep up, nor more than there is work for.
++    # A hotter fire is wanted also where nobody knows yet what it is good for
++    load = n.load.at[:, E["smelt"]].add(n.hope / UNIT[E["smelt"]])
++    G = G * jnp.clip((load - si.output) / (.1 * load + 1e-6), 0, 1)
++    G = jnp.minimum(G, jnp.maximum(load - own, 0) * rate)
+     can = all_known(w, D) & lib.alive & lib.prof.ok & (t > 1e-4) & si.alive[:, None]
+-    pick, psc, dream, ds = survey(w, n, hot, G, wt, can)
++    pick, psc, dream, ds = survey(w, n, hot, G, wt, rate, can)
+     # enough of everything for the best few?
+     copies = jnp.where(mass_t[pick] > 0, .8 * si.stock[:, None, :] / jnp.maximum(mass_t[pick], 1e-9), 1e6).min(-1)
+     copies = jnp.minimum(copies, 1e6)
+@@ -212,7 +252,7 @@
+     best = jnp.argmax(jnp.where(ok, psc, -1e9), 1)
+     d, top, most = pick[row, best], psc[row, best], jnp.floor(copies[row, best])
+     held = si.machine == d[:, None]
+-    gives = jnp.einsum("sp,spe->se", wt, lib.prof.effect[d]) * UNIT
++    gives = jnp.einsum("sp,spe->se", wt, lib.prof.effect[d]) * rate
+     main = jnp.argmax(jnp.minimum(gives, G), 1)                                      # the job it is built for
+     enough = jnp.ceil(G[row, main] / jnp.maximum(gives[row, main], 1e-6) * .5 - .1)
+     enough = jnp.maximum(enough, jnp.where(held.any(1), 0., 1.))                     # one that is too big still beats none
+@@ -224,7 +264,8 @@
+     free = si.machine < 0
+     # what a machine already does counts as well as what it could still add, or a mill good enough to end the
+     # longing for flour would be the first thing torn down
+-    mine = jnp.minimum(each * si.count[..., None] * UNIT, (G + si.output * UNIT)[:, None, :]).sum(-1)
++    unit = rate[:, None]
++    mine = jnp.minimum(each * si.count[..., None] * unit, (G + si.output * rate)[:, None, :]).sum(-1)
+     worth = jnp.where(free, -1e12, mine)
+     slot = jnp.where(held.any(1), jnp.argmax(held, 1), jnp.argmin(worth, 1))
+     old_w = worth[row, slot]
+diff -ru -x __pycache__ work-old/src/kindling/economy/make.py work/src/kindling/economy/make.py
+--- work-old/src/kindling/economy/make.py	2026-12-26 20:12:01.587911113 +0000
++++ work/src/kindling/economy/make.py	2026-12-26 20:43:29.923673386 +0000
+@@ -4,9 +4,10 @@
+ 
+ from ..core import config as K
+ from ..core.det import segsum
+-from ..core.names import E, EV, J, P, T
++from ..core.names import E, EV, J, P, PROCESSES, T
+ from . import recipes, roles
+-from .needs import (BLOWN, COOK_GJ, HEARTH, HEAT_GJ, IRR_LIFT, LIFT_MAN, MILL_WW, MINE_T, OPEN_FIRE, REAP_KM2, WOOD_T, diggings, tillable)
++from .needs import (BLOWN, COOK_GJ, CRUSHED, HEARTH, HEAT_GJ, IRR_LIFT, LIFT_MAN, MILL_WW, MINE_T, OPEN_FIRE, REAP_KM2, WOOD_T, diggings, split,
++                    tillable)
+ from .util import emit_top
+ 
+ STAND_T = 15000.         # t of wood per km2 of closed forest, as in nature
+@@ -31,7 +32,7 @@
+     extra = .05 * n.dry * jnp.clip(wet / jnp.maximum(asked, 1e-6), 0, 1) * jnp.clip((n.temp - 6) / 12, 0, 1)
+     crop = jnp.clip(w.life.crop + _cellsum(extra * n.share, w, n, 1e-6) * (w.life.crop < 1), 0, 1)
+ 
+-    reach = farm * REAP_KM2 * n.mult + jnp.maximum(out[:, E["cut"]], 0) * .5 / jnp.maximum(n.crop_t, 5)
++    reach = farm * REAP_KM2 * n.mult + split(n, out)[:, 1, E["cut"]] * .5 / jnp.maximum(n.crop_t, 5)
+     took = jnp.where(n.ripe, jnp.clip(reach / jnp.maximum(n.field, 1e-6), 0, 1), 0.)
+     filled = jnp.clip((w.life.crop[n.cell] - .1) / .6, 0, 1)            # reaped green, the ears are half empty
+     grain = took * n.field * n.crop_t * filled
+@@ -73,7 +74,7 @@
+     hands = si.labour[:, J["wood"]] * si.alive
+     axe = hands * WOOD_T * n.mult
+     # nature fells the trees from the same labour and `output`; machines there count up to 25 t a hand
+-    saw = jnp.minimum(out[:, E["cut"]] * (1 - .5 * n.ripe), 25 * hands)
++    saw = jnp.minimum(split(n, out)[:, 0, E["cut"]], 25 * hands)
+     ease = cover / (cover + .15)
+     # deadwood, dung and brush give a little even where no tree stands
+     return jnp.minimum((axe + saw) * ease, .1 * cover * g.area[n.cell] * STAND_T * n.share) + axe * .06
+@@ -98,7 +99,8 @@
+     rocks = slice(K.N_LIVING, K.N_RAW)
+     hard = w.mats.props[rocks, P["hardness"]]
+     bite = .06 + .94 * jax.nn.sigmoid(1.6 * (n.hard[:, None] - hard + .8))
+-    drained = jnp.clip((out[:, E["lift"]] + .1 * LIFT_MAN * hands) / jnp.maximum(n.seep, 1e-3), 0, 1)
++    got = split(n, out)[:, 1]
++    drained = jnp.clip((got[:, E["lift"]] + .1 * LIFT_MAN * hands) / jnp.maximum(n.seep, 1e-3), 0, 1)
+     # pumps stand at home; a pit two days out is only ever bailed by hand
+     drained = drained[:, None, None] * jnp.where(jnp.arange(A) == 0, 1., .3)[:, None]
+     sunk = n.depth * jnp.clip(w.water.moist[around] + w.sky.rain[around] / 60, 0, 1)[..., None] * (1 - drained)
+@@ -106,11 +108,11 @@
+     ease = jnp.where(ore > DRY_KT_KM2 * area, ease, 0.)
+     # dig what pays: worth per week of work, plus a little of everything out of curiosity
+     pull = ease * (n.sells[:, None, rocks] + .3)
+-    split = pull ** 2 / jnp.maximum((pull ** 2).sum((1, 2), keepdims=True), 1e-9)
+-    broken = jnp.minimum(out[:, E["crush"]] * .5, 6 * MINE_T * hands)       # a crusher needs miners to feed it
++    part = pull ** 2 / jnp.maximum((pull ** 2).sum((1, 2), keepdims=True), 1e-9)
++    broken = got[:, E["crush"]] * .5                                       # as much as miners can feed it
+     hoist = 1 + jnp.clip(out[:, E["haul"]] * 6 / (hands + 1), 0, 2)[:, None, None] * n.depth
+     rate = (hands * MINE_T * n.mult + broken)[:, None, None] * hoist
+-    t = rate * split * ease * (w.land.height[around] > 0)[..., None]
++    t = rate * part * ease * (w.land.height[around] > 0)[..., None]
+     # rubble and stone for walls comes up with whatever is dug
+     want_kt = t * (1 + SPOILED) / 1000
+     seg = around[..., None] * K.N_MINERAL + jnp.arange(K.N_MINERAL)
+@@ -133,8 +135,8 @@
+     pw = roles.person_weeks(pr)
+     rot = roles.spoil(pr, w.mats.src)
+     st = si.stock
+-    grain_t = n.need / jnp.maximum(pw[K.GRAIN], 1)
+-    mech = jnp.minimum(out[:, E["crush"]], grain_t)
++    grain_t = n.grain
++    mech = jnp.minimum(split(n, out)[:, 0, E["crush"]], grain_t)
+     hand = jnp.minimum(spare / MILL_WW, grain_t - mech)
+     fine = mech / jnp.maximum(grain_t, 1e-6)
+     coarse = hand / jnp.maximum(grain_t, 1e-6)
+@@ -197,50 +199,32 @@
+ def workshops(w, n, out, hot, cap, stock, hands, key):
+     """Turn charges into other materials: known recipes when they pay, and now and then a try at something new.
+ 
+-    Returns (world with new materials, stock, t of waste, [S,7] t of charge worked cold by each process; under `heat`, what the
+-    furnaces took)."""
++    Returns (world with new materials, stock, t of waste, [S,7] t of charge given to machines, by process)."""
+     si, S, M = w.sites, w.sites.pop.shape[0], K.N_MATS
+     m, pr = w.mats, w.mats.props
+     _, ke, kp = jax.random.split(key, 3)
+     # the hottest they can get: a furnace, or a small pot of embers and strong lungs
+     fire = jnp.maximum(hot, n.blown)
+-    # --- known recipes
+-    bk, row = n.book, jnp.arange(S)
+-    a0, b0, proc = jnp.clip(bk.a, 0), jnp.clip(bk.b, 0), bk.proc
++    # --- known recipes: by the fire and at the bench, each time the best paying first and then the next
++    bk = n.book
+     edge, y, fa = recipes.edge(w, bk, fire, n.sells)
+-    fb = 1 - fa
+-    is_hot = roles.by_fire(proc)
+-    caps = jnp.stack([0 * hands, out[:, E["crush"]] * .3 + .1 * hands, .1 * hands, .3 * hands, out[:, E["spin"]] + .003 * hands,
+-                      out[:, E["press"]] + .05 * hands, .08 * hands], 1)                  # by process
+-    room = caps[:, jnp.clip(proc, 0, 6)]
+     can = lambda heat: bk.out[:, recipes.heat_index(heat)].T > 0
+     # what an open fire does goes quicker than what takes blowing, and the blown pot eats its fuel
+     easy, forced = can(jnp.full(S, OPEN_FIRE)), can(n.blown)
+     lasts = (stock * (n.fuel > 0)).sum(1) / jnp.maximum(n.fuel.sum(1), 1)
+     pots = jnp.where(easy, .03 * hands[:, None], jnp.where(forced, jnp.minimum(BLOWN * hands, .5 * lasts)[:, None], 0.))
+-    furnace = jnp.where(hot > OPEN_FIRE, cap, 0)[:, None] * can(hot)
+-    room = jnp.where(is_hot, pots + furnace, room)
+     spare = stock * jnp.where(roles.person_weeks(pr) > 20, .1, .5)
+-    # t of charge that a store allows, by its scarcer half
+-    charge = lambda have: jnp.minimum(have[:, a0] / jnp.maximum(fa, 1e-3),
+-                                      jnp.where(fb > 1e-3, have[:, b0] / jnp.maximum(fb, 1e-3), 1e9))
+-    room = jnp.minimum(room, charge(spare))
+-    pay = jnp.where(n.known, room * edge, 0.)
+-    def do(stock, group):
+-        p = jnp.where(group, pay, 0.)
+-        k = jnp.argmax(p, 1)
+-        q = jnp.where((p[row, k] > 0) & si.alive, jnp.minimum(room, charge(stock))[row, k], 0.)
+-        one = lambda i: jax.nn.one_hot(i, M)
+-        gone = q[:, None] * (fa[row, k][:, None] * one(a0[k]) + fb[row, k][:, None] * one(b0[k]))
+-        got = q * y[row, k]
+-        # the furnace has paid for its own fuel
+-        by_mouth = jnp.maximum(q - furnace[row, k], 0) * ~easy[row, k] * is_hot[k]
+-        stock = stock - by_mouth[:, None] * n.fuel
+-        ran = q[:, None] * jax.nn.one_hot(jnp.clip(proc[k], 0, 6), 7)
+-        return jnp.maximum(stock - gone + got[:, None] * one(K.N_RAW + k), 0), (q - got) * ~(proc[k] >= 4), ran
+-    stock, w1, fired = do(stock, is_hot)
+-    stock, w2, ran = do(stock, ~is_hot)
+-    ran = ran.at[:, 0].set(jnp.minimum(fired.sum(1), jnp.where(hot > OPEN_FIRE, cap, 0.)))
++    is_hot = roles.by_fire(bk.proc)
++    use = lambda **k: jnp.stack([k.get(p, 0 * hands) for p in PROCESSES], 1)
++    furnace = use(heat=jnp.where(hot > OPEN_FIRE, cap, 0))
++    # a furnace takes what its heat is good for, and pays for its own fuel; what is left over is done in pots
++    stock, less, w0, by_fire, _ = recipes.batches(bk, edge, y, fa, stock, spare, n.known & is_hot & can(hot), furnace, 0 * pots, one_pool=True)
++    stock, _, w1, _, _ = recipes.batches(bk, edge, y, fa, stock, less, n.known & is_hot, 0 * furnace, pots, (~easy)[..., None] * n.fuel[:, None])
++    got = split(n, out)[:, 2]
++    free = use(crush=got[:, E["crush"]] * CRUSHED, spin=got[:, E["spin"]], press=got[:, E["press"]])
++    slow = use(crush=.1 * hands, mix=.1 * hands, spin=.003 * hands, press=.05 * hands, ferment=.08 * hands)
++    stock, _, w2, cold, _ = recipes.batches(bk, edge, y, fa, stock, jnp.minimum(spare, stock), n.known & ~is_hot, free, slow[:, jnp.clip(bk.proc, 0, 6)])
++    ran = cold.at[:, 0].set(by_fire[:, 0])
+ 
+     # --- something new: curious heads and people set to invent throw odd things in the fire
+     head = si.head
+@@ -297,7 +281,7 @@
+         return (m, stock, emit_top(ev, EV["new_material"], si.cell[s][None], slot, si.uid[s], mag, new[None], 1)), None
+ 
+     (m, stock, ev), _ = jax.lax.scan(attempt, (m, stock, w.ev), jnp.arange(order.shape[0]))
+-    return w.replace(mats=m, ev=ev), stock, w1 + w2, ran
++    return w.replace(mats=m, ev=ev), stock, w0 + w1 + w2, ran
+ 
+ 
+ def rot(w, n, stock):
+diff -ru -x __pycache__ work-old/src/kindling/economy/market.py work/src/kindling/economy/market.py
+--- work-old/src/kindling/economy/market.py	2026-12-26 20:12:01.587837847 +0000
++++ work/src/kindling/economy/market.py	2026-12-26 20:29:08.157879684 +0000
+@@ -1,5 +1,5 @@
+-"""Goods run downhill in value. Strangers barter: neither side gives much more than it gets. Within one
+-leader's tree goods are simply sent where they are worth most."""
++"""Goods run downhill in value. Strangers barter at a price between what the giver and the taker think a thing is worth, and
++neither side gives much more than it gets. Within one leader's tree goods are simply sent where they are worth most."""
+ import jax.numpy as jnp
+ 
+ from ..core.det import segsum
+@@ -81,7 +81,10 @@
+ 
+     root = jnp.where(si.head >= 0, w.ppl.root[jnp.clip(si.head, 0)], -1 - jnp.arange(S))
+     kin = root[:, None] == root[t]
+-    worth_out, worth_in = (out * vt).sum(-1), (inn * v).sum(-1)
++    # Haggling ends in the middle: a lump of metal that is dirt at home and a treasure next door goes for neither. If the giver
++    # asked for all it is worth to the taker, those who need it most could never pay, and it would lie in heaps
++    price = jnp.sqrt(jnp.maximum(v, .01) * jnp.maximum(vt, .01))
++    worth_out, worth_in = (out * price).sum(-1), (inn * price).sum(-1)
+     gift = .01 * jnp.minimum(pop[:, None], pop[t])                      # guest-gifts keep a one-sided route alive
+     pay_out = jnp.where(kin, 1, jnp.minimum(1, (1.25 * worth_in + gift) / jnp.maximum(worth_out, 1e-6)))
+     pay_in = jnp.where(kin, 1, jnp.minimum(1, (1.25 * worth_out + gift) / jnp.maximum(worth_in, 1e-6)))
+diff -ru -x __pycache__ work-old/src/kindling/economy/needs.py work/src/kindling/economy/needs.py
+--- work-old/src/kindling/economy/needs.py	2026-12-26 20:12:01.587897836 +0000
++++ work/src/kindling/economy/needs.py	2026-12-26 20:52:27.970165805 +0000
+@@ -5,7 +5,7 @@
+ 
+ from ..core import config as K
+ from ..core.det import segsum
+-from ..core.names import E, J, P, T
++from ..core.names import E, EFFECTS, J, P, T
+ from ..core.struct import struct
+ from ..people import food_need
+ from .. import materials
+@@ -32,7 +32,12 @@
+ OPEN_FIRE = 700.         # C, a pit fire anyone can make
+ BLOWN = .01              # t of charge a worker-week puts through a pot of embers blown on through reeds
+ EMBERS = 4.              # t of fuel such a fire eats per tonne of charge
+-UNIT = jnp.array([MILL_WW, 1.6, 2.0, .16, 2.0, 10., 10., 300.])   # ww saved per unit of effect, EFFECTS order
++UNIT = jnp.array([MILL_WW, 1.6, 2.0, .16, 2.0, 10., 10., 300.])   # ww saved per unit of effect, EFFECTS order: a round figure for
++                         # places far away and tables. What a unit is really worth here and now is `Now.pay`
++ORE_FEED = 12 * MINE_T   # t a week a crusher can break for every miner who brings it stone
++SHAPED = .002            # t of pressed goods a person a week that keeps every edge in good order
++CRUSHED = .3             # t of rock or meal ground for others for every t of grain the same mill would do
++FILL = 13.               # weeks over which people build up a store of something they make
+ 
+ 
+ @struct
+@@ -59,10 +64,16 @@
+     known: jnp.ndarray       # [S,R] bool, ways of making things remembered here
+     sure: jnp.ndarray        # bool, something known here would pay in a fire hotter than an open one
+     melts: jnp.ndarray       # [S, heats from an open fire up] t of charge a week worth melting in a furnace that hot
++    metal: jnp.ndarray       # [S, the same heats] ww a week gained by that
+     blown: jnp.ndarray       # [S] C of the hottest pot of embers they can blow up
+     fuel: jnp.ndarray        # [S,M] t of each fuel it eats per tonne of charge
+     sells: jnp.ndarray       # [S,M] what a tonne is worth here or carried to the neighbour who longs for it most
++    grain: jnp.ndarray       # t of grain that will be eaten this week
+     load: jnp.ndarray        # [S,E] units of each effect that could be used this week
++    task: jnp.ndarray        # [S,3,E] the same by what it is used for: see `tasks`
++    pay: jnp.ndarray         # [S,3,E] ww that one unit saves at each
++    rate: jnp.ndarray        # [S,E] ww that one unit saves, over all tasks
++    hope: jnp.ndarray        # ww a week people dream a hotter fire might save them
+ 
+ 
+ def tools(w):
+@@ -167,19 +178,33 @@
+     return ember_heat(e.max(1), w.sky.wind[cell]), jax.nn.one_hot(best, K.N_MATS) * eats * (e.max(1) > 0)[:, None]
+ 
+ 
++def wanted(w, bk, known, price, fire, group):
++    """([S,7] t of charge a week worth giving to machines, by process, [S,7] ww gained by that) at a fire of `fire` C: what
++    people here know how to make, best first. Nothing pays without end: nobody fills a store in a week, and as the product
++    piles up its price falls until the work is not worth doing."""
++    si = w.sites
++    pop = (si.pop * si.alive).astype(jnp.float32)[:, None]
++    gain, out, share = recipes.edge(w, bk, fire, price)
++    most = (.005 * pop + .005 + si.stock[:, K.N_RAW:]) / FILL / jnp.maximum(out, 1e-3)
++    spare = si.stock * jnp.where(roles.person_weeks(w.mats.props) > 20, .1, .5)
++    pool = jnp.broadcast_to(.06 * pop, (pop.shape[0], 7))
++    return recipes.batches(bk, gain, out, share, si.stock, spare, known & group, pool, jnp.zeros_like(gain), most=most)[3:]
++
++
+ def melts(w, bk, known, price):
+-    """[S, heats from an open fire up] t of charge a week worth putting through a furnace that hot: of what people here know how
+-    to make by fire, the one there is most of to do, as far as it pays for the work. Nothing pays without end: as the product
+-    piles up its price falls, and the furnace goes cold."""
++    """The same ([S,H], [S,H]) for a furnace at each of the heats from an open fire up."""
++    hot = roles.by_fire(bk.proc)
++    f = lambda h: [x.sum(1) for x in wanted(w, bk, known, price, jnp.full(known.shape[0], h), hot)]
++    return jax.vmap(f, out_axes=1)(jnp.asarray(recipes.HEATS[recipes.HEATS >= OPEN_FIRE]))
++
++
++def diet(w, need):
++    """[S] t of grain that will be eaten this week: what rots soonest goes first, and grain makes up the rest."""
+     pr = w.mats.props
+-    a, b = jnp.clip(bk.a, 0), jnp.clip(bk.b, 0)
+-    spare = w.sites.stock * jnp.where(roles.person_weeks(pr) > 20, .1, .5)
+-    def at(heat):
+-        gain, _, fa = recipes.edge(w, bk, jnp.full(known.shape[0], heat), price)
+-        fb = 1 - fa
+-        t = jnp.minimum(spare[:, a] / jnp.maximum(fa, 1e-3), jnp.where(fb > 1e-3, spare[:, b] / jnp.maximum(fb, 1e-3), 1e9))
+-        return jnp.where(known & roles.by_fire(bk.proc) & (gain > 0), t * jnp.clip(gain / UNIT[E["smelt"]], 0, 1), 0.).max(1)
+-    return jax.vmap(at, out_axes=1)(jnp.asarray(recipes.HEATS[recipes.HEATS >= OPEN_FIRE]))
++    have = w.sites.stock * roles.person_weeks(pr)
++    first = have * (.05 + roles.spoil(pr, w.mats.src))
++    eat = jnp.minimum(have, need[:, None] * first / jnp.maximum(first.sum(1, keepdims=True), 1e-9)).at[:, K.GRAIN].set(0.)
++    return jnp.minimum(jnp.maximum(need - eat.sum(1), 0), have[:, K.GRAIN]) / jnp.maximum(roles.person_weeks(pr)[K.GRAIN], 1)
+ 
+ 
+ def look(w, cfg, g):
+@@ -196,7 +221,7 @@
+     crop = w.life.crop[cell]
+     ripe = worth_reaping(w, cell)
+     crop_t = YIELD_T * (.2 + .8 * w.land.soil[cell]) * (1 - .6 * w.life.dirt[cell]) * crop
+-    around, _ = diggings(g, cell)
++    around, walk = diggings(g, cell)
+     rho = w.land.ore[around] / g.area[around][..., None]
+     # ore near the surface goes first, so a worked-out or thin deposit is a deep one
+     depth = jnp.exp(-rho / 1.5) * (rho > 0)
+@@ -205,8 +230,8 @@
+     seep = miners * 1.5 * at * jnp.clip(w.water.moist[cell] + w.sky.rain[cell] / 60, 0, 1.5)
+     tool, hard = tools(w)
+     # pressed and forged goods put a better edge on the same metal
+-    shaped = jnp.clip(si.output[:, E["press"]] / (.002 * pop + 1e-3), 0, 1)
+-    tool = tool * (.75 + .25 * shaped)
++    shaped = jnp.clip(si.output[:, E["press"]] / (SHAPED * pop + 1e-3), 0, 1)
++    bare_tool, tool = tool, tool * (.75 + .25 * shaped)
+     mult = .7 + 1.1 * tool
+     field = jnp.minimum(w.life.farm[cell] * g.area[cell] * share, 1.4 * tillable(lab[:, J["farm"]], mult))
+ 
+@@ -218,33 +243,78 @@
+     heat_kw = pop * heat_loss(temp, cloth, housed)
+     clothes = clothes_save(w, cell, housed)
+ 
+-    grain = pop / jnp.maximum(1000 * w.mats.props[K.GRAIN, P["food"]], 1)
+     fuel_t = (heat_kw * HEAT_GJ / HEARTH + pop * COOK_GJ) / 16
+     ahead = (si.stock * roles.fuel_gj(w.mats.props)).sum(1) / jnp.maximum(16 * fuel_t, 1e-6)      # weeks of firing in store
+     logs = (fuel_t + .003 * pop) * jnp.clip(2 - ahead / 40, 0, 1)                  # no point sawing past a year and a half's worth
+     mineral = jnp.arange(K.N_MATS) >= K.N_LIVING
+     charge = (si.stock * mineral * (w.mats.props[:, P["melt"]] < 2600)).sum(1)
+-    load = jnp.stack([
+-        grain * (si.stock[:, K.GRAIN] > .01) + .04 * miners,
+-        logs + ripe * field * crop_t / 3,
+-        jnp.minimum(IRR_LIFT * field * dry * (temp > 6), source * 3) + seep,
+-        heat_kw * (1 + 4 * (1 - si.warm)),
+-        jnp.minimum(charge * .25, .06 * pop) * (1.6 - tool),
+-        .1 * (lab[:, J["haul"]] + .4 * lab[:, J["build"]] + .2 * lab[:, J["mine"]] + 10 * sat(si.traded.sum(1), 5)),
+-        .002 * pop * (1.5 - tool),
+-        # thread for what wears out, as far as clothes do any good here and there is fibre to spin; more than THREAD_T dresses
+-        # nobody better, however cold it is
+-        jnp.minimum(THREAD_T * pop * jnp.clip(clothes / .03, 0, 1), .02 * fib)], 1)
+-    bk, k = recipes.book(w), recipes.known(w)
++    bk, k, price, blow = recipes.book(w), recipes.known(w), sells(w), embers(w, cell)
++    need = food_need(w)
++    grain = diet(w, need)
++
++    # what a unit of each effect saves here, told from what the work does in `make`, not from what it is called
++    farm = lab[:, J["farm"]]
++    ease = w.life.forest[cell] / (w.life.forest[cell] + .15)
++    log = 1 / (WOOD_T * mult)                                                      # ww to fell a tonne where trees stand thick
++    dear = jnp.minimum(log / (ease + .06), jnp.maximum(price[:, K.WOOD], log))     # and here, or what else serves
++    idle = .12 * lab[:, J["rest"]] + .3 * lab[:, J["work"]]
++    by_hand = jnp.clip(idle / jnp.maximum(MILL_WW * grain, 1e-6), 0, 1)
++    flour = MILL_WW * by_hand + (.35 - .18 * by_hand) * price[:, K.GRAIN]          # the milling, and grain that passes unused
++    rocks = slice(K.N_LIVING, K.N_RAW)
++    dug = jnp.minimum(price[:, rocks] * ((w.land.ore[around] > 0) * walk[..., None]).max(1), (1 / (MINE_T * mult))[:, None])     # [S,12] ww a tonne
++    # no more ore pays than fills the store in a season, whatever a tonne of it is worth today
++    ask = (.005 * pop[:, None] + .005 + si.stock[:, rocks]) / FILL * (dug > 0)
++    feed = jnp.minimum(ORE_FEED * miners, 2 * ask.sum(1))
++    dug = (dug * ask).sum(1) / jnp.maximum(ask.sum(1), 1e-9)
++    sun = jnp.clip((temp - 4) / 12, 0, 1) * (.35 + .65 * w.land.soil[cell]) / 13    # share of a harvest that a watered week adds
++    water = sun * YIELD_T * (.2 + .8 * w.land.soil[cell]) * (1 - .6 * w.life.dirt[cell]) * price[:, K.GRAIN] / IRR_LIFT
++    standing = ripe * jnp.maximum(field - farm * REAP_KM2 * mult, 0) * crop_t      # t that hands will not bring in this week
++    swing = .5 * farm + lab[:, J["wood"]] + miners + lab[:, J["build"]] + .2 * lab[:, J["forage"]]
++    keener = .25 * 1.1 * bare_tool / mult * swing + .2 * lab[:, J["build"]]        # better edges, and beams cut to measure
++    thread = jnp.where(fib > 1e-3, jnp.maximum(THREAD_T * pop - .1 * lab[:, J["work"]] / 300, 0), 0.)
++    dress = .5 * clothes * jnp.clip(fib / (CLOTH_T * pop + 1e-3), 0, 1) / THREAD_T
++
++    crafts = wanted(w, bk, k, price, blow[0], ~roles.by_fire(bk.proc))
++    tame = lambda x: [y * si.alive[:, None] for y in x]
++    pays, metal = tame(melts(w, bk, k, price))
++    z = jnp.zeros(S)
++    def crafted(p, speed):
++        t, ww = (x[:, roles.PR[p]] for x in crafts)
++        return t / speed, ww / jnp.maximum(t, 1e-9) * speed
++    each = dict(
++        crush=[(grain, flour), (feed, .5 * dug), crafted("crush", CRUSHED)],
++        cut=[(logs, ease * dear), (2 * standing, .5 / (REAP_KM2 * jnp.maximum(crop_t, 5) * mult)), (z, z)],
++        lift=[(jnp.minimum(IRR_LIFT * field * dry * (temp > 6), source * 3), water), (seep, jnp.clip(.5 * MINE_T * dug / .35, 0, 1) / LIFT_MAN), (z, z)],
++        warm=[(heat_kw, HEAT_GJ / HEARTH / 16 * dear * (1 + 4 * (1 - si.warm))), (z, z), (z, z)],
++        # what the hottest furnace could do; `machines.run` asks what the present one can
++        smelt=[(z, z), (z, z), (pays[:, -1], metal[:, -1] / jnp.maximum(pays[:, -1], 1e-9))],
++        haul=[(.1 * (lab[:, J["haul"]] + .4 * lab[:, J["build"]] + .2 * miners + 10 * sat(si.traded.sum(1), 5)), z + UNIT[E["haul"]]), (z, z), (z, z)],
++        press=[(SHAPED * pop, keener / (SHAPED * pop + 1e-3)), (z, z), crafted("press", 1.)],
++        spin=[(thread, dress), (z, z), crafted("spin", 1.)])
++    both = jnp.stack([jnp.stack([jnp.stack(x, 1) for x in each[e]], 1) for e in EFFECTS], -1)       # [S,3,2,E]
++    task, pay = both[:, :, 0] * si.alive[:, None, None], both[:, :, 1]
++    load = task.sum(1)
++    rate = jnp.where(load > 1e-6, (task * pay).sum(1) / jnp.maximum(load, 1e-6), pay[:, 0])
++
+     # a furnace is a sure thing where something people know how to make needs more than an open fire, else a gamble
+-    price = sells(w)
+     more = recipes.edge(w, bk, jnp.full(S, 1e4), price)[0] - jnp.maximum(recipes.edge(w, bk, jnp.full(S, OPEN_FIRE), price)[0], 0)
+     sure = (k & (more > 0) & roles.by_fire(bk.proc)).any(1)
+     keen = jnp.where(si.head >= 0, w.ppl.temper[jnp.clip(si.head, 0), T["curious"]], 0.)
+-    pays = jnp.minimum(melts(w, bk, k, price), .06 * pop[:, None]) * si.alive[:, None]
+-    load = load.at[:, E["smelt"]].set(jnp.where(sure, pays[:, -1], load[:, E["smelt"]] * (.35 + .35 * jnp.clip(keen, -1, 1))))
+-    return Now(cell, pop, food_need(w), temp, share, field, dry, source, ripe, crop_t, depth, seep, tool, hard, mult, heat_kw, clothes,
+-               bk, k, sure, pays, *embers(w, cell), price, load * si.alive[:, None])
++    hope = jnp.where(sure, 0., jnp.minimum(charge * .25, .06 * pop) * (1.6 - tool) * (.35 + .35 * jnp.clip(keen, -1, 1))) * UNIT[E["smelt"]]
++    rate = rate.at[:, E["smelt"]].set(jnp.where(sure, rate[:, E["smelt"]], UNIT[E["smelt"]]))
++    return Now(cell, pop, need, temp, share, field, dry, source, ripe, crop_t, depth, seep, tool, hard, mult, heat_kw, clothes,
++               bk, k, sure, pays, metal, *blow, price, grain, load, task, pay, rate, hope * si.alive)
++
++
++def split(n, out):
++    """[S,3,E] what machines gave, by task, the most worthwhile first. Rows of `Now.task` and `pay`:
++    0  what everybody uses up: flour, firewood, watered fields, warm rooms, carrying, good edges, thread
++    1  hard work beside it: ore broken, crops reaped, pits drained
++    2  making one stuff out of another"""
++    o = jnp.argsort(-n.pay, axis=1, stable=True)
++    t = jnp.take_along_axis(n.task, o, 1)
++    got = jnp.clip(out[:, None] - (jnp.cumsum(t, 1) - t), 0, t)
++    return jnp.take_along_axis(got, jnp.argsort(o, axis=1, stable=True), 1)
+ 
+ 
+ def tillable(farmhands, mult):
+@@ -264,10 +334,8 @@
+     """want = share of the community's working time that more of an effect would free (saturating), slowly
+     averaged so that a summer's irrigation need is remembered in winter."""
+     si = w.sites
+-    urgent = jnp.ones((si.pop.shape[0], K.N_EFFECTS))
+-    for e in ("crush", "lift", "cut"):
+-        urgent = urgent.at[:, E[e]].set(hunger(si))
+-    save = jnp.maximum(n.load - out, 0) * UNIT * urgent
++    save = (jnp.maximum(n.task - split(n, out), 0) * n.pay).sum(1)
++    save = save.at[:, E["cut"]].multiply(hunger(si)).at[:, E["smelt"]].add(n.hope)
+     target = 1 - jnp.exp(-3 * save / jnp.maximum(n.pop, 1)[:, None])
+     want = si.want + (jnp.minimum(target, .98) - si.want) * jnp.where(target > si.want, .08, .14)
+     return jnp.where(si.alive[:, None], jnp.clip(want, 0, 1), 0.)
+diff -ru -x __pycache__ work-old/src/kindling/economy/recipes.py work/src/kindling/economy/recipes.py
+--- work-old/src/kindling/economy/recipes.py	2026-12-26 20:12:01.587929409 +0000
++++ work/src/kindling/economy/recipes.py	2026-12-26 20:28:44.171162248 +0000
+@@ -76,6 +76,43 @@
+     return w.mats.alive[R] & ((si.stock[:, K.N_RAW:] > .0005) | near) & si.alive[:, None]
+ 
+ 
++def batches(bk, gain, out, share, stock, spare, group, pool, hand, eats=None, most=None, one_pool=False, rounds=3):
++    """A week's work at one kind of bench: the best paying first, then the next best with what is left of time and stuff.
++    gain, out, share [S,R] as from `edge`; stock, spare [S,M] t in store and t that may be used up; group [S,R] what can be
++    done here; pool [S,7] t of charge that machines take, by process (all from the first if `one_pool`); hand [S,R] t of charge
++    if all hands did nothing else; eats [S,R,M] t of fuel burnt per t of charge worked by hand; most [S,R] t of charge of
++    each that anyone has a use for.
++    -> (stock, spare, t lost as waste [S], t of charge taken by machines [S,7], ww gained by that [S,7])"""
++    S, row = stock.shape[0], jnp.arange(stock.shape[0])
++    a, b = jnp.clip(bk.a, 0), bk.b
++    at = 0 * bk.proc if one_pool else jnp.clip(bk.proc, 0, 6)
++    one = jax.nn.one_hot
++
++    def turn(c, _):
++        stock, spare, pool, free, lost, made, paid, todo = c
++        rest = 1 - share
++        fit = jnp.minimum(spare[:, a] / jnp.maximum(share, 1e-3),
++                          jnp.where((b >= 0) & (rest > 1e-3), spare[:, jnp.clip(b, 0)] / jnp.maximum(rest, 1e-3), 1e9))
++        q = jnp.minimum(pool[:, at] + free[:, None] * hand, fit)
++        q = q if most is None else jnp.minimum(q, most)
++        pay = jnp.where(todo & (gain > 0), q * gain, 0.)
++        k = jnp.argmax(pay, 1)
++        q = jnp.where(pay[row, k] > 0, q[row, k], 0.)
++        by_pool = jnp.minimum(q, pool[row, at[k]])
++        by_hand = q - by_pool
++        f, p = share[row, k][:, None], one(at[k], 7) * by_pool[:, None]
++        used = q[:, None] * (f * one(a[k], K.N_MATS) + (1 - f) * one(b[k], K.N_MATS))
++        burnt = 0. if eats is None else by_hand[:, None] * eats[row, k]
++        got = q * out[row, k]
++        stock = jnp.maximum(stock - used - burnt + got[:, None] * one(K.N_RAW + k, K.N_MATS), 0)
++        free = jnp.maximum(free - by_hand / jnp.maximum(hand[row, k], 1e-9), 0)
++        return (stock, jnp.maximum(spare - used, 0), pool - p, free, lost + (q - got) * (bk.proc[k] < 4), made + p, paid + p * gain[row, k][:, None],
++                todo & (k[:, None] != jnp.arange(todo.shape[1]))), None
++    z, zp = jnp.zeros(S), jnp.zeros((S, 7))
++    c, _ = jax.lax.scan(turn, (stock, spare, pool, z + 1, z, zp, zp, group), length=rounds)
++    return c[0], c[1], c[4], c[5], c[6]
++
++
+ def edge(w, bk, fire, price=None):
+     """`price` [S,M]: what the product fetches, if more than its worth here.
+     (worth gained per tonne of charge [S,R], tonnes out per tonne in [S,R], share of a [S,R]) at each site's fire."""
+diff -ru -x __pycache__ work-old/src/kindling/invent/__init__.py work/src/kindling/invent/__init__.py
+--- work-old/src/kindling/invent/__init__.py	2026-12-26 20:12:01.586845858 +0000
++++ work/src/kindling/invent/__init__.py	2026-12-26 20:58:00.089084116 +0000
+@@ -51,7 +51,7 @@
+ def init(w, cfg, g=None):
+     S = cfg.max_sites
+     mem = dict(uid=jnp.full(S, -1, jnp.int32), weeks=jnp.zeros(S, jnp.int32), air=jnp.zeros((S, K.N_PROBES)).at[:, 0].set(1.),
+-               usual=jnp.zeros((S, K.N_MATS)), need=jnp.zeros((S, K.N_EFFECTS)), hot=jnp.zeros(S), price=jnp.full(S, 2.), hands=jnp.zeros(S),
++               usual=jnp.zeros((S, K.N_MATS)), need=jnp.zeros((S, K.N_EFFECTS)), rate=jnp.ones((S, 1)) * UNIT, hot=jnp.zeros(S), price=jnp.full(S, 2.), hands=jnp.zeros(S),
+                yard=yard.fresh(S), have=jnp.zeros((S, yard.N_NICHE)),
+                known=jnp.zeros((S, K.KNOW_WORDS), jnp.uint32), top=jnp.zeros((S, K.KNOW_WORDS), jnp.uint32),
+                met=jnp.zeros((S, N_PARTS), bool), live=jnp.zeros(cfg.max_designs, jnp.int32), last=jnp.full(cfg.max_designs, -1, jnp.int32),
+@@ -61,6 +61,11 @@
+     return w.replace(learn=w.learn.replace(invent=mem))
+ 
+ 
++def _rate(mem):
++    """[S,E] ww a unit of each effect saves at each place, as `economy` tells it. Worlds saved before it did go by round figures."""
++    return mem.get("rate", UNIT[None])
++
++
+ def _places(w, mem):
+     """Moves each site's year of weather and stores on by a week and clears the yard of places that are new."""
+     si, S = w.sites, w.sites.alive.shape[0]
+@@ -72,7 +77,7 @@
+     air = jnp.where(gone[:, None], now, mem["air"])
+     usual = jnp.where(gone[:, None], 0., mem["usual"])
+     # work there is to save by each kind of machine: what is still missed, and what the present ones take off people's hands
+-    calls = gap_of(si.want, jnp.where(si.alive, si.pop, 0)) + CHORE * si.output * UNIT
++    calls = gap_of(si.want, jnp.where(si.alive, si.pop, 0)) + CHORE * si.output * _rate(mem)
+     need = jnp.where(gone[:, None], calls, mem["need"])
+     wood = jnp.minimum(si.value[:, K.WOOD], 20)               # what a tonne of fuel is worth here
+     price = jnp.where(gone, wood, mem["price"])
+@@ -133,7 +138,8 @@
+     avail = means.in_stock(si.stock[s], w.mats) | (means.in_stock(mem["usual"][s] - .5, w.mats))
+     met = mem["met"][s] | (lib_parts & mine[:, None]).any(0)
+     open_ = means.parts_open(avail, fits, met)
+-    stuff = avail * (.12 + fits)                              # a gear is made of something tough, if there is any
++    # a gear is made of something tough, if there is any, and mostly of what there is enough of for several like it
++    stuff = avail * (.12 + fits) * means.plenty(si.stock[s], w.mats)
+     any_ = avail.any()
+     seed = edits.grow_seed(k[2], open_, stuff)
+ 
+@@ -182,7 +188,7 @@
+     """Contraptions that have stopped improving and would clearly serve their place better than what is known there.
+     -> ((site, niche, yes) of the n most worth tidying up, (site, niche, yes, least worth) of the n tidy ones most worth showing)"""
+     y = mem["yard"]
+-    u, add = yard.saving(y["g"], y["heat"], y["run"], y["make"], mem["need"][:, None], mem["hot"][:, None], mem["price"][:, None], mem["hands"][:, None])
++    u, add = yard.saving(y["g"] * (_rate(mem) / UNIT)[:, None], y["heat"], y["run"], y["make"], mem["need"][:, None], mem["hot"][:, None], mem["price"][:, None], mem["hands"][:, None])
+     main = jnp.argmax(add, -1) == jnp.arange(yard.N_NICHE) // 4
+     bar = jnp.maximum(BETTER * mem["have"], mem["have"] + LEAST[0] + LEAST[1] * w.sites.pop[:, None])
+     good = (y["q"] > 0) & main & w.sites.alive[:, None] & (u > bar)
+@@ -202,7 +208,7 @@
+     lib, D, A = w.lib, w.lib.alive.shape[0], s.shape[0]
+     y = jax.tree.map(lambda x: x[s, niche], mem["yard"])
+     g, heat, _, run, make = jax.vmap(yard.at_place)(prof, mem["air"][s])
+-    u, _ = yard.saving(g, heat, run, make, mem["need"][s], mem["hot"][s], mem["price"][s], mem["hands"][s])
++    u, _ = yard.saving(g * jnp.broadcast_to(_rate(mem), mem["need"].shape)[s] / UNIT, heat, run, make, mem["need"][s], mem["hot"][s], mem["price"][s], mem["hands"][s])
+     who = jnp.where((y["who"] >= 0) & w.ppl.alive[jnp.clip(y["who"], 0)] & (w.ppl.uid[jnp.clip(y["who"], 0)] == y["who_uid"])
+                     & (w.ppl.site[jnp.clip(y["who"], 0)] == s), y["who"], people[0, s])
+     # the same blueprint thought of twice is one blueprint
+@@ -279,7 +285,7 @@
+     d = jnp.clip(w.sites.machine, 0)
+     on = (w.sites.machine >= 0) & (w.sites.count > 0) & lib.alive[d] & (jnp.einsum("sp,skp->sk", mem["air"], lib.prof.effect[d][..., E["smelt"]]) > .005)
+     hot = jnp.where(on, jnp.einsum("sp,skp->sk", mem["air"], lib.prof.temp[d]), 0.).max(1)
+-    have, top = library.survey(w, known, mem["air"], mem["need"], hot, mem["usual"] > .15, mem["price"], mem["hands"])
++    have, top = library.survey(w, known, mem["air"], mem["need"], hot, mem["usual"] > .15, mem["price"], mem["hands"], jnp.broadcast_to(_rate(mem), mem["need"].shape) / UNIT)
+     tops = library.count_bits(top, D)
+     gone, _ = library.give_up(w, knowers, live, ruin, tops, max(2, D // 12))
+     w = library.strike(w, gone)
+diff -ru -x __pycache__ work-old/src/kindling/invent/library.py work/src/kindling/invent/library.py
+--- work-old/src/kindling/invent/library.py	2026-12-26 20:12:01.586807405 +0000
++++ work/src/kindling/invent/library.py	2026-12-26 20:29:08.150683981 +0000
+@@ -39,7 +39,7 @@
+     return jax.lax.map(lambda b: ((sets[:, :-(-D // 32)] >> b) & 1).sum(0).astype(jnp.int32), jnp.arange(32, dtype=jnp.uint32)).T.reshape(-1)[:D]
+ 
+ 
+-def survey(w, known, air, gap, hot, usual, price, hands):
++def survey(w, known, air, gap, hot, usual, price, hands, rate):
+     """What each place can already make: (best worth in each niche [S, 36], designs that are the best at something [S, W])."""
+     lib, D, W = w.lib, w.lib.alive.shape[0], w.ppl.know.shape[1]
+     src = Y.source_of(lib.prof, Y.has_handle(lib.design))[:, :K.N_EFFECTS]
+@@ -47,9 +47,9 @@
+     drop = jnp.arange(D)
+ 
+     def one(x):
+-        known, air, gap, hot, usual, price, hands = x
++        known, air, gap, hot, usual, price, hands, rate = x
+         g, heat, _, run, make = jax.vmap(lambda p: Y.at_place(p, air))(lib.prof)
+-        u, add = Y.saving(g, heat, run, make, gap, hot, price, hands)
++        u, add = Y.saving(g * rate, heat, run, make, gap, hot, price, hands)
+         can = kn.unpack(known, D) & lib.alive & lib.prof.ok & ~(uses & ~usual).any(-1)
+         n = Y.niches(jnp.concatenate([src, src[:, :1]], 1), heat)[:, :K.N_EFFECTS]                     # [D, 8]
+         on = can[:, None] & (add > .3 * jnp.maximum(add.sum(-1, keepdims=True), 1e-6)) & (add > 0)
+@@ -60,7 +60,7 @@
+         first = jax.ops.segment_min(jnp.where((v > 0) & (v == best[n.reshape(-1)]), row, D), n.reshape(-1), num_segments=Y.N_NICHE)
+         top = jnp.zeros(D + 1, bool).at[jnp.clip(first, 0, D)].set(True)[:D]
+         return jnp.maximum(best, 0), bits(top, W)
+-    x = (known, air, gap, hot, usual, price, hands)
++    x = (known, air, gap, hot, usual, price, hands, rate)
+     if known.shape[0] <= AT_ONCE:
+         return jax.vmap(one)(x)
+     return jax.lax.map(one, x, batch_size=AT_ONCE)
+diff -ru -x __pycache__ work-old/src/kindling/invent/means.py work/src/kindling/invent/means.py
+--- work-old/src/kindling/invent/means.py	2026-12-26 20:12:01.586790045 +0000
++++ work/src/kindling/invent/means.py	2026-12-26 20:29:08.154332085 +0000
+@@ -9,6 +9,7 @@
+ 
+ from ..core import config as K
+ from ..core.names import N_PARTS, P, PART
++from ..workshop.parts import TABLE
+ 
+ PRIMITIVE = np.zeros(N_PARTS, bool)
+ PRIMITIVE[[PART[n] for n in ("beam", "plate", "shaft", "wheel", "paddle", "handle", "hammer", "weight")]] = True
+@@ -35,6 +36,12 @@
+     return ok.at[PART["grate"]].set(ok[PART["grate"]] & fireproof)
+ 
+ 
++def plenty(stock, mats):
++    """[N_PARTS, M] 0..1 whether the store would run to a few of each part. A pocketful of a rare metal makes no axle."""
++    t = jnp.asarray(TABLE[:, :1]) * mats.props[:, P["density"]] / 1000
++    return .05 + .95 * stock / (stock + 4 * t + 1e-6)
++
++
+ def in_stock(stock, mats):
+     """[..., M] bool: stuffs on hand that hold a shape at all. Food is for eating."""
+     pr = mats.props
+diff -ru -x __pycache__ work-old/src/kindling/invent/yard.py work/src/kindling/invent/yard.py
+--- work-old/src/kindling/invent/yard.py	2026-12-26 20:12:01.586834645 +0000
++++ work/src/kindling/invent/yard.py	2026-12-26 20:29:08.154711545 +0000
+@@ -37,7 +37,7 @@
+ 
+ def at_place(prof: Profile, air):
+     """One design under one place's year. air [8] weights of the bench's probes -> (g [8] ww/week before need, heat C, watts,
+-    [people's ww, t of fuel] a week, ww a week to build and replace it)."""
++    [people's ww, t of fuel] a week, ww a week to build and replace it). What the work is worth at the place itself is put in later."""
+     g = (air @ prof.effect) * UNIT
+     t = prof.mass.sum() / 1000
+     make = (4 * t + .5) / jnp.clip(prof.life, 10, 500) + 8 * prof.burst
+--- work-old/tests/test_economy.py	2026-12-26 20:12:01.590029354 +0000
++++ work/tests/test_economy.py	2026-12-26 23:12:24.362222006 +0000
+@@ -332,7 +332,7 @@
+     w = edit(w, stock=st.at[0, METAL].set(.01), machine=m, count=w.sites.count.at[:2, 0].set(1.),
+              value=w.sites.value.at[:, METAL].set(300.), link=w.sites.link * 0 - 1)
+     a = run(w, 3)                       # links come back at week 4; until then site 1 has never seen the metal
+-    assert float(a.sites.stock[0, METAL]) > .3
++    assert float(a.sites.stock[0, METAL]) > .1       # forty people who have never had any want no more than this at first
+     assert float(a.sites.stock[1, METAL]) == 0
+     # the ore is now worth something because the metal is
+     assert float(a.sites.value[0, SOFT]) > float(a.sites.value[1, SOFT])
+@@ -342,7 +342,7 @@
+     """And it burns no wood and counts as no work, however much ore lies beside it."""
+     w = with_machine(FURNACE, jobs=(J["work"],))
+     w = w.replace(mats=w.mats.replace(alive=w.mats.alive.at[METAL].set(True)))
+-    w = edit(w, stock=w.sites.stock.at[:, SOFT].set(200.).at[:, METAL].set(1.).at[:, K.WOOD].set(100.), link=w.sites.link * 0 - 1)
++    w = edit(w, stock=w.sites.stock.at[:, SOFT].set(200.).at[:, METAL].set(20.).at[:, K.WOOD].set(100.), link=w.sites.link * 0 - 1)
+     def go(price):
+         a = edit(w, value=(w.sites.value * 0).at[:, METAL].set(price))
+         n = look(a)
+@@ -462,7 +462,7 @@
+     cold = w.replace(sky=w.sky.replace(temp=jnp.full(CFG.n_cells, -20.)))
+     want = lambda w: np.asarray(run(w, 12).sites.want[0])
+     a, b, c = want(w), want(dry), want(cold)
+-    assert b[E["lift"]] > a[E["lift"]] + .1 and b[E["lift"]] == b.max()
++    assert b[E["lift"]] > a[E["lift"]] + .1 and (b - a)[E["lift"]] == (b - a).max()
+     assert c[E["warm"]] > a[E["warm"]] + .2
+ 
+ 
+@@ -643,7 +643,8 @@
+ 
+ 
+ def test_library_is_surveyed_the_same_in_slices(monkeypatch):
+-    w = crowded()
++    w = crowded()                                                         # with one yard free and a use for a mill
++    w = edit(w, machine=w.sites.machine.at[:, 0].set(-1), count=w.sites.count.at[:, 0].set(0.) * .01, want=w.sites.want.at[:, E["crush"]].set(.6))
+     n, S = look(w), CFG.max_sites
+     f = lambda: jax.jit(lambda w, n: machines.build(w, n, jnp.zeros(S), jnp.full(S, 9.), w.key)[0])(w, n)
+     a = f()
+@@ -810,3 +811,125 @@
+         assert out > was + 1e-3 or min(abs(part - share), abs(1 - part - share)) < 1e-5 or int(bk.b[r]) < 0
+     out = np.asarray(bk.out)
+     assert (np.diff(out, axis=1) >= 0).all() and out.max() <= 1 and (out[~np.asarray(w.mats.alive)[K.N_RAW:]] == 0).all()
++
++
++# ---------------------------------------------------------------- machines do what is worth doing
++
++def geared(e, amount, crew=1., fuel=0., **kw):
++    """Three copies in every village of a machine that gives `amount` of each effect in `e` and nothing else."""
++    w = with_machine(WHEEL, **kw)
++    pr = w.lib.prof
++    eff = pr.effect.at[WHEEL].set(0.)
++    for x in e:
++        eff = eff.at[WHEEL, :, E[x]].set(amount)
++    return w.replace(lib=w.lib.replace(prof=pr.replace(effect=eff, crew=pr.crew.at[WHEEL].set(crew), fuel=pr.fuel.at[WHEEL].set(fuel))))
++
++
++def test_what_turns_along_for_nothing_is_not_counted():
++    """One axle grinds and spins. While it grinds, it gives no more thread than there is a use for."""
++    w = geared(("crush", "spin"), .05)
++    n = look(w)
++    out, _, _, _, share, crew = machines.run(w, n)
++    assert float(out[0, E["crush"]]) > 0 and float(share[0, 0]) > 0
++    assert (np.asarray(out) <= np.asarray(n.load) + 1e-5).all()
++    assert float(out[0, E["spin"]]) < .5 * float(share[0, 0]) * .05 * 3 * .9
++
++
++def test_nobody_minds_a_machine_that_saves_less_than_the_minding():
++    ran = lambda w: float(machines.run(w, look(w))[4][0, 0])
++    assert ran(geared(("crush",), .02, crew=.1)) > .5 and ran(geared(("crush",), .02, crew=4.)) == 0
++    dear = geared(("crush",), .02, crew=.1, fuel=20000.)
++    assert ran(edit(dear, value=dear.sites.value.at[:, K.WOOD].set(5.))) == 0
++
++
++def test_the_best_machine_works_first():
++    w = geared(("crush",), .02, crew=.5)
++    pr = w.lib.prof
++    w = w.replace(lib=w.lib.replace(prof=pr.replace(effect=pr.effect.at[PUMP].set(0.).at[PUMP, :, E["crush"]].set(5.), crew=pr.crew.at[PUMP].set(.1))))
++    w = edit(w, machine=w.sites.machine.at[:, 1].set(jnp.where(w.sites.alive, PUMP, -1)), count=w.sites.count.at[:, 1].set(1. * w.sites.alive),
++             labour=w.sites.labour.at[:, J["mine"]].set(0.))
++    share = machines.run(w, look(w))[4]
++    assert float(share[0, 1]) > 0 and float(share[0, 0]) == 0
++
++
++def test_the_worth_of_work_follows_from_the_place():
++    w = with_cloth(.03, 0.)
++    w = edit(w, value=w.sites.value.at[:, K.GRAIN].set(50.))
++    pay = lambda w, e: float(look(w).pay[0, 0, E[e]])
++    sky = lambda **k: w.replace(sky=w.sky.replace(**{n: jnp.full(CFG.n_cells, v) for n, v in k.items()}))
++    assert pay(sky(temp=5., uv=0.), "spin") > 2 * pay(sky(temp=30., uv=0.), "spin")
++    lean = edit(w, value=w.sites.value.at[:, K.GRAIN].set(200.))
++    assert pay(lean, "lift") > 3 * pay(w, "lift") > 0 and pay(lean, "crush") > 1.5 * pay(w, "crush")
++    bald = w.replace(life=w.life.replace(forest=w.life.forest * 0 + .02))
++    bald = edit(bald, value=w.sites.value.at[:, K.WOOD].set(8.))
++    assert pay(bald, "warm") > 2 * pay(w, "warm")
++    # better tools make more of pressing; bare hands have no edge to better
++    armed = edit(w, stock=w.sites.stock.at[:, METAL].set(5.)).replace(mats=w.mats.replace(alive=w.mats.alive.at[METAL].set(True)))
++    unarmed = edit(w, stock=w.sites.stock.at[:, 4:].set(0.))
++    assert pay(armed, "press") > 1.5 * pay(unarmed, "press")
++
++
++def test_a_furnace_makes_more_than_one_thing_a_week():
++    """Two ores, each half used up at most: when the first is done the second goes in, and nothing comes from nowhere."""
++    w = world(jobs=(J["work"],))
++    other = METAL + 1
++    m = w.mats
++    w = w.replace(mats=m.replace(alive=m.alive.at[METAL].set(True).at[other].set(True), props=m.props.at[other].set(m.props[METAL]),
++                                 src=m.src.at[other].set(jnp.array([HARD, -1, 0]))))
++    st = (w.sites.stock * 0).at[:, SOFT].set(2.).at[:, HARD].set(2.).at[:, METAL].set(.5).at[:, other].set(.5)
++    w = edit(w, stock=st, value=(w.sites.value * 0).at[:, METAL].set(300.).at[:, other].set(200.), link=w.sites.link * 0 - 1)
++    n = look(w)
++    zero = jnp.zeros((CFG.max_sites, 8))
++    cap = jnp.full(CFG.max_sites, 1.5)
++    _, stock, waste, ran = make.workshops(w, n, zero, cap * 0 + 1150, cap, st, cap * 0, w.key)
++    assert float(ran[0, 0]) == pytest.approx(1.5, rel=1e-4)
++    assert float(stock[0, METAL]) == pytest.approx(.5 + .6, rel=1e-4) and float(stock[0, other]) == pytest.approx(.5 + .3, rel=1e-4)
++    assert float(stock[0].sum() + waste[0]) == pytest.approx(float(st[0].sum()), rel=1e-5)
++
++
++def test_machines_are_built_of_what_there_is_plenty_of():
++    """Two mills that do the same, one of a stone and one of a metal: the cheaper stuff is taken, whichever it is."""
++    w = edit(world(), want=jnp.zeros((CFG.max_sites, 8)).at[:, E["crush"]].set(.6))
++    pr = w.lib.prof
++    mass = pr.mass.at[WHEEL].set(0.).at[WHEEL, HARD].set(600.).at[PUMP].set(0.).at[PUMP, METAL].set(600.)
++    w = w.replace(lib=w.lib.replace(prof=pr.replace(mass=mass, effect=pr.effect.at[PUMP].set(pr.effect[WHEEL]))),
++                  mats=w.mats.replace(alive=w.mats.alive.at[METAL].set(True)))
++    w = edit(w, stock=w.sites.stock.at[:, HARD].set(50.).at[:, METAL].set(50.), output=w.sites.output * 0)
++    def takes(stone, metal):
++        a = edit(w, value=w.sites.value.at[:, HARD].set(stone).at[:, METAL].set(metal))
++        b = machines.build(a, look(a), jnp.zeros(CFG.max_sites), jnp.full(CFG.max_sites, 50.), a.key)[0]
++        return int(b.machine[0].max())
++    assert takes(1., 300.) == WHEEL and takes(300., 1.) == PUMP
++
++
++def test_metal_that_is_dirt_here_and_a_treasure_there_finds_its_way():
++    """Strangers with little to offer still get some: the price lies between what the two think of it."""
++    w = world()
++    near = int(jnp.argmax(w.sites.link[0] >= 0))
++    other = int(w.sites.link[0, near])
++    st = w.sites.stock.at[:, METAL].set(0.).at[0, METAL].set(500.)
++    v = (w.sites.value * 0 + 1.).at[0, METAL].set(1.).at[other, METAL].set(180.)
++    a = tr.trade(edit(w, stock=st, value=v), CFG, G)
++    got = float(a.sites.stock[other, METAL])
++    assert got > .01 and float(a.sites.stock[:, METAL].sum()) == pytest.approx(500., rel=1e-6)
++
++
++def test_a_week_of_low_prices_does_not_fill_the_yard():
++    """Longing is remembered for months. If grinding is worth little just now, nobody builds fifty mills to still it."""
++    w = edit(world(), want=jnp.zeros((CFG.max_sites, 8)).at[:, E["crush"]].set(.6), output=world().sites.output * 0)
++    w = edit(w, stock=w.sites.stock.at[:, K.WOOD].set(500.))
++    n = look(w)
++    n = n.replace(rate=n.rate * .01) if hasattr(n, "replace") else n._replace(rate=n.rate * .01)
++    b = machines.build(w, n, jnp.zeros(CFG.max_sites), jnp.full(CFG.max_sites, 500.), w.key)[0]
++    a_copy = float(jnp.einsum("p,pe->e", machines.usual_air(w, n)[0], w.lib.prof.effect[WHEEL])[E["crush"]])
++    assert float(b.count[0].sum()) <= np.ceil(float(n.load[0, E["crush"]]) / a_copy) + 1
++
++
++def test_a_first_furnace_is_a_gamble_people_take():
++    """Nobody knows a use for a hotter fire, but there is stone to try and somebody longs to see."""
++    w = edit(world(), want=jnp.zeros((CFG.max_sites, 8)).at[:, E["smelt"]].set(.5), output=world().sites.output * 0)
++    w = edit(w, stock=w.sites.stock.at[:, HARD].set(50.).at[:, SOFT].set(50.).at[:, K.WOOD].set(100.))
++    n = look(w)
++    assert not bool(n.sure[0]) and float(n.load[0, E["smelt"]]) == 0 and float(n.hope[0]) > 0
++    b = machines.build(w, n, jnp.zeros(CFG.max_sites), jnp.full(CFG.max_sites, 50.), w.key)[0]
++    assert int(b.machine[0].max()) == FURNACE
+--- work-old/tests/test_invent.py	2026-12-26 20:12:01.590363402 +0000
++++ work/tests/test_invent.py	2026-12-26 21:36:46.802016815 +0000
+@@ -257,3 +257,14 @@
+     far = (np.asarray(y["q"]) > 0) & main & (np.asarray(u) > 4 * np.asarray(m["have"]) + 1) & np.asarray(w.sites.alive)[:, None]
+     known = np.asarray(m["have"]) > .15
+     assert known.sum() >= 10 and far.sum() < .5 * known.sum()
++
++
++def test_worlds_saved_before_the_worth_of_work_was_kept_still_run():
++    """They lack the array `rate` and go by round figures, and nothing is added to them on the way."""
++    from kindling import world
++    from kindling.core import config as K
++    cfg = K.TIERS["test"]
++    w = world.create(cfg, 3)
++    old = w.replace(learn=w.learn.replace(invent={k: v for k, v in w.learn.invent.items() if k != "rate"}))
++    for x in (w, old):
++        assert jax.tree.structure(jax.eval_shape(lambda w: world.step(w, cfg), x)) == jax.tree.structure(x)
