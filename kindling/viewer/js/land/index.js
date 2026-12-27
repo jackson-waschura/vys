@@ -2,6 +2,7 @@
 //   source.set(record)     tell it view.land; the same ground again costs nothing
 //   source.early           promise of the whole planet as six coarse squares, long before the first Land
 //   source.now             the Land shown (heights, water, places for towns), or null at first
+//   source.high            [m, m] where this planet's heights begin, and its peaks: for colouring them. Does not change with time
 //   source.on(f)           f(land, changed) for every new Land, at once if there is one
 //   source.tile(..) trees(..) way(..) fields(..)   promises of squares of ground, of trees, of roads, of fields; source.forget(promise)
 // Everything about the land is asked of these; no layer works out its own. docs/CONTRACTS.md, "The land module", has examples.
@@ -15,6 +16,8 @@ export { grove, soft, cover, COVER_GLSL, trees, fields, TREES } from './wood.js'
 
 const same = (a, b) => { if (a === b) return true; if (!a || !b || a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; };
 const alike = (a, b) => a === b || same(a.z || a.height, b.z || b.height) && same(a.down, b.down);
+/** Where the heights of this very planet begin and where only its peaks are, in metres: of 100 places on land 65 lie below the one and 97 below the other. */
+const heights = z => { const dry = Array.from(z).filter(v => v > 0).sort((a, b) => a - b), at = q => dry[Math.floor(q * dry.length)] || 0, low = Math.max(60, at(.65)); return [low, Math.max(low + 200, at(.97))]; };
 const ROADS = new Set(['way', 'fields', 'town']);                          // what only the builder can answer
 const bytes = r => { let n = 200; for (const b of buffers(r)) n += b.byteLength; return n; };
 const cores = () => typeof navigator !== 'undefined' && navigator.hardwareConcurrency || 2;
@@ -40,11 +43,12 @@ export class LandSource {
   }
   build(record) {
     this.building = record; const land = { height: record.z || record.height, down: record.down || null, key: record.key }, n = this.grid.n, version = ++this.version;
+    this.high ||= heights(land.height);
     if (version === 1) this.send({ do: 'early', n, land, points: 128 }, 0, r => this.gaveEarly(r));
     this.send({ do: 'build', n, land, version }, 0, r => {
-      this.building = null; if (r) { this.record = record; const L = this.now = Land.from(this.grid, r.pack), { changed } = r; this.shown = version; this.gaveEarly(null);
+      this.building = null; if (r) { this.record = record; const was = this.now, L = this.now = Land.from(this.grid, r.pack), { changed } = r; this.shown = version; this.gaveEarly(null);
         // what was finished and looks different now is thrown away; what is under way will be worked out again without anybody asking
-        for (const [key, t] of this.asked) if (t.done && (!changed || !t.at || this.touched(changed, t.at))) this.drop(key, t);
+        for (const [key, t] of this.asked) if (t.done && (!changed || !t.at || this.touched(changed, t.at))) this.drop(key, t); else if (t.done) renumber(t.r, was, L);
         for (const f of [...this.listeners]) try { f(L, changed); } catch (e) { console.error(e); } }
       const w = this.wanted; this.wanted = null; if (w && !alike(w, record)) this.build(w); this.pump();
     });
@@ -87,7 +91,7 @@ export class LandSource {
     this.send({ ...t.q, version }, h, (r, error) => {
       if (road) this.roads = false; if (this.asked.get(t.key) !== t) { this.pump(); return; }
       if (!error && (t.at && !r || this.now !== from && !(t.at && this.unchanged(version, t.at)))) { this.line.push(t); this.pump(); return; }          // the land changed under it, or had gone already (a square is never nothing): once more
-      t.done = true; if (error) this.asked.delete(t.key); else { t.size = bytes(r); this.held += t.size; for (const [k, e] of this.asked) { if (this.held <= this.keep) break; if (e.done && e !== t) this.drop(k, e); } } t.give(r ?? null); this.pump();
+      if (this.now !== from) renumber(r, from, this.now); t.done = true; t.r = r; if (error) this.asked.delete(t.key); else { t.size = bytes(r); this.held += t.size; for (const [k, e] of this.asked) { if (this.held <= this.keep) break; if (e.done && e !== t) this.drop(k, e); } } t.give(r ?? null); this.pump();
     });
   }
   unchanged(version, at) { if (version !== this.shown - 1 || !this.lastChanged) return false; return !this.touched(this.lastChanged, at); }
@@ -103,4 +107,6 @@ export class LandSource {
   alone() { if (!this.crew.length || this.closed) return; for (const c of this.crew) c.w.terminate(); this.crew = []; this.own = new Work(); this.roads = false; this.mine = 0; const record = this.wanted || this.building || this.record; this.jobs.clear(); this.building = this.wanted = null; for (const t of this.asked.values()) if (!t.done && !this.line.includes(t)) this.line.push(t); if (record) this.build(record); }
   dispose() { this.closed = true; for (const c of this.crew) c.w.terminate(); this.crew = []; for (const t of this.asked.values()) if (!t.done) t.give(null); this.asked.clear(); this.line.length = 0; this.jobs.clear(); this.listeners.clear(); this.gaveEarly(null); }
 }
+/** The rivers of a square that stayed the same over a change of the land: the same lines, but the list of reaches they are named by may have been counted anew. */
+const renumber = (r, a, b) => { const l = r?.rivers?.reach; if (l && a && b) for (let i = 0; i < l.length; i++) l[i] = b.rivers.reachOf[a.rivers.cellOf[l[i]]]; };
 const now = () => performance.now();

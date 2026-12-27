@@ -1,0 +1,17 @@
+"""What the eyes that looked at the picture found wrong with the land and the camera, and must not come back. Plain Node, no browser: see tests/picture/land.mjs."""
+import pathlib
+import shutil
+import subprocess
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+RUN = ROOT / "runs/tot"
+
+
+@pytest.mark.skipif(shutil.which("node") is None or not (RUN / "manifest.json").exists(), reason="needs Node and the recording runs/tot")
+@pytest.mark.parametrize("part", ["camera", "squares", "valleys", "wiggle", "mountains", "roads"])
+def test_land(part):
+    p = subprocess.run(["node", ROOT / "tests/picture/land.mjs", "--only", part, RUN], capture_output=True, text=True, timeout=600)
+    print(p.stdout)
+    assert p.returncode == 0, p.stdout + p.stderr

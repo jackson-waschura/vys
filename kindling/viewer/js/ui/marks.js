@@ -1,4 +1,5 @@
 // Words and small marks on the planet: the names of towns, a stitched ring round what is chosen, a pulse where something just happened.
+// A sign that an event leaves on the map (layers/flows.js) has its word written beside it, or nobody could tell what a ring means.
 // The spots of ink beside the names are drawn by layers/flows.js, which also says where on the screen every town is (ctx.flows.towns).
 import * as THREE from 'three';
 import { h, world, desk } from './kit.js';
@@ -45,7 +46,7 @@ export function create(ctx) {
   // ---- names ----------------------------------------------------------------------------------------------------------------------
   // The great towns first; a name goes beside its spot where there is room, stays on that side while it can, and never lies on another
   // name, on a spot, or under a panel. It keeps off the houses as they come to be seen, and goes when one is among them.
-  const tags = new Map(), boxes = [], hard = [], list = [], SIDES = [[1, 0], [-1, 0], [0, -1], [0, 1]]; let laidAt = 0, panelsAt = -1e9, still = !!ctx.app.opts.shot;
+  const spot = [0, 0, 0, 0], tags = new Map(), boxes = [], hard = [], list = [], SIDES = [[1, 0], [-1, 0], [0, -1], [0, 1]]; let laidAt = 0, panelsAt = -1e9, still = !!ctx.app.opts.shot;
   const tagOf = q => { let t = tags.get(q.uid); if (!t) { const el = h('div.name', w.site(q.uid)); root.append(el); tags.set(q.uid, t = { q, el, w: 0, h: 0, side: 0, on: false, great: -1, gone: 0 }); } return t; };
   /** From the spot to the middle of the near edge of its name, in pixels. */
   const offOf = q => Math.max(Math.max(q.r, q.disc || 0) + 5, 75 * q.px + 9, chosen && q.uid === ring.uid ? 28 : 0);
@@ -68,11 +69,22 @@ export function create(ctx) {
         if (ok < 0) continue; if (ok !== t.side && t.on && !still) { t.want = false; t.turn = ok; continue; } t.side = ok; t.want = true; n++; boxes.push(box);                       // to change sides it goes out first
       }
       for (const [uid, t] of tags) { if (t.want !== t.on) { t.on = t.want; t.el.classList.toggle('on', t.on); if (t.on && t.turn !== undefined) t.turn = undefined; t.gone = now; } else if (!t.on && t.turn !== undefined && now - t.gone > 260) { t.side = t.turn; t.turn = undefined; } if (!t.on && now - t.gone > 20000) { t.el.remove(); tags.delete(uid); } }
-      ring.label.hidden = !!tags.get(ring.uid)?.on;
+      wording(now, show); ring.label.hidden = !!tags.get(ring.uid)?.on;
     }
+    for (const t of words.values()) if (t.on || now - t.gone < 400) { const b = wordAt(t, t.side, spot); t.el.style.transform = `translate(${b[0].toFixed(1)}px, ${b[1].toFixed(1)}px)`; }
     for (const t of tags.values()) { if (!t.on && now - t.gone > 400) continue; const b = boxOf(t, t.side, spot); t.el.style.transform = `translate(${b[0].toFixed(1)}px, ${b[1].toFixed(1)}px)`; }
   }
-  const spot = [0, 0, 0, 0];
+  // ---- what the signs of events mean: a word at each of the strongest -------------------------------------------------------------------
+  const WORD = { first_people: 'First people', site_founded: 'New town', site_abandoned: 'Abandoned', invention: 'Invention', first_of_kind: 'New machine', machine_built: 'Machine built', machine_burst: 'Machine burst', machine_worn_out: 'Machine worn out', knowhow_lost: 'Craft forgotten', famine: 'Famine', cold_deaths: 'Deadly cold', epidemic: 'Sickness', quake: 'Earthquake', eruption: 'Eruption', flood: 'Flood', drought: 'Drought', freeze: 'Great frost', fire: 'Wildfire', leader_rises: 'New leader', leader_dies: 'Leader dies', split: 'Followers split', merge: 'Followers join', raid: 'Raid', conquest: 'Conquest', mine_dry: 'Mine exhausted', trade_opened: 'Trade begins', new_material: 'New material', pop_record: 'Largest town yet', god_act: 'Act of god', meteor: 'Meteor', collapse: 'Rule collapses' };
+  const words = new Map(), wordAt = (t, side, out) => { const x = t.x, [sx, sy] = SIDES[side], o = Math.max(11, Math.min(x.r * .8, 40)) + 3; out[0] = x.px + sx * o - (sx < 0 ? t.w : sx ? 0 : t.w / 2); out[1] = x.py + sy * o - (sy < 0 ? t.h : sy ? 0 : t.h / 2); out[2] = out[0] + t.w; out[3] = out[1] + t.h; return out; };
+  function wording(now, show) {
+    for (const t of words.values()) t.want = false; const signs = show ? [...ctx.flows.signs].filter(x => x.word > .16 && x.px > 4 && x.py > 4 && x.px < view.w - 4 && x.py < view.h - 4).sort((a, b) => b.word * (words.get(b.e.id)?.on ? 1.5 : 1) - a.word * (words.get(a.e.id)?.on ? 1.5 : 1) || a.e.id - b.e.id) : []; let n = 0;
+    for (const x of signs) {
+      if (n >= (D.mode === 'wide' ? 6 : 3)) break; const text = WORD[w.kind(x.e)]; if (!text) continue; let t = words.get(x.e.id); if (!t) { const el = h('div.name', text); el.style.fontStyle = 'italic'; el.style.fontSize = '14px'; el.style.fontWeight = '400'; root.append(el); words.set(x.e.id, t = { x, el, w: 0, h: 0, side: 2, on: false, gone: 0 }); } t.x = x; if (!t.w) { t.w = t.el.offsetWidth; t.h = t.el.offsetHeight; if (!t.w) continue; }
+      for (let k = 0; k < 4; k++) { const side = t.on ? (t.side + k) % 4 : [3, 2, 0, 1][k], b = wordAt(t, side, [0, 0, 0, 0, -1]); if (b[0] < 6 || b[1] < 6 || b[2] > view.w - 6 || b[3] > view.h - 6 || hard.some(q => hits(b, q, 4)) || boxes.some(q => hits(b, q, 2))) continue; t.side = side; t.want = true; boxes.push(b); n++; break; }
+    }
+    for (const [id, t] of words) { if (t.want !== t.on) { t.on = t.want; t.el.classList.toggle('on', t.on); t.gone = now; } if (!t.on && now - t.gone > 3000) { t.el.remove(); words.delete(id); } }
+  }
   return {
     update() {
       const now = performance.now();

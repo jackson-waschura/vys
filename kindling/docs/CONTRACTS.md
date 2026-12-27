@@ -245,6 +245,7 @@ the most in the recording. The ground under them only turns pale and has no colo
 
 One land, worked out from the recorded heights and `down` alone. No three.js; the same code in the page, in its workers and in Node.
 Tests: `tests/test_viewer_land.py` says what must hold, `tests/viewer_land.mjs` and `tests/viewer_land_flaws.mjs` measure it.
+`tests/picture/land.mjs` asks what eyes found wrong with the picture; the exam and `tests/test_picture_land.py` run it. Where the hills lie between the rivers: `relief.js`.
 
 **The rule that makes zoom levels agree:** there is one function `height(dir, scale)`. `scale` is the distance in metres between the
 points you ask for; detail finer than that fades out, nothing else changes. It runs only on the CPU. The GPU is given its results as
@@ -264,6 +265,7 @@ source.early.then(six => {});                           // the whole planet, 6 s
 const off = source.on((land, changed) => {});           // each new Land, and at once if there is one
 source.now                                              // the Land shown, or null at first: draw nothing invented meanwhile
 source.settled                                          // is it the one `set` was last told of?
+source.high                                             // [m, m]: above the first lie 35 of 100 places on land, above the second 3. For colours of heights: every planet has its own. Unset before the first land
 ```
 `changed` is null (everything), or a Uint8Array with 1 for every small square that looks different now: 4 x 4 to a cell, index
 `(face * N + j) * N + i`, N = 4 n. Do not read it yourself: `source.touched(changed, {face, level, i, j})`.
@@ -392,6 +394,10 @@ between places; boats lying at a jetty are the town's), `trade`, `townmark`; als
   ctx.roads.half(use)                        // half the width of the road in metres, 2.1 .. 3
   ```
   Whoever wants roads takes them from here and asks `source.way` for no others, or there will be roads that nobody uses.
+- *Which roads there are* is a matter of the moment shown alone: `ways.js` reads what went between towns in every recorded moment of the twelve years before it (chunks that
+  are not in memory are fetched when nothing else is loading), so none appears or vanishes from one moment to the next. Carts stand where `view.time` puts them, at 1.4 m/s, and never by the height of the eye.
+- *Two roads side by side* (nearer than some 9 m) are drawn as one broad road until they fork; the lines themselves stay the land's.
+- *Goods on the map* are pale dashes moving along the line, never dots; every sign of an event is small (in pixels) and has its word beside it (`ctx.flows.signs`, `ui/marks.js`).
 - *I need* from **region**: the bridges, with their ramps, and the ferry landings, from `ctx.roads.crossings` (settled with region; so neither town nor I draw them); no country roads of its own; its
   streets begin at my roads, its square may lie over their ends. I go on importing `LIGHT_GLSL`, `BUILD_FRAG` (shaders/region.js) and `shape('cart' | 'boat')` (props.js): please keep these names
   and their attributes, or tell me here. From **town**: the plan keeps houses off `ctx.roads.of(uid)` (the way's last stretch is the main street). From

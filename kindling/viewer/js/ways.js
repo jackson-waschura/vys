@@ -1,14 +1,58 @@
 // Which roads there are now, who uses them, and their lines, for layers/flows.js and, as `ctx.roads`, for everybody else.
 //
-// Two towns have a road while loads go between them, and it takes some ten years to grow over afterwards. That is read from the
-// recording alone: from the moment shown and from the moments of all years that data.js keeps (data.keys). So the same year has the
-// same roads, whichever way one came to it. The lines are the land's (land/roads.js); nothing here invents one.
+// A road is trodden: every season in which loads go between two towns wears it in, a year and a half makes it whole, and it takes some
+// ten years to grow over afterwards. That is read from every recorded moment of the twelve years before the one shown (class Past), so
+// the same year has the same roads, whichever way one came to it, and none comes or goes from one moment to the next.
+// The lines are the land's (land/roads.js); nothing here invents one.
 // No three.js, so that Node can test it (tests/viewer_flows.mjs).
 import { seats, SEA } from './land/index.js';
 import { RELIEF, M } from './grid.js';
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), smooth = (a, b, x) => { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
-const BIG = 1 << 21, STAYS = 5, GONE = 12;            // years after the last load when a road begins to grow over, and when it is gone
+const BIG = 1 << 21, STAYS = 5, GONE = 12;            // years after a load when what it trod begins to grow over, and when that is gone
+const TREAD = 1.5, FLOW = 1.5;                          // years of loads that make a road; years over which what goes on it is taken together
+
+/** What went from town to town in the recorded moments, and what that makes of the roads. Moments not read yet count as the nearest one
+ *  that is known, so there is something true to see at once; `lack` says what is still to be read. */
+class Past {
+  constructor(data) { this.data = data; this.clear(); }
+  clear() { this.epoch = this.data.epoch; this.recs = new Map(); this.known = []; this.asked = new Map(); this.states = new Map(); this.learnt = (this.learnt || 0) + 1; }
+  add(i, sites, pair) {
+    if (this.recs.has(i)) return; const S = this.data.S, R = sites.rows, id = [], w = [], at = new Map();
+    for (let r = 0; r < sites.n; r++) { const o = r * sites.stride, a = R[o]; for (let k = 0; k < 6; k++) { const b = R[o + S.l0 + k * 2], t = R[o + S.t0 + k * 2]; if (!(b >= 0 && t > 0) || b === a) continue; const n = pair(a, b).n; let j = at.get(n); if (j === undefined) { at.set(n, j = id.length); id.push(n); w.push(0, 0); } w[j * 2 + (a > b ? 1 : 0)] += t; } }
+    this.recs.set(i, { id: Int32Array.from(id), w: Float32Array.from(w), tread: null, use: null, scale: 0 });
+    let k = this.known.length; while (k && this.known[k - 1] > i) k--; this.known.splice(k, 0, i); this.learnt++;
+  }
+  nearest(i) { const K = this.known; let a = 0, b = K.length - 1; if (b < 0) return null; while (b - a > 1) { const m = a + b >> 1; if (K[m] <= i) a = m; else b = m; } return this.recs.get(Math.abs(K[a] - i) <= Math.abs(K[b] - i) ? K[a] : K[b]); }
+  /** For the recorded moment f: five numbers for each pair, how far there is a road 0..1, how trodden, t/week there and back, and how steadily 0..1. */
+  state(f, ways, count) {
+    const key = this.states.get(f); if (key && key.learnt === this.learnt && key.scale === ways.scale) return key.v; if (this.states.size > 3) this.states.clear();
+    const Y = ways.year, stays = STAYS * Y, gone = Math.ceil(GONE * Y), flow = Math.max(6, FLOW * Y), whole = Math.max(6, TREAD * Y), v = new Float32Array(count * 5), sum = new Float32Array(count); let all = 0;
+    for (let ago = 0; ago < gone; ago++) {
+      const q = this.nearest(Math.max(0, f - ago)); if (!q) break; const k = 1 - smooth(stays, gone, ago), h = Math.max(0, 1 - ago / flow), { id, w } = q; all += h;
+      if (q.scale !== ways.scale) { q.scale = ways.scale; q.tread = Float32Array.from(id, (_, j) => ways.tread(w[j * 2] + w[j * 2 + 1])); q.use = Float32Array.from(id, (_, j) => ways.use(w[j * 2] + w[j * 2 + 1])); }
+      for (let j = 0; j < id.length; j++) { const n = id[j], o = n * 5, t = q.tread[j] * k; v[o] += t; v[o + 1] += q.use[j] * t; sum[n] += t; if (h) { v[o + 2] += w[j * 2] * h; v[o + 3] += w[j * 2 + 1] * h; v[o + 4] += q.tread[j] * h; } }
+    }
+    for (let n = 0; n < count; n++) { const o = n * 5; v[o + 1] /= sum[n] || 1; v[o] = smooth(.05, 1, v[o] / whole); v[o + 2] /= all || 1; v[o + 3] /= all || 1; v[o + 4] /= all || 1; }
+    this.states.set(f, { v, learnt: this.learnt, scale: ways.scale }); return v;
+  }
+  /** Read what is in memory. */
+  look(view, pair) {
+    const { data } = this, P = data.perChunk; if (this.epoch !== data.epoch) this.clear();
+    for (const f of [view.a, view.b]) if (f) this.add(f.i, f.sites, pair); if (this.keysRead !== data.keys.size || this.keysOf !== this.epoch) { this.keysRead = data.keys.size; this.keysOf = this.epoch; for (const f of data.keys.values()) this.add(f.i, f.sites, pair); }
+    if (data.chunks) for (const [k, c] of data.chunks) { const n = c.frames.length; if (!n || this.recs.has(k * P + n - 1) && this.recs.has(k * P + (n >> 1))) continue; for (const f of c.frames) this.add(f.i, f.sites, pair); }
+  }
+  /** Is anything of the years before t still to be read? Fetches it, the nearest first, when the page has nothing more urgent to load. */
+  lack(t, year, pair) {
+    const { data } = this, P = data.perChunk, m = data.manifest; if (!data.chunks || !m?.chunks) return false; const last = Math.min(data.frames - 1, Math.ceil(t)), from = Math.max(0, last - Math.ceil(GONE * year)); let miss = false;
+    for (let k = Math.floor(last / P); k >= Math.floor(from / P); k--) {
+      const end = Math.min(last, (k + 1) * P - 1), a = Math.max(from, k * P); let whole = true; for (let i = a; i <= end; i++) if (!this.recs.has(i)) { whole = false; break; } if (whole) continue; const tries = this.asked.get(k) || 0; if (tries > 3) continue; miss = true;
+      if (this.busy || data.rush || data.jobs?.size || !data.chunks.size && !data.keys.size) break; const path = m.chunks[k], epoch = this.epoch; if (!path) continue; this.asked.set(k, tries + 1); this.busy = true;
+      data.call({ type: 'chunk', path, F: m.fields.length, C: data.C, nSite: m.site_fields.length, nPerson: m.person_fields.length, fresh: data.live }, {}).then(d => { if (d && epoch === data.epoch && epoch === this.epoch) for (let j = 0; j + 1 < d.siteAt.length; j++) { const s = m.site_fields.length; this.add(k * P + j, { rows: d.sites.subarray(d.siteAt[j] * s, d.siteAt[j + 1] * s), stride: s, n: d.siteAt[j + 1] - d.siteAt[j] }, pair); } }).catch(() => {}).finally(() => { this.busy = false; }); break;
+    }
+    return miss;
+  }
+}
 
 /** A line on the planet with every point it has, and how much it would be missed: far off, only what one could see is drawn. */
 export class Line {
@@ -35,38 +79,30 @@ export class Line {
 export class Ways {
   /** least(): t/week that count as one where little is traded. now: do not ease anything in (for pictures that are waited for). */
   constructor(data, source, { now = false } = {}) {
-    this.data = data; this.source = source; this.hurry = now; this.version = 0; this.pairs = new Map(); this.list = []; this.pieces = new Map(); this.crossings = new Map(); this.read = new Set(); this.epoch = data.epoch; this.asking = 0; this.land = 0; this.scale = .01;
+    this.data = data; this.source = source; this.hurry = now; this.version = 0; this.pairs = new Map(); this.list = []; this.pieces = new Map(); this.crossings = new Map(); this.byNumber = []; this.past = new Past(data); this.numbered = (a, b) => this.pair(a, b); this.asking = 0; this.land = 0; this.scale = .01;
     this.off = source.on(() => { this.land++; this.stirred = true; }); this.sites();
   }
   /** New towns have been founded, or the list of them has arrived. */
   sites() { this.seat = seats(this.data.sites); this.stirred = true; }
   pair(a, b) {
     const lo = Math.min(a, b), hi = Math.max(a, b), k = lo * BIG + hi; let p = this.pairs.get(k); if (p) return p;
-    this.pairs.set(k, p = { key: lo + '-' + hi, a: lo, b: hi, past: [], t: new Float32Array(4), stamp: 0, show: 0, use: 0, way: null, line: null, land: -1, wait: null, from: lo, to: hi, go: 0, back: 0, alive: 0 }); return p;
+    this.pairs.set(k, p = { key: lo + '-' + hi, a: lo, b: hi, n: this.byNumber.length, show: 0, use: 0, busy: 0, way: null, line: null, land: -1, wait: null, from: lo, to: hi, go: 0, back: 0, there: 0, here: 0, alive: 0 }); this.byNumber.push(p); return p;
   }
-  /** visit(giver, taker, t/week) for all that goes from town to town in a recorded moment. */
-  loads(frame, visit) { const S = this.data.S, t = frame.sites, R = t.rows; for (let r = 0; r < t.n; r++) { const o = r * t.stride; for (let i = 0; i < 6; i++) { const you = R[o + S.l0 + i * 2], w = R[o + S.t0 + i * 2]; if (you >= 0 && w > 0 && you !== R[o]) visit(R[o], you, w); } } }
   /** 0..1: is this enough to tread a path? A few hundred grams a week are a gift, not a road. */
   tread(w) { return smooth(.15, .6, w / this.scale); }
   use(w) { return clamp(.18 * Math.log2(1 + w / this.scale), 0, 1); }
 
   /** What the moment t shows. a, b: recorded frames either side, mix between them. */
   tell(view, dt) {
-    const { data } = this; if (this.epoch !== data.epoch) { this.epoch = data.epoch; this.read.clear(); for (const p of this.pairs.values()) p.past.length = 0; }
-    this.scale = clamp((data.busiest.trade || .1) / 12, 1e-3, 1);
-    for (const f of data.keys.values()) { if (this.read.has(f.i)) continue; this.read.add(f.i); this.loads(f, (a, b, w) => { const p = this.pair(a, b), l = p.past[p.past.length - 1]; if (l && l.i === f.i) l.w += w; else { p.past.push({ i: f.i, w }); p.past.sort((x, y) => x.i - y.i); } }); }
-    if (this.a !== view.a || this.b !== view.b || this.sorted !== this.read.size) {
-      this.a = view.a; this.b = view.b; this.sorted = this.read.size; this.stamp = (this.stamp || 0) + 1; const put = k => (a, b, w) => { const p = this.pair(a, b); if (p.stamp !== this.stamp) { p.stamp = this.stamp; p.t.fill(0); } p.t[k + (a === p.a ? 0 : 1)] = w; }; this.loads(view.a, put(0)); this.loads(view.b, put(2)); this.at = NaN;
+    const { data, past } = this; this.year = 52 * (data.manifest.causes?.year_scale || 1) / data.stepsPerFrame; past.look(view, this.numbered);
+    // the greatest load of the moments spread over all time: the same whatever has been looked at
+    if (this.counted !== data.keys.size) { this.counted = data.keys.size; let top = 0; const S = data.S; for (const f of data.keys.values()) { if (f.i % data.perChunk) continue; const t = f.sites; for (let r = 0; r < t.n; r++) for (let i = 0; i < 6; i++) if (t.at(r, S.l0 + i * 2) >= 0) top = Math.max(top, t.at(r, S.t0 + i * 2)); } this.scale = clamp((top || data.busiest.trade || .1) / 12, 1e-3, 1); }
+    if (this.at !== view.t || this.mix !== view.mix || this.learnt !== past.learnt) {
+      this.at = view.t; this.mix = view.mix; this.learnt = past.learnt; const N = this.byNumber.length, a = past.state(view.a.i, this, N), b = view.b === view.a || !view.mix ? a : past.state(view.b.i, this, N), m = view.mix; this.list.length = 0;
+      for (const p of this.byNumber) { const o = p.n * 5; p.show = a[o] + (b[o] - a[o]) * m; p.use = !a[o] ? b[o + 1] : !b[o] ? a[o + 1] : a[o + 1] + (b[o + 1] - a[o + 1]) * m; p.there = a[o + 2] + (b[o + 2] - a[o + 2]) * m; p.here = a[o + 3] + (b[o + 3] - a[o + 3]) * m; p.busy = a[o + 4] + (b[o + 4] - a[o + 4]) * m; if (p.show > .004) this.list.push(p); }
+      this.list.sort((p, q) => p.a - q.a || p.b - q.b); this.stirred = true;
     }
-    if (this.at !== view.t || this.mix !== view.mix) {
-      this.at = view.t; this.mix = view.mix; const year = 52 * (data.manifest.causes?.year_scale || 1) / data.stepsPerFrame, stays = STAYS * year, gone = GONE * year; this.list.length = 0;
-      for (const p of this.pairs.values()) {
-        const now = p.stamp === this.stamp, there = now ? p.t[0] + (p.t[2] - p.t[0]) * view.mix : 0, here = now ? p.t[1] + (p.t[3] - p.t[1]) * view.mix : 0; let show = now ? this.tread(p.t[0] + p.t[1]) * (1 - view.mix) + this.tread(p.t[2] + p.t[3]) * view.mix : 0, use = this.use(there + here);
-        for (let i = p.past.length - 1; i >= 0; i--) { const { i: at, w } = p.past[i], ago = view.t - at; if (ago < 0) continue; if (ago > gone) break; const k = 1 - smooth(stays, gone, ago); show = Math.max(show, this.tread(w) * k); use = Math.max(use, this.use(w) * k); }
-        p.show = show; p.use = use; p.there = there; p.here = here; if (show > .004) this.list.push(p);
-      }
-      this.stirred = true;
-    }
+    this.lacking = past.lack(view.t, this.year, this.numbered);
     if (this.stirred) this.sort();
     const step = this.hurry ? 1 : dt / .8; let changed = false;
     for (const [key, q] of this.pieces) { q.alive = clamp(q.alive + (q.stamp === this.round ? step : -step), 0, 1); if (!q.alive && q.stamp !== this.round) { this.pieces.delete(key); changed = true; } } if (changed) this.version++;

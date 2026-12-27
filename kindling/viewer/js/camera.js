@@ -56,6 +56,7 @@ export class CameraRig {
     this.dist = 3; this.goal = 3;
     this.wide = true; this.wideAt = 0;          // showing the whole planet, whatever distance that takes
     this.ground = 1; this.lift = 0; this.need = 0;
+    this.bow = 0;                                // how far hills between the eye and the focus make it look down more steeply
     this.height_km = 900; this.zoom = 0;
     this.eye = V(); this.eyeDir = V();
     this.right = V(); this.up = V(); this.back = V();
@@ -144,10 +145,25 @@ export class CameraRig {
 
   // ---- pose -----------------------------------------------------------------------------------------------
 
+  /** By how much the tilt must give way so that the point looked at is seen over the hills on this side of it, and not from
+   *  within or behind a slope. Rises and falls evenly as the ground passes below; nothing over level ground. */
+  sight() {
+    const T = this.tilt(), far = this.dist * Math.sin(T); if (T < .1 || this.dist > .25) return 0;
+    const p = this._t[15], f = this.focus, w = this.fwd, low = this.surface.radius(f) + this.dist * .012; let most = T;
+    for (let i = 1; i <= 20; i++) {
+      const s = far * (i / 20) ** 1.6, share = smooth(1, .8, s / (this.dist * Math.sin(most) || 1)); if (!share) break;
+      const up = Math.atan2(this.surface.radius(p.copy(f).addScaledVector(w, -s).normalize()) - low - s * s / 2, s);
+      const room = Math.PI / 2 - up - (6 * DEG + clamp(up * .5, 0, 10 * DEG)); if (room < most) most += (Math.max(0, room) - most) * share;
+    }
+    return T - most;
+  }
+  /** The angle from straight down at which the ground is looked at now. */
+  slant() { return Math.max(0, this.tilt() - this.bow); }
+
   /** Place the camera from focus, fwd, dist and tilt. */
   pose(settle = false) {
     this.carry();
-    const tgt = this._t[4], f = this.focus, w = this.fwd, T = this.tilt(), c = Math.cos(T), sn = Math.sin(T);
+    const tgt = this._t[4], f = this.focus, w = this.fwd, T = this.slant(), c = Math.cos(T), sn = Math.sin(T);
     this.back.copy(f).multiplyScalar(c).addScaledVector(w, -sn);
     this.up.copy(w).multiplyScalar(c).addScaledVector(f, sn);
     tgt.copy(f).multiplyScalar(this.ground);
@@ -217,7 +233,7 @@ export class CameraRig {
 
   /** hit(), or null where the ground is seen so edge-on that a finger there would fling the planet about. */
   firm(x, y, out, r = 0) {
-    return this.hit(x, y, out, r) && this.hitDist * Math.cos(this.tilt()) <= GRAZE * this.dist * this.hitCos ? out : null;
+    return this.hit(x, y, out, r) && this.hitDist * Math.cos(this.slant()) <= GRAZE * this.dist * this.hitCos ? out : null;
   }
   /** Remember the ground under a pixel and how the view lies now; null when it cannot be held. */
   take(x, y) {
@@ -225,7 +241,7 @@ export class CameraRig {
     if (!this.firm(x, y, dir)) return null;
     const r = this.surface.radius(dir);
     if (!this.firm(x, y, dir, r)) return null;                  // exactly under the pixel at the height that is held
-    return { dir, r, f: this.focus.clone(), w: this.fwd.clone(), twist: 0, x, y, ground: this.ground, dist: this.dist };
+    return { dir, r, f: this.focus.clone(), w: this.fwd.clone(), twist: 0, x, y, ground: this.ground, bow: this.bow, dist: this.dist };
   }
   /** Lay the view so that what `H` holds is under the pixel. Always from the moment it was taken hold of. False if the
    *  ground there cannot be held; a finger that is `still` keeps what it has. */
@@ -253,7 +269,7 @@ export class CameraRig {
   }
   /** Roll the planet under a finger that has nothing to hold. */
   roll(dx, dy) {
-    const per = this.per(), c = Math.min(2.5, 1 / Math.max(.1, Math.cos(this.tilt())));
+    const per = this.per(), c = Math.min(2.5, 1 / Math.max(.1, Math.cos(this.slant())));
     const go = this._t[8].copy(this.right).multiplyScalar(-dx * per).addScaledVector(this.fwd, dy * per * c);
     this.turn(this._t[9].crossVectors(this.focus, go));
     this.pose();
@@ -271,6 +287,7 @@ export class CameraRig {
     // taken back finds everything as it was
     const H = this.hold, went = H ? Math.hypot(x - H.x, y - H.y) + 150 * Math.abs(Math.log(this.dist / H.dist)) : Math.hypot(x - L.x, y - L.y);
     this.ground = lerp(H ? H.ground : this.ground, this.surface.radius(this.focus), 1 - Math.exp(-went / 60));
+    this.bow = lerp(H ? H.bow : this.bow, this.sight(), 1 - Math.exp(-went / 60));
     this.pose();
     if (this.hold) {
       if (!this.solve(this.hold, x, y)) {                       // over the edge: to the edge, and roll from there
@@ -303,7 +320,7 @@ export class CameraRig {
   // ---- every frame ----------------------------------------------------------------------------------------
 
   update(dt) {
-    const f = this.focus, w = this.fwd, was = this._stamp || (this._stamp = new Float64Array(10));
+    const f = this.focus, w = this.fwd, was = this._stamp || (this._stamp = new Float64Array(11));
     const ease = 1 - Math.exp(-dt * 9), far = this.maxDist();
     this.carry();
     if (this.flight) this.fly(dt);
@@ -323,20 +340,21 @@ export class CameraRig {
     // height of the target follows the terrain softly, so flying over hills does not bump. Under a finger it does so in drag()
     const g = this.surface.radius(f);
     if (this.fresh || !this.dragging) this.ground += (g - this.ground) * (this.fresh ? 1 : 1 - Math.exp(-dt * 6));
+    if (this.fresh || !this.dragging) this.bow += (this.sight() - this.bow) * (this.fresh ? 1 : 1 - Math.exp(-dt * 7));
     this.lift += (Math.min(this.lift, this.need) - this.lift) * (1 - Math.exp(-dt * 5));
-    const i = this.inset, sx = (i.left - i.right) / 2, sy = (i.top - i.bottom) / 2, k = 1 - smooth(.15, .5, this.lens()) * .5;
-    this.shift.x += (sx * k - this.shift.x) * ease; this.shift.y += (sy * k - this.shift.y) * ease;
+    const i = this.inset, sx = (i.left - i.right) / 2, sy = (i.top - i.bottom) / 2;
+    this.shift.x += (sx - this.shift.x) * ease; this.shift.y += (sy - this.shift.y) * ease;            // the middle of what the panels leave free, at every height
     this.pose(this.fresh); this.fresh = false;
     // whatever hills, panels and zoom did to the picture just now, the held ground stays where it is
     const z = this.zoomAt;
     if (this.dragging && this.hold) this.solve(this.hold, this.last.x, this.last.y, true);
     else if (z) {
-      if (!this.solve(z.hold, z.x, z.y) || (Math.abs(this.goal / this.dist - 1) <= 1e-5 && Math.abs(g - this.ground) < 1e-5 * this.dist)) this.zoomAt = null;
+      if (!this.solve(z.hold, z.x, z.y) || (Math.abs(this.goal / this.dist - 1) <= 1e-5 && Math.abs(g - this.ground) < 1e-5 * this.dist && Math.abs(this.sight() - this.bow) < 1e-4)) this.zoomAt = null;
     }
     this.project();
     this.moved = Math.abs(was[0] - f.x) + Math.abs(was[1] - f.y) + Math.abs(was[2] - f.z) > 1e-13 || was[3] !== this.dist || was[4] !== this.tiltOffset
-      || was[5] !== this.ground || Math.abs(was[6] - w.x) + Math.abs(was[7] - w.y) + Math.abs(was[8] - w.z) > 1e-9 || was[9] !== this.lift;
-    was[0] = f.x; was[1] = f.y; was[2] = f.z; was[3] = this.dist; was[4] = this.tiltOffset; was[5] = this.ground; was[6] = w.x; was[7] = w.y; was[8] = w.z; was[9] = this.lift;
+      || was[5] !== this.ground || Math.abs(was[6] - w.x) + Math.abs(was[7] - w.y) + Math.abs(was[8] - w.z) > 1e-9 || was[9] !== this.lift || was[10] !== this.bow;
+    was[0] = f.x; was[1] = f.y; was[2] = f.z; was[3] = this.dist; was[4] = this.tiltOffset; was[5] = this.ground; was[6] = w.x; was[7] = w.y; was[8] = w.z; was[9] = this.lift; was[10] = this.bow;
   }
 
   /** The whole planet, left alone after somebody rolled it, rights itself like a weighted globe: slowly, not at all

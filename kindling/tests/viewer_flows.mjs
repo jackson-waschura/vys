@@ -13,6 +13,7 @@ const land = source.now, view = async t => { const i = Math.floor(t), a = await 
 // the same moment has the same roads, whichever way one came to it
 const one = new Ways(data, source, { now: true }), two = new Ways(data, source, { now: true }), here = await view(T + .4);
 for (const t of [0, Math.min(40, T), T / 2, T - 1, T, T + .4]) one.tell(await view(t), .1); for (const t of [data.frames - 1, T + 1, Math.max(0.5, T - 30.5), T + .4]) two.tell(await view(t), .1);
+for (const w of [one, two]) do { w.tell(here, .1); await new Promise(r => setTimeout(r, 2)); } while (w.lacking); one.tell(here, .1); two.tell(here, .1);          // both have read the twelve years before
 assert.ok(one.list.length > 0, 'there are roads'); assert.equal(state(one), state(two), 'roads depend on the way through time');
 // and none comes or goes at one blow
 const old = new Map(); let leap = 0; for (let t = Math.max(0, T - 20); t <= T; t += .1) { one.tell(await view(Math.round(t * 10) / 10), .1); const now = new Map(one.list.map(p => [p.key, p.show])); if (old.size) for (const k of new Set([...old.keys(), ...now.keys()])) leap = Math.max(leap, Math.abs((now.get(k) || 0) - (old.get(k) || 0))); old.clear(); for (const [k, v] of now) old.set(k, v); }

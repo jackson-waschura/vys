@@ -4,9 +4,10 @@
 //
 // Everything has one place and one size (docs/CONTRACTS.md, "The laws of the picture"). Which roads there are is worked out in ways.js,
 // their lines and the seats of towns come from the land. A road is drawn in its true width, but never thinner than a pixel and a
-// half; from far off only the points that one could tell apart are drawn, on the very same line. A load has one place on its road:
-// while a cart would be a speck it is shown as a small knot (a map mark), nearer it is a cart, on the water a boat. Trade is a fine
-// line of ink on the roads it takes, and fades as the road itself comes to be seen.
+// half; from far off only the points that one could tell apart are drawn, on the very same line. Where two roads run side by side before
+// they part, the ground between them is trodden too, so that they are one road that forks. A cart walks at 1.4 metres a second, on the
+// water it is a boat; where it stands depends on the hour alone, never on what one looked at before. Trade is a fine line of ink on the roads
+// it takes, with pale stitches running along it for the loads; both fade as the road itself comes to be seen.
 //
 // What counts as much is measured against the busiest of the recording: where the greatest trade is a hundred kilograms a
 // week, that is drawn as a great route, and a cart stands for a small load.
@@ -31,8 +32,8 @@ const hash = (a, b = 0, c = 0) => {
   let h = Math.imul(a | 0, 0x27d4eb2d) ^ Math.imul((b | 0) + 0x165667b1, 0x9e3779b1) ^ Math.imul((c | 0) + 0x3c6ef372, 0x85ebca6b);
   h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d); h = Math.imul(h ^ (h >>> 12), 0x297a2d39); h ^= h >>> 15; return (h >>> 0) / 4294967296;
 };
-const TIER = [{ loads: 260, carts: 40 }, { loads: 400, carts: 80 }, { loads: 600, carts: 140 }, { loads: 800, carts: 200 }], MOST = 800;
-const STEP = 12, SLOT = 130, GAP = 30, WALK = 1.4;          // numbers for a point of a line; metres from one possible load to the next; css pixels between them from afar; m/s
+const TIER = [{ carts: 80 }, { carts: 100 }, { carts: 140 }, { carts: 200 }];
+const STEP = 12, SLOT = 130, GAP = 34, WALK = 1.4;          // numbers for a point of a line; metres from one possible cart to the next; css pixels at least between places for stitches from afar; m/s
 const TOWN = 300;                                          // metres across: a town of some size. Its mark goes when that is seen
 
 // Event kind (core/names.py EVENTS) -> mark. s: style in MARK_FRAG, c: colour or 'folk', km: true size, or 0 for a town-sized
@@ -40,7 +41,7 @@ const TOWN = 300;                                          // metres across: a t
 const GOLD = [.90, .66, .24], INK = [.20, .13, .17], MARKS = {
   1: { s: 0, c: 'folk', px: 26, f: 5 }, 2: { s: 0, c: 'folk', px: 15, f: 3 }, 3: { s: 6, c: [.42, .37, .36], px: 16, f: 5 }, 4: { s: 0, c: GOLD, px: 20, f: 3 }, 5: { s: 0, c: [1, .80, .34], px: 32, f: 5 },
   6: { s: 0, c: [.72, .52, .28], px: 9, f: 2 }, 7: { s: 2, c: INK, px: 16, f: 3, up: 1 }, 8: { s: 6, c: [.50, .40, .32], px: 9, f: 2 }, 9: { s: 6, c: [.32, .28, .42], px: 18, f: 5 }, 10: { s: 6, c: [.55, .42, .18], px: 24, f: 6 },
-  11: { s: 5, c: INK, px: 22, f: 4 }, 12: { s: 6, c: [.36, .46, .20], px: 24, f: 6 }, 13: { s: 1, c: INK, km: 46, px: 34, f: 3 }, 14: { s: 2, c: INK, km: 15, px: 26, f: 10, up: 0 }, 15: { s: 3, c: INK, km: 13, px: 24, f: 4 }, 16: { s: 4, c: INK, km: 34, px: 28, f: 7 },
+  11: { s: 5, c: INK, px: 22, f: 4 }, 12: { s: 6, c: [.36, .46, .20], px: 24, f: 6 }, 13: { s: 1, c: INK, px: 30, f: 3 }, 14: { s: 2, c: INK, km: 15, px: 26, f: 10, up: 0 }, 15: { s: 3, c: INK, km: 13, px: 24, f: 4 }, 16: { s: 4, c: INK, km: 34, px: 28, f: 7 },
   17: { s: 5, c: INK, km: 34, px: 28, f: 6 }, 18: { s: 2, c: INK, km: 8, px: 18, f: 4, up: 1 }, 19: { s: 0, c: 'folk', px: 18, f: 3 }, 20: { s: 6, c: [.30, .20, .36], px: 16, f: 4 }, 21: { s: 9, c: 'folk', px: 30, f: 6 }, 22: { s: 10, c: 'folk', px: 26, f: 5 },
   23: { s: 8, c: INK, px: 26, f: 4 }, 24: { s: 8, c: INK, px: 34, f: 6 }, 25: { s: 6, c: [.40, .34, .30], px: 15, f: 4 }, 26: { s: 10, c: GOLD, px: 14, f: 3 }, 27: { s: 0, c: [.36, .66, .62], px: 20, f: 4 }, 28: { s: 0, c: 'folk', px: 11, f: 2 },
   29: { s: 0, c: [1, .95, .82], px: 30, f: 4, up: 3 }, 30: { s: 7, c: INK, km: 26, px: 34, f: 9, up: 2 }, 31: { s: 6, c: [.17, .10, .12], px: 38, f: 9 }
@@ -60,9 +61,9 @@ export function create(ctx) {
   const group = new THREE.Group(); group.name = 'flows'; scene.add(group);
   const U = {
     ...sh.uniforms, uRight: { value: rig.right }, uUp: { value: rig.up }, uBack: { value: rig.back }, uEye: { value: new THREE.Vector3() }, uRef: { value: new THREE.Vector3() }, uPx: { value: .001 }, uPxM: { value: 1 }, uTime: { value: 0 }, uEyeH: { value: 900 },
-    uNear: { value: .1 }, uFarther: { value: .002 }, uTrade: { value: 1 }, uLamps: { value: 0 }, uDark: { value: 0 }, uFlat: { value: 0 }, uOpen: { value: 0 }
+    uNear: { value: .1 }, uFarther: { value: .002 }, uTrade: { value: 1 }, uLamps: { value: 0 }, uDark: { value: 0 }, uFlat: { value: 0 }, uOpen: { value: 0 }, uStitch: { value: new THREE.Vector3(1000, 0, 0) }
   };
-  const stats = { pairs: 0, ways: 0, queue: 0, roads: 0, points: 0, carts: 0, loads: 0, marks: 0, arcs: 0, linesMs: 0 };
+  const stats = { pairs: 0, ways: 0, queue: 0, roads: 0, points: 0, carts: 0, marks: 0, arcs: 0, linesMs: 0 };
   const over = { transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor }, ink = { ...over, depthTest: false };
   const KIND = new Map();                                 // mesh -> what the probe calls it
   const mesh = (g, vert, frag, order, kind, extra = over) => { const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: U, vertexShader: vert, fragmentShader: frag, ...extra })); if (frag === G.ROLL_FRAG) soften(ctx.renderer, m.material); m.frustumCulled = false; m.renderOrder = order; m.visible = false; g.instanceCount = 0; group.add(m); KIND.set(m, kind); return m; };
@@ -83,7 +84,6 @@ export function create(ctx) {
   const strip = n => { const g = new THREE.BufferGeometry(), p = [], ix = []; for (let i = 0; i <= n; i++) p.push(i / n, -1, 0, i / n, 1, 0); for (let i = 0; i < n; i++) { const a = i * 2; ix.push(a, a + 1, a + 3, a, a + 3, a + 2); } g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setIndex(ix); return g; };
   const plane = new THREE.PlaneGeometry(1, 1);
   const roads = lines(G.ROAD_VERT, G.ROAD_FRAG, 1.5, 'road'), trade = lines(G.TRADE_VERT, G.TRADE_FRAG, 6.2, 'trade'), marches = lines(G.MARCH_VERT, G.MARCH_FRAG, 8, 'march');
-  const loads = instanced(plane, ['aAt', 'aC'], MOST, G.LOAD_VERT, G.LOAD_FRAG, 6.4, 'trade');
   const roll = afloat => ({ side: THREE.DoubleSide, uniforms: { ...U, uAfloat: { value: afloat } } });
   const carts = instanced(shape('cart'), ['aAt', 'aGo', 'aUp', 'aC'], TIER[3].carts, G.ROLL_VERT, G.ROLL_FRAG, 3, 'cart', roll(0)), boats = instanced(floored(shape('boat')), ['aAt', 'aGo', 'aUp', 'aC'], 60, G.ROLL_VERT, G.ROLL_FRAG, 3, 'boat', roll(1));
   const shades = mesh(plane.clone(), G.SHADE_VERT, G.SHADE_FRAG, 2.9, 'shade'); { const g = new THREE.InstancedBufferGeometry(), from = carts.mesh.geometry; g.setAttribute('position', plane.attributes.position); g.setIndex(plane.index); for (const n of ['aAt', 'aGo', 'aUp']) g.setAttribute(n, from.attributes[n]); g.instanceCount = 0; shades.geometry = g; }
@@ -116,32 +116,56 @@ export function create(ctx) {
     }
     a[o + 8] = l.left[i]; a[o + 9] = l.right[i];
   }
+  /** Where another road runs along beside this one, how far this one reaches towards it: to the middle between them while they are no more than
+   *  some ten metres apart, and then it draws back within a few metres, so that they fork. Not worked out for what is far off. */
+  const FORK = 11.5, PART = 8.5; let siblings = [], sidesLeft = 0;
+  function beside(q) {
+    const l = q.line; if (l.sideOf === ways.version && l.sideUse === round5) return l.side; if (sidesLeft <= 0 && !shot) { growing = true; return l.side; } l.sideOf = ways.version; l.sideUse = round5; let S = null; const p = l.p, h0 = ways.half(q.use), s0 = q.alive * q.show, D = l.dir;
+    for (const o of siblings) {
+      if (o === q) continue; const k = o.line, room = l.r + k.r + 20 * M, mx = l.mid[0] - k.mid[0], my = l.mid[1] - k.mid[1], mz = l.mid[2] - k.mid[2]; if (mx * mx + my * my + mz * mz > room * room) continue; const h1 = ways.half(o.use), s1 = o.alive * o.show, like = Math.min(1, s1 / s0); if (s1 < .02) continue; const c = k.p; let on = -1;                                  // far from the other road one may leave out points: up to `on` metres along there is nothing
+      for (let i = 0; i < l.n; i++) {
+        if (l.kind[i] || l.s[i] < on) continue; const x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2]; if ((x - k.mid[0]) ** 2 + (y - k.mid[1]) ** 2 + (z - k.mid[2]) ** 2 > (k.r + 20 * M) ** 2) continue;
+        const a = i ? i - 1 : 0, b = i + 1 < l.n ? i + 1 : i; let tx = p[b * 3] - p[a * 3], ty = p[b * 3 + 1] - p[a * 3 + 1], tz = p[b * 3 + 2] - p[a * 3 + 2]; const tl = 1 / (span3(tx, ty, tz) || 1); tx *= tl; ty *= tl; tz *= tl; let best = FORK, side = 0, off = 1e9; sidesLeft -= k.n;
+        for (let j = 1; j < k.n; j++) {
+          if (k.kind[j] || k.kind[j - 1]) continue; const ax = c[j * 3 - 3] - x, ay = c[j * 3 - 2] - y, az = c[j * 3 - 1] - z, e2 = ax * ax + ay * ay + az * az; if (e2 < off) off = e2; if (e2 > 6e-8) continue; const ex = c[j * 3] - x - ax, ey = c[j * 3 + 1] - y - ay, ez = c[j * 3 + 2] - z - az, ee = ex * ex + ey * ey + ez * ez || 1e-30, u = -(ax * ex + ay * ey + az * ez) / ee; if (u < -.02 || u > 1.02) continue;
+          const vx = ax + ex * u, vy = ay + ey * u, vz = az + ez * u, d = span3(vx, vy, vz) / M; if (d >= best || Math.abs(ex * tx + ey * ty + ez * tz) < .86 * Math.sqrt(ee)) continue; best = d; side = vx * (D[i * 3 + 1] * tz - D[i * 3 + 2] * ty) + vy * (D[i * 3 + 2] * tx - D[i * 3] * tz) + vz * (D[i * 3] * ty - D[i * 3 + 1] * tx);
+        }
+        on = l.s[i] + Math.sqrt(off) / M - 60; if (best >= FORK || best < .7) continue; const to = (best / 2 - h0 + (h0 - h1) / 2 + .5) * (best > PART ? smooth(FORK, PART, best) : 1), e = to * (to > 0 || s0 > s1 ? like : 1);
+        S ||= Uint8Array.from({ length: l.n * 2 }, () => G.EDGE.none); const w = i * 2 + (side > 0 ? 1 : 0); S[w] = G.EDGE.of(S[w] === G.EDGE.none ? e : Math.min(e, S[w] / 16 - 4));
+      }
+    }
+    return l.side = S;
+  }
   /** Put a line into a buffer, leaving out what is beyond the horizon and points nobody would miss. fill(a, o, i): what else is known at point i. */
-  function put(buf, l, fill, close) {
+  function put(buf, l, fill, close, keep = null) {
     const eye = Math.sqrt(E.x * E.x + E.y * E.y + E.z * E.z), m = l.mid, off = span3(m[0] - E.x, m[1] - E.y, m[2] - E.z), pixel = view.px / rig.dist / M * .33; if ((m[0] * E.x + m[1] * E.y + m[2] * E.z) / eye < 1 / eye - .012 - l.r) return 0;
     const ix = l.points(Math.max(0, off - l.r) * pixel), p = l.p, worth = l.worth; buf.room(ix.length + 2); let run = false, last = -1; const from = buf.n, near = close && off - l.r < 700 * M;
     for (let k = 0; k < ix.length; k++) {
-      const i = ix[k], x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2], d = span3(x - E.x, y - E.y, z - E.z); if (worth[i] < d * pixel) continue;
+      const i = ix[k], x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2], d = span3(x - E.x, y - E.y, z - E.z); if (worth[i] < d * pixel && !(keep && (keep[i * 2] < 127 || keep[i * 2 + 1] < 127 || keep[i * 2 + 2] < 127 || keep[i * 2 + 3] < 127 || keep[i * 2 - 2] < 127 || keep[i * 2 - 1] < 127))) continue;
       if ((x * E.x + y * E.y + z * E.z) / eye < 1 / eye - .012) { if (run) { buf.stop(); run = false; } continue; }
       if (!run) { buf.stop(near && !i ? l.pre : null); run = true; } buf.room(2); const a = buf.a, o = buf.n * STEP; a[o] = x - ref[0]; a[o + 1] = y - ref[1]; a[o + 2] = z - ref[2]; a[o + 3] = l.s[i]; a[o + 8] = a[o + 9] = 0; fill(a, o, i); if (close && d < 700 * M && source.now) lean(l, i, o, a); buf.n++; last = i;
     }
     if (run) buf.stop(near && last === l.n - 1 ? l.post : null); return buf.n - from;
   }
+  /** Of all the places for a load along a road, how many are taken: more where more is carried. */
+  const share = (p, w) => w ? clamp(.10 + .13 * Math.log2(1 + w / ways.scale), 0, .8) * p.busy * smooth(0, .12, w / (p.go + p.back)) : 0; let round5 = 0;
   function lay(dist) {
-    const t0 = performance.now(); ref[0] = E.x; ref[1] = E.y; ref[2] = E.z; laidDist = rig.dist; laidT = view.t; laidMix = view.mix; growing = false; spare = shot ? 1e9 : 60; roads.n = trade.n = 0; let nr = 0, nw = 0; const snow = view.a.field('snow');
+    const t0 = performance.now(); ref[0] = E.x; ref[1] = E.y; ref[2] = E.z; laidDist = rig.dist; laidT = view.t; laidMix = view.mix; growing = false; spare = shot ? 1e9 : 60; roads.n = trade.n = 0; sidesLeft = 1e5; let nr = 0, nw = 0; const snow = view.a.field('snow');
     const every = ctx.opts.trade !== false;
+    siblings.length = 0; round5 = Math.round(view.t * 2); if (dist < 4) for (const q of ways.pieces.values()) { const m = q.line.mid; if (q.alive * q.show >= .02 && !q.line.ferry && span3(m[0] - E.x, m[1] - E.y, m[2] - E.z) - q.line.r < 4500 * M) siblings.push(q); }
     for (const q of ways.pieces.values()) {
       const l = q.line, deck = l.bridge ? 1 : 0,          // a bridge is built by region.js; a ford is a road like any other, only paler where the water runs over it
         half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true; const s = snow && dist < 60 ? snow[grid.locate(l.mid[0], l.mid[1], l.mid[2])] / 255 : 0;
       const h = q.home;                                  // 0 at the start, 1 at the end, -1 nowhere: at which end there is a town. Metres along run evenly between points, so any few of them will do
-      if (put(roads, l, (a, o, i) => { a[o + 4] = half; a[o + 5] = l.kind[i] === SEA || l.ferry && l.kind[i] ? 0 : (l.kind[i] && !deck ? strength * .5 : strength); a[o + 6] = q.use; a[o + 7] = l.kind[i] ? deck : 0; a[o + 10] = s; a[o + 11] = h < 0 ? 1e5 : h ? q.len - l.s[i] : l.s[i]; }, dist < 1.5)) nr++;
+      const side = siblings.length > 1 && siblings.includes(q) ? beside(q) : null;
+      if (put(roads, l, (a, o, i) => { a[o + 4] = G.EDGE.pack(half, side ? side[i * 2] : G.EDGE.none, side ? side[i * 2 + 1] : G.EDGE.none); a[o + 5] = l.kind[i] === SEA || l.ferry && l.kind[i] ? 0 : (l.kind[i] && !deck ? strength * .5 : strength); a[o + 6] = q.use; a[o + 7] = l.kind[i] ? deck : 0; a[o + 10] = s; a[o + 11] = h < 0 ? 1e5 : h ? q.len - l.s[i] : l.s[i]; }, dist < 1.5, side)) nr++;
     }
-    if (every && U.uTrade.value > .01) for (const p of ways.list) {
-      const l = p.line, w = p.go + p.back; if (!l || !w) continue; const strength = ways.tread(w) * p.alive; if (strength < .01) continue; const use = ways.use(w), ha = hueOf(p.from), hb = hueOf(p.to), L = p.way.length;
-      if (put(trade, l, (a, o, i) => { a[o + 4] = strength; a[o + 5] = use; a[o + 6] = l.s[i] / L; a[o + 7] = 0; a[o + 8] = ha; a[o + 9] = hb; a[o + 10] = a[o + 11] = 0; }, false)) nw++;
+    if (every && U.uStitch.value.z > .01) for (const p of ways.list) {
+      const l = p.line, w = p.go + p.back; if (!l || !w) continue; const strength = p.busy * p.alive; if (strength < .01) continue; const use = ways.use(w), ha = hueOf(p.from), hb = hueOf(p.to), L = p.way.length, go = share(p, p.go) * .6, back = share(p, p.back) * .6, seed = hash(p.a, p.b);
+      if (put(trade, l, (a, o, i) => { a[o + 4] = strength; a[o + 5] = use; a[o + 6] = l.s[i] / L; a[o + 7] = go; a[o + 8] = ha; a[o + 9] = hb; a[o + 10] = back; a[o + 11] = seed; }, false)) nw++;
     }
     roads.done(); trade.done(); stats.roads = nr; stats.ways = nw; stats.points = roads.n + trade.n;
-    // the part of each way along which loads can be seen
+    // the part of each way along which carts can be seen
     const reach = Math.max(1.2, dist * 2.4) / RADIUS_KM, r2 = reach * reach, eye = Math.sqrt(E.x * E.x + E.y * E.y + E.z * E.z);
     for (const p of ways.list) {
       p.lo = Infinity; p.hi = -Infinity; const l = p.line; if (!l) continue; const m = l.mid, f = rig.focus; if (span3(m[0] - f.x, m[1] - f.y, m[2] - f.z) - l.r > reach) continue; const ix = l.points(Math.min(30, dist * 2)); let last = 0;
@@ -151,38 +175,34 @@ export function create(ctx) {
   }
 
   // ---- loads on their way ------------------------------------------------------------------------------------------------------------
-  let rolled = 0;
   /** s metres along a way: on the road's right-hand side, on the ground or the deck. Fills `at` and v (unit vector). false: nowhere to stand. */
   function stand(p, s, back, aside) {
     wayAt(p.way, s, at); const D = at.dir, A = at.ahead; if (back) { A[0] = -A[0]; A[1] = -A[1]; A[2] = -A[2]; }
     const cx = A[1] * D[2] - A[2] * D[1], cy = A[2] * D[0] - A[0] * D[2], cz = A[0] * D[1] - A[1] * D[0], k = aside * M / (span3(cx, cy, cz) || 1); v.set(D[0] + cx * k, D[1] + cy * k, D[2] + cz * k).normalize();
   }
-  function traffic(dist, dt) {
-    let nl = 0, nc = 0, nb = 0; const metres = view.px / M, gap = Math.max(SLOT, metres * GAP), lv = Math.log2(gap / SLOT), l0 = Math.floor(lv), fr = lv - l0, step = SLOT * 2 ** l0, faint = view.px / rig.dist / M;        // metres in a pixel, at the focus and for each metre away
-    rolled += dt * (WALK + gap * .55 * smooth(1.2, 9, dist)); const many = 2 ** l0, L = source.now;
-    if (ctx.opts.trade !== false) for (const p of ways.list) {
+  function traffic(dist) {
+    let nc = 0, nb = 0; const L = source.now, rolled = WALK * view.time, tan = Math.tan(rig.fov * Math.PI / 360), wide = tan * view.w / view.h;
+    if (ctx.opts.trade !== false && dist < 14) for (const p of ways.list) {
       if (!p.line || !(p.lo < p.hi)) continue; const len = p.way.length, seas = ways.seas(p);
       for (let dir = 0; dir < 2; dir++) {
-        const w = dir ? p.back : p.go; if (!w) continue; const share = clamp(.10 + .13 * Math.log2(1 + w / ways.scale), 0, .8) * ways.tread(w * 2), phase = hash(p.a, p.b, dir) * SLOT, run = rolled + phase, s0 = dir ? len - p.hi : p.lo, s1 = dir ? len - p.lo : p.hi;
-        for (let j = Math.ceil((s0 - run) / step) * many, end = Math.floor((s1 - run) / step) * many; j <= end; j += many) {
-          const there = smooth(0, .015, share - hash(p.a * 31 + dir, p.b, j)); if (!there) continue; const thin = j / many & 1 ? 1 - smooth(.35, .95, fr) : 1; if (thin < .02) continue;
-          const s = j * SLOT + run, u = dir ? len - s : s; if (u < 0 || u > len) continue; const ends = Math.min(u, len - u);
+        const part = share(p, dir ? p.back : p.go); if (!part) continue; const run = rolled + hash(p.a, p.b, dir) * SLOT, s0 = dir ? len - p.hi : p.lo, s1 = dir ? len - p.lo : p.hi;
+        for (let j = Math.ceil((s0 - run) / SLOT), end = Math.floor((s1 - run) / SLOT); j <= end; j++) {
+          const there = smooth(0, .03, part - hash(p.a * 31 + dir, p.b, j)); if (!there) continue; const s = j * SLOT + run, u = dir ? len - s : s; if (u < 0 || u > len) continue; const ends = Math.min(u, len - u);
           let sea = null, shore = 1e9; for (const q of seas) { if (u > q.a && u < q.b) sea = q; shore = Math.min(shore, Math.abs(u - q.a), Math.abs(u - q.b)); }
-          stand(p, u, dir, sea ? 5 : 1.3); let up = sea ? sea.up : at.up; const r = groundRadius(up), x = v.x * r - E.x, y = v.y * r - E.y, z = v.z * r - E.z, far = span3(x, y, z), px = (sea ? 5 : 3.4) * M / (far * view.px / rig.dist);          // how large the thing itself is seen
-          const strong = there * thin * p.alive * p.show, knot = strong * smooth(3.4, 1.6, px) * smooth(3, 12, ends / (metres || 1));
-          if (knot > .02 && nl < T.loads) { const o = nl++ * 8, a = loads.a, side = 1.5 * smooth(1.2, .5, px) * view.px * far / rig.dist; const cx = at.ahead[1] * v.z - at.ahead[2] * v.y, cy = at.ahead[2] * v.x - at.ahead[0] * v.z, cz = at.ahead[0] * v.y - at.ahead[1] * v.x; a[o] = x + cx * side; a[o + 1] = y + cy * side; a[o + 2] = z + cz * side; a[o + 3] = 1; sh.folkColor(hueOf(dir ? p.to : p.from), rgb); a[o + 4] = rgb[0]; a[o + 5] = rgb[1]; a[o + 6] = rgb[2]; a[o + 7] = knot; }
-          if (px < 1.4 || dist > 14) continue; let real = strong * smooth(1.4, 3, px) * smooth(48, 70, ends) * (sea ? smooth(6, 22, shore) : smooth(3, 14, shore)); if (real < .02) continue;
+          stand(p, u, dir, sea ? 5 : 1.3); let up = sea ? sea.up : at.up; const r = groundRadius(up), x = v.x * r - E.x, y = v.y * r - E.y, z = v.z * r - E.z, far = span3(x, y, z), px = (sea ? 5 : 3.4) * M / (far * view.px / rig.dist);          // how large it is seen
+          if (px < 1.4) continue; let real = there * p.alive * p.show * smooth(1.4, 3, px) * smooth(48, 70, ends) * (sea ? smooth(6, 22, shore) : smooth(3, 14, shore)); if (real < .02) continue;
+          { const deep = -(x * rig.back.x + y * rig.back.y + z * rig.back.z) + 40 * M; if (deep < 0 || Math.abs(x * rig.right.x + y * rig.right.y + z * rig.right.z) > deep * wide * 1.3 + 40 * M || Math.abs(x * rig.up.x + y * rig.up.y + z * rig.up.z) > deep * tan * 1.3 + 40 * M) continue; }       // out of the picture
           if (sea) { if (nb >= boats.max) continue; if (L && L.water(v.x, v.y, v.z, wat).kind === '') continue; }
           else { if (nc >= T.carts) continue; if (!at.kind && L) { const h = L.height(v.x, v.y, v.z); up = up > h + .3 ? up : h; } }
           const R = groundRadius(up), pool = sea ? boats : carts, X = v.x * R - E.x, Y = v.y * R - E.y, Z = v.z * R - E.z; let ok = true;            // two that share a road do not drive through each other
           for (let q = 0, n = sea ? nb : nc; q < n; q++) { const o = q * 16, a = pool.a; if (Math.abs(a[o] - X) + Math.abs(a[o + 1] - Y) + Math.abs(a[o + 2] - Z) < 9 * M && a[o + 4] * at.ahead[0] + a[o + 5] * at.ahead[1] + a[o + 6] * at.ahead[2] > 0) { ok = false; break; } } if (!ok) continue;
           let gx = at.ahead[0], gy = at.ahead[1], gz = at.ahead[2];
           if (!sea) { wayAt(p.way, clamp(u + (dir ? -2 : 2), 0, len), next); const a = next.up; wayAt(p.way, clamp(u + (dir ? 2 : -2), 0, len), next); const rise = clamp((a - next.up) / 4 * 2, -.35, .35); gx += v.x * rise; gy += v.y * rise; gz += v.z * rise; }
-          const o = (sea ? nb++ : nc++) * 16, a = pool.a; sh.folkColor(hueOf(dir ? p.to : p.from), rgb); a[o] = X; a[o + 1] = Y; a[o + 2] = Z; a[o + 3] = real; a[o + 4] = gx; a[o + 5] = gy; a[o + 6] = gz; a[o + 7] = s % 1000; a[o + 8] = v.x; a[o + 9] = v.y; a[o + 10] = v.z; a[o + 11] = snowNow; a[o + 12] = rgb[0]; a[o + 13] = rgb[1]; a[o + 14] = rgb[2]; a[o + 15] = hash(j, p.a, p.b);
+          const o = (sea ? nb++ : nc++) * 16, a = pool.a; sh.folkColor(hueOf(dir ? p.to : p.from), rgb); a[o] = X; a[o + 1] = Y; a[o + 2] = Z; a[o + 3] = real; a[o + 4] = gx; a[o + 5] = gy; a[o + 6] = gz; a[o + 7] = s % 1000; a[o + 8] = v.x; a[o + 9] = v.y; a[o + 10] = v.z; a[o + 11] = snowNow; a[o + 12] = rgb[0]; a[o + 13] = rgb[1]; a[o + 14] = rgb[2]; a[o + 15] = hash(j, p.a * 2 + dir, p.b);
         }
       }
     }
-    loads.show(nl); carts.show(nc); shades.geometry.instanceCount = nc; shades.visible = nc > 0; boats.show(nb); stats.loads = nl; stats.carts = nc;
+    carts.show(nc); shades.geometry.instanceCount = nc; shades.visible = nc > 0; boats.show(nb); stats.carts = nc;
   }
   const next = { dir: new Float64Array(3), ahead: new Float64Array(3), up: 0, kind: 0 }; let snowNow = 0;
 
@@ -242,12 +262,12 @@ export function create(ctx) {
         s *= clamp(smooth(.05, .3, (e.score ?? .5) + smooth(260, 60, km) * .4), 0, 1); if (age >= 1) continue;
         const r = groundRadius(at.up), rx = ux * r - E.x, ry = uy * r - E.y, rz = uz * r - E.z, away = span3(rx, ry, rz), P1 = pxw * away / rig.dist;
         const real = (m.km ? m.km * (.55 + .45 * (e.mag ?? .5)) : .20 * (.7 + .5 * (e.mag ?? .5))) / RADIUS_KM, R = Math.max(real, m.px * P1 * (.7 + .6 * (e.mag ?? .5))), Rpx = R / P1;
-        const calm = m.km ? smooth(5, 1.6, Rpx / view.h) * .85 + .15 : smooth(.30, .12, Rpx / view.h) * (m.s === 6 ? smooth(6, 30, km) : m.s === 8 || m.s === 9 ? smooth(2, 12, km) : smooth(.8, 3, km));   // signs for a map; on the grass a blot reads as dirt and a slash as paint
+        const calm = m.km ? smooth(.46, .24, Rpx / Math.min(view.w, view.h)) : smooth(.30, .12, Rpx / view.h) * (m.s === 6 ? smooth(6, 30, km) : m.s === 8 || m.s === 9 ? smooth(2, 12, km) : smooth(.8, 3, km));   // signs for a map; on the grass a blot reads as dirt and a slash as paint
         if (m.c === 'folk') { if (x.hue === null) { const q = view.a.sites.find(x.uid), q2 = q < 0 ? view.b.sites.find(x.uid) : -1; if (q >= 0) x.hue = view.a.sites.at(q, S.folk); else if (q2 >= 0) x.hue = view.b.sites.at(q2, S.folk); } sh.folkColor(x.hue ?? .12, rgb); } else { rgb[0] = m.c[0]; rgb[1] = m.c[1]; rgb[2] = m.c[2]; }
         if (s * calm > .01 && nm < MAXM && dtE >= 0) {
           const o = nm++ * 16, a = marks.a; a[o] = rx; a[o + 1] = ry; a[o + 2] = rz; a[o + 3] = Math.min(R, .6); a[o + 4] = ux; a[o + 5] = uy; a[o + 6] = uz; a[o + 7] = 0; a[o + 8] = m.s; a[o + 9] = age; a[o + 10] = s * calm; a[o + 11] = x.seed; a[o + 12] = rgb[0]; a[o + 13] = rgb[1]; a[o + 14] = rgb[2]; a[o + 15] = Rpx;
           // where it is on screen, for picking
-          const z = -(rx * rig.back.x + ry * rig.back.y + rz * rig.back.z), tan = Math.tan(rig.fov * Math.PI / 360); x.px = (rx * rig.right.x + ry * rig.right.y + rz * rig.right.z) / (z * tan) * view.h / 2 + view.w / 2 + rig.shift.x; x.py = view.h / 2 - (rx * rig.up.x + ry * rig.up.y + rz * rig.up.z) / (z * tan) * view.h / 2 + rig.shift.y; if (s > .15 && z > 0) live.push(x);
+          const z = -(rx * rig.back.x + ry * rig.back.y + rz * rig.back.z), tan = Math.tan(rig.fov * Math.PI / 360); x.px = (rx * rig.right.x + ry * rig.right.y + rz * rig.right.z) / (z * tan) * view.h / 2 + view.w / 2 + rig.shift.x; x.py = view.h / 2 - (rx * rig.up.x + ry * rig.up.y + rz * rig.up.z) / (z * tan) * view.h / 2 + rig.shift.y; x.r = Rpx; x.word = s * calm * (playing ? 1 - age : 1); if (s > .15 && z > 0) live.push(x);
         }
         if (m.up !== undefined && np < MAXP - 6) {
           const post = (style, high, wide, ag, st, dx = 0, dy = 0, seed = x.seed) => { if (st <= .005) return; const o = np++ * 16, a = plumes.a; a[o] = rx + rig.right.x * dx + rig.up.x * dy; a[o + 1] = ry + rig.right.y * dx + rig.up.y * dy; a[o + 2] = rz + rig.right.z * dx + rig.up.z * dy; a[o + 3] = high; a[o + 4] = ux; a[o + 5] = uy; a[o + 6] = uz; a[o + 7] = wide; a[o + 8] = style; a[o + 9] = ag; a[o + 10] = st; a[o + 11] = seed; a[o + 12] = rgb[0]; a[o + 13] = rgb[1]; a[o + 14] = rgb[2]; a[o + 15] = 0; };
@@ -297,7 +317,7 @@ export function create(ctx) {
 
   const offs = [bus.on('data', e => { if (e.name === 'events' || e.name === 'sites') { ledger(); ways.sites(); places.clear(); townsA = null; } }), bus.on('grow', () => { if (ev.length !== data.events.length) ledger(); ways.sites(); places.clear(); }), bus.on('quality', q => { T = TIER[q]; }), source.on(() => { places.clear(); placesOf = source.now; bondsAt = null; for (const l of ways.pieces.values()) l.line.left = null; laidDist = 0; })];
   ledger();
-  const api = ctx.flows = { stats, towns, authority(x) { ctx.opts.authority = x; }, routeOf(a, b) { return ways.pairs.get(Math.min(a, b) * (1 << 21) + Math.max(a, b))?.way || null; } }; ctx.roads = ways;
+  const api = ctx.flows = { stats, towns, signs: live, authority(x) { ctx.opts.authority = x; }, routeOf(a, b) { return ways.pairs.get(Math.min(a, b) * (1 << 21) + Math.max(a, b))?.way || null; } }; ctx.roads = ways;
 
   // ---- for the picture exam: what is drawn now, from the numbers that went to the graphics chip ---------------------------------------------------
   const kinds = ['road', 'cart', 'boat', 'trade', 'townmark'], item = { kind: '', id: '', what: '', dir: new Float64Array(3), up: 0, size: [0, 0, 0], yaw: 0, alpha: 1, mark: false }; let only = null; const wasVisible = new Map();
@@ -309,7 +329,7 @@ export function create(ctx) {
     else if (kind === 'cart' || kind === 'boat') { const o = kind === 'cart' ? carts : boats, a = o.a; if (o.mesh.visible) for (let k = 0; k < o.n; k++) { const j = k * 16; let up = put3(E.x + a[j], E.y + a[j + 1], E.z + a[j + 2]); if (kind === 'boat' && source.now) { const q = source.now.water(item.dir[0], item.dir[1], item.dir[2], wat); if (q.kind === 'river') up -= (q.level - q.height) * RELIEF; }          // a boat stands on the water, not on the bed
       visit(kind === 'cart' ? fill(kind, 'c' + a[j + 15].toFixed(7), up, 6.9, 1.85, 2.26, yawOf(item.dir, [a[j + 4], a[j + 5], a[j + 6]]), a[j + 3]) : fill(kind, 'b' + a[j + 15].toFixed(7), up, 5.6, 4.6, 1.44, yawOf(item.dir, [a[j + 4], a[j + 5], a[j + 6]]), a[j + 3])); } }
     else if (kind === 'townmark' && spots.mesh.visible) for (const q of towns) { if (!q.seen || q.show < .01) continue; put3(q.dir.x, q.dir.y, q.dir.z); const d = 2 * q.r / q.px; visit(fill(kind, 't' + q.uid, 0, d, 0, d, 0, q.show, true)); }
-    else if (kind === 'trade' && trade.mesh.visible) for (const p of ways.list) { const l = p.line, w = p.go + p.back; if (!l || !w) continue; put3(l.mid[0], l.mid[1], l.mid[2]); visit(fill(kind, p.key, 0, p.way.length, 0, 1, 0, ways.tread(w) * p.alive * U.uTrade.value * .8, true)); }
+    else if (kind === 'trade' && trade.mesh.visible) for (const p of ways.list) { const l = p.line, w = p.go + p.back; if (!l || !w) continue; put3(l.mid[0], l.mid[1], l.mid[2]); visit(fill(kind, p.key, 0, p.way.length, 0, 1, 0, p.busy * p.alive * U.uTrade.value * .8, true)); }
   }
   /** One kind alone, flat white; '' nothing; null all as always. */
   function mask(kind) { if (only !== null) for (const [m, was] of wasVisible) m.visible = was; only = kind; U.uFlat.value = kind === null ? 0 : 1; if (kind !== null) for (const [m, k] of KIND) { wasVisible.set(m, m.visible); if (k !== kind) m.visible = false; } }
@@ -320,21 +340,21 @@ export function create(ctx) {
     update(vw, dt) {
       group.visible = !!(view.a && view.land); if (!group.visible) return; if (only !== null) mask(null);
       const dist = rig.dist * RADIUS_KM; U.uEye.value.copy(E); U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km; U.uPx.value = view.px / rig.dist; U.uPxM.value = view.px / rig.dist / view.dpr / M; U.uDark.value = 1 - view.day;
-      U.uTrade.value = smooth(9, 30, dist); U.uFarther.value = .002 + .006 * smooth(6, 60, dist); snowNow = dist < 14 ? view.a.field('snow')[grid.locate(rig.focus.x, rig.focus.y, rig.focus.z)] / 255 : 0; U.uLamps.value = smooth(45, 160, dist); U.uOpen.value = smooth(1.3, .6, dist);
+      U.uTrade.value = smooth(9, 30, dist); { const lv = Math.log2(Math.max(SLOT, view.px / M * GAP) / SLOT), l0 = Math.floor(lv); U.uStitch.value.set(SLOT * 2 ** l0, smooth(.25, .9, lv - l0), smooth(7, 14, dist)); } U.uFarther.value = .002 + .006 * smooth(6, 60, dist); snowNow = dist < 14 ? view.a.field('snow')[grid.locate(rig.focus.x, rig.focus.y, rig.focus.z)] / 255 : 0; U.uLamps.value = smooth(45, 160, dist); U.uOpen.value = smooth(1.3, .6, dist);
       const wasLand = ways.land; ways.tell(view, dt);
       if (shot || view.time - asked > .3 || view.time < asked) { asked = view.time; look.x = rig.focus.x; look.y = rig.focus.y; look.z = rig.focus.z; look.dist = Math.max(rig.dist, 4 / RADIUS_KM); look.eye = E; ways.ask(look); }
       for (const p of ways.list) if (p.way && p.alive < 1) { p.alive = Math.min(1, p.alive + dt / .8); growing = true; }
       const moved = span3(E.x - ref[0], E.y - ref[1], E.z - ref[2]);
       if (((growing || laidVersion !== ways.version || laidT !== view.t || laidMix !== view.mix) && (shot || view.time - laidAt > .07 || view.time < laidAt)) || wasLand !== ways.land || laidTrade !== ctx.opts.trade || moved > rig.dist * .05 || Math.abs(Math.log(rig.dist / (laidDist || 1e-9))) > .05) { laidTrade = ctx.opts.trade; laidAt = view.time; laidVersion = ways.version; lay(dist); }
-      U.uRef.value.set(ref[0] - E.x, ref[1] - E.y, ref[2] - E.z); trade.mesh.visible = U.uTrade.value > .01 && trade.n > 3; stats.pairs = ways.list.length; stats.queue = ways.missing || 0;
-      traffic(dist, dt); mark(dist); events(dist); authority(dt);
+      U.uRef.value.set(ref[0] - E.x, ref[1] - E.y, ref[2] - E.z); trade.mesh.visible = U.uStitch.value.z > .01 && trade.n > 3; stats.pairs = ways.list.length; stats.queue = ways.missing || 0;
+      traffic(dist); mark(dist); events(dist); authority(dt);
     },
     pick(ray) {
       let best = null, bd = ray.radius; for (const x of live) { const d = span3(x.px - ray.x, x.py - ray.y); if (d < bd) { bd = d; best = x; } }
       const hit = best ? { kind: 'event', id: best.e.id, distance: bd + 3 } : null; let town = null, td = ray.radius; for (const q of towns) { if (!q.seen || q.show < .3 || q.face < .09) continue; const d = Math.max(0, span3(q.x - ray.x, q.y - ray.y) - q.r); if (d < td) { td = d; town = q; } }
       return town && (!hit || td < hit.distance) ? { kind: 'site', id: town.uid, distance: td } : hit;
     },
-    ready() { return !group.visible || source.settled && !ways.missing && !growing; },
+    ready() { return !group.visible || source.settled && !ways.missing && !growing && !(shot && (ways.lacking || !data.live && data.keys.size * data.perChunk < data.frames && data.keyBytes < data.budget / 4)); },
     dispose() { gone = true; unprobe?.(); offs.forEach(f => f()); ways.dispose(); scene.remove(group); group.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); if (ctx.flows === api) ctx.flows = null; if (ctx.roads === ways) ctx.roads = null; }
   };
 }

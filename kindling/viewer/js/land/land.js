@@ -2,14 +2,18 @@
 // asks here and none works it out for itself. See "The land module" in docs/CONTRACTS.md for how to use it.
 import { Grid, dirs, faceCoords, FACES, RADIUS_KM } from '../grid.js';
 import { buildShape, lie, hills, grain } from './shape.js';
-import { buildRivers, around, shoreOf, M, PER, PATCH, STRIDE, METRE, wall, depthOf, bankOf, halfWidth } from './rivers.js';
+import { buildRivers, around, shoreOf, M, PER, PATCH, STRIDE, METRE, wall, depthOf, bankOf, bankWide, halfWidth } from './rivers.js';
 import { grove } from './wood.js';
+import { slopes, sameSlopes, gullies } from './relief.js';
 import { noise, clamp, smooth, hash } from './noise.js';
 
 const R_M = RADIUS_KM * 1000, KEEP = 3000, PAD = 900, FAR = 800;      // PAD: how far a place for a town without a river levels the hills around it; FAR: spacing in metres from which rivers no longer shape the ground
-const lie4 = new Float64Array(4), v3 = new Float64Array(3), P = new Float64Array(12), FC = { r: -1, j: 0, u: 0, d: 0, half: 0, level: 0, tx: 0, ty: 0, tz: 0 };
+const BENDS = 1.05;                                                    // by how much of a turn chance moves the bends of a river
+const lie4 = new Float64Array(4), s4 = new Float64Array(5), v3 = new Float64Array(3), P = new Float64Array(12), FC = { r: -1, j: 0, u: 0, d: 0, half: 0, level: 0, tx: 0, ty: 0, tz: 0 };
 /** Level between two points of a course, t = 0..1, with the slopes a and b there: smooth, and never uphill. */
 const fallTo = (l0, l1, a, b, t) => { const t2 = t * t, t3 = t2 * t, h = 3 * t2 - 2 * t3; return l0 + (l1 - l0) * h + a * (t3 - 2 * t2 + t) + b * (t3 - t2); };
+/** The lesser of a and b, rounded where they are less than k apart and untouched where they are not. */
+const least = (a, b, k) => { const s = 1 - Math.abs(a - b) / k; return (a < b ? a : b) - (s > 0 ? s * s * k * .25 : 0); };
 /** What `water` answers. kind: '' dry | 'sea' | 'lake' | 'river'. bank: metres to the water's edge, negative in the water. */
 export const newWater = () => ({ kind: '', bank: 1e9, half: 0, level: 0, reach: -1, u: 0, dir: new Float64Array(3), height: 0 });
 
@@ -29,7 +33,8 @@ export class Land {
     next: for (let i = 0; i < S.length; i += 3) {
       if (!R.risk[i / 3] || !S[i] && !S[i + 1] && !S[i + 2] || !bad(i)) continue;                    // risk: other water may be near
       if (on[i] >= 0) { const u = on[i + 1], side = on[i + 2]; for (let t = 1; t < 16; t++) { on[i + 1] = clamp(u + (t >> 2) * (t & 2 ? .4 : -.4), .5, M - .5); on[i + 2] = t & 1 ? -side : side; this.place(i); if (!bad(i)) continue next; } on[i] = on[i + 1] = on[i + 2] = -1; }
-      const c = Math.floor(i / 9) * 3; for (let t = 0; t < 80; t++) { const s = 100 * t * METRE, x = X[c] + (hash(i, t, 1) - .5) * s, y = X[c + 1] + (hash(i, t, 2) - .5) * s, z = X[c + 2] + (hash(i, t, 3) - .5) * s, l = 1 / Math.sqrt(x * x + y * y + z * z); S[i] = x * l; S[i + 1] = y * l; S[i + 2] = z * l; if (!bad(i) && ![0, 3, 6].some(o => { const j = c * 3 + o; return j !== i && (S[i] - S[j]) ** 2 + (S[i + 1] - S[j + 1]) ** 2 + (S[i + 2] - S[j + 2]) ** 2 < ((t < 40 ? 600 : 150) * METRE) ** 2; })) continue next; }
+      const c = Math.floor(i / 9) * 3, kin = [0, 3, 6].map(o => c * 3 + o).find(j => j < i && (S[j] || S[j + 1])), k0 = [S[kin], S[kin + 1], S[kin + 2]]; for (let t = 0; t < (kin === undefined ? 80 : 130); t++) { const by = t < 80 ? X.subarray(c, c + 3) : k0, s = (t < 80 ? 100 * t : 24 * (t - 60)) * METRE, x = by[0] + (hash(i, t, 1) - .5) * s, y = by[1] + (hash(i, t, 2) - .5) * s, z = by[2] + (hash(i, t, 3) - .5) * s,       // round the cell's middle, and at last round a place that is dry already
+         l = 1 / Math.sqrt(x * x + y * y + z * z); S[i] = x * l; S[i + 1] = y * l; S[i + 2] = z * l; if (!bad(i) && ![0, 3, 6].some(o => { const j = c * 3 + o; return j !== i && (S[i] - S[j]) ** 2 + (S[i + 1] - S[j + 1]) ** 2 + (S[i + 2] - S[j + 2]) ** 2 < ((t < 40 ? 600 : 150) * METRE) ** 2; })) continue next; }
       S[i] = S[i + 1] = S[i + 2] = 0;                                                               // nowhere dry
     }
   }
@@ -48,15 +53,19 @@ export class Land {
     const a = -.5 * t3 + t2 - .5 * t, b = 1.5 * t3 - 2.5 * t2 + 1, c = -1.5 * t3 + 2 * t2 + .5 * t, d = .5 * t3 - .5 * t2, da = -1.5 * t2 + 2 * t - .5, db = 4.5 * t2 - 5 * t, dc = -4.5 * t2 + 4 * t + .5, dd = 1.5 * t2 - t;
     x = pts[o - 3] * a + pts[o] * b + pts[o + 3] * c + pts[o + 6] * d; y = pts[o - 2] * a + pts[o + 1] * b + pts[o + 4] * c + pts[o + 7] * d; z = pts[o - 1] * a + pts[o + 2] * b + pts[o + 5] * c + pts[o + 8] * d;
     let tx = pts[o - 3] * da + pts[o] * db + pts[o + 3] * dc + pts[o + 6] * dd, ty = pts[o - 2] * da + pts[o + 1] * db + pts[o + 4] * dc + pts[o + 7] * dd, tz = pts[o - 1] * da + pts[o + 2] * db + pts[o + 5] * dc + pts[o + 8] * dd, l = 1 / Math.sqrt(tx * tx + ty * ty + tz * tz); tx *= l; ty *= l; tz *= l;
-    // bends: now wide, now none for a while, never two alike
-    const id = R.cellOf[r], j = r * (M + 1) + k, n = R.waves[r], s = u / M, q = s * n, len = R.len[r], w = this.phase(r, u), ends = smooth(0, 1.1, q) * smooth(0, 1.1, n - q);
-    const A = (R.amp[j] + (R.amp[j + 1] - R.amp[j]) * t) * ends * clamp(.55 + .9 * noise(q * .23 + id * 3.1, id * .77, 5.5), .05, 1.15) * METRE, sn = Math.sin(w), side = A * (.88 * sn + .3 * Math.sin(w * .437 + id)), slip = -A * Math.min(1, A * R_M * n / len * 4) * .36 * Math.sin(2 * w);
+    // bends: a wide lazy one after two small quick ones, then none for a while, never two alike. pace: how quickly they follow each other here; quick ones are small, or they would be hairpins
+    const id = R.cellOf[r], j = r * (M + 1) + k, n = R.waves[r], s = u / M, q = s * n, len = R.len[r], w = this.phase(r, u), p0 = (this.phase(r, u + .02) - this.phase(r, u - .02)) * M / (.25132741 * n), pace = (p0 + Math.sqrt(p0 * p0 + .04)) * .5, wild = clamp(.62 + .95 * noise(q * .31 + id * 3.1, id * .77, 5.5), .04, 1.15) * 2 / (pace + pace * pace + .15), ends = smooth(0, 1.1, q) * smooth(0, 1.1, n - q);
+    const A = (R.amp[j] + (R.amp[j + 1] - R.amp[j]) * t) * ends * 1.3 * wild / Math.sqrt(wild * wild + 1.69) * METRE, sn = Math.sin(w), side = A * (.88 * sn + .3 * Math.sin(w * .437 + id)), slip = -A * Math.min(1, A * R_M * n * pace / len * 4) * .36 * Math.sin(2 * w);
     x += (y * tz - z * ty) * side + tx * slip; const y0 = y, z0 = z; y += (z * tx - (x - (y0 * tz - z0 * ty) * side - tx * slip) * tz) * side + ty * slip; z += ((x - (y0 * tz - z0 * ty) * side - tx * slip) * ty - y0 * tx) * side + tz * slip;
     // a side stream turns into the line of the river it joins over its last few widths
     if (R.end[r] === 1) { const rest = (1 - s) * len, b2 = R.half[R.next[r] * (M + 1) + R.join[r]], L = 40 + b2 * 5 + R.half[r * (M + 1) + M] * 10; if (rest < L) { const q = 1 - rest / L, k2 = q * q * (3 - 2 * q); this.back(R.next[r], R.join[r], rest, P); const x1 = P[0], y1 = P[1], z1 = P[2]; x += (x1 - x) * k2; y += (y1 - y) * k2; z += (z1 - z) * k2; } }
     l = 1 / Math.sqrt(x * x + y * y + z * z); out[0] = x * l; out[1] = y * l; out[2] = z * l; out[3] = tx; out[4] = ty; out[5] = tz; out[6] = fallTo(R.level[j], R.level[j + 1], R.fall[j * 2 + 1], R.fall[j * 2 + 2], t); out[7] = R.half[j] + (R.half[j + 1] - R.half[j]) * t; return out;
   }
-  phase(r, u) { const id = this.rivers.cellOf[r], q = u / M * this.rivers.waves[r]; return 2 * Math.PI * (q + .9 * noise(q * .17 + id * 1.7, 9.1, id * .31) + .2 * noise(q * .55 + id, 4.4, id * .13)); }
+  /** Where in its swinging the river is at u, in turns times 2 pi. Every half turn is moved by chance, so one bend is three times as long as the next. */
+  phase(r, u) {
+    const id = this.rivers.cellOf[r], q = u / M * this.rivers.waves[r], i = Math.floor(q * 2), t = q * 2 - i, t2 = t * t, t3 = t2 * t, a = hash(id, i - 1, 41), b = hash(id, i, 41), c = hash(id, i + 1, 41), d = hash(id, i + 2, 41);
+    return 2 * Math.PI * (q + BENDS / 6 * (a * (1 - 3 * t + 3 * t2 - t3) + b * (3 * t3 - 6 * t2 + 4) + c * (-3 * t3 + 3 * t2 + 3 * t + 1) + d * t3) + .6 * noise(q * .23 + id * 1.7, 9.1, id * .31));
+  }
   /** The point `rest` metres before place k of reach z, up the main stem. */
   back(z, k, rest, out) { const R = this.rivers; let u = k - rest / R.len[z] * M; if (u < 0) { const m = R.main[z]; if (m < 0) u = 0; else { u = M + u * R.len[z] / R.len[m]; z = m; } } const keep = P2; this.along(z, Math.max(0, u), keep); out[0] = keep[0]; out[1] = keep[1]; out[2] = keep[2]; }
   /** Reach r as points: every 2^level-th of its finest line (level 0). -> {n, p: xyz.., s: [level m, half m]..} */
@@ -74,7 +83,7 @@ export class Land {
 
   // ---- places for towns ------------------------------------------------------------------------------------------------
   place(i) {
-    const R = this.rivers, sp = R.spot, r = R.spotOn[i], u = R.spotOn[i + 1], side = R.spotOn[i + 2], q = this.along(r, u, Q8); const off = (q[7] + 1.5 + bankOf(q[7]) * 2.5 + 38) * METRE * side, nx = q[1] * q[5] - q[2] * q[4], ny = q[2] * q[3] - q[0] * q[5], nz = q[0] * q[4] - q[1] * q[3], x = q[0] + nx * off, y = q[1] + ny * off, z = q[2] + nz * off, l = 1 / Math.sqrt(x * x + y * y + z * z); sp[i] = x * l; sp[i + 1] = y * l; sp[i + 2] = z * l;
+    const R = this.rivers, sp = R.spot, r = R.spotOn[i], u = R.spotOn[i + 1], side = R.spotOn[i + 2], q = this.along(r, u, Q8); const off = (q[7] + 1.5 + bankWide(q[7]) + 38) * METRE * side, nx = q[1] * q[5] - q[2] * q[4], ny = q[2] * q[3] - q[0] * q[5], nz = q[0] * q[4] - q[1] * q[3], x = q[0] + nx * off, y = q[1] + ny * off, z = q[2] + nz * off, l = 1 / Math.sqrt(x * x + y * y + z * z); sp[i] = x * l; sp[i + 1] = y * l; sp[i + 2] = z * l;
   }
   /** Where the nth town of a cell stands (n = 0, 1, 2): {dir, reach, u, side} ; reach -1: no river there. */
   spot(cell, n = 0) { return this.seat(cell * 3 + Math.min(2, n)); }
@@ -98,11 +107,11 @@ export class Land {
     // The valleys. Beside a river the ground is just above its water, on a floor of some width; from there the hills may rise,
     // or fall away, only so steeply. So every river lies in a valley as deep as it needs, and never on a dam. Seen from afar the floor
     // is at least as wide as two points of the net, so that it neither flickers nor hides the river.
-    const { pts, half, amp, data: D } = R, some = this.window && this.trimmed(patch), list = some || R.list, s0 = some ? 0 : R.start[patch], s1 = some ? some.length : R.start[patch + 1], M1 = M + 1, Q = R.near, p0 = Q.start[patch], p1 = Q.start[patch + 1], K = R.lakeNear, k0 = K.start[patch], k1 = K.start[patch + 1], shaped = scale < FAR && (s1 > s0 || p1 > p0); let hi = 0, lo = 0, ws = 0, solid = 0, flat = 0, valley = 0;
+    const { pts, half, amp, data: D } = R, some = this.window && this.trimmed(patch), list = some || R.list, s0 = some ? 0 : R.start[patch], s1 = some ? some.length : R.start[patch + 1], M1 = M + 1, Q = R.near, p0 = Q.start[patch], p1 = Q.start[patch + 1], K = R.lakeNear, k0 = K.start[patch], k1 = K.start[patch + 1], shaped = scale < FAR && (s1 > s0 || p1 > p0); let hi = 0, lo = 0, ws = 0, solid = 0, flat = 0, valley = 0, lvs = 0, green = 0, uneven = 1, broken = 0;
     const broad = scale * smooth(9, 26, scale);                      // close up nothing is added: it would move the whole hillside sideways, off the ground that things stand on
     const away = scale > 250 ? smooth(250, FAR, scale) : 0, T = 6000 * away * away;
     if (shaped) {
-      const uneven = 1 + .38 * noise(x * 260, y * 260 + 3, z * 260) + (scale < 200 ? .2 * noise(x * 710, y * 710, z * 710 + 5) : 0), broken = .5 * noise(x * 190 + 7, y * 190, z * 190) + .2 * noise(x * 470, y * 470 + 7, z * 470);
+      uneven = 1 + .38 * noise(x * 260, y * 260 + 3, z * 260) + (scale < 200 ? .2 * noise(x * 710, y * 710, z * 710 + 5) : 0), broken = .5 * noise(x * 190 + 7, y * 190, z * 190) + .2 * noise(x * 470, y * 470 + 7, z * 470);
       for (let i = s0; i < s1; i++) {
         const j = list[i], r = j / M1 | 0, k = j - r * M1; if (k === M) continue; const o = j * STRIDE, x0 = D[o], y0 = D[o + 1], z0 = D[o + 2], x1 = D[o + STRIDE], y1 = D[o + STRIDE + 1], z1 = D[o + STRIDE + 2], bx = x1 - x0, by = y1 - y0, bz = z1 - z0; let t = ((x - x0) * bx + (y - y0) * by + (z - z0) * bz) / (bx * bx + by * by + bz * bz); let past = 0; if (t < 0) { if (k || R.main[r] >= 0) past = -t; t = 0; } else if (t > 1) { if (k < M - 1 || R.end[r] < 2) past = t - 1; t = 1; }        // past: beside the next stretch rather than this one
         let cx = x0 + bx * t - x, cy = y0 + by * t - y, cz = z0 + bz * t - z, dd = cx * cx + cy * cy + cz * cz; const most = (D[o + 3] > D[o + STRIDE + 3] ? D[o + 3] : D[o + STRIDE + 3]) * METRE * 1.1; if (dd > most * most) continue;
@@ -119,13 +128,13 @@ export class Land {
         }
         const d = Math.sqrt(dd) * R_M, reach = D[o + 3] + (D[o + STRIDE + 3] - D[o + 3]) * t; if (d >= reach) continue;
         const so = (D[o + 8] + (D[o + STRIDE + 8] - D[o + 8]) * t) * smooth(1000, 300, d); if (so > solid) solid = so;
-        const F = D[o + 6] + (D[o + STRIDE + 6] - D[o + 6]) * t, e = d - (F - 12) / uneven - 12 - broad, r_ = 40 + F * .3; let g = d / reach; g *= g * g; g = 1.0001 - g * g; const steep = (D[o + 7] + (D[o + STRIDE + 7] - D[o + 7]) * t) * (1 + broken * (d > 500 ? 500 / d : 1)) / g; let up = 0, fall = 0; if (e > 0) { up = steep * (Math.sqrt(e * e + r_ * r_) - r_); fall = steep * (Math.sqrt(e * e + 250000) - 500); }
-        const lv = fallTo(D[o + 4], D[o + STRIDE + 4], R.fall[j * 2 + 1], R.fall[j * 2 + 2], t), top = lv + bankOf(D[o + 5] + (D[o + STRIDE + 5] - D[o + 5]) * t) + .15, st = 1 - smooth(0, 60 + F * .4, e), va = st > 0 ? 1 - smooth(8, 60, up) * (1 - st) : smooth(250 + F, 60 + F * .4, e) * (1 - smooth(8, 60, up)), q = d * d + 100; let w = g * g * g / (q * q * q); if (past > 0) { const f = 1 - past * Math.sqrt(bx * bx + by * by + bz * bz) * R_M / (6 + .8 * d); w *= f > .02 ? f * f : 4e-4; }
-        ws += w; hi += w * (top + .45 + up); lo += w * (top - fall); if (st > flat) flat = st; if (va > valley) valley = va;
+        const F = D[o + 6] + (D[o + STRIDE + 6] - D[o + 6]) * t, e = d - (F - 12) / uneven - 12 - broad, r_ = 40 + F * .3; let g = d / reach; g = 1.0001 - g * g * g; const steep = (D[o + 7] + (D[o + STRIDE + 7] - D[o + 7]) * t) * (1 + broken * (d > 500 ? 500 / d : 1)) / g; let up = 0, fall = 0; if (e > 0) { up = steep * (Math.sqrt(e * e + r_ * r_) - r_); fall = steep * (Math.sqrt(e * e + 250000) - 500); }
+        const lv = fallTo(D[o + 4], D[o + STRIDE + 4], R.fall[j * 2 + 1], R.fall[j * 2 + 2], t), top = lv + bankOf(D[o + 5] + (D[o + STRIDE + 5] - D[o + 5]) * t) + .15, st = 1 - smooth(0, 60 + F * .4, e), q = d * d + 100; let w = g * g * g / (q * q * q); if (past > 0) { const f = 1 - past * Math.sqrt(bx * bx + by * by + bz * bz) * R_M / (6 + .8 * d); w *= f > .02 ? f * f : 4e-4; }
+        ws += w; hi += w * (top + .45 + up); lo += w * (top - fall); lvs += w * lv; if (st > flat) flat = st; { const wide = (R.half[j] + (R.half[j + 1] - R.half[j]) * t) * (R.main[r] < 0 ? smooth(0, 9, k + t) : 1), b = (300 + wide * 14) * Math.min(1, .15 + wide * .5) * (1 + 1.1 * (uneven - 1 + broken * .8)); if (d < b * 2) { const m = smooth(b * 2, b * .2, d) * (R.main[r] < 0 && k < 9 ? smooth(0, 9, k + t) : 1) * g; green = green + m - green * m; } }
       }
       for (let i = p0; i < p1; i++) {
         const j = Q.list[i], dx = R.spot[j] - x, dy = R.spot[j + 1] - y, dz = R.spot[j + 2] - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz) * R_M; if (d >= PAD) continue;
-        const e = d - 130 / uneven - broad; let g = d / PAD; g *= g * g; g = 1.0001 - g * g; const up = e > 0 ? .13 * (Math.sqrt(e * e + 10000) - 100) / g : 0, top = R.padUp[j / 3], st = 1 - smooth(0, 150, e), q = (d + 40) * (d + 40), w = g * g * g / (q * q * q); ws += w; hi += w * (top + .4 + up); lo += w * (top - .05 - up); if (st > flat) flat = st;
+        const e = d - 130 / uneven - broad; let g = d / PAD; g *= g * g; g = 1.0001 - g * g; const up = e > 0 ? (.13 + .32 * smooth(200, 1000, rough)) * (Math.sqrt(e * e + 10000) - 100) / g : 0, top = R.padUp[j / 3], st = 1 - smooth(0, 150, e), q = (d + 40) * (d + 40), w = g * g * g / (q * q * q); ws += w; lvs += w * (top - 20); hi += w * (top + .4 + up); lo += w * (top - .05 - up); if (st > flat) flat = st;
       }
       if (L < .5 && solid > 0) L += (.5 - L) * solid * (1 - away);
     }
@@ -133,16 +142,21 @@ export class Land {
     let kind = L > 0 ? '' : 'sea', lakeBank = 1e9, lakeLevel = 0, deep = 0;
     if (L > 0) for (let a = k0; a < k1; a++) {
       const i = K.list[a], r = R.lakes[i + 3] * R_M, e = shoreOf(R.lakes, i, x, y, z, scale); if (e > 1.6) continue; const lv = R.lakes[i + 4], d = e * r; if (d < lakeBank) { lakeBank = d; lakeLevel = lv; deep = e; }
-      if (e > 0) { const es = shoreOf(R.lakes, i, x, y, z, 1e9), ds = Math.max(0, es) * r; let g = e / 1.6; g *= g * g; g = 1.0001 - g * g; const steep = wall(rough) / g, top = lv + .3 + Math.min(.7, d * .02), c = ds - r * .1 - 40; let up = 0, fall = 0; if (c > 0) { up = steep * (Math.sqrt(c * c + 14400) - 120); fall = steep * (Math.sqrt(c * c + 250000) - 500); } const q = c * c * (c > 0 ? 1 : 0) + 100, w = g * g * g / (q * q * q); ws += w; hi += w * (top + .3 + up); lo += w * (top - fall); flat = Math.max(flat, 1 - smooth(0, 150, c)); valley = Math.max(valley, (1 - smooth(8, 60, up)) * (1 - smooth(300, 900, d))); }
+      if (e > 0) { const es = shoreOf(R.lakes, i, x, y, z, 1e9), ds = Math.max(0, es) * r; let g = e / 1.6; g *= g * g; g = 1.0001 - g * g; const steep = wall(rough) / g, top = lv + .3 + Math.min(.7, d * .02), c = ds - r * .1 - 40; let up = 0, fall = 0; if (c > 0) { up = steep * (Math.sqrt(c * c + 14400) - 120); fall = steep * (Math.sqrt(c * c + 250000) - 500); } const q = c * c * (c > 0 ? 1 : 0) + 100, w = g * g * g / (q * q * q); ws += w; hi += w * (top + .3 + up); lo += w * (top - fall); lvs += w * lv; flat = Math.max(flat, 1 - smooth(0, 150, c)); { const m = smooth(850, 85, d); green = green + m - green * m; } }
     }
     if (ws > 0) { hi = hi / ws + T; lo = lo / ws - T; } else { hi = 1e9; lo = -1e9; }
     let h;
     if (L > 0) {
-      const ramp = L / (L + .22) * 1.22, am = (rough * .34 + 7 + lie4[1] * .03) * smooth(0, .4, L), floor = 14 * L, H = hills(S, scale, am);
-      const up = (lie4[1] + 2.5) * ramp + H * am, e = up - floor; h = floor + (e + Math.sqrt(e * e + 16 * L)) * .5;
+      const ramp = L / (L + .22) * 1.22, am = (rough * .05 + 7) * smooth(0, .4, L), floor = 14 * L, H = hills(S, scale, am);
+      let E = 0, G = 0; if (S.relief && scale < 5000) { slopes(S, x, y, z, s4); E = s4[0] * (scale > 0 ? smooth(3, 6.5, 8000 / scale) : 1) * smooth(0, .4, L); G = gullies(x, y, z, s4[1], s4[2], s4[3], s4[4], scale) * smooth(0, .4, L) * (1 - flat); }
+      const up = (lie4[1] + 2.5) * ramp + H * am + E, whole = up, e = up - floor; h = floor + (e + Math.sqrt(e * e + 16 * L)) * .5;
       // the valley's walls keep something of the ridges and gullies of the hills they are cut into
-      if (hi < 1e8) { const q = h - hi, k = (.3 + Math.min(110, Math.max(0, hi - lo) * .2)) * Math.min(1, L * 6); h -= (q + Math.sqrt(q * q + k * k)) * .5; const w = Math.min(q, hi - lo); if (w > 0) h -= w * .42 * clamp(.5 - H, 0, 1.1); }
-      if (lo > -1e8) { const l = lo > 0 ? lo * smooth(0, .03, L) : lo, q = l - h, k = (.3 + Math.min(110, Math.max(0, hi - lo) * .2)) * Math.min(1, L * 6); h += (q + Math.sqrt(q * q + k * k)) * .5; }
+      if (hi < 1e8) { h = least(h, hi, (.3 + Math.min(260, Math.max(0, hi - lo) * .4)) * Math.min(1, L * 6)); }
+      if (lo > -1e8) { const l = lo > 0 ? lo * smooth(0, .03, L) : lo; h = -least(-h, -l, (.3 + Math.min(260, Math.max(0, hi - lo) * .4)) * Math.min(1, L * 6)); }
+      // gullies and spurs come last, or the valley's walls would be bare of them; they never cut lower than the water they run to
+      if (G) { G *= 1 + .8 * smooth(20, 400, whole - h); if (G < 0 && lo > -1e8) { const room = Math.max(0, h - lo) * .8; G = room * G / (room - G + 1e-9); } h += G; }
+      // meadows: what lies hardly higher than the water beside it
+      if (green > 0) { const a = (3 + 5 * green) * (.8 + .6 * (uneven - 1 + broken * .8)); valley = a <= 0 ? 0 : green * smooth(a * 1.7, a * .1, h - lvs / ws - .8); }
       if (scale < 90) h += grain(S, x, y, z, scale) * smooth(0, .1, L) * (1 - .8 * flat) * .8;
       if (deep < 0 && lakeBank < 1e8) { h = lakeLevel - 14 * Math.min(1, -deep * 3); kind = 'lake'; }
     } else { h = -(lie4[2] + 3) * -L / (-L + .22) * 1.22; }
@@ -157,7 +171,7 @@ export class Land {
         const ax = pts[o] - x, ay = pts[o + 1] - y, az = pts[o + 2] - z, bx = pts[o + 3] - pts[o], by = pts[o + 4] - pts[o + 1], bz = pts[o + 5] - pts[o + 2], l2 = bx * bx + by * by + bz * bz; let t = -(ax * bx + ay * by + az * bz) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t; { const cx = ax + bx * t, cy = ay + by * t, cz = az + bz * t, g = reach + Math.sqrt(l2) * .10; const c2 = cx * cx + cy * cy + cz * cz; if (c2 > g * g) { const m = (Math.sqrt(c2) - g) * R_M + bm * 6 + 45; if (m < sure) sure = m; continue; } }
         const q = this.piece(j), n = q.length / 5 - 1; let bd = 1e9, bi = 0, bt = 0;
         for (let i = 0, o = 0; i < n; i++, o += 5) { const ax = q[o] - x, ay = q[o + 1] - y, az = q[o + 2] - z, bx = q[o + 5] - q[o], by = q[o + 6] - q[o + 1], bz = q[o + 7] - q[o + 2]; let t = -(ax * bx + ay * by + az * bz) / (bx * bx + by * by + bz * bz); t = t < 0 ? 0 : t > 1 ? 1 : t; const cx = ax + bx * t, cy = ay + by * t, cz = az + bz * t, d = cx * cx + cy * cy + cz * cz; if (d < bd) { bd = d; bi = i; bt = t; } }
-        const d = Math.sqrt(bd) * R_M, oq = bi * 5, hw = q[oq + 4] + (q[oq + 9] - q[oq + 4]) * bt, lv = q[oq + 3] + (q[oq + 8] - q[oq + 3]) * bt, bank = bankOf(hw), slope = bank * 2.5, edge = d - hw;
+        const d = Math.sqrt(bd) * R_M, oq = bi * 5, hw = q[oq + 4] + (q[oq + 9] - q[oq + 4]) * bt, lv = q[oq + 3] + (q[oq + 8] - q[oq + 3]) * bt, bank = bankOf(hw), slope = bankWide(hw), edge = d - hw;
         if (edge < best) { best = edge; FC.r = r; FC.j = j; FC.u = k + (bi + bt) / n; FC.d = d; FC.half = hw; FC.level = lv; const l = 1 / (Math.sqrt((q[oq + 5] - q[oq]) ** 2 + (q[oq + 6] - q[oq + 1]) ** 2 + (q[oq + 7] - q[oq + 2]) ** 2) || 1); FC.tx = (q[oq + 5] - q[oq]) * l; FC.ty = (q[oq + 6] - q[oq + 1]) * l; FC.tz = (q[oq + 7] - q[oq + 2]) * l; }
         const show = scale > 0 ? smooth(1.3, .3, scale / hw) : 1; if (show <= 0) continue;
         if (L > 0) { const lack = lv + bank - h; if (lack > 0) { let near = smooth(hw * 5 + 32, slope + 1, edge) * show * smooth(0, .12, L); if (bt === 0 && bi === 0 || bt === 1 && bi === n - 1) { const e = q[oq + 5] - q[oq], f = q[oq + 6] - q[oq + 1], g = q[oq + 7] - q[oq + 2], t = ((x - q[oq]) * e + (y - q[oq + 1]) * f + (z - q[oq + 2]) * g) / (e * e + f * f + g * g), past = (t < 0 ? -t : t - 1) * Math.sqrt(e * e + f * f + g * g) * R_M; near *= Math.max(0, 1 - past / (4 + .5 * d)); } if (h + lack * near > bed) bed = h + lack * near; } }
@@ -226,7 +240,7 @@ export class Land {
     const wide = new Uint8Array(C); for (let c = 0; c < C; c++) for (let i = A.start[c]; i < A.start[c + 1]; i++) if (cell[A.list[i]]) { wide[c] = 1; break; }
     const same = (r, q) => { if (r.length !== q.length) return false; for (let i = 0; i < r.length; i++) { const a = r[i] * STRIDE, b = q[i] * STRIDE; for (let e = 0; e < STRIDE; e++) if (Math.abs(R.data[a + e] - Q.data[b + e]) > LITTLE[e]) return false; const g = r[i] / (M + 1) | 0, h = q[i] / (M + 1) | 0; if (Math.abs(R.amp[r[i]] - Q.amp[q[i]]) > .05 || Math.abs(R.waves[g] - Q.waves[h]) > 1e-9 || R.cellOf[g] !== Q.cellOf[h] || Math.abs(R.fall[r[i] * 2] - Q.fall[q[i] * 2]) > .02 || Math.abs(R.fall[r[i] * 2 + 1] - Q.fall[q[i] * 2 + 1]) > .02) return false; } return true; };
     const near = (L, i, a, G, j, b, k) => { const x = L.list.subarray(L.start[i], L.start[i + 1]), y = G.list.subarray(G.start[j], G.start[j + 1]); if (x.length !== y.length) return false; for (let e = 0; e < x.length; e++) for (let d = 0; d < k; d++) if (Math.abs(a[x[e] + d] - b[y[e] + d]) > (d < 3 ? 1e-9 : .004)) return false; return true; };
-    for (let p = 0; p < out.length; p++) { const f = Math.floor(p / (N * N)), j = Math.floor(p / N) % N, i = p % N, c = (f * grid.n + Math.floor(j / PATCH)) * grid.n + Math.floor(i / PATCH); if (wide[c] || !same(R.list.subarray(R.start[p], R.start[p + 1]), Q.list.subarray(Q.start[p], Q.start[p + 1])) || !near(R.near, p, R.spot, Q.near, p, Q.spot, 3) || R.near.start[p] < R.near.start[p + 1] && Math.abs(R.padUp[R.near.list[R.near.start[p]] / 3] - Q.padUp[Q.near.list[Q.near.start[p]] / 3]) > .02 || !near(R.lakeNear, p, R.lakes, Q.lakeNear, p, Q.lakes, 5)) out[p] = 1; }
+    for (let p = 0; p < out.length; p++) { const f = Math.floor(p / (N * N)), j = Math.floor(p / N) % N, i = p % N, c = (f * grid.n + Math.floor(j / PATCH)) * grid.n + Math.floor(i / PATCH); if (wide[c] || !sameSlopes(A, B, f, i, j, PATCH) || !same(R.list.subarray(R.start[p], R.start[p + 1]), Q.list.subarray(Q.start[p], Q.start[p + 1])) || !near(R.near, p, R.spot, Q.near, p, Q.spot, 3) || R.near.start[p] < R.near.start[p + 1] && Math.abs(R.padUp[R.near.list[R.near.start[p]] / 3] - Q.padUp[Q.near.list[Q.near.start[p]] / 3]) > .02 || !near(R.lakeNear, p, R.lakes, Q.lakeNear, p, Q.lakes, 5)) out[p] = 1; }
     return out;
   }
 }

@@ -75,7 +75,8 @@ function roads(L, sites) {
       if (done.has(p.key)) continue; done.add(p.key); o.km += p.len / 1000; let up = null, near = null, ahead = null, place = null;
       for (let s = p.s + .75; s < p.s + p.len; s += 1.5) {
         wayAt(w, s, at); n++; if (at.kind) { up = near = ahead = null; continue; } L.water(...at.dir, W); if (W.kind) o.wet++;
-        const side = W.reach >= 0 && W.bank < 6 ? Math.sign(dot(cross(W.dir, sub(at.dir, L.along(W.reach, W.u))), at.dir)) * (W.reach + 1) : 0; if (side && near === -side) o.cuts++; near = side || null;
+        // (round a spring, u = 0, one may walk without crossing anything)
+        const side = W.reach >= 0 && W.bank < 6 && W.u > 0 ? Math.sign(dot(cross(W.dir, sub(at.dir, L.along(W.reach, W.u))), at.dir)) * (W.reach + 1) : 0; if (side && near === -side) o.cuts++; near = side || null;
         const by = X.some(c => Math.abs(c.s - s) < c.length / 2 + 45); if (!by && Math.abs(W.height - at.up) > .5) o.off++; if (up !== null && !by) { const g = Math.abs(at.up - up) / 1.5; if (g > .25) o.steep++; o.steepest = Math.max(o.steepest, r2(g)); } up = at.up;
         if (Math.round((s - p.s) / 1.5) % 6 === 0) { const d = [...at.ahead]; const shore = w.crossings.some(c => c.sea && (Math.abs(c.s - s) < 60 || Math.abs(c.s + c.length - s) < 60)); if (ahead && !shore && dot(d, ahead) < .5) o.corners++; ahead = d; if (Math.round((s - p.s) / 1.5) % 24 === 0) pts.push([...at.dir, p.key, w]); }
       }

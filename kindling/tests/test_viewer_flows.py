@@ -21,6 +21,9 @@ def test_roads_and_loads(tmp_path):
     got = json.loads(p.stdout.splitlines()[-1])
     assert got["roads"] > 0 and got["carts"] > 100
     assert got["boats aground"] <= got["boats"] * .002
+    # and over all the years no road appears or vanishes at one blow, nor depends on what was looked at before
+    p = subprocess.run(["node", HERE / "picture/flows.mjs", rec], capture_output=True, text=True, timeout=900)
+    assert p.returncode == 0, p.stdout + p.stderr[-2000:]
 
 
 def test_no_code_behind_a_comment():

@@ -33,39 +33,38 @@ void main() {
 /** How much of a pixel is covered at y pixels from the middle of a strip that is `wide` pixels from middle to its outermost edge. */
 const COVER = 'float strip(vec2 q) { return sat(q.y - abs(q.x)); }';
 
-/** Trodden earth: the roads between towns, from orbit a hair, from the ground two ruts. */
-export const ROAD_VERT = lineVert('out vec4 vR; out float vHalf, vHome;', `half_ = Q.x; vHome = R.w; lean = side < 0. ? R.x : R.y; vR = vec4(Q.yzw, R.z); vHalf = half_;
-  float thin = half_ * M / (.75 * px); vR.x *= pow(min(1., thin), .42) * vFace * mix(1., 1. - Q.w, smoothstep(.8, 1.8, thin));      // too thin to see: paler, not wider. A bridge is built by region.js as soon as it can be seen`);
+/** Trodden earth: the roads between towns, from orbit a hair, from the ground two ruts. Each side has its own edge, for where two roads run
+ *  side by side they are one: layers/flows.js `beside` lets each reach to the middle between them. Q.x holds the half width and both. */
+export const EDGE = { none: 127, pack: (half, l, r) => half + 8 * (l + 128 * r), of: e => Math.max(0, Math.min(126, Math.round((e + 4) * 16))) };
+export const ROAD_VERT = lineVert('out vec4 vR, vE; out vec2 vW, vJ; out float vHalf, vHome, vM;', `float code = floor(Q.x / 8.); vHalf = Q.x - code * 8.; vec2 e = vec2(mod(code, 128.), floor(code / 128.)); vJ = step(e, vec2(126.5)); vec2 hs = max(vHalf + (e / 16. - 4.) * vJ, .2);
+  half_ = side < 0. ? hs.x : hs.y; vE = vec4(hs, 0., 0.); vW = max(hs * M, .75 * px) / px + .5; vHome = R.w; lean = (side < 0. ? R.x : R.y) * half_ / vHalf; vR = vec4(Q.yzw, R.z);
+  float thin = vHalf * M / (.75 * px); vR.x *= pow(min(1., thin), .42) * vFace * mix(1., 1. - Q.w, smoothstep(.8, 1.8, thin)); vM = side * max(half_, .75 * px / M) + side * .5 * px / M;      // too thin to see: paler, not wider. A bridge is built by region.js as soon as it can be seen`);
 export const ROAD_FRAG = white(`precision highp float; ${NOISE_GLSL}${SMALL}${LIGHT_GLSL}${COVER}${FLAT}
-in vec2 vQ; in vec3 vRel, vD; uniform float uOpen; in vec4 vR; in float vS, vFace, vHalf, vHome;       // vR: strength, how trodden, deck, snow | metres to the town it begins at
+in vec2 vQ, vW, vJ; in vec3 vRel, vD; uniform float uOpen; in vec4 vR, vE; in float vS, vFace, vHalf, vHome, vM;       // vR: strength, how trodden, deck, snow | metres to the town it begins at | metres from the middle; how far it goes there, and whether another road goes on
 void main() {
-  float near = smoothstep(2.5, 9., vQ.y), x = vQ.x / max(vQ.y - .5, .5), m = x * vHalf, fm = fwidth(m), fine = near * smoothstep(1.3, .4, fwidth(vS)), n = noise(vec3(vS * .11, m * .45, 3.)).w, n2 = noise(vec3(vS * .73, m * 1.3, 9.)).w, y = abs(m + n * .35 * fine);
-  float edge = mix(strip(vQ), smoothstep(vHalf + .1 + fm * .5, vHalf - .75 - fm * .5, y + n2 * .35 * fine), near);
+  bool left = vQ.x < 0.; float w = (vW.x + vW.y) * .5, h = left ? vE.x : vE.y, joined = left ? vJ.x : vJ.y, near = smoothstep(2.5, 9., w), m = vM, fm = fwidth(m), fine = near * smoothstep(1.3, .4, fwidth(vS)), n = noise(vec3(vS * .11, m * .45, 3.)).w, n2 = noise(vec3(vS * .73, m * 1.3, 9.)).w, y = abs(m + n * .35 * fine);
+  float edge = mix(strip(vec2(vQ.x, left ? vW.x : vW.y)), smoothstep(h + .1 + fm * .5, h - .75 - fm * .5, y + n2 * .35 * fine), near);
   vec3 col = mix(vec3(.64,.53,.385), vec3(.72,.62,.475), vR.y);
-  col = mix(vec3(.36,.255,.175), col, .25 + .75 * smoothstep(1.1, 4., vQ.y));                      // a hair of it is drawn darker, or it is lost on dry ground
-  float shoulder = near * smoothstep(vHalf - .95, vHalf - .25, y); col = mix(col, vec3(.50,.42,.29), .45 * shoulder);
-  float rut = smoothstep(.42, .10, abs(y - 1.2)) , grass = smoothstep(.55, .1, y) * (1. - vR.y);
+  col = mix(vec3(.36,.255,.175), col, .25 + .75 * smoothstep(1.1, 4., w));                      // a hair of it is drawn darker, or it is lost on dry ground
+  float shoulder = near * smoothstep(h - .95, h - .25, y) * (1. - joined); col = mix(col, vec3(.50,.42,.29), .45 * shoulder);
+  float rut = smoothstep(.42, .10, abs(y - 1.2)) , grass = smoothstep(.55, .1, y) * (1. - vR.y) * (1. - max(vJ.x, vJ.y));
   col *= 1. - near * (.17 * rut * smoothstep(1.6, .5, fm) - .05 * n2 * fine); col = mix(col, vec3(.53,.52,.36), near * grass * smoothstep(1.6, .5, fm) * (.45 + .3 * n2 * fine)); col = mix(col, vec3(.90,.91,.92), smoothstep(.40, .60, vR.w) * .7);
   float a = edge * vR.x * mix(1., .93, near) * (1. - uOpen * smoothstep(9., 1., vHome));             // close by, it runs out into the square of the town
   gl_FragColor = vec4(haze(light(col, vD, vD, 1.), vRel, vD, 1.), 1.) * a;
 }`);
 
-/** Trade, drawn on the map: a fine line of ink in the dyes of the two towns, exactly on the road that the loads take. */
-export const TRADE_VERT = lineVert('out vec2 vT; out vec3 vC; out float vDay;', `vT = vec2(Q.x * vFace, Q.y); vC = mix(folkDye(R.x), folkDye(R.y), Q.z); vDay = dayAt(d); half_ = (.5 + .55 * Q.y) * px / M;`);
-export const TRADE_FRAG = white(`precision highp float; ${SMALL}${COVER}${FLAT} uniform float uTrade; in vec2 vQ, vT; in vec3 vC, vRel, vD; in float vS, vFace, vDay;
+/** Trade, drawn on the map: a fine line of ink in the dyes of the two towns, exactly on the road that the loads take, and on it the loads
+ *  themselves, short pale stitches that run along the line, more of them where more is carried; by night they are lanterns. A stitch has its
+ *  place by the hour alone: nothing here is summed up while one looks on. Farther out there are half as many, faded over as one goes. */
+export const TRADE_VERT = lineVert('out vec2 vT; out vec3 vC; out float vDay, vInk; flat out vec3 vL;', `vT = vec2(Q.x * vFace, Q.y); vL = vec3(Q.w, R.zw); vC = mix(folkDye(R.x), folkDye(R.y), Q.z); vDay = dayAt(d); vInk = .5 + .55 * Q.y; half_ = 1.7 * px / M;`);
+export const TRADE_FRAG = white(`precision highp float; ${SMALL}${COVER}${FLAT} uniform float uTrade, uTime; uniform vec3 uStitch; in vec2 vQ, vT; in vec3 vC, vRel, vD; in float vS, vFace, vDay, vInk; flat in vec3 vL;       // vL: share of places taken there, back, seed
+float stitches(float period, float way, float share, float mpp) { float x = vS / period - way * (uTime / 6. + vL.z * 7.), i = floor(x), there = step(hash1(mod(i, 4096.) * 1.7 + vL.z * 57. + way * 3.), share), u = abs(x - i - .5) * period / mpp; return there * sat(5. - u) * sat(1.25 + .5 - abs(vQ.x)); }
 void main() {
-  float a = strip(vQ) * vT.x * uTrade * mix(.42, .85, vT.y); vec3 day = mix(vC * .42, vec3(.17,.12,.13), .35), night = mix(vC, vec3(1.,.72,.40), .5) * .55;
-  gl_FragColor = vec4(mix(night, day, vDay), mix(.35, 1., vDay)) * a;
+  float a = sat(vInk + .5 - abs(vQ.x)) * vT.x * uTrade * mix(.42, .85, vT.y), mpp = max(fwidth(vS), 1e-3); vec3 day = mix(vC * .42, vec3(.17,.12,.13), .35), night = mix(vC, vec3(1.,.72,.40), .5) * .55;
+  vec4 ink = vec4(mix(night, day, vDay), mix(.35, 1., vDay)) * a;
+  float go = max(stitches(uStitch.x, 1., vL.x, mpp), stitches(uStitch.x, -1., vL.y, mpp)), on = max(stitches(uStitch.x * 2., 1., vL.x, mpp), stitches(uStitch.x * 2., -1., vL.y, mpp)), b = mix(go, on, uStitch.y) * uStitch.z * vT.x;
+  vec4 pale = vec4(mix(vec3(1.,.80,.48), mix(vC, vec3(.99,.94,.82), .8), vDay), mix(.6, 1., vDay)); gl_FragColor = ink * (1. - b) + pale * b;
 }`);
-
-/** A load on its way, while a cart would be too small to see: a small bright knot by day, a lantern by night. */
-export const LOAD_VERT = `${SMALL}${LIGHT_GLSL}
-in vec4 aAt, aC; uniform float uPx; uniform vec3 uEye; out vec2 vQ; flat out vec4 vC; flat out float vDay;       // place relative to the eye, px | colour, strength
-void main() { vec3 d = normalize(uEye + aAt.xyz); float dist = length(aAt.xyz); vDay = dayAt(d); vC = aC; vC.a *= smoothstep(.02, .10, dot(d, -aAt.xyz / dist)); vQ = position.xy * 2. * 5.; vec3 rel = aAt.xyz * .988 + (uRight * position.x + uUp * position.y) * 2. * 5. * uPx * dist * .988; gl_Position = vC.a <= .01 ? vec4(2., 2., 2., 1.) : projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.); }`;
-export const LOAD_FRAG = white(`precision highp float; ${SMALL}${FLAT} in vec2 vQ; flat in vec4 vC; flat in float vDay;
-void main() { float r = length(vQ), dark = 1. - vDay, core = smoothstep(1.55, .75, r), rim = smoothstep(2.5, 1.5, r), glow = max(0., 1. - r / 5.); glow *= glow;
-  vec3 day = mix(vC.rgb * .45, mix(vC.rgb, vec3(1.,.95,.82), .72), core), night = vec3(1.,.80,.50) * core * 1.1 + vec3(1.,.55,.22) * glow * .55;
-  gl_FragColor = mix(vec4(night, core * .5), vec4(day * rim, rim) * .92, vDay) * vC.a; }`);
 
 /** Carts and boats, in true metres, seen through whatever stands before them. */
 export const ROLL_VERT = `#define M ${M.toExponential(9)}
@@ -159,8 +158,8 @@ void main() {
     float R = .22 + .62 * open, spokes = pow(.5 + .5 * cos(th * 12. + seed * 6.), 5.);
     a = ring(r, R, fine + aa * .5) * .9 + ring(r, R * .62, fine * .8 + aa * .5) * .5 + spokes * smoothstep(R, R * .55, r) * smoothstep(R * .22, R * .4, r) * .75 + smoothstep(.12, .05, r) * .9; a *= pow(1. - age, .8);
     c = mix(c, vec3(1.,.93,.72), .35 * spokes + smoothstep(.12, .0, r)); glow = .9;
-  } else if (k == 1) {                          // the ground shakes: rings run outwards for as long as you look
-    float z = 0.; for (int i = 0; i < 4; i++) { float p = fract(uTime * .30 + float(i) * .25); z += ring(r * (1. + n * .05), p, min(.0035, fine * .4) + aa * .4) * (1. - p) * (1. - p); }                // fine lines of ink: broad ones lay like a stain on land and sea
+  } else if (k == 1) {                          // the ground shakes: small rings run outwards for as long as you look
+    float z = 0.; for (int i = 0; i < 3; i++) { float p = fract(uTime * .30 + float(i) / 3.); z += ring(r * (1. + n * .05), p * .96, 1.05 / vC.w) * smoothstep(1., .55, p); }                // fine lines of ink: broad ones lay like a stain on land and sea
     float crack = smoothstep(min(.05, fine * 1.2) + aa, .0, abs(noise(vec3(vQ * 1.6, seed * 9. + 2.)).w)) * smoothstep(.26, .06, r); a = max(z, crack * .6) * (1. - age * .8); c = mix(vec3(.20,.13,.13), vec3(.62,.24,.14), smoothstep(.3, 0., r)); glow = .15;
   } else if (k == 2) {                          // fire: a ragged burnt patch with a living edge
     float R = .25 + .55 * sqrt(age), e = r + n * .30 + n2 * .16, burnt = smoothstep(R + .02, R - .22, e) * (.86 + .3 * n2 + .2 * n3); float edge = ring(e, R - .03, .05 + aa) * (1. - age) * sat(.62 + n3 * .9);

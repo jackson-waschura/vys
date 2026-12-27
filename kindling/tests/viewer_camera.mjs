@@ -50,17 +50,17 @@ const say = (what, x) => console.log(`${what.padEnd(62)}${x}`);
 
 // ---- one finger ----
 {
-  let worst = 0, held = 0, events = 0, back = 0, leap = 0, slipped = 0; const hilly = [];
+  let worst = 0, held = 0, events = 0, back = 0, leap = 0, slipped = 0, bend = 0; const hilly = [];
   for (let i = 0; i < N; i++) {
     const km = height(), flat = i % 3 === 0, rig = rigOn(flat ? smoothBall : planet()); rig.jump({ dir: start(km), height_km: km, heading: between(-3, 3), tilt: rnd() < .4 ? between(0, 80) * DEG : undefined }); rig.sim.frame(1 / 60, 3);
-    const path = wander(), tilt = Math.cos(rig.tilt()), [p0] = path; rig.sim.down(...p0); let was = frame(rig), last = p0, H0 = null, lift = rig.lift, ground = rig.ground;
+    const path = wander(), tilt = Math.cos(rig.tilt()), [p0] = path; rig.sim.down(...p0); let was = frame(rig), last = p0, H0 = null, lift = rig.lift, ground = rig.ground, bow = rig.bow || 0;
     const step = q => {
       rig.sim.move(...q); if (rnd() < .7) rig.sim.frame(); events++; sane(rig, 'drag');
       if (rig.hold) { if (rig.hold === H0) { const [x, y] = pixel(rig, H0.dir, H0.r); worst = Math.max(worst, Math.hypot(x - q[0], y - q[1])); held++; } } else slipped++;
       // no leap: the view turns by no more than the steepest ground that can be held asks for
-      const now = frame(rig), px = Math.hypot(q[0] - last[0], q[1] - last[1]) + .01, most = px * rig.per() / DEG / tilt * 9 + .02 + 2 * Math.abs(rig.lift - lift) / rig.dist / DEG + 9 * Math.abs(rig.ground - ground) / DEG; lift = rig.lift; ground = rig.ground; leap = Math.max(leap, apart(was, now) / most); was = now; last = q;
+      const now = frame(rig), px = Math.hypot(q[0] - last[0], q[1] - last[1]) + .01, most = px * rig.per() / DEG / tilt * 9 + .02 + 2 * Math.abs(rig.lift - lift) / rig.dist / DEG + 9 * Math.abs(rig.ground - ground) / DEG + 2 * Math.abs(rig.bow - bow) / DEG; bend = Math.max(bend, Math.abs(rig.bow - bow) / DEG / px); lift = rig.lift; ground = rig.ground; bow = rig.bow; leap = Math.max(leap, apart(was, now) / most); was = now; last = q;
     };
-    rig.sim.move(...path[1]); H0 = rig.hold; lift = rig.lift; was = frame(rig); last = path[1];
+    rig.sim.move(...path[1]); H0 = rig.hold; lift = rig.lift; bow = rig.bow; was = frame(rig); last = path[1];
     for (const q of path.slice(2)) step(q);
     const first = rig.hold === H0 && H0;
     if (first) {                                                // and back the way it came, to where the ground was taken hold of
@@ -73,7 +73,7 @@ const say = (what, x) => console.log(`${what.padEnd(62)}${x}`);
   say('  held ground is off the finger by at most', `${worst.toExponential(1)} px`);
   say('  there and back again misses by at most', `${back.toExponential(1)} px or degrees`); hilly.sort((a, b) => a - b);
   say('  the same over hills: half of them, 95 %, all', [.5, .95, .9999].map(q => hilly[Math.floor(q * hilly.length)].toPrecision(2)).join(', '));
-  say('  largest turn in one step, of what the finger may ask', leap.toFixed(2));
+  say('  largest turn in one step, of what the finger may ask', leap.toFixed(2)); say('  hills in the way change the tilt by at most', bend.toFixed(2) + ' degrees a pixel');
   assert.ok(worst < .5); assert.ok(back < .001); assert.ok(hilly[Math.floor(hilly.length * .95)] < 1); assert.ok(leap < 1); assert.ok(held > events * .5);
 }
 

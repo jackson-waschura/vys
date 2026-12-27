@@ -6,14 +6,16 @@
 //   trail  between two such places: straight where the ground is easy, else sought over points 50 m apart, winding up a slope
 // It keeps out of water, crosses rivers square and seldom, and where it must cross the sea it says so.
 import { dirs, faceCoords } from '../grid.js';
-import { M, PER, PATCH, METRE, patchAt, cut, bankOf } from './rivers.js';
-import { hash, clamp, smooth } from './noise.js';
+import { M, PER, PATCH, METRE, patchAt, cut, bankWide } from './rivers.js';
+import { cellAt } from './shape.js';
+import { hash, noise, clamp, smooth } from './noise.js';
 import { newWater } from './land.js';
 
+const WORN = .7;                                     // how much dearer some ground is than other for no visible reason: so ways that go nearly the same way choose the very same one
 const K = 8, FINE = 16, R_M = 1 / METRE, v = new Float64Array(3), q8 = new Float64Array(8), wat = newWater(), wat2 = newWater();
 export const LAND = 0, DECK = 1, SEA = 2;
-/** Metres from the middle of a river to where the road over it leaves the ground: for a bridge the top of the bank; to a ferry it runs down to the water. */
-const across = G => G.kind === 'ferry' ? G.half + 1 : G.span;
+/** Metres from the middle of a river to where the road over it leaves the ground: for a bridge the top of the bank; to a ford or a ferry it runs down to the water. */
+const across = G => G.kind === 'bridge' ? G.span : G.half + 1.7;
 const FORD = 3, BRIDGE = 26;                         // half widths in metres up to which one wades, or builds
 const EASY = .075;                                   // a rise of 7.5 in 100 doubles the price of a stretch
 const dist = (a, b) => Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2) * R_M;
@@ -21,7 +23,7 @@ const unit = (x, y, z) => { const l = 1 / Math.sqrt(x * x + y * y + z * z); retu
 const mid = (a, b) => unit(a.x + b.x, a.y + b.y, a.z + b.z), part = (a, b, t) => unit(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
 /** 1 straight on .. -1 straight back, on the way a - b - c. */
 const onward = (a, b, c) => { const x = b.x - a.x, y = b.y - a.y, z = b.z - a.z, u = c.x - b.x, v = c.y - b.y, w = c.z - b.z; return (x * u + y * v + z * w) / (Math.sqrt((x * x + y * y + z * z) * (u * u + v * v + w * w)) || 1); };
-const steep = g => (g = Math.abs(g), Math.min(40, (g / EASY) ** 2) + (g > .24 ? (g - .24) * 400 : 0));        // a cliff only where there is truly nothing else
+const steep = g => (g = Math.abs(g), Math.min(40, (g / EASY) ** 2) + (g > .16 ? (g - .16) * 600 : 0));        // a cliff only where there is truly nothing else
 /** Price of a turn, 0 straight on .. 2 straight back. */
 const bend = t => 120 * t * t + (t > .8 ? 4000 * (t - .8) : 0) + (t > 1.4 ? 12000 : 0);
 class Heap {                                         // least first; ties in the order they came
@@ -68,7 +70,9 @@ export class Roads {
     if (p.next) return p.next; const N = this.N, out = []; const { f, a, b } = faceCoords(p.x, p.y, p.z); let i, j, F = f;
     if (p.id < this.S) { F = Math.floor(p.id / (N * N)); i = p.id % N; j = Math.floor(p.id / N) % N; } else { i = clamp(Math.floor((a + 1) * N / 2), 0, N - 1); j = clamp(Math.floor((b + 1) * N / 2), 0, N - 1); }
     for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { if (!di && !dj && p.id < this.S) continue; const id = this.at(F, i + di, j + dj, N); if (id !== p.id && !out.includes(id)) out.push(id); }
-    return p.next = out;
+    if (p.id < this.S) return p.next = out;
+    // from a town not past one place to another behind it: two such roads would run side by side
+    const l = out.map(id => this.node(id)).filter(q => !q.shut).map(q => ({ q, d: dist(p, q) })).sort((a, b) => a.d - b.d); return p.next = l.filter(({ q }, i) => !l.some(({ q: r, d }, j) => j < i && d > 60 && q.sea === r.sea && onward(p, r, { x: r.x + q.x - p.x, y: r.y + q.y - p.y, z: r.z + q.z - p.z }) > .82)).map(e => e.q.id);
   }
   /** Number of the square (i, j) on a face cut into N x N, also when that lies over the edge. */
   at(F, I, J, N) { if (I >= 0 && J >= 0 && I < N && J < N) return (F * N + J) * N + I; dirs(F, -1 + (I + .5) * 2 / N, -1 + (J + .5) * 2 / N, v); const g = faceCoords(v[0], v[1], v[2]); return (g.f * N + clamp(Math.floor((g.b + 1) * N / 2), 0, N - 1)) * N + clamp(Math.floor((g.a + 1) * N / 2), 0, N - 1); }
@@ -80,22 +84,23 @@ export class Roads {
     if (lo.sea && hi.sea) { l.cost = len * 1.15; return l; } if (lo.sea !== hi.sea) { const h = Math.max(lo.h, hi.h); l.cost = len * 1.3 + 5000 + 20 * h; l.shore = true; if (h > 260) l.cost = Infinity; return l; }
     const P = this.P, s = patchAt(land.grid, g.x, g.y, g.z); P[0] = lo.x; P[1] = lo.y; P[2] = lo.z; P[3] = hi.x; P[4] = hi.y; P[5] = hi.z; let hits = 0, hr = 0, hk = 0;
     if (!(lo.free > len || hi.free > len)) for (let i = R.start[s]; i < R.start[s + 1]; i++) { const j = R.list[i], r = Math.floor(j / (M + 1)), k = j % (M + 1); if (k >= R.mouth[r]) continue; const o = (r * PER + k + 1) * 3; for (let e = 0; e < 6; e++) P[6 + e] = R.pts[o + e]; if (cut(P, 0, 6)) { hits++; hr = r; hk = k; } }
-    if (hits > 1) return l; let c = len * (1.02 + .10 * hash(lo.id, hi.id) + .35 * (1 - (lo.valley + hi.valley) / 2)), h0 = lo.h;
-    for (let i = 1; i <= 4; i++) { const t = i / 4, h = i === 4 ? hi.h : land.height(lo.x + (hi.x - lo.x) * t, lo.y + (hi.y - lo.y) * t, lo.z + (hi.z - lo.z) * t, 100); c += len / 4 * Math.min(6, steep((h - h0) / (len / 4)) * .5); h0 = h; }
-    if (hits) { const G = l.gate = this.gate(lo, hi, hr, hk); if (!G) return l; const [p0, p1] = G.over ? [G.p0, G.p1] : [G.p1, G.p0], t = Math.min(onward(lo, p0, G.c), onward(G.c, p1, hi)); if (t < -.1) return l; c += (G.kind === 'ford' ? 2200 : G.kind === 'bridge' ? 3500 + 90 * G.half : 9000) + 900 * (1 - t); }
+    if (hits > 1) return l; let c = len * (1.02 + .5 * hash(lo.id, hi.id) + .35 * (1 - (lo.valley + hi.valley) / 2)), h0 = lo.h;
+    for (let i = 1; i <= 4; i++) { const t = i / 4, h = i === 4 ? hi.h : land.height(lo.x + (hi.x - lo.x) * t, lo.y + (hi.y - lo.y) * t, lo.z + (hi.z - lo.z) * t, 100); c += len / 4 * Math.min(14, steep((h - h0) / (len / 4)) * .5); h0 = h; }
+    if (hits) { const G = l.gate = this.gate(lo, hi, hr, hk); if (!G) return l; const [p0, p1] = G.over ? [G.p0, G.p1] : [G.p1, G.p0], t = Math.min(onward(lo, p0, G.c), onward(G.c, p1, hi)); if (t < -.1) return l; for (const [T, o, e] of [[lo, hi, G.over ? G.p0 : G.p1], [hi, lo, G.over ? G.p1 : G.p0]]) if (T.id >= this.S) for (const id of this.around(T)) { const r = this.node(id); if (r !== o && !r.shut && !r.sea && dist(r, e) < 220 && dist(r, T) > 220) return l; }          // by way of that place, not close past it
+      c += (G.kind === 'ford' ? 2200 : G.kind === 'bridge' ? 3500 + 90 * G.half : 9000) + 900 * (1 - t); }
     l.cost = c; return l;
   }
   /** Where a road from a to b crosses reach r near its point k: at the head of a bend, where both banks lie open, or straight over a straight river. */
   gate(a, b, r, k) {
     const { land } = this, R = land.rivers, P = this.P, o = (r * PER + k + 1) * 3, s = (x0, x1, x2) => (a.y * b.z - a.z * b.y) * x0 + (a.z * b.x - a.x * b.z) * x1 + (a.x * b.y - a.y * b.x) * x2, s0 = s(R.pts[o], R.pts[o + 1], R.pts[o + 2]), s1 = s(R.pts[o + 3], R.pts[o + 4], R.pts[o + 5]), du = M / R.waves[r], last = R.end[r] >= 2 ? R.mouth[r] - 1 : M - .8; let u0 = k + s0 / (s0 - s1), best = 1e9, bu = -1;
-    // a town has one crossing beside it, for all its roads
-    for (const p of [a, b]) if (p.id >= this.S && p.id < this.S + land.grid.C * 3) { const e = (p.id - this.S) * 3; if (R.spotOn[e] === r && Math.abs(u0 - R.spotOn[e + 1]) < 1.3) { u0 = R.spotOn[e + 1] + 90 / R.len[r] * M; break; } }
+    // a place for a town has one crossing beside it, for all its roads and for those that only come by
+    { const c0 = cellAt(land.grid, R.pts[o], R.pts[o + 1], R.pts[o + 2]), nbr = land.grid.nbr; let near = 1.3, at = -1; for (let q = -1; q < 4; q++) for (let e = (q < 0 ? c0 : nbr[c0 * 4 + q]) * 9, n = 0; n < 3; n++, e += 3) if (R.spotOn[e] === r) { const d = Math.abs(u0 - R.spotOn[e + 1]); if (d < near) { near = d; at = R.spotOn[e + 1]; } } if (at >= 0) u0 = at + 90 / R.len[r] * M; }
     const amp = R.amp[r * (M + 1) + k]; for (let i = -16; i <= 16; i++) { const u = u0 + i / 16 * Math.min(1, du * .75); if (u < .8 || u > last) continue; const c = Math.abs(i) / 16 * 20 + (1 - Math.abs(Math.sin(land.phase(r, u)))) * amp; if (c < best) { best = c; bu = u; } } if (bu < 0) return null;
     const swing = R.amp[r * (M + 1) + Math.floor(bu)]; land.along(r, bu, q8); const half = q8[7], level = q8[6], C = { x: q8[0], y: q8[1], z: q8[2] }; land.along(r, Math.min(M, bu + .003), q8); let tx = q8[0], ty = q8[1], tz = q8[2]; land.along(r, Math.max(0, bu - .003), q8); tx -= q8[0]; ty -= q8[1]; tz -= q8[2]; const l = 1 / Math.sqrt(tx * tx + ty * ty + tz * tz); tx *= l; ty *= l; tz *= l;
     const nx = C.y * tz - C.z * ty, ny = C.z * tx - C.x * tz, nz = C.x * ty - C.y * tx, over = (b.x - a.x) * nx + (b.y - a.y) * ny + (b.z - a.z) * nz >= 0;       // always from the right bank to the left; over: so is the way from a to b
-    const kind = half <= FORD ? 'ford' : half <= BRIDGE ? 'bridge' : 'ferry', span = half + bankOf(half) * 2.5 + 1.5, E = clamp(2 * (swing * 1.5 + half + 8), 2 * (span + 16), Math.max(260, 2 * (span + 16))) * METRE, go = s => unit(C.x + nx * s, C.y + ny * s, C.z + nz * s);
+    const kind = half <= FORD ? 'ford' : half <= BRIDGE ? 'bridge' : 'ferry', span = half + bankWide(half) + 1.5, E = clamp(2 * (swing * 1.5 + half + 8), 2 * (span + 16), Math.max(260, 2 * (span + 16))) * METRE, go = s => unit(C.x + nx * s, C.y + ny * s, C.z + nz * s);
     const bank = Math.max(...[-1, 1].map(s => { const p = go(s * span * METRE); return land.height(p.x, p.y, p.z); })), deck = kind === 'ford' ? level - .12 : kind === 'ferry' ? level + .25 : Math.max(bank + .15, level + 1.5 + half * .04);
-    return { id: 'g' + R.cellOf[r] + '/' + Math.round(bu * 1e6), reach: r, u: bu, kind, half, level, deck, span, c: C, n: [nx, ny, nz], p0: { ...go(-E), toward: C }, p1: { ...go(E), toward: C }, over };
+    return { id: 'g' + R.cellOf[r] + '/' + Math.round(bu * 1e6), reach: r, cell: R.cellOf[r], u: bu, kind, half, level, deck, span, c: C, n: [nx, ny, nz], p0: { ...go(-E), toward: C }, p1: { ...go(E), toward: C }, over };
   }
   /** A close look at a link that a road would really use: finds its trails, and what it truly costs. Is it any good? */
   sound(l) {
@@ -132,9 +137,9 @@ export class Roads {
   }
   /** The cheapest winding way inside an ellipse round both ends. */
   wind(a, b, far, shore) {
-    const { land } = this, N = this.N * FINE, room = far * 1.18 + 260, pts = new Map(), heap = new Heap(), { f, a: fa, b: fb } = faceCoords(a.x, a.y, a.z), i0 = clamp(Math.floor((fa + 1) * N / 2), 0, N - 1), j0 = clamp(Math.floor((fb + 1) * N / 2), 0, N - 1), g = 2 / N;
+    const { land } = this, N = this.N * FINE, room = far * 1.35 + 500, pts = new Map(), heap = new Heap(), { f, a: fa, b: fb } = faceCoords(a.x, a.y, a.z), i0 = clamp(Math.floor((fa + 1) * N / 2), 0, N - 1), j0 = clamp(Math.floor((fb + 1) * N / 2), 0, N - 1), g = 2 / N;
     const point = id => { let p = pts.get(id); if (p !== undefined) return p; const F = Math.floor(id / (N * N)), i = id % N, j = Math.floor(id / N) % N; dirs(F, -1 + (i + .5) * g, -1 + (j + .5) * g, v); p = { x: v[0], y: v[1], z: v[2] }; if (dist(a, p) + dist(p, b) > room) p = null; else { fill(p); if (p.wet) p = null; else { p.F = F; p.i = i; p.j = j; p.id = id; p.g = Infinity; } } pts.set(id, p); return p; };
-    const fill = p => { this.see(p); land.water(p.x, p.y, p.z, wat); p.h = wat.height; p.bank = wat.bank; p.wet = wat.kind !== '' || wat.bank < 6; p.reach = wat.reach; if (wat.reach >= 0 && wat.bank < 160) { land.along(wat.reach, wat.u, q8); p.side = (p.x - q8[0]) * (p.y * wat.dir[2] - p.z * wat.dir[1]) + (p.y - q8[1]) * (p.z * wat.dir[0] - p.x * wat.dir[2]) + (p.z - q8[2]) * (p.x * wat.dir[1] - p.y * wat.dir[0]) > 0; } };
+    const fill = p => { this.see(p); land.water(p.x, p.y, p.z, wat); p.h = wat.height; p.bank = wat.bank; p.wet = wat.kind !== '' || wat.bank < 6; p.reach = wat.reach; p.worn = 1 + WORN * clamp(noise(p.x * 1900, p.y * 1900, p.z * 1900) + .5, 0, 1.2); if (wat.reach >= 0 && wat.bank < 160) { land.along(wat.reach, wat.u, q8); p.side = (p.x - q8[0]) * (p.y * wat.dir[2] - p.z * wat.dir[1]) + (p.y - q8[1]) * (p.z * wat.dir[0] - p.x * wat.dir[2]) + (p.z - q8[2]) * (p.x * wat.dir[1] - p.y * wat.dir[0]) > 0; } };
     // may one step from p to q? Not over a brook that lies between them
     const free = (p, q, l) => { if (p.bank + q.bank > l + 4) return true; if (p.reach >= 0 && p.reach === q.reach && p.side !== q.side) return false; return p.bank > l || q.bank > l || this.dry(p, q, shore ? .02 : 3); };
     // heights between the points, each looked up once: on the same net twice as fine
@@ -147,14 +152,17 @@ export class Roads {
     const least = p => { const d = dist(p, B), e = Math.abs(p.h - B.h) / EASY; return e > d ? 2 * e : d + e * e / (d || 1); };       // no way can cost less: so steep a climb, or a longer way round
     const A = { ...a, g: 0, back: a.toward, F: f, i: i0, j: j0, id: -1 }, B = { ...b, g: Infinity, id: -2 }; fill(A); fill(B); heap.push(far, A); let count = 0;
     while (heap.size) {
-      const p = heap.pop(); if (p.done) continue; p.done = true; if (p === B) { const out = []; for (let q = B; ; q = q.back) { out.push({ x: q.x, y: q.y, z: q.z }); if (q === A) break; } const cost = B.g; return { p: this.ease(out.reverse(), shore), cost }; } if (++count > 2500) return null;
-      const go = (q, l) => { if (!q || q.done) return; let c = p.g + l * (1 + steep((q.h - p.h) / l)); if (c >= q.g) return; if (l > 30) c = p.g + climb(p, q, l); if (p.back) { const t = 1 - onward(p.back, p, q); c += 14 * t + 45 * t * t + (t > .6 ? (p === A ? 2500 : 500) * (t - .6) : 0); } if (q === B && b.toward) { const t = 1 - onward(p, B, b.toward); c += 14 * t + 45 * t * t + (t > .6 ? 2500 * (t - .6) : 0); } if (c < q.g && free(p, q, l)) { q.g = c; q.back = p; heap.push(c + 1.4 * least(q), q); } };
+      const p = heap.pop(); if (p.done) continue; p.done = true; if (p === B) { const out = []; for (let q = B; ; q = q.back) { out.push({ x: q.x, y: q.y, z: q.z }); if (q === A) break; } const cost = B.g; return { p: this.ease(out.reverse(), shore), cost }; } if (++count > 7000) return null;
+      const go = (q, l) => { if (!q || q.done) return; let c = p.g + l * (1 + steep((q.h - p.h) / l)); if (c >= q.g) return; if (l > 30) c = p.g + climb(p, q, l) * (p.worn + q.worn) / 2; if (p.back) { const t = 1 - onward(p.back, p, q); c += 14 * t + 45 * t * t + (t > .6 ? (p === A ? 2500 : 500) * (t - .6) : 0); } if (q === B && b.toward) { const t = 1 - onward(p, B, b.toward); c += 14 * t + 45 * t * t + (t > .6 ? 2500 * (t - .6) : 0); } if (c < q.g && free(p, q, l)) { q.g = c; q.back = p; heap.push(c + 1.1 * least(q), q); } };
       for (const [di, dj] of p === A ? START : STEPS) { const q = point(this.at(p.F, p.i + di, p.j + dj, N)); if (q) go(q, dist(p, q)); } const l = dist(p, B); if (l < 130) go(B, l);
     }
     return null;
   }
   /** Rounds the corners of a found trail, as long as it stays dry. */
-  ease(p, shore) { for (let round = 0; round < 6; round++) { const q = p.map((e, i) => i && i < p.length - 1 ? unit(p[i - 1].x + 2 * e.x + p[i + 1].x, p[i - 1].y + 2 * e.y + p[i + 1].y, p[i - 1].z + 2 * e.z + p[i + 1].z) : e); for (let i = 1; i < p.length - 1; i++) { this.land.water(q[i].x, q[i].y, q[i].z, wat); if (wat.kind || wat.bank < (shore ? 1.5 : 7)) q[i] = p[i]; } for (let again = 0, wet = true; wet; again++) { wet = false; for (let i = 1; i < p.length; i++) if ((q[i] !== p[i] || q[i - 1] !== p[i - 1]) && !this.dry(q[i - 1], q[i], shore ? .02 : 3)) { q[i - 1] = p[i - 1]; q[i] = p[i]; wet = true; } if (again > 8) { q.splice(0, q.length, ...p); break; } } p = q; }
+  ease(p, shore) {
+    // a road along a slope is not to be smoothed up and down it
+    const up = e => e.up ??= this.land.height(e.x, e.y, e.z, 30), rise = (a, x, b) => { const s = (u, v) => { const d = dist(u, v); return d < 1 ? 0 : Math.abs(up(u) - up(v)) / d; }; return Math.max(s(a, x), s(x, b)); };
+    for (let round = 0; round < 6; round++) { const q = p.map((e, i) => i && i < p.length - 1 ? unit(p[i - 1].x + 2 * e.x + p[i + 1].x, p[i - 1].y + 2 * e.y + p[i + 1].y, p[i - 1].z + 2 * e.z + p[i + 1].z) : e); for (let i = 1; i < p.length - 1; i++) { this.land.water(q[i].x, q[i].y, q[i].z, wat); if (wat.kind || wat.bank < (shore ? 1.5 : 7)) q[i] = p[i]; else if (rise(q[i - 1], q[i], p[i + 1]) > Math.max(.16, rise(p[i - 1], p[i], p[i + 1]))) q[i] = p[i]; } for (let again = 0, wet = true; wet; again++) { wet = false; for (let i = 1; i < p.length; i++) if ((q[i] !== p[i] || q[i - 1] !== p[i - 1]) && !this.dry(q[i - 1], q[i], shore ? .02 : 3)) { q[i - 1] = p[i - 1]; q[i] = p[i]; wet = true; } if (again > 8) { q.splice(0, q.length, ...p); break; } } p = q; }
     for (let i = 1; i < p.length - 1; i++) if (onward(p[i - 1], p[i], p[i + 1]) < .6 && this.dry(p[i - 1], p[i + 1], shore ? .02 : 3)) { p.splice(i, 1); i = Math.max(0, i - 2); } return p; }
 
   /** Where the road over a link leaves p: at the near end of its crossing, if it has one, else the place it leads to. */
@@ -235,13 +243,19 @@ export class Roads {
     const sea = this.S + this.land.grid.C * 3, C = [this.node(path[0])]; for (let i = 1; i < path.length; i++) { const a = this.node(path[i - 1]), b = this.node(path[i]); if (a.id >= sea && b.id >= sea) { C.push(b); continue; } const l = this.link(a, b); if (l.gate) { const G = l.gate, f = (l.a === a) === G.over; C.push({ ...(f ? G.p0 : G.p1), id: G.id + (f ? 'a' : 'b') }, { ...G.c, id: G.id, gate: G, turn: !f }, { ...(f ? G.p1 : G.p0), id: G.id + (f ? 'b' : 'a') }); } else if (l.shore) { const q = this.landing(l); if (!q) return null; C.push({ ...q, id: 's' + l.at, shore: true, sea: true }); } C.push(b); }
     // no turning round at a place of the net, when one can go there directly
     for (let i = 1; i < C.length - 1; i++) { const a = C[i - 1], c = C[i], b = C[i + 1]; if (!(c.id < this.S) || c.sea || a.sea || b.sea || a.gate || b.gate || onward(a, c, b) > -.1) continue; const t = this.trail(a, b, a.id, b.id); if (t.p && t.cost < (dist(a, c) + dist(c, b)) * 2.5 + 4000) C.splice(i--, 1), i = Math.max(0, i - 1); }
+    // nor at one close behind a bridge, where the winding ways to it and from it come back on each other. (Not from a town: other roads leave it towards that place)
+    for (let i = 1; i < C.length - 1; i++) {
+      const a = C[i - 1], c = C[i], b = C[i + 1]; if (!(c.id < this.S) || a.id >= this.S || b.id >= this.S || a.sea || b.sea || c.sea || a.gate || b.gate || !(a.toward && dist(a, c) < 260 || b.toward && dist(b, c) < 260)) continue;
+      const out = q => { const t = this.trail(c, q, c.id, q.id); if (!t.p) return null; const l = String(c.id) > String(q.id) ? [...t.p].reverse() : t.p; let go = 0, i = 1; for (; i < l.length - 1 && go < 90; i++) go += dist(l[i - 1], l[i]); return { q: l[i], cost: t.cost }; }, x = out(a), y = out(b); if (!x || !y || onward(x.q, c, y.q) > .1) continue;
+      const t = this.trail(a, b, a.id, b.id); if (t.p && t.cost < (x.cost + y.cost) * 1.05) C.splice(i--, 1), i = Math.max(0, i - 1);
+    }
     // on the open sea straight on where there is nothing in the way
     for (let i = 1; i < C.length - 1; i++) if (C[i].sea && !C[i].shore && (C[i].id < this.S || onward(C[i - 1], C[i], C[i + 1]) < .5) && C[i - 1].sea && C[i + 1].sea && this.open(C[i - 1].shore ? part(C[i - 1], C[i + 1], .02) : C[i - 1], C[i + 1].shore ? part(C[i - 1], C[i + 1], .98) : C[i + 1])) C.splice(i--, 1);
     const parts = [], n = C.length; for (let i = 0; i < n; i++) parts.push(this.piece(i ? C[i - 1] : null, C[i], i < n - 1 ? C[i + 1] : null));
     let total = 0, count = 1; for (const { p } of parts) count += p.n - 1; const dir = new Float64Array(count * 3), up = new Float32Array(count), s = new Float64Array(count), kind = new Uint8Array(count), crossings = []; let o = 0; const at = [];
     for (const { p, turn } of parts) {
       for (let k = o ? 1 : 0; k < p.n; k++) { const i = turn ? p.n - 1 - k : k; dir.set(p.dir.subarray(i * 3, i * 3 + 3), o * 3); up[o] = p.up[i]; kind[o] = p.kind[i]; s[o] = total + (turn ? p.len - p.s[i] : p.s[i]); o++; }
-      if (p.gate) { const G = p.gate; crossings.push({ kind: G.kind, place: Float64Array.of(G.c.x, G.c.y, G.c.z), dir: Float64Array.from(turn ? G.n.map(e => -e) : G.n), length: across(G) * 2, deck: G.deck, level: G.level, half: G.half, reach: G.reach, u: G.u, s: total + p.len / 2, id: G.id }); } at.push({ key: p.key, s: total, len: p.len, turn }); total += p.len;
+      if (p.gate) { const G = p.gate; crossings.push({ kind: G.kind, place: Float64Array.of(G.c.x, G.c.y, G.c.z), dir: Float64Array.from(turn ? G.n.map(e => -e) : G.n), length: across(G) * 2, deck: G.deck, level: G.level, half: G.half, reach: this.land.rivers.reachOf[G.cell], u: G.u, s: total + p.len / 2, id: G.id }); } at.push({ key: p.key, s: total, len: p.len, turn }); total += p.len;
     }
     for (let i = 0; i < count; i++) if (kind[i] === SEA && (!i || kind[i - 1] !== SEA)) { let e = i; while (e + 1 < count && kind[e + 1] === SEA) e++; const x = dir[e * 3] - dir[i * 3], y = dir[e * 3 + 1] - dir[i * 3 + 1], z = dir[e * 3 + 2] - dir[i * 3 + 2], l = 1 / (Math.sqrt(x * x + y * y + z * z) || 1); crossings.push({ kind: 'ferry', sea: true, place: dir.slice(i * 3, i * 3 + 3), to: dir.slice(e * 3, e * 3 + 3), dir: Float64Array.of(x * l, y * l, z * l), length: s[e] - s[i], deck: .25, level: 0, half: 0, reach: -1, u: 0, s: s[i], id: 'sea' + s0 + '-' + s1 + '-' + i }); i = e; }
     crossings.sort((a, b) => a.s - b.s); return { from: s0, to: s1, length: total, n: count, dir, up, s, kind, crossings, pieces: at };
@@ -259,12 +273,25 @@ export class Roads {
   /** Two winding trails that meet become one line, which need not go to the very place where they meet: no spur, no hairpin there. */
   cornered(a, b) {
     const { land } = this, fine = l => l.flatMap((e, i) => { if (!i) return [e]; const m = Math.ceil(dist(l[i - 1], e) / 30); return Array.from({ length: m }, (_, k) => k < m - 1 ? part(l[i - 1], e, (k + 1) / m) : e); }); a = fine(a); b = fine(b); const l = [...a, ...b.slice(1)], c = a.length - 1, n = l.length, at = [0], hs = l.map(e => { this.see(e); return land.height(e.x, e.y, e.z, 30); }), price = [0]; for (let i = 1; i < n; i++) { const d = dist(l[i - 1], l[i]); at.push(at[i - 1] + d); price.push(price[i - 1] + d * (1 + steep((hs[i] - hs[i - 1]) / Math.max(d, 4)))); }
-    const turn = (i, x, y, z) => i > 0 && i < n - 1 ? 1 - onward(x, y, z) : 0, sharp = t => 60 * t + 200 * t * t + (t > .5 ? 3000 * (t - .5) : 0); let best = 1e9, I = c, J = c;
-    for (let i = c; i >= Math.min(c, 1) && at[c] - at[i] < 420; i--) for (let j = c; j <= Math.max(c, n - 2) && at[j] - at[c] < 420; j++) {
+    const turn = (i, x, y, z) => i > 0 && i < n - 1 ? 1 - onward(x, y, z) : 0, sharp = t => 60 * t + 200 * t * t + (t > .5 ? 3000 * (t - .5) : 0); const far = onward(l[Math.max(0, c - 4)], l[c], l[Math.min(n - 1, c + 4)]) < .2 ? 420 : 100; let best = 1e9, I = c, J = c;       // far: how much of both may be left out; more only where one would come back the way one went, for two roads that part here are one road up to the corner
+    for (let i = c; i >= Math.min(c, 1) && at[c] - at[i] < far; i--) for (let j = c; j <= Math.max(c, n - 2) && at[j] - at[c] < far; j++) {
       const p = l[i], q = l[j], d = i === j ? 0 : dist(p, q); if (i !== j && d < 4) continue; let w = price[i] + price[n - 1] - price[j] + (i === j ? sharp(turn(i, l[i - 1], p, l[i + 1])) : sharp(turn(i, l[i - 1], p, q)) + sharp(turn(j, p, q, l[j + 1]))) + d; if (w >= best) continue;
       if (j > i + 1) { const m = Math.max(1, Math.round(d / 30)); let h0 = hs[i]; for (let k = 1; k <= m; k++) { const e = k < m && part(p, q, k / m), h = e ? land.height(e.x, e.y, e.z, 30) : hs[j]; w += d / m * steep((h - h0) / (d / m)); h0 = h; } } else w += price[j] - price[i] - (at[j] - at[i]); if (w < best && (j <= i + 1 || this.dry(p, q))) { best = w; I = i; J = j; }
     }
     const out = l.slice(0, I + 1); if (J > I + 1) { const m = Math.max(1, Math.round(dist(l[I], l[J]) / 45)); for (let k = 1; k < m; k++) out.push(part(l[I], l[J], k / m)); } if (J > I) out.push(l[J]); out.push(...l.slice(J + 1)); return out.length > 4 ? [out[0], ...this.ease(out.slice(1, -1), false), out[out.length - 1]] : out;       // its ends stay, for the pieces before and after
+  }
+  /** No cart turns on the spot: where the line turns by more than 25 degrees within 16 m, that corner is drawn round over some 30 m to each side, if it stays `off` metres from water. */
+  soften(pts, off, shore = null) {
+    const dry = ([e, k]) => k === LAND || e === shore;          // shore: where the sea line lands; up to there it is road
+    for (let round = 0; round < 3; round++) {
+      const n = pts.length, s = [0]; for (let i = 1; i < n; i++) s.push(s[i - 1] + dist(pts[i - 1][0], pts[i][0])); const at = (m, i) => { while (i > 0 && s[i] > m) i--; while (i < n - 2 && s[i + 1] < m) i++; return part(pts[i][0], pts[i + 1][0], clamp((m - s[i]) / (s[i + 1] - s[i] || 1), 0, 1)); };
+      const sharp = []; for (let i = 1; i < n - 1; i++) if (pts[i][1] === LAND && s[i] > 8 && s[i] < s[n - 1] - 8 && dry(pts[i - 1]) && dry(pts[i + 1]) && onward(at(s[i] - 8, i), pts[i][0], at(s[i] + 8, i)) < .906) sharp.push(s[i]); if (!sharp.length) return pts;
+      const near = m => sharp.some(e => Math.abs(e - m) < 32), out = [pts[0]]; for (let i = 1; i < n; i++) { const m = dry(pts[i]) && dry(pts[i - 1]) && (near(s[i]) || near(s[i - 1])) ? Math.ceil((s[i] - s[i - 1]) / 6) : 1; for (let k = 1; k < m; k++) out.push([part(pts[i - 1][0], pts[i][0], k / m), LAND]); out.push(pts[i]); }
+      const N = out.length, t = [0]; for (let i = 1; i < N; i++) t.push(t[i - 1] + dist(out[i - 1][0], out[i][0])); const free = out.map(([, k], i) => i > 0 && i < N - 1 && k === LAND && dry(out[i - 1]) && dry(out[i + 1]) && near(t[i]));
+      for (let turn = 0; turn < 16; turn++) { const was = out.map(e => e[0]); for (let i = 1; i < N - 1; i++) if (free[i]) { const a = was[i - 1], b = was[i], c = was[i + 1], q = unit(a.x + 2 * b.x + c.x, a.y + 2 * b.y + c.y, a.z + 2 * b.z + c.z); this.land.water(q.x, q.y, q.z, wat); if (!wat.kind && wat.bank >= off) out[i] = [q, LAND]; } }
+      pts = out;
+    }
+    return pts;
   }
   make(key, p, c, q) {
     const { land } = this, G = c.gate, A = p && this.half(p, c), B = q && this.half(q, c); let pts = [];
@@ -276,19 +303,20 @@ export class Roads {
       // a round corner: as wide as there is room for, less where it would run into water or up a bank
       const a = A.p, b = [...B.p].reverse(), sea = A.sea, la = dist(a[0], c), lb = dist(b[b.length - 1], c); let done = false;
       for (const r of sea ? [1, .4, .1] : [1, .5, .25, .1]) {
-        const R = Math.min(A.straight ? la : Math.min(la, 90), B.straight ? lb : Math.min(lb, 90)) * r, take = l => { let k = l.length - 1, go = 0; while (k > 0 && go + dist(l[k], l[k - 1]) < R * .999) { go += dist(l[k], l[k - 1]); k--; } const d = k ? dist(l[k], l[k - 1]) : 1; return [l.slice(0, k), k ? part(l[k], l[k - 1], clamp((R - go) / d, 0, 1)) : l[0]]; }, [x, s] = take(a), [y, e] = take(B.p), n = Math.max(6, Math.ceil(R / (sea ? 200 : 12))), arc = []; for (let i = 0; i <= n; i++) { const t = i / n, u = (1 - t) * (1 - t), w = 2 * t * (1 - t), z = t * t; arc.push(unit(s.x * u + c.x * w + e.x * z, s.y * u + c.y * w + e.y * z, s.z * u + c.z * w + e.z * z)); }
+        const wide = sea ? 1e9 : A.straight && B.straight ? 120 : 90, R = Math.min(la, lb, wide) * r, take = l => { let k = l.length - 1, go = 0; while (k > 0 && go + dist(l[k], l[k - 1]) < R * .999) { go += dist(l[k], l[k - 1]); k--; } const d = k ? dist(l[k], l[k - 1]) : 1; return [l.slice(0, k), k ? part(l[k], l[k - 1], clamp((R - go) / d, 0, 1)) : l[0]]; }, [x, s] = take(a), [y, e] = take(B.p), n = Math.max(6, Math.ceil(R / (sea ? 200 : 12))), arc = []; for (let i = 0; i <= n; i++) { const t = i / n, u = (1 - t) * (1 - t), w = 2 * t * (1 - t), z = t * t; arc.push(unit(s.x * u + c.x * w + e.x * z, s.y * u + c.y * w + e.y * z, s.z * u + c.z * w + e.z * z)); }
         let ok = true; if (sea) { for (let i = 1; i < arc.length && ok; i++) ok = this.open(arc[i - 1], arc[i]); } else for (let i = 1; i < arc.length && ok; i++) ok = this.dry(arc[i - 1], arc[i]) && (r < .15 || Math.abs(land.height(arc[i].x, arc[i].y, arc[i].z) - land.height(arc[i - 1].x, arc[i - 1].y, arc[i - 1].z)) < dist(arc[i], arc[i - 1]) * .2);
         if (ok || r === .1) { const all = [...x, ...arc, ...y.reverse()].filter((e, i, l) => !i || dist(e, l[i - 1]) > .4); pts = all.map(e => [e, sea ? SEA : LAND]); done = true; break; }
       }
     }
     // what is still a sharp corner on land is cut off, and the corners of that again
     for (let turn = 0; turn < 4; turn++) for (let i = pts.length - 2; i > 0; i--) { const [x, k] = pts[i], [a, ka] = pts[i - 1], [b, kb] = pts[i + 1]; if (k !== LAND || ka !== LAND || kb !== LAND || onward(a, x, b) > .88) continue; const y = part(x, a, Math.min(.35, 24 / dist(a, x))), z = part(x, b, Math.min(.35, 24 / dist(b, x))); if (this.dry(y, z, c.shore ? .02 : .6, 2)) pts.splice(i, 1, [y, LAND], [z, LAND]); }
+    pts = this.soften(pts, c.shore ? 1 : 5, c.shore ? A.p[A.p.length - 1] : null);
     // a road lies on the ground: a point wherever the ground bends
     const rise = e => { this.see(e); return land.height(e.x, e.y, e.z); }, out = []; const put = (a, ha, b, hb, d, deep) => { if (d < 5 || deep > 7) return; const m = mid(a, b), h = rise(m), q1 = part(a, b, .25), q3 = part(a, b, .75); if (d > 30 || Math.abs(h - (ha + hb) / 2) > .1 || Math.abs(rise(q1) - (ha * .75 + hb * .25)) > .12 || Math.abs(rise(q3) - (ha * .25 + hb * .75)) > .12) { put(a, ha, m, h, d / 2, deep + 1); out.push([m, LAND, h]); put(m, h, b, hb, d / 2, deep + 1); } };
     pts.forEach(([x, k], i) => { const h = k === SEA ? 0 : k === DECK ? G.deck : rise(x); if (i && k !== DECK && pts[i - 1][1] !== DECK && (k === LAND && pts[i - 1][1] === LAND || c.shore && k !== pts[i - 1][1])) { const [a, , ha] = out[out.length - 1]; put(a, ha, x, h, dist(a, x), 0); } out.push([x, k, h]); });
     const n = out.length, P = { key, n, len: 0, dir: new Float64Array(n * 3), up: new Float32Array(n), s: new Float64Array(n), kind: new Uint8Array(n), gate: G || null, seen: null };
     out.forEach(([x, k, h], i) => { P.dir[i * 3] = x.x; P.dir[i * 3 + 1] = x.y; P.dir[i * 3 + 2] = x.z; P.kind[i] = k; if (i) P.len += dist(x, out[i - 1][0]); P.s[i] = P.len; P.up[i] = h; });
-    if (G) for (let i = 0; i < n; i++) if (P.kind[i] === LAND) { const off = Math.abs(P.s[i] - P.len / 2) - G.span; if (G.kind === 'bridge') P.up[i] = Math.max(P.up[i], G.deck - off * .10); else P.up[i] += (G.deck - P.up[i]) * clamp(1 - off / 4, 0, 1); }
+    if (G) for (let i = 0; i < n; i++) if (P.kind[i] === LAND) { const off = Math.abs(P.s[i] - P.len / 2) - across(G); if (G.kind === 'bridge') P.up[i] = Math.max(P.up[i], G.deck - off * .10); else P.up[i] += (G.deck - P.up[i]) * clamp(1 - off / 3, 0, 1); }
     let sum = 0; for (let i = 0; i < n; i++) sum = Math.imul(sum ^ Math.round(P.dir[i * 3] * 3e7) ^ Math.round(P.dir[i * 3 + 1] * 3e7) << 1 ^ Math.round(P.dir[i * 3 + 2] * 3e7) << 2 ^ Math.round(P.up[i] * 50) << 3, 0x9e3779b1) ^ sum >>> 15; P.key = key + '#' + (sum >>> 0).toString(36); return P;                 // another line or height, another name
   }
 }
