@@ -199,8 +199,8 @@ void main() {
       vec4 k = fieldUV(3, fuv); float s = length(k.xy - .50196), hu = folkHue(k), live = smoothstep(.045, .10, s); c = mix(land, folkDye(hu) * mix(1., relief, .5), live * (.50 + .30 * F2.g) * ground);
       vec4 kx = field(3, normalize(fd + T1 * cell * .10)), ky = field(3, normalize(fd + T2 * cell * .10)); vec2 q0 = normalize(k.xy - .50196 + 1e-5), qx = normalize(kx.xy - .50196 + 1e-5), qy = normalize(ky.xy - .50196 + 1e-5);
       c = mix(c, vec3(.16,.12,.11), smoothstep(.05, .35, max(1. - dot(q0, qx), 1. - dot(q0, qy)) * live) * .7);
-    } else { float on = smoothstep(.03, .16, v) * (1. - .75 * cloth); c = mix(land * (id == 5 ? .72 : 1.), ramp(id, stepped) * mix(1., relief, .45), on * (id == 5 ? .78 : .74) * ground); c = mix(c, id == 5 ? vec3(1.,.90,.62) : vec3(.30,.09,.11), contour * on * .35 * ground); }
-    col = mix(col, c, over);
+    } else { float on = smoothstep(.03, .16, v); c = mix(land * (id == 5 ? .72 : 1.), ramp(id, stepped) * mix(1., relief, .45), on * (id == 5 ? .78 : .74) * ground); c = mix(c, id == 5 ? vec3(1.,.90,.62) : vec3(.30,.09,.11), contour * on * .35 * ground); }
+    col = mix(col, mix(c, col, .72 * cloth), over);                                               // towns and fields keep their colours: they say where one is
   }
   if (uOver.w > 0.) {                                            // a second measure on top, as sized stitches
     float v2 = id2 == 1 ? tv : id2 == 2 ? wv : id2 == 3 ? gv : id2 == 4 ? F2.g : pv, pitch = exp2(floor(log2(fw * 9.))); vec2 g1 = fract(vAB * .7854 / pitch) - .5; float dotR = .46 * sqrt(sat(v2));
