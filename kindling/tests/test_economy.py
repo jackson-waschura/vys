@@ -810,3 +810,15 @@ def test_what_was_found_can_be_made_again(monkeypatch):
         assert out > was + 1e-3 or min(abs(part - share), abs(1 - part - share)) < 1e-5 or int(bk.b[r]) < 0
     out = np.asarray(bk.out)
     assert (np.diff(out, axis=1) >= 0).all() and out.max() <= 1 and (out[~np.asarray(w.mats.alive)[K.N_RAW:]] == 0).all()
+
+
+def test_metal_that_is_dirt_here_and_a_treasure_there_finds_its_way():
+    """Strangers with little to offer still get some: the price lies between what the two think of it."""
+    w = world()
+    near = int(jnp.argmax(w.sites.link[0] >= 0))
+    other = int(w.sites.link[0, near])
+    st = w.sites.stock.at[:, METAL].set(0.).at[0, METAL].set(500.)
+    v = (w.sites.value * 0 + 1.).at[0, METAL].set(1.).at[other, METAL].set(180.)
+    a = tr.trade(edit(w, stock=st, value=v), CFG, G)
+    got = float(a.sites.stock[other, METAL])
+    assert got > .01 and float(a.sites.stock[:, METAL].sum()) == pytest.approx(500., rel=1e-6)

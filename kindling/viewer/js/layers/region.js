@@ -74,7 +74,7 @@ export function create(ctx) {
   const rows = new Float32Array(SLOTS * COLS * 4), siteTex = new THREE.DataTexture(rows, COLS, SLOTS, THREE.RGBAFormat, THREE.FloatType);
   siteTex.minFilter = siteTex.magFilter = THREE.NearestFilter; siteTex.needsUpdate = true;
   const U = {
-    ...tex.uniforms, ...sh.uniforms, ...paint.brush, uRight: { value: rig.right }, uUp: { value: rig.up }, uSite: { value: siteTex }, uEye: { value: rig.eye }, uTime: { value: 0 }, uEyeH: { value: 900 }, uPxM: { value: 1 }, uTemp: { value: lohi('temp') },
+    ...tex.uniforms, ...sh.uniforms, ...paint.brush, uRight: { value: rig.right }, uUp: { value: rig.up }, uSite: { value: siteTex }, uEye: { value: rig.eye }, uTime: { value: 0 }, uNow: { value: 0 }, uEyeH: { value: 900 }, uPxM: { value: 1 }, uTemp: { value: lohi('temp') },
     uLook: { value: new THREE.Vector4(0, 0, 0, 0) }, uStand: { value: T.house }, uThin: { value: new THREE.Vector4() }, uLamp: { value: new THREE.Vector3(0, 0, 1) }, uDay: { value: 1 }, uAlone: { value: 0 }
   };
   const stats = { towns: 0, items: 0, trees: 0, standing: 0, squares: 0, rebuilds: 0, treeMs: 0, get paintMs() { return paint.ms; } };
@@ -312,7 +312,7 @@ export function create(ctx) {
   function* gather(dist) {
     const J = 1 - wood.live, set = wood.sets[J], A = stamps[J].array, B = standing[J], fa = view.a.field('forest'), fb = view.b.field('forest'), at = set.at.copy(rig.focus), room = 25 + dist * 190; let n = 0, work = 0; const near = [0, 0], far = [0, 0], towns = [];
     for (const s of wood.list.slice()) {
-      const t = s.t; if (!t) continue; if (s.born === undefined) { s.born = shot() ? -99 : U.uTime.value + .2; wood.fresh = performance.now() + 1500; } const share = Math.min(1, (wood.all * 1.1 / Math.max(1, s.away - 660)) ** 2), most = Math.min(t.n, Math.ceil(t.n * (share * 1.24 + .03))), road = roadsIn(s); towns.length = 0; for (const q of slots) if (q.uid >= 0 && q.plan && span3(q.dir.x - s.dir[0], q.dir.y - s.dir[1], q.dir.z - s.dir[2]) < (q.plan.reach + 700) * M) towns.push(q); yield;
+      const t = s.t; if (!t) continue; if (s.born === undefined) { s.born = shot() ? -99 : U.uNow.value + .2; if (!shot()) wood.fresh = performance.now() + 1500; } const share = Math.min(1, (wood.all * 1.1 / Math.max(1, s.away - 660)) ** 2), most = Math.min(t.n, Math.ceil(t.n * (share * 1.24 + .03))), road = roadsIn(s); towns.length = 0; for (const q of slots) if (q.uid >= 0 && q.plan && span3(q.dir.x - s.dir[0], q.dir.y - s.dir[1], q.dir.z - s.dir[2]) < (q.plan.reach + 700) * M) towns.push(q); yield;
       for (let k = 0; k < most; k++) {
         if ((++work & 63) === 0) yield; const o3 = k * 3, x = t.dir[o3], y = t.dir[o3 + 1], z = t.dir[o3 + 2], least = t.least[k], up = t.up[k]; if (!inView(x, y, z, up, room, T.far)) continue;
         if (Math.max(grid.sample(fa, x, y, z), grid.sample(fb, x, y, z)) / 255 + .01 < least || road.size && road.has(box(x, y, z))) continue; let off = false;
@@ -356,6 +356,8 @@ export function create(ctx) {
   }
 
   // ---- bridges and landings: one mesh each, built when it comes near ------------------------------------------------------------------------------------
+  const bridgeKind = own => new THREE.ShaderMaterial({ uniforms: { ...U, ...own }, vertexShader: G.SPAN_VERT, fragmentShader: G.BUILD_FRAG, defines: { FADES: 1 }, side: THREE.DoubleSide });
+  const sample = new THREE.Mesh(new THREE.BufferGeometry(), bridgeKind({})), small = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });      // only to have their shaders built ahead
   const spans = new Map(); let spansAt = -1, spansLand = null;
   /** A way over the sea needs a landing at both its ends, straight on from where the road stops. */
   function landings(id, c, list) {
@@ -368,7 +370,7 @@ export function create(ctx) {
       spansAt = ctx.roads.version; if (spansLand !== source.now) { spansLand = source.now; for (const b of spans.values()) b.old = true; } let built = 0; const list = []; for (const [id, c] of all) { if (c.kind === 'ford') continue; if (c.sea) landings(id, c, list); else list.push([id, c]); } const there = new Set(list.map(e => e[0]));
       for (const [id, c] of list) { const [x, y, z] = c.place, away = span3(x - E.x, y - E.y, z - E.z) / M; let b = spans.get(id); if (away > near * 1.2 || b && !b.old && b.version === c.deck + c.length || !shot() && built) continue; built++; if (b) { group.remove(b.mesh); b.mesh.geometry.dispose(); b.mesh.material.dispose(); }
         const Y = new THREE.Vector3(x, y, z), X = new THREE.Vector3(...c.dir); X.addScaledVector(Y, -X.dot(Y)).normalize(); const Z = new THREE.Vector3().crossVectors(X, Y), ways = [], g = (ctx.roads.each(r => { if (r.way.crossings.some(q => q.id === id)) ways.push(r.way); }), span(spec(c, X, Y, Z, source.now, ways, ctx.roads.half?.(c.use ?? .5) ?? 2))), own = { uAt: { value: new THREE.Vector3() }, uX: { value: X }, uY: { value: Y }, uZ: { value: Z }, uDye: { value: new THREE.Vector3(.7, .4, .28) }, uKind: { value: new THREE.Vector4(seedOf(c.reach ?? 1, (c.u ?? 0) * 1e4), .5, 0, 10) } };
-        const mesh = make(g, G.SPAN_VERT, G.BUILD_FRAG, 3, { defines: { FADES: 1 }, side: THREE.DoubleSide }, own); spans.set(id, { id, c, mesh, own, up: c.level, version: c.deck + c.length, cell: grid.locate(x, y, z), old: false });
+        const mesh = new THREE.Mesh(g, bridgeKind(own)); mesh.frustumCulled = false; mesh.renderOrder = 3; mesh.visible = false; group.add(mesh); if (masked !== null && masked !== 'bridge') mesh.layers.disableAll(); spans.set(id, { id, c, mesh, own, up: c.level, version: c.deck + c.length, cell: grid.locate(x, y, z), old: false });
       }
       for (const [id, b] of spans) if (!there.has(id) || span3(b.c.place[0] - E.x, b.c.place[1] - E.y, b.c.place[2] - E.z) / M > near * 2) { group.remove(b.mesh); b.mesh.geometry.dispose(); b.mesh.material.dispose(); spans.delete(id); }
     }
@@ -415,7 +417,7 @@ export function create(ctx) {
     probe.register('region', { kinds: ['house', 'works', 'tree', 'field', 'road', 'bridge'], items, mask })];
   paint.prepare = (l, texel) => { crowns.visible = shades.visible = treesOn && texel < 5; const a = wood.sets[wood.live].at; treeOwn.uAtC.value.set(a.x - l.y.x, a.y - l.y.y, a.z - l.y.z); };
   census(); ledger(); roomForTrees();
-  const lamp = new THREE.Vector3(), w1 = new THREE.Vector3(); let plainTowns = false, wasStanding = '';
+  const lamp = new THREE.Vector3(), w1 = new THREE.Vector3(); const began = performance.now(); let plainTowns = false, wasStanding = '';
   /** The lamp of a map maker, top left, leaning towards the sun: the same as `lampDir` in the shaders. */
   function light() {
     const d = rig.focus, L = U.uSunDir.value, n = L.dot(d); w1.copy(rig.up).multiplyScalar(.78).addScaledVector(rig.right, -.72).normalize().multiplyScalar(.8).addScaledVector(L, .55).addScaledVector(d, .72 - .55 * n).normalize(); const day = smooth(-.10, .20, n);
@@ -426,10 +428,10 @@ export function create(ctx) {
     update(vw, dt) {
       source.set(view.land); if (!view.a || !view.land || !tex.ready) { group.visible = false; return; }
       const dist = rig.dist * RADIUS_KM; tick++; group.visible = dist < REACH; if (!group.visible) { if (byUid.size) for (const s of slots) if (s.uid >= 0) release(s); if (dirty) fill(); paint.update(view, shot()); return; }
-      U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km; U.uPxM.value = 2 * Math.tan(rig.fov * Math.PI / 360) / (view.h * view.dpr) / M;
+      U.uTime.value = view.time % 3600; U.uNow.value = (performance.now() - began) / 1000;          // the planet's clock may stand still; what fades in must not wait for it U.uEyeH.value = view.height_km; U.uPxM.value = 2 * Math.tan(rig.fov * Math.PI / 360) / (view.h * view.dpr) / M;
       { const l = U.uLook.value, r = rig.ground, d = dist * 1000; l.set(rig.focus.x * r - E.x, rig.focus.y * r - E.y, rig.focus.z * r - E.z, smooth(110, 60, d)); }
       // few-pixel things need few triangles; a little slack so the switch does not flutter
-      { const far = dist > (plainTowns ? .8 : .9); if (far !== plainTowns) { plainTowns = far; for (const k of KIND) meshes[k].geometry = pools[k].geos[far ? 1 : 0]; } }
+      { const far = dist > (plainTowns ? 1.2 : 1.35); if (far !== plainTowns) { plainTowns = far; for (const k of KIND) meshes[k].geometry = pools[k].geos[far ? 1 : 0]; } }
       light(); choose(dist); peaks = 1; for (const s of byUid.values()) { state(s, dt); if (!!s.standing !== s.near < T.house / 1000 * 1.3 + 3) dirty = true; }
       siteTex.needsUpdate = byUid.size > 0; if (dirty && (shot() || ctx.upload.take(400000))) fill();
       woods(dist); meadow(dist); bridges(dist); smokeMesh.visible = smokePool.n > 0 && dist < T.house / 1000 * 1.4; glowMesh.visible = glowPool.n > 0 && view.day < .98;
@@ -447,9 +449,10 @@ export function create(ctx) {
       }
       return best === null || d < .12 ? null : { kind: 'site', id: best, distance: bd + 2 };                    // people and machines win when they are hit exactly
     },
-    ready() { return !group.visible || !dirty && !waiting && source.settled && !wood.job && !(wood.list.length && wood.missing) && !wild.job && paint.ready; },
+    warm() { return [[cloth, small], [sample, null]]; },
+    ready() { return !group.visible || !dirty && !waiting && source.settled && !wood.job && !(wood.list.length && wood.missing) && !wild.job && performance.now() > (wood.fresh || 0) && paint.ready; },
     dispose() {
-      offs.forEach(f => f()); scene.remove(group); for (const root of [group, cloth]) root.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); for (const k of KIND) for (const g of pools[k].geos) g.dispose(); siteTex.dispose(); paint.uniforms.uPaintOn.value = 0; if (ctx.app.closed) paint.dispose(); paint.scene = null; paint.kinds.clear(); paint.prepare = null; if (ctx.region === api) ctx.region = null;
+      offs.forEach(f => f()); scene.remove(group); sample.geometry.dispose(); sample.material.dispose(); small.dispose(); for (const root of [group, cloth]) root.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); for (const k of KIND) for (const g of pools[k].geos) g.dispose(); siteTex.dispose(); paint.uniforms.uPaintOn.value = 0; if (ctx.app.closed) paint.dispose(); paint.scene = null; paint.kinds.clear(); paint.prepare = null; if (ctx.region === api) ctx.region = null;
     }
   };
 }

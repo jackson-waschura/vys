@@ -329,7 +329,7 @@ export const GLOW_FRAG = `precision highp float; in vec2 vQ; in vec3 vC; void ma
 // ---- woods and wayside plants ----------------------------------------------------------------------------------------------
 /** The parts that a tree standing and a tree painted share: whether it is there, how large and of what colour. */
 const TREE_SHARED = /* glsl */`
-uniform vec2 uTemp; uniform vec3 uEye; uniform float uTime; uniform vec4 uThin;            // uThin: metres from the eye up to which every tree is shown, where the last ones fade; where standing trees begin to dissolve, and have
+uniform vec2 uTemp; uniform vec3 uEye; uniform float uTime, uNow; uniform vec4 uThin;            // uThin: metres from the eye up to which every tree is shown, where the last ones fade; where standing trees begin to dissolve, and have
 vec3 leafOf(float seed, float needle, vec4 F0, vec4 F1) {
   float temp = mix(uTemp.x, uTemp.y, F0.r); vec3 col = mix(vec3(.345,.465,.315), vec3(.560,.590,.340), fract(seed * 11.)) * (.9 + .22 * fract(seed * 31.));
   if (needle > .5) { col = mix(vec3(.285,.410,.315), vec3(.395,.485,.335), fract(seed * 11.)); col = mix(col, vec3(.36,.38,.36), smoothstep(-8., -25., temp) * .6); }
@@ -341,7 +341,7 @@ float lies(float seed) { return mix(uThin.z, uThin.w * .88, seed); }
 /** Trees grow up over the years in which the forest passes the least they need. */
 float grown(float least, float forest) { return smoothstep(0., .035, forest - least); }
 /** A square of trees that has just been worked out comes in softly. */
-float come(float born) { return uTime < born - 9. ? 1. : smoothstep(0., .9, uTime - born); }
+float come(float born) { return smoothstep(0., .9, uNow - born); }
 /** Farther out only the first of the list are shown; each fades by itself. */
 float shown(float rank, float d) { float s = min(1., uThin.x * uThin.x / (d * d)); return smoothstep(0., .22 * s + .02, s * 1.24 + .02 - rank) * (1. - smoothstep(uThin.y * .62, uThin.y, d)); }`;
 const TREE_ATTR = 'in vec4 aT, aU;       // offset from the anchor (unit sphere), metres above the sea | size 0..1, least forest, rank 0..1 (- 2: a needle tree), when it was first drawn\n';

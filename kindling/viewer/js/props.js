@@ -148,10 +148,12 @@ const MAKE = {
 // The same things for when they are a few pixels tall. Same outline, same colours, a tenth of the triangles.
 const plain = (s, w, h, d, k, part = W) => { const X = w / 2, Z = d / 2; for (const [a, b] of [[[-X, Z], [X, Z]], [[X, Z], [X, -Z]], [[X, -Z], [-X, -Z]], [[-X, -Z], [-X, Z]]]) s.quad([a[0], k, a[1]], [b[0], k, b[1]], [b[0], k + h, b[1]], [a[0], k + h, a[1]], part); };
 const tent = (s, y, w, h, d) => { const X = w / 2, Z = d / 2; s.quad([X, y, Z], [X, y, -Z], [0, y + h, -Z], [0, y + h, Z], R); s.quad([-X, y, -Z], [-X, y, Z], [0, y + h, Z], [0, y + h, -Z], R); s.tri([-X, y, Z], [X, y, Z], [0, y + h, Z], W, [[-X, 9], [X, 9], [0, 9 + h]]); s.tri([X, y, -Z], [-X, y, -Z], [0, y + h, -Z], W, [[-X, 9], [X, 9], [0, 9 + h]]); };
+/** What `draw` adds, moved aside: wings keep their place from far off. */
+const beside = (s, x, z, draw) => { const from = s.p.length; draw(); for (let i = from; i < s.p.length; i += 3) { s.p[i] += x; s.p[i + 2] += z; } };
 const LOW = {
   hut(s) { s.turned([[2.7, 0], [2.6, 1.75]], 5, W); s.turned([[3.5, 1.35], [0, 4.95]], 5, R); },
-  gable(s) { plain(s, 6, 2.7, 8.4, 0); tent(s, 2.3, 7.2, 3.4, 9.4); },
-  hip(s) { plain(s, 7.6, 3, 9.6, 0); s.hip(0, 3, 0, 7.6, 3.1, 9.6, .7, 3.4, R); plain(s, 3.6, 2.6, 4.6, 0); },
+  gable(s) { plain(s, 6, 2.7, 8.4, 0); tent(s, 2.3, 7.2, 3.4, 9.4); beside(s, -3.9, 1.2, () => plain(s, 2.2, 1.8, 4, 0)); s.quad([-5.4, 1.65, 3.4], [-3, 2.65, 3.4], [-3, 2.65, -1], [-5.4, 1.65, -1], R); },
+  hip(s) { plain(s, 7.6, 3, 9.6, 0); s.hip(0, 3, 0, 7.6, 3.1, 9.6, .7, 3.4, R); beside(s, 4.6, 2, () => plain(s, 3.6, 2.1, 4.6, 0)); s.hip(4.9, 2.1, 2, 3.6, 1.6, 4.6, .5, 1.6, R); },
   store(s) { plain(s, 5.4, 4.6, 6.8, 0, T); s.hip(0, 4.6, 0, 5.8, 3.4, 7.2, .9, 1.4, R); },
   hall(s) { plain(s, 9.6, 5, 16, 0); s.hip(0, 4.9, 0, 10, 2.6, 16.4, 1.5, 12, R); tent(s, 7.6, 6.4, 3.6, 12); s.quad([6.95, 10.1, 8], [11.2, 10.1, 8], [11.2, 13.2, 8], [6.95, 13.2, 8], PART.cloth); },
   shed(s) { s.quad([-4, 3.3, 3.2], [4, 3.3, 3.2], [4, 2.6, -3.2], [-4, 2.6, -3.2], R); },

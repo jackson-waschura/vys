@@ -158,7 +158,7 @@ void main() {
   col = mix(col, worn * stain * 1.10, sat(a) * (1. - wood * .45));
 
   // ---- snow, lying longer in the shade of valleys and high up, sliding off what is steep
-  float snow = smoothstep(.40, .62, snowB + big * .09 + mid * .10 + small * .05 + (h - 600.) * .00008 - max(0., steep - .1) * .30 - bend * .05), thin = smoothstep(.14, .5, snowB + mid * .12 + small * .08);
+  float snow = smoothstep(.40, .62, snowB + big * .20 + mid * .16 + small * .06 + (h - 600.) * .00008 - max(0., steep - .1) * .30 - bend * .05), thin = smoothstep(.14, .5, snowB + mid * .12 + small * .08);
   vec3 white = vec3(.930,.936,.938); col = mix(col, white, thin * .28); col = mix(col, white, snow * (.92 - .25 * a - wood * .42));
 
   // ---- fields, streets, yards, roofs from afar: region's ground cloth
@@ -186,8 +186,8 @@ void main() {
   float over = uOver.y;
   // ---- overlays: the same land, paler, and the measure over it in steps with a thin line round each, so that it can be read and does not blur
   int id = int(uOver.x + .5), id2 = int(uOver.z + .5);
-  if (over > 0. || uOver.w > 0.) { F0 = F2 = vec4(0.); for (int i = 0; i < 4; i++) { vec3 z = fd + ((i & 1) == 0 ? T1 : -T1) * cell * .42 + (i < 2 ? T2 : -T2) * cell * .42; F0 += tuned0(field(0, z)) * .25; F2 += tuned2(field(2, z)) * .25; } temp = mix(uTemp.x, uTemp.y, F0.r); moist = F0.a; }          // rounder than the cells it was measured in
-  float tv = sat((temp + 35.) / 70.), wv = moist * ground, gv = max(F2.a * .9, 0.), pv = F2.b;
+  if (over > 0. || uOver.w > 0.) { F0 = vec4(0.); for (int i = 0; i < 4; i++) { vec3 z = fd + ((i & 1) == 0 ? T1 : -T1) * cell * .42 + (i < 2 ? T2 : -T2) * cell * .42; F0 += tuned0(field(0, z)) * .25; } temp = mix(uTemp.x, uTemp.y, F0.r); moist = F0.a; }          // rounder than the cells it was measured in
+  float tv = sat((temp + 35.) / 70.), wv = moist * ground, frayed = (big + mid) * .05, gv = max(F2.a * .9 + frayed * F2.a, 0.), pv = F2.b * (1. + frayed);
   if (over > 0.) {
     vec3 land = pale(col, ground), c = land; float v = id == 1 ? tv : id == 2 ? wv : id == 3 ? gv : pv, steps = id == 1 ? 14. : 8., st = v * steps, sw = max(fwidth(st), 1e-4), stepped = (floor(st) + smoothstep(.5 - .5 * min(1., sw), .5 + .5 * min(1., sw), fract(st)) ) / steps;
     float contour = smoothstep(1.2, .3, abs(fract(st) - .5) / sw) * smoothstep(1., .4, sw);
@@ -198,7 +198,7 @@ void main() {
       vec4 k = fieldUV(3, fuv); float s = length(k.xy - .50196), hu = folkHue(k), live = smoothstep(.045, .10, s); c = mix(land, folkDye(hu) * mix(1., relief, .5), live * (.50 + .30 * F2.g) * ground);
       vec4 kx = field(3, normalize(fd + T1 * cell * .10)), ky = field(3, normalize(fd + T2 * cell * .10)); vec2 q0 = normalize(k.xy - .50196 + 1e-5), qx = normalize(kx.xy - .50196 + 1e-5), qy = normalize(ky.xy - .50196 + 1e-5);
       c = mix(c, vec3(.16,.12,.11), smoothstep(.05, .35, max(1. - dot(q0, qx), 1. - dot(q0, qy)) * live) * .7);
-    } else { float on = smoothstep(.04, .20, v); c = mix(land * (id == 5 ? .72 : 1.), ramp(id, stepped) * mix(1., relief, .45), on * (id == 5 ? .78 : .74) * ground); c = mix(c, id == 5 ? vec3(1.,.90,.62) : vec3(.30,.09,.11), contour * on * .35 * ground); }
+    } else { float on = smoothstep(.03, .16, v); c = mix(land * (id == 5 ? .72 : 1.), ramp(id, stepped) * mix(1., relief, .45), on * (id == 5 ? .78 : .74) * ground); c = mix(c, id == 5 ? vec3(1.,.90,.62) : vec3(.30,.09,.11), contour * on * .35 * ground); }
     col = mix(col, c, over);
   }
   if (uOver.w > 0.) {                                            // a second measure on top, as sized stitches

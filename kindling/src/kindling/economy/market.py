@@ -1,5 +1,5 @@
-"""Goods run downhill in value. Strangers barter: neither side gives much more than it gets. Within one
-leader's tree goods are simply sent where they are worth most."""
+"""Goods run downhill in value. Strangers barter at a price between what the giver and the taker think a thing is worth, and
+neither side gives much more than it gets. Within one leader's tree goods are simply sent where they are worth most."""
 import jax.numpy as jnp
 
 from ..core.det import segsum
@@ -81,7 +81,10 @@ def trade(w, cfg, g):
 
     root = jnp.where(si.head >= 0, w.ppl.root[jnp.clip(si.head, 0)], -1 - jnp.arange(S))
     kin = root[:, None] == root[t]
-    worth_out, worth_in = (out * vt).sum(-1), (inn * v).sum(-1)
+    # Haggling ends in the middle: a lump of metal that is dirt at home and a treasure next door goes for neither. If the giver
+    # asked for all it is worth to the taker, those who need it most could never pay, and it would lie in heaps
+    price = jnp.sqrt(jnp.maximum(v, .01) * jnp.maximum(vt, .01))
+    worth_out, worth_in = (out * price).sum(-1), (inn * price).sum(-1)
     gift = .01 * jnp.minimum(pop[:, None], pop[t])                      # guest-gifts keep a one-sided route alive
     pay_out = jnp.where(kin, 1, jnp.minimum(1, (1.25 * worth_in + gift) / jnp.maximum(worth_out, 1e-6)))
     pay_in = jnp.where(kin, 1, jnp.minimum(1, (1.25 * worth_out + gift) / jnp.maximum(worth_in, 1e-6)))

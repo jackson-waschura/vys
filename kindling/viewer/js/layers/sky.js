@@ -30,7 +30,7 @@ export function create(ctx) {
     uniforms: U, vertexShader: CLOUD_VERT, fragmentShader: CLOUD_FRAG, transparent: true, depthWrite: false }));
   clouds.frustumCulled = false; clouds.renderOrder = 20;
   // ---- what falls ----
-  const DROPS = [600, 1100, 1800, 2600], fallGeo = new THREE.InstancedBufferGeometry(), seeds = new Float32Array(DROPS[3] * 4); for (let i = 0; i < seeds.length; i++) seeds[i] = hash(i, 5);
+  const DROPS = [2400, 4400, 7000, 10000], fallGeo = new THREE.InstancedBufferGeometry(), seeds = new Float32Array(DROPS[3] * 4); for (let i = 0; i < seeds.length; i++) seeds[i] = hash(i, 5);
   fallGeo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); fallGeo.setIndex([0, 1, 2, 0, 2, 3]); fallGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 4));
   const FU = { uEast: { value: new THREE.Vector3(1, 0, 0) }, uUpward: { value: new THREE.Vector3(0, 0, 1) }, uSouth: { value: new THREE.Vector3(0, 1, 0) }, uShift: { value: new THREE.Vector3() }, uAhead: { value: new THREE.Vector3() }, uSunDir: S.uSunDir, uBox: { value: new THREE.Vector4(40, 0, 0, .001) }, uTime: U.uTime, uMetre: { value: M } };
   const fall = new THREE.Mesh(fallGeo, new THREE.ShaderMaterial({ uniforms: FU, vertexShader: FALL_VERT, fragmentShader: FALL_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
@@ -53,7 +53,7 @@ export function create(ctx) {
     x.addScaledVector(up, -x.dot(up)); if (x.lengthSq() < .01) x.copy(rig.right); x.normalize(); z.crossVectors(x, up);          // carried along with the eye: no direction is north, or it would whirl at the poles
     step.copy(e).sub(was).multiplyScalar(1 / M); was.copy(e); s.x = (s.x + step.dot(x)) % 5780; s.y = (s.y + step.dot(up)) % 5780; s.z = (s.z + step.dot(z)) % 5780;
     const b = rig.back, o = -.42; FU.uAhead.value.set(b.dot(x) * o, b.dot(up) * o, b.dot(z) * o);
-    FU.uBox.value.set(d, cold, wet, 2 * Math.tan(rig.fov * Math.PI / 360) / view.h); fallGeo.instanceCount = DROPS[opts.quality] || 1100;
+    FU.uBox.value.set(d, cold, wet, 2 * Math.tan(rig.fov * Math.PI / 360) / view.h); fallGeo.instanceCount = DROPS[opts.quality] || 4400;
   }
   scene.add(sky, clouds, fall);
   let wind = 0, seeThrough = 0;                                  // a measuring overlay clears the sky
