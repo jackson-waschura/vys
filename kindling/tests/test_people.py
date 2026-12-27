@@ -9,7 +9,7 @@ from kindling import people
 from kindling.core import config as K, know
 from kindling.core.det import segcount
 from kindling.core.names import EV, J, T
-from kindling.people import sandbox
+from kindling.people import journeys, sandbox, seasons
 from kindling.people.tools import hue_dist, hue_mean
 
 CFG = K.TIERS["test"]
@@ -559,3 +559,65 @@ def test_every_row_taken():
         x = weeks(w, 40, lambda w: w.replace(sites=w.sites.replace(fed=w.sites.alive * hungry, warm=w.sites.alive * 1., house=w.sites.pop * 1.)))
         check(x)
         assert finite(x) and int(x.ppl.alive.sum()) <= lim
+
+
+def years_long(cal, scale=16., step=0, stock=0.):
+    """The one town `s` of `isles`, on a planet with years `scale` times ours, whose people remember `cal` [16] C."""
+    w, s, home, c = isles(lived()[0], 1)
+    S = CFG.max_sites
+    memory = jnp.full((S, seasons.BINS), seasons.UNLIVED, jnp.float32).at[s].set(jnp.asarray(cal, jnp.float32))
+    w = w.replace(step=jnp.int32(step), causes=w.causes.replace(year_scale=jnp.float32(scale)),
+                  sky=w.sky.replace(temp=w.sky.temp * 0 + float(cal[0])), learn=w.learn.replace(lead={"calendar": memory}),
+                  sites=w.sites.replace(stock=w.sites.stock * 0))
+    food = float(w.sites.pop[s]) * stock / 1000 / float(w.mats.props[2, people.journeys.P["food"]])
+    return w.replace(sites=w.sites.replace(stock=w.sites.stock.at[s, 2].set(food))), s
+
+
+def test_people_see_a_winter_of_years_coming():
+    """They go by the calendar they lived through. Food laid in for the lean time calms them; a mild year alarms nobody."""
+    winter = [14.] * 2 + [-25.] * 8 + [14.] * 6
+    g, late = start()[1], int(16 * 52 / 16 * 1.6)
+    gloom = lambda *a, **k: (lambda w, s: float(journeys.bleak(w, g)[s]))(*years_long(*a, **k))
+    calm, worried, stocked = gloom([14.] * 16, step=late), gloom(winter, step=late), gloom(winter, step=late, stock=150.)
+    assert worried > calm + .1 and stocked < calm + .4 * (worried - calm)
+    w, s = years_long(winter, step=late)
+    x = np.asarray(seasons.outlook(w))[s]
+    assert abs(x[0]) < 1 and x[-1] < -25
+
+
+def test_a_winter_nobody_remembers_is_seen_as_it_comes():
+    cold = np.array([10., 2., -6.] + [seasons.UNLIVED] * 13)
+    w, s = years_long(cold, step=int(3.5 * 52))
+    w = w.replace(sky=w.sky.replace(temp=w.sky.temp * 0 - 10.))
+    x = np.asarray(seasons.outlook(w))[s]
+    assert (np.diff(x) <= 1e-4).all() and -30 <= x[-1] < -5
+
+
+def test_movers_take_the_calendar_along_and_fit_it_to_the_sun():
+    w, s = years_long(list(10 + 20 * np.cos(np.arange(16) / 16 * 2 * np.pi)))
+    g, r = start()[1], (s + 5) % CFG.max_sites
+    lat = np.asarray(g.lat)
+    home, near, over = (int(np.argmin(np.abs(lat - x))) for x in (.8, .1, -.8))
+    cal, old = seasons.memory(w), jnp.full(CFG.max_sites, s)
+    def brought(cell):
+        v = w.replace(sites=w.sites.replace(cell=w.sites.cell.at[r].set(cell)))
+        return np.asarray(seasons.carry(v, g, cal, jnp.arange(CFG.max_sites) == r, old, jnp.full(CFG.max_sites, home)))[r]
+    was = np.asarray(cal[s])
+    assert np.ptp(brought(home)) == pytest.approx(np.ptp(was), rel=.01)
+    assert np.ptp(brought(near)) < .3 * np.ptp(was)
+    assert np.corrcoef(brought(over), was)[0, 1] < -.99
+
+
+def test_guests_count_the_mouths_they_bring():
+    """A hungry crowd used to fall on one small village after another."""
+    w, s, home, c = isles(lived()[0], 1)
+    r = (s + 7) % CFG.max_sites
+    p, st = w.ppl, w.sites
+    few = np.flatnonzero(np.asarray(p.alive))[:6]
+    w = w.replace(ppl=p.replace(site=p.site.at[few].set(r)), sites=st.replace(alive=st.alive.at[r].set(True), cell=st.cell.at[r].set(c),
+                  uid=st.uid.at[r].set(9999), pop=st.pop.at[r].set(6)))
+    big = 0
+    for i in range(6):
+        w = weeks(w, 13, lambda w: w.replace(sites=w.sites.replace(fed=w.sites.alive * .7, warm=w.sites.alive * 1., stock=w.sites.stock * 0)))
+        big = max(big, int(w.sites.pop[r]) if int(w.sites.uid[r]) == 9999 else 0)
+    assert big < 60

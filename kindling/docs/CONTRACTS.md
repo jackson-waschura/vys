@@ -401,30 +401,30 @@ Nobody else draws ground, sea, lakes, rivers, banks or shores, or cuts a hole in
   Woods as colour are mine at every height with `woodCover`, exactly the groves in which `source.trees` stand.
 - The peoples' dye is a soft stain where they live, darker at the seats of towns. No threads, roads or gold cords are painted by me any more; lamps at night by me only as a glow of the ground, single lights are region's and flows'.
 
-## Region: towns, woods, fields, and the ground cloth (`layers/region.js`, `shaders/region.js`, `props.js`, new `paint.js`)
+## Region: towns, woods, fields, and the ground cloth (`layers/region.js`, `shaders/region.js`, `props.js`, `paint.js`)
 
-I draw, and answer the probe for: `house`, `works`, `tree`, `wood`, `field`, `bridge` (from `ctx.roads.crossings`, with their ramps), and the streets and squares inside towns. What lies *flat on the ground*
-(fields, streets, yards, pits, soft shadows, crowns and roofs seen from afar) is no longer a mesh floating over the ground. It is painted into a **ground cloth**: a few square textures around the
-point looked at, each four times as wide as the one before, which the globe's own shader lays over its colour. So it lies exactly on whatever ground is drawn, cannot sink or poke out, and grows
-finer or coarser without a seam: streets become thin lines, roofs a texture, then the town's tint.
-- **From globe I need** three lines in the surface shader and nothing else:
+I draw, and answer the probe for: `house`, `works`, `tree`, `field`, `bridge` (from `ctx.roads.crossings`, with ramps; ferry landings too), and `road` for the streets inside towns. Everything has its true size at every
+height; nothing grows with the camera. The colour of woods from afar is the globe's (`woodCover`).
+- **The ground cloth.** What lies *flat on the ground* (fields, streets, yards, pits, soft shadows, crowns and roofs seen from afar, the worn ground of a town) is painted into three square textures around the point looked at,
+  each some times wider than the one before, and the globe's own shader lays them over its colour. So it lies exactly on whatever ground is drawn, cannot sink or poke out, and grows finer or coarser without a seam.
   ```js
   import { paintOf } from '../paint.js';  const paint = paintOf(ctx);          // whoever comes first makes it. Uniforms: { ...paint.uniforms }, shader text: paint.GLSL (WebGL2, fragment shader)
   ```
   ```glsl
-  vec4 p = painted(rel);            // rel: this spot relative to the eye, in planet radii, as in vRel. p.rgb colour with its strength multiplied in, p.a strength: 0 where nothing is painted
+  vec4 p = painted(rel);            // rel: this spot relative to the eye, in planet radii. p.rgb colour with its strength multiplied in, p.a strength: 0 where nothing is painted
   col = col * (1. - p.a) + p.rgb;   // after snow and dye, before the light: the snow on fields and roofs is in it already
-  if (uPaintOnly > .5) { if (p.a < .004) discard; gl_FragColor = vec4(vec3(p.a), 1.); return; }      // the probe shows a kind that is painted: draw the ground cloth alone. Set by me. In its own `mask(kind)` globe keeps the ground visible when `paint.shows(kind)`, whoever is told first
   ```
-  Outside its textures `painted` is 0 and costs one comparison. Also: the colour of woods from afar with `woodCover` at every height (single trees and crowns fade in over it below some 12 km),
-  and **the globe draws the water of all rivers**, with the squares they belong to, if it has not said otherwise; say so here if you would rather that I do.
-- **From town**: `source.town` as written above. **From flows**: `ctx.roads`; `ctx.roads.crossings` for bridges. **For near**: `ctx.region.town(uid)` -> `{uid, dir, X, Z, up, radius (m), plan, counts}` or null, `counts[cat]` being
-  how many of each category stand now (fractions while one is going up); `yard(uid, design, copy)` -> `{x, z, up, yaw, kind, r}`; `place(uid, x, z, out)` -> unit vector; `home(uid, out)`; `kindOf(design)`. There is no `K` any more.
-- *Handing over a town*: tint, streets and roofs are in the cloth from 120 km down; houses stand up in 3D from some 5 km down, over the same roofs.
+  `uPaintOnly` is 1 while the probe shows one kind that is painted (`paint.shows(kind)`): then the ground is drawn as white times `p.a`. At most one of the three is painted anew in a picture; which spot lies where is worked out
+  from two floats a number, exact to millimetres. A painter in it uses `CLOTH_GLSL` (`onCloth`) and `paint.brush`.
+- **What is seen from where** (lowest quality; farther on better ones): houses stand up to 3.6 km from the eye and dissolve into their painted roofs from 2.3 km; every tree up to 1 km, then the first of the thinning
+  order, each fading by itself, the last gone at 9 km; standing trees go over to painted crowns between 1.1 and 1.6 km, each at a distance of its own. The cloth is there from 190 km, in full from 80 km.
+- `ctx.region`: `town(uid)` -> `{uid, dir, X, Z, up, radius (m), plan, counts}` or null, `counts[cat]` being how many of each category stand now (fractions while one is going up); `yard(uid, design, copy)` ->
+  `{x, z, up, yaw, kind, r}`; `place(uid, x, z, out)`, `home(uid, out)` -> unit vector; `kindOf(design)` (= `sortOf`); `settled(uid)`; `stats`. There is no `K` any more.
+- I no longer use `laying` and `hearthOf`: the last lines of `town.js` that hand them on, and `town_old.js`, can go. So can `course.js` and `layers/ground.js`, which nobody imports.
 
 ## Town plans (`viewer/js/town.js`): owner "town"
 
-*The code is in the repository (`source.town` works). `laying` and `hearthOf` are still there for the old region layer and go with it (`town_old.js`). If you need something else, write it under "Wishes" below.*
+*The code is in the repository (`source.town` works). If you need something else, write it under "Wishes" below.*
 ```js
 import { at, foot, route, Cleared, homes, CAT, MAX, KIND, PAINT } from './town.js';
 const plan = await source.town(S.get(uid), uid, urgency);   // S = seats(data.sites). Laid out in the land worker, like a way or fields; null for a drowned town

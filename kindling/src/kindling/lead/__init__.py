@@ -8,6 +8,7 @@ import jax.numpy as jnp
 from ..core import config as K
 from ..core.events import emit
 from ..core.names import EV, PLAN, TEMPERS
+from ..people import seasons
 from . import follow, jobs, policy, raid, tree
 from .follow import CUSTOMS, GROWN, span
 from .policy import FIXED
@@ -31,6 +32,9 @@ def init(w, cfg, g):
     net = policy.load_net(jax.random.fold_in(w.key, 77))
     zero = jax.tree.map(jnp.zeros_like, net)
     temp = jnp.nan_to_num(w.sky.temp[jnp.clip(w.sites.cell, 0)])
+    seen = w.learn.lead.get("seasons") if isinstance(w.learn.lead, dict) else None        # left by `nature`, which watched before anyone came
+    calendar = jnp.full((S, seasons.BINS), seasons.UNLIVED, jnp.float32).at[:, seasons.part(w, -1)].set(temp) if seen is None else \
+        jnp.where(w.sites.alive[:, None], seasons.lore(w, *seen), seasons.UNLIVED)
     mem = {
         "net": net, "m": zero, "v": zero, "gen": f(), "var": jnp.float32(.05), "rate": jnp.float32(.0005), "hunch": jnp.float32(policy.HUNCH),
         "learning": jnp.float32(1), "fixed": jnp.float32(0),
@@ -41,7 +45,7 @@ def init(w, cfg, g):
         "raw": jnp.zeros(Q, bool), "roster": jnp.zeros(Q, jnp.int32),
         # per settlement
         "suid": w.sites.uid, "fare": jnp.full(S, .7, jnp.float32), "threat": f(S), "raid_after": jnp.zeros(S, jnp.int32),
-        "calendar": jnp.broadcast_to(temp[:, None], (S, policy.BINS)) + 0., "sum_x": f(S, policy.F), "x0": f(S, policy.F),
+        "calendar": calendar, "sum_x": f(S, policy.F), "x0": f(S, policy.F),
         "sum_r": f(S),
         "weeks": f(S), "pop0": f(S), "wealth0": f(S), "tall": f(S), "muster": f(S), "call": f(S), "sore": f(S), "foe": n(S), "first": jnp.zeros(S, jnp.int32), "known": jnp.zeros(S, jnp.int32),
     }
@@ -65,13 +69,14 @@ def set_fixed_plan(w, on=True):
     return w.replace(learn=w.learn.replace(lead={**w.learn.lead, "fixed": jnp.float32(on)}))
 
 
-def _fresh_sites(w, mem):
+def _fresh_sites(w, g, mem):
     """Forget everything about settlement rows that now hold a different settlement."""
     s = w.sites
     new = s.uid != mem["suid"]
-    temp = jnp.nan_to_num(w.sky.temp[jnp.clip(s.cell, 0)])
+    h = jnp.clip(s.head, 0)
+    came = jnp.where((s.head >= 0) & (mem["uid"][h] == w.ppl.uid[h]), mem["home"][h], -1)       # where its founder lived last week
     mem = {**mem, "suid": s.uid, "fare": jnp.where(new, .7, mem["fare"]),
-           "calendar": jnp.where(new[:, None], temp[:, None], mem["calendar"]),
+           "calendar": seasons.carry(w, g, mem["calendar"], new, came, s.cell[jnp.clip(came, 0)]),
            "sum_x": jnp.where(new[:, None], 0., mem["sum_x"]), "raid_after": jnp.where(new, 0, mem["raid_after"])}
     return {**mem, **{k: jnp.where(new, 0., mem[k]) for k in _SITE_ZERO}}
 
@@ -127,8 +132,8 @@ def step(w, cfg, g, key):
     Q, S = cfg.max_people, cfg.max_sites
     seed, week = _seed(w.key), _seed(key)
     was = {k: mem[k] for k in ("boss", "uid", "home", "rank", "root")}
-    mem = _fresh_sites(w, mem)
-    mem = {**mem, "calendar": policy.remember_weather(w, mem)}
+    mem = _fresh_sites(w, g, mem)
+    mem = {**mem, "calendar": seasons.remember(w, mem["calendar"])}
 
     # 1. the dead are replaced, children join a parent
     leader, trust, mem, dead1, heir1, _ = follow.succeed(w, mem, seed)

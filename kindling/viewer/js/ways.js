@@ -71,6 +71,20 @@ export class Ways {
     const step = this.hurry ? 1 : dt / .8; let changed = false;
     for (const [key, q] of this.pieces) { q.alive = clamp(q.alive + (q.stamp === this.round ? step : -step), 0, 1); if (!q.alive && q.stamp !== this.round) { this.pieces.delete(key); changed = true; } } if (changed) this.version++;
   }
+  /** The line of one piece. A way goes straight from the last point on dry land to the water of a ford; the road there follows the bank. */
+  stretch(W, a, b) {
+    const from = W.s[a], L = this.source.now, ford = L && W.crossings.find(c => c.kind === 'ford' && c.s > from && c.s < W.s[b]), bridge = W.crossings.some(c => c.kind === 'bridge' && c.s > from && c.s < W.s[b]); let line;
+    if (!ford) line = new Line(W.dir.subarray(a * 3, b * 3 + 3), W.up.subarray(a, b + 1), W.s.slice(a, b + 1).map(x => x - from), W.kind.subarray(a, b + 1), b - a + 1);
+    else {
+      const D = [], up = [], s = [], kind = [], put = (x, y, z, at, wet) => { const l = Math.hypot(x, y, z), h = L.height(x /= l, y /= l, z /= l); D.push(x, y, z); up.push(Math.max(h, ford.deck)); s.push(at - from); kind.push(wet); };
+      for (let i = a; i <= b; i++) {
+        const d = W.dir, o = i * 3; put(d[o], d[o + 1], d[o + 2], W.s[i], Math.abs(W.s[i] - ford.s) <= ford.half ? 1 : 0);
+        if (i < b && (W.kind[i] || W.kind[i + 1])) { const far = W.s[i + 1] - W.s[i], n = Math.ceil(far / 1.5); for (let k = 1; k < n; k++) { const t = k / n, at = W.s[i] + far * t; put(d[o] + (d[o + 3] - d[o]) * t, d[o + 1] + (d[o + 4] - d[o + 1]) * t, d[o + 2] + (d[o + 5] - d[o + 2]) * t, at, Math.abs(at - ford.s) <= ford.half ? 1 : 0); } }
+      }
+      line = new Line(new Float64Array(D), new Float32Array(up), new Float64Array(s), new Uint8Array(kind), s.length);
+    }
+    line.bridge = bridge; return line;
+  }
   /** Which pieces are part of a road now. Ways share them, and each is there once. */
   sort() {
     this.stirred = false; this.round = (this.round || 0) + 1; let fresh = 0, n = 0;
@@ -78,7 +92,7 @@ export class Ways {
       const W = p.way; if (!W) continue; p.go = p.from === p.a ? p.there : p.here; p.back = p.from === p.a ? p.here : p.there;
       for (let i = 0; i < W.pieces.length; i++) {
         const { key, s, len } = W.pieces[i]; let q = this.pieces.get(key);
-        if (!q) { let a = 0, b; while (a + 1 < W.n && W.s[a] < s - .01) a++; b = a; while (b + 1 < W.n && W.s[b] < s + len - .01) b++; const m = b - a + 1; if (m < 2) continue; const from = W.s[a]; this.pieces.set(key, q = { key, line: new Line(W.dir.subarray(a * 3, b * 3 + 3), W.up.subarray(a, b + 1), W.s.slice(a, b + 1).map(x => x - from), W.kind.subarray(a, b + 1), m), alive: 0, stamp: 0, show: 0, use: 0, len }); fresh++; }
+        if (!q) { let a = 0, b; while (a + 1 < W.n && W.s[a] < s - .01) a++; b = a; while (b + 1 < W.n && W.s[b] < s + len - .01) b++; const m = b - a + 1; if (m < 2) continue; this.pieces.set(key, q = { key, line: this.stretch(W, a, b), alive: 0, stamp: 0, show: 0, use: 0, len }); fresh++; }
         if (q.stamp !== this.round) { q.stamp = this.round; q.show = q.use = 0; } if (p.show > q.show) q.show = p.show; if (p.use > q.use) q.use = p.use; n++;
       }
       for (const c of W.crossings) { let x = this.crossings.get(c.id); if (!x || x.deck !== c.deck || x.length !== c.length || x.place[0] !== c.place[0]) this.crossings.set(c.id, x = { ...c, use: 0, show: 0, stamp: 0 }), fresh++; if (x.stamp !== this.round) { x.stamp = this.round; x.show = x.use = 0; } x.show = Math.max(x.show, p.show); x.use = Math.max(x.use, p.use); }

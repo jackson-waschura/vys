@@ -407,3 +407,25 @@ def test_reach_of_people_is_the_same_on_every_map():
         assert abs(x.sum() - 100) < 3
         seen.append(((x * km ** 2).sum() / x.sum()) ** .5)
     assert max(seen) < 1.35 * min(seen) and 5 < min(seen) and max(seen) < 14, seen
+
+
+def test_trees_lost_are_the_wood_people_get():
+    """Taken from where trees stand, within a walk of the town, and by the same sum as economy hands the wood out by."""
+    from kindling.economy import make, needs
+    w = grown()
+    g = make_grid(CFG.n_face)
+    cell = int(np.argmax(np.asarray(w.life.forest * (w.land.height > 5) * (np.asarray(w.land.height)[g.nbr] < 0).any(1))))      # a wooded coast
+    w = _village(w, cell, 60, wood=20., work=5.)
+    s = w.sites.replace(stock=w.sites.stock.at[0, 5].set(3.).at[0, 0].set(4.), output=w.sites.output.at[0, E["cut"]].set(30.))
+    w = w.replace(sites=s)
+    got = np.asarray(make.timber(w, needs.look(w, CFG, jax.tree.map(jnp.asarray, g)), s.output, g))
+    took = life.wood_taken(w)
+    assert np.allclose(took, got, rtol=1e-4) and got[0] > 5
+    rate = life.felled(w, CFG, took)
+    lost = np.asarray(jnp.minimum(rate / life.WOOD_PER_KM2, 1) * w.life.forest, np.float64) * life.WOOD_PER_KM2 * g.area
+    assert abs(lost.sum() / got.sum() - 1) < .01 and (lost[np.asarray(w.land.height) <= 0] == 0).all()
+
+
+def test_a_longer_year_warms_more_of_the_sea():
+    year = lambda k: float(nature.sea_cap(grown().causes.replace(year_scale=jnp.float32(k))))
+    assert year(1) == nature.SEA_CAP and abs(year(16) / year(1) - 4) < 1e-3

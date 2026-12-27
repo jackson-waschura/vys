@@ -3,7 +3,7 @@
 // coordinates in metres for windows, planks and shingles, and for moving parts the height of the axle.
 import * as THREE from 'three';
 
-export const PART = { wall: 0, roof: 1, wood: 2, stone: 3, ember: 4, flag: 5, wheel: 6, sails: 7, dark: 8, leaf: 9, trunk: 10, hay: 11, cloth: 12, spoil: 13, load: 14 };
+export const PART = { wall: 0, roof: 1, wood: 2, stone: 3, ember: 4, flag: 5, wheel: 6, sails: 7, dark: 8, leaf: 9, trunk: 10, hay: 11, cloth: 12, spoil: 13, load: 14, earth: 15 };
 
 class Shape {
   constructor() { this.p = []; this.n = []; this.a = []; this.pivot = 0; }
@@ -79,6 +79,8 @@ class Shape {
 }
 
 const W = PART.wall, R = PART.roof, T = PART.wood, S = PART.stone;
+/** One storey of a needle tree, with normals that go round it, so that it is soft to look at. */
+const fir = (s, rings, sides, phase) => { const from = s.p.length; s.turned(rings, sides, PART.leaf, 0, 0, phase); for (let i = from; i < s.p.length; i += 3) { const l = Math.hypot(s.p[i], s.p[i + 2]), up = l < .05 ? .9 : .42, k = Math.sqrt(1 - up * up) / (l || 1); s.n[i] = l < .05 ? 0 : s.p[i] * k; s.n[i + 1] = l < .05 ? 1 : up; s.n[i + 2] = l < .05 ? 0 : s.p[i + 2] * k; } };
 const MAKE = {
   hut(s) { s.turned([[2.75, -1], [2.6, 1.75]], 9, W); s.turned([[3.5, 1.35], [2.35, 2.9], [.95, 4.35], [0, 4.95]], 9, R); s.box(0, 0, 2.62, 1.1, 1.75, .25, PART.dark); },
   gable(s) { s.box(0, -1, 0, 6, 3.7, 8.4, W); s.gable(0, 2.7, 0, 6, 3.0, 8.4, .62, R, W); s.box(1.75, 3, -2.2, .9, 3.5, .9, S, PART.dark); s.box(-3.9, -1, 1.2, 2.2, 2.8, 4, W); s.quad([-5.4, 1.65, 3.4], [-3, 2.65, 3.4], [-3, 2.65, -1], [-5.4, 1.65, -1], R); },
@@ -126,14 +128,13 @@ const MAKE = {
   pile(s) { for (let i = 0; i < 3; i++) s.beam([-1.4, .3, -.55 + i * .55], [1.4, .3, -.55 + i * .55], .5, T); for (let i = 0; i < 2; i++) s.beam([-1.35, .78, -.27 + i * .55], [1.35, .78, -.27 + i * .55], .48, T); s.beam([-1.3, 1.22, 0], [1.3, 1.22, 0], .46, T); },
   boat(s) { const H = [[-2.7, .75, 0], [-1.4, .55, .72], [1.2, .55, .72], [2.9, .9, 0], [1.2, .55, -.72], [-1.4, .55, -.72]], K = [[-2.1, -.1, 0], [-1.2, -.25, .32], [1, -.25, .32], [2.3, -.1, 0], [1, -.25, -.32], [-1.2, -.25, -.32]]; for (let i = 0; i < 6; i++) { const j = (i + 1) % 6; s.quad(K[i], K[j], H[j], H[i], T); s.quad(H[i], H[j], K[j].map((v, d) => d === 1 ? .1 : v), K[i].map((v, d) => d === 1 ? .1 : v), PART.dark); } s.beam([.3, .1, 0], [.3, 4.6, 0], .13, T); s.tri([.2, 4.4, 0], [-1.9, 1.1, .25], [.2, 1, 0], PART.cloth, [[0, 3], [-2, 0], [0, 0]]); s.tri([.2, 4.4, 0], [.2, 1, 0], [-1.9, 1.1, .25], PART.cloth, [[0, 3], [0, 0], [-2, 0]]); },
   // drawn 1 m long along x and stretched
-  bridge(s) { const N = 8; for (let i = 0; i < N; i++) { const f = t => .62 + 2 * Math.sin(t * Math.PI), a = i / N, b = (i + 1) / N, x = a - .5, X = b - .5, y = f(a), Y = f(b); s.quad([x, y, 2.4], [X, Y, 2.4], [X, Y, -2.4], [x, y, -2.4], S); for (const z of [2.4, -2.4]) { const q = z > 0 ? [[x, y - .5, z], [X, Y - .5, z], [X, Y + .9, z], [x, y + .9, z]] : [[X, Y - .5, z], [x, y - .5, z], [x, y + .9, z], [X, Y + .9, z]]; s.quad(...q, S); s.quad(q[1], q[0], q[3], q[2], S); } } for (const x of [-.22, .22]) s.box(x, -4, 0, .05, 5.6, 5, S); },
   weir(s) { s.quad([-.5, -.6, 3.2], [.5, -.6, 3.2], [.5, 1.3, .6], [-.5, 1.3, .6], S); s.quad([.5, -1, -.8], [-.5, -1, -.8], [-.5, 1.3, -.6], [.5, 1.3, -.6], S); s.quad([-.5, 1.3, .6], [.5, 1.3, .6], [.5, 1.3, -.6], [-.5, 1.3, -.6], T); },
   jetty(s) { s.box(4, .45, 0, 9, .25, 2.2, T); for (const x of [0, 4, 8]) for (const z of [-.9, .9]) s.box(x, -2, z, .28, 3.1, .28, T); },
   heap(s) { s.turned([[4.4, -.6], [3, 1.6], [1.1, 3.2], [0, 3.6]], 8, PART.spoil); },
   bush(s) { s.knot(0, .7, 0, 1.15, .95, PART.leaf, 2); },
   // ---- woods and wayside ----
   broad(s) { s.turned([[.42, -.6], [.3, 2]], 3, PART.trunk); s.knot(-.2, 4.7, .1, 2.5, 2.7, PART.leaf, 1); s.knot(1.55, 3.4, .9, 1.75, 1.6, PART.leaf, 4); s.knot(-1.2, 3.2, -1.2, 1.7, 1.5, PART.leaf, 7); },
-  conifer(s) { s.turned([[.32, -.6], [.24, 1.7]], 4, PART.trunk); s.turned([[2.1, 1.2], [1.15, 3.7]], 7, PART.leaf); s.turned([[1.65, 3.2], [.7, 5.7]], 7, PART.leaf, 0, 0, .07); s.turned([[1.15, 5.2], [0, 8.6]], 7, PART.leaf); },
+  conifer(s) { s.turned([[.32, -.6], [.24, 1.7]], 4, PART.trunk); fir(s, [[2.1, 1.1], [1.75, 1.45], [.95, 3.7]], 7, 0); fir(s, [[1.7, 3.1], [1.4, 3.45], [.62, 5.7]], 7, .07); fir(s, [[1.2, 5.1], [.95, 5.45], [0, 8.6]], 7, .03); },
   snag(s) { s.beam([0, -.6, 0], [.35, 4.6, .1], .42, PART.trunk); s.beam([.15, 2.4, 0], [1.7, 4.1, .5], .2, PART.trunk); s.beam([.2, 3, 0], [-1.1, 4.7, -.6], .18, PART.trunk); },
   tuft(s) { for (let i = 0; i < 5; i++) { const a = i * 1.2566, c = Math.cos(a), n = Math.sin(a), h = .75 + (i % 3) * .2; s.tri([c * .1 - n * .13, 0, n * .1 + c * .13], [c * .1 + n * .13, 0, n * .1 - c * .13], [c * .5, h, n * .5], PART.leaf, [[0, 0], [0, 0], [0, h]], [[c * .3, .95, n * .3], [c * .3, .95, n * .3], [c * .5, .85, n * .5]]); s.tri([c * .1 + n * .13, 0, n * .1 - c * .13], [c * .1 - n * .13, 0, n * .1 + c * .13], [c * .5, h, n * .5], PART.leaf, [[0, 0], [0, 0], [0, h]], [[c * .3, .95, n * .3], [c * .3, .95, n * .3], [c * .5, .85, n * .5]]); } },
   rock(s) { s.knot(0, .15, 0, .9, .6, PART.stone, 3); },
@@ -163,16 +164,43 @@ const LOW = {
   stack(s) { s.turned([[1.6, 0], [1.2, 2.3], [0, 3]], 4, PART.hay); },
   pile(s) { s.box(0, 0, 0, 2.8, 1.2, 1.5, T); },
   boat(s) { s.quad([-2.6, .7, 0], [.2, .6, .7], [2.8, .8, 0], [.2, .6, -.7], T); s.tri([.2, 4.4, 0], [-1.9, 1.1, .25], [.2, 1, 0], PART.cloth, [[0, 3], [-2, 0], [0, 0]]); s.tri([.2, 4.4, 0], [.2, 1, 0], [-1.9, 1.1, .25], PART.cloth, [[0, 3], [0, 0], [-2, 0]]); },
-  bridge(s) { const N = 3, f = t => .62 + 2 * Math.sin(t * Math.PI); for (let i = 0; i < N; i++) { const a = i / N, b = (i + 1) / N, x = a - .5, X = b - .5; s.quad([x, f(a), 2.4], [X, f(b), 2.4], [X, f(b), -2.4], [x, f(a), -2.4], S); s.quad([x, f(a) - 1, 2.4], [X, f(b) - 1, 2.4], [X, f(b), 2.4], [x, f(a), 2.4], S); } },
   heap(s) { s.turned([[4.4, 0], [1.6, 2.8], [0, 3.6]], 5, PART.spoil); },
   bush(s) { s.turned([[.8, 0], [1.1, .8], [0, 1.6]], 4, PART.leaf); },
   broad(s) {
     const lobe = (x, y, z, rings, sides, phase) => { const from = s.p.length; s.turned(rings, sides, PART.leaf, x, z, phase); for (let i = from; i < s.p.length; i += 3) { const a = s.p[i] - x, b = s.p[i + 1] - y, c = s.p[i + 2] - z, l = Math.hypot(a, b, c) || 1; s.n[i] = a / l; s.n[i + 1] = b / l; s.n[i + 2] = c / l; } };      // lit as if it were round
     lobe(-.1, 3.3, 0, [[2.55, 2.6], [1.95, 5.9], [0, 7.2]], 7, 0); lobe(1.75, 2.2, .95, [[1.6, 2.4], [0, 4.8]], 5, .1);
   },
-  conifer(s) { s.turned([[2.1, 1.1], [1.0, 4.6], [0, 8.6]], 5, PART.leaf); },
+  conifer(s) { fir(s, [[2.1, 1.1], [.95, 4.7]], 5, 0); fir(s, [[1.5, 4], [0, 8.6]], 5, .1); },
   cart(s) { s.box(0, .5, 0, 3.2, 1.3, 1.7, PART.load, PART.load, .8); s.box(3.7, .4, 0, 2.2, 1.2, .75, PART.trunk); }
 };
+/** A bridge with its ramps, or a landing for a ferry, as one mesh. Metres: x over the water, z along it, y up from the water's level.
+ *  o: {kind, sea, length, half: half the width, deck: height, bed: five heights under it, ramps: two lists of [x, y, z, ground], stone, steep: how far each end of a landing slopes} */
+export function span(o) {
+  const s = new Shape(), w = o.half, K = o.stone ? S : T, rail = (a, b) => { for (const y of o.stone ? [] : [.55, 1]) s.beam([a[0], a[1] + y, a[2]], [b[0], b[1] + y, b[2]], .11, T); if (o.stone) wallOf(a, b, -.1, .85, .32); s.box(a[0], a[1] - .2, a[2], o.stone ? .5 : .17, o.stone ? 1.2 : 1.32, o.stone ? .5 : .17, K); };
+  const wallOf = (a, b, lo, hi, thick, lo2 = lo) => { const dx = b[0] - a[0], dz = b[2] - a[2], l = Math.hypot(dx, dz) || 1, nx = -dz / l * thick / 2, nz = dx / l * thick / 2, P = (p, k, y) => [p[0] + nx * k, p[1] + y, p[2] + nz * k]; s.quad(P(a, 1, lo), P(b, 1, lo2), P(b, 1, hi), P(a, 1, hi), K); s.quad(P(b, -1, lo2), P(a, -1, lo), P(a, -1, hi), P(b, -1, hi), K); s.quad(P(a, 1, hi), P(b, 1, hi), P(b, -1, hi), P(a, -1, hi), K); };
+  if (o.kind !== 'bridge') {                                   // a landing: planks from the bank down to the water, on posts, and two posts to tie up at
+    for (const e of o.sea ? [-1] : [-1, 1]) { const x0 = o.sea ? -(o.back || 4) - 1 : e * (o.length / 2 + 3), x1 = o.sea ? 7 : e * (o.length / 2 - Math.min(5, o.length * .12)), y0 = Math.max(o.shore?.[e < 0 ? 0 : 1] ?? .6, .35) + .08, a = Math.min(x0, x1), b = Math.max(x0, x1), ya = a === x0 ? y0 : .35, yb = a === x0 ? .35 : y0; s.quad([a, ya, w], [b, yb, w], [b, yb, -w], [a, ya, -w], T); for (const z of [w, -w]) { wallOf([a, ya, z], [b, yb, z], -.28, .02, .14); s.box(x1, -2.5, z, .24, 3.9, .24, T); s.box((x0 + x1) / 2, -2.5, z, .22, 3, .22, T); } }
+    return plainOf(s);
+  }
+  // the middle line from the foot of one ramp to the foot of the other; at each point the ground under it and whether water is there
+  const [A, B] = o.ramps.length === 2 && o.ramps[0].length && o.ramps[1].length ? o.ramps : [[[-o.length / 2, o.deck, 0, o.deck - 1]], [[o.length / 2, o.deck, 0, o.deck - 1]]], line = [...A].reverse().map(p => [...p]), L = line[line.length - 1], N = B[0], n = Math.max(1, Math.min(9, Math.round(Math.hypot(N[0] - L[0], N[2] - L[2]) / (o.stone ? 9 : 5.5))));
+  const first = line.length - 1; for (let i = 1; i < n; i++) { const t = i / n, b = o.bed[Math.round(t * 4)]; line.push([L[0] + (N[0] - L[0]) * t, L[1] + (N[1] - L[1]) * t, L[2] + (N[2] - L[2]) * t, b]); } const last = line.length; for (const p of B) line.push([...p]);
+  const side = line.map((p, i) => { const a = line[Math.max(0, i - 1)], b = line[Math.min(line.length - 1, i + 1)], dx = b[0] - a[0], dz = b[2] - a[2], l = Math.hypot(dx, dz) || 1; return [-dz / l * w, dx / l * w]; }), at = (i, k, y = 0) => [line[i][0] + side[i][0] * k, line[i][1] + y, line[i][2] + side[i][1] * k];
+  for (let i = 0; i + 1 < line.length; i++) {
+    const wet = i >= first && i < last, j = i + 1, top = [at(i, 1), at(j, 1), at(j, -1), at(i, -1)]; s.quad(...top, wet && !o.stone ? T : PART.earth);
+    if (!wet) { for (const k of [1, -1]) { const lo = p => Math.min(-.3, line[p][3] - line[p][1] - 1.2); const a = at(i, k), b = at(j, k); if (k > 0) s.quad([a[0], a[1] + lo(i), a[2]], [b[0], b[1] + lo(j), b[2]], b, a, S); else s.quad([b[0], b[1] + lo(j), b[2]], [a[0], a[1] + lo(i), a[2]], a, b, S); if (line[i][1] - line[i][3] > .9 && line[j][1] - line[j][3] > .5) rail(at(i, k * .94), at(j, k * .94)); } continue; }
+    for (const k of [1, -1]) {
+      const a = at(i, k), b = at(j, k);
+      if (o.stone) { const m = 6, rise = Math.max(.6, Math.min(line[i][1] - .15, 3)); for (let q = 0; q < m; q++) { const t = q / m, u = (q + 1) / m, y = t => -.45 - rise * (1 - Math.sin(t * Math.PI)), p = t => a.map((v, c) => v + (b[c] - v) * t), P = p(t), Q = p(u); wallOf(P, Q, y(t), 0, .4, y(u)); const e = at(i, -k), f = at(j, -k), R = e.map((v, c) => v + (f[c] - v) * t), V = e.map((v, c) => v + (f[c] - v) * u); if (k > 0) s.quad([R[0], R[1] + y(t), R[2]], [V[0], V[1] + y(u), V[2]], [Q[0], Q[1] + y(u), Q[2]], [P[0], P[1] + y(t), P[2]], S); } }
+      else { wallOf(a, b, -.5, .02, .22); s.beam([a[0], a[1] - .4, a[2]], [b[0], b[1] - .4, b[2]], .3, T); }
+      rail(at(i, k * .95), at(j, k * .95));
+    }
+    if (i > first) { const p = line[i], deep = Math.min(p[3], -.4) - 1; if (o.stone) { const yaw = Math.atan2(side[i][0], side[i][1]), c = Math.cos(yaw), n = Math.sin(yaw), from = s.p.length; s.box(0, deep, 0, 1.7, p[1] - .5 - deep, w * 2 + 1.1, S, S, .86); for (let q = from; q < s.p.length; q += 3) { const x = s.p[q], z = s.p[q + 2], u = s.n[q], v = s.n[q + 2]; s.p[q] = p[0] + x * c + z * n; s.p[q + 1] += 0; s.p[q + 2] = p[2] - x * n + z * c; s.n[q] = u * c + v * n; s.n[q + 2] = -u * n + v * c; } } else { for (const k of [.8, -.8]) { const a = at(i, k); s.beam([a[0], deep, a[2]], [a[0], a[1] - .3, a[2]], .34, T); } const a = at(i, .85, -.55), b = at(i, -.85, -.55); s.beam(a, b, .3, T); } }
+  }
+  for (const k of [1, -1]) s.box(...at(last, k * .95, -.2), o.stone ? .5 : .17, o.stone ? 1.2 : 1.32, o.stone ? .5 : .17, K);
+  return plainOf(s);
+}
+const plainOf = s => { const g = s.build(), o = new THREE.BufferGeometry(); for (const k in g.attributes) o.setAttribute(k, g.attributes[k]); return o; };
 /** far = true: the plain version, for things a few pixels tall. */
 export function shape(name, far = false) { const s = new Shape(), make = far && LOW[name] || MAKE[name]; make(s); return s.build(); }
 export const SHAPES = Object.keys(MAKE);

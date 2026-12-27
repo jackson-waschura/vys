@@ -54,7 +54,7 @@ class Survey {
   }
   /** Which water is at a spot or nearest, and the height there. */
   water(x, z) { const { land, v } = this, was = land.window; at(this, x, z, v); land.window = this.window; land.water(v[0], v[1], v[2], this.w); land.window = was; return this.w; }
-  spot(i, j) { const k = j * SIDE + i; if (this.up[k] !== this.up[k]) { const w = this.water((i - HALF) * Q, (j - HALF) * Q); this.up[k] = w.height; this.bank[k] = w.kind ? -abs(w.bank) : w.bank; } return k; }
+  spot(i, j) { const k = j * SIDE + i; if (this.up[k] !== this.up[k]) { const w = this.water((i - HALF) * Q, (j - HALF) * Q); this.up[k] = w.height; this.bank[k] = w.kind ? -abs(w.bank) : w.bank; if (w.kind === 'lake') { this.lake ||= new Uint8Array(SIDE * SIDE); this.lake[k] = 1; } } return k; }
   grid(a, x, z) { const u = min(SIDE - 1.001, max(0, x / Q + HALF)), v = min(SIDE - 1.001, max(0, z / Q + HALF)), i = floor(u), j = floor(v), s = u - i, t = v - j, p = this.spot(i, j), q = this.spot(i + 1, j), r = this.spot(i, j + 1), o = this.spot(i + 1, j + 1); return (a[p] * (1 - s) + a[q] * s) * (1 - t) + (a[r] * (1 - s) + a[o] * s) * t; }
   /** Metres to the water, roughly; and the height, roughly. */
   off(x, z) { return this.grid(this.bank, x, z); }
@@ -64,7 +64,11 @@ class Survey {
   /** Which ground can be walked to from the seat without crossing water, or going far round its spring. */
   *flood() { const line = [HALF * SIDE + HALF], steps = [0]; this.spot(HALF, HALF); this.open[line[0]] = 1; for (let n = 0; n < line.length; n++) { const k = line[n], i = k % SIDE, j = (k - i) / SIDE; for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const x = i + a, y = j + b; if (x < 0 || y < 0 || x >= SIDE || y >= SIDE || hypot(x - HALF, y - HALF) * Q > EDGE + 10 || this.open[y * SIDE + x]) continue; const o = this.spot(x, y); if (this.bank[o] < 5 || (steps[n] + 1) * Q > 1.5 * hypot(x - HALF, y - HALF) * Q + 80) continue; this.open[o] = 1; line.push(o); steps.push(steps[n] + 1); } if (n % 40 === 39) yield; } }
   /** Is it this town's own dry ground, on this side of the water, at least `m` metres from it? */
-  dry(x, z, m) { const i = round(x / Q + HALF), j = round(z / Q + HALF); if (i < 1 || j < 1 || i > SIDE - 2 || j > SIDE - 2 || !this.open[j * SIDE + i] && !this.edge(x, z) || !this.mine(x, z)) return false; const b = this.off(x, z); if (b > m + 24) return true; if (b < m - 12) return false; const w = this.water(x, z); return !w.kind && w.bank >= m; }
+  dry(x, z, m) { const i = round(x / Q + HALF), j = round(z / Q + HALF); if (i < 1 || j < 1 || i > SIDE - 2 || j > SIDE - 2 || !this.open[j * SIDE + i] && !this.edge(x, z) || !this.mine(x, z)) return false; const b = this.off(x, z), far = b > m + 24; if (b < m - 12) return false; if (!far) { const w = this.water(x, z); if (w.kind || w.bank < m) return false; } return !this.pond(x, z) || this.ring(x, z, min(m, 9)); }
+  /** At a small lake the land may tell the distance to the river only: is a point of the survey near by in water, */
+  pond(x, z) { if (!this.lake) return false; const i = floor(x / Q + HALF), j = floor(z / Q + HALF); for (let b = max(0, j - 1); b <= min(SIDE - 1, j + 2); b++) for (let a = max(0, i - 1); a <= min(SIDE - 1, i + 2); a++) if (this.lake[b * SIDE + a]) return true; return false; }
+  /** and is it dry all round here? */
+  ring(x, z, r) { for (let k = 0; k < 8; k++) if (this.water(x + cos(k * PI / 4) * r, z + sin(k * PI / 4) * r).kind) return false; return true; }
   /** Close to the water no point of the survey may be both near and on dry land: is one of the four around? */
   edge(x, z) { const o = this.open, k = floor(z / Q + HALF) * SIDE + floor(x / Q + HALF); return o[k] || o[k + 1] || o[k + SIDE] || o[k + SIDE + 1]; }
   mine(x, z) { const d = x * x + z * z; for (const [a, b] of this.others) if ((x - a) ** 2 + (z - b) ** 2 < d) return false; return true; }
@@ -301,6 +305,9 @@ export function* layTown(land, number, uid, ways) {
   }
 
   // ---- fields: blocks of strips along the water or round the hill, each strip by itself on good ground ------------------------------------------------------------
+  const shut = (ax, az, bx, bz) => { const m = max(1, Math.ceil(hypot(bx - ax, bz - az) / 5)); for (let i = 0; i <= m; i++) if (!S.open[round((az + (bz - az) * i / m) / Q + HALF) * SIDE + round((ax + (bx - ax) * i / m) / Q + HALF)]) return true; return false; };
+  /** Can one walk straight there, dry-shod, from some street? Not where the only way is round a spring. */
+  const near = (x, z) => { for (let i = 0; i < N.x.length; i++) if (N.next[i].length && !N.deck[i] && hypot(N.x[i] - x, N.z[i] - z) < 330 && !shut(x, z, N.x[i], N.z[i])) return true; return false; };
   const blocks = [], strips = [], SP = 96; let tilt = R() * PI; if (river) { land.along(seat.reach, seat.u, C); tilt = atan2(C[3] * S.Z[0] + C[4] * S.Z[1] + C[5] * S.Z[2], C[3] * S.X[0] + C[4] * S.X[1] + C[5] * S.X[2]); }
   for (let j = -7; j <= 7; j++) for (let i = -7; i <= 7; i++) { const sh = noise(j * 1.7, uid * .3, 1.5) * 40, u = i * SP + sh, w = (j + .3) * SP, x = u * cos(tilt) - w * sin(tilt), z = u * sin(tilt) + w * cos(tilt), d = hypot(x, z); if (d > 55 && d < EDGE - 50) blocks.push([d * (1 + .2 * hash(uid, i, j + 90)), x, z, i, j, 91]); for (const [p, q] of [[0, 0], [.5, 0], [0, .5], [.5, .5]]) { const u = (i + p) * SP + sh, w = (j + .3 + q) * SP, x = u * cos(tilt) - w * sin(tilt), z = u * sin(tilt) + w * cos(tilt), d = hypot(x, z); if (d > 50 && d < 420) blocks.push([d * 1.1 + 60, x, z, i * 2 + p * 2, j * 2 + q * 2, 46]); } }
   for (const b of blocks) { yield; at(S, b[1], b[2], S.v); b[0] += 70 * max(0, -grove(S.v[0], S.v[1], S.v[2], 60)) + 900 * S.slope(b[1], b[2], 25).g; } blocks.sort((a, b) => a[0] - b[0]);
@@ -311,7 +318,7 @@ export function* layTown(land, number, uid, ways) {
       yield; const o = (k - (n - 1) / 2) * wid, sh = (R() - .5) * 3; for (const [l, m] of [[len, 0], [len * .7, len * .15], [len * .7, -len * .15], [len * .45, len * .27], [len * .45, -len * .27]]) {
         const e = sh + m, fx = x + c * e + s * o, fz = z - s * e + c * o, b = box(fx, fz, yaw, l / 2, wid / 2 - 1); if (!FIELD.every(([p, q]) => S.dry(fx + c * b.u * p + s * b.v * q, fz - s * b.u * p + c * b.v * q, 7)) || S.slope(fx, fz, 20).g > .17) continue;
         let stream = false; for (let p = 3; p < l && !stream; p += 6) for (const q of [-.8, 0, .8]) { const X = fx + c * (p - l / 2) + s * b.v * q, Z = fz - s * (p - l / 2) + c * b.v * q, o = S.off(X, Z); if (o < 9 || o < 18 && !S.dry(X, Z, 5)) { stream = true; break; } } if (stream) continue;           // a brook may run between the points looked at
-        let until = 1e9, bad = false; B.all(b, 1, o => { if (o.house !== undefined) until = min(until, o.home ? o.house : o.house * 12 + 6); else if (o.street && !o.street.trail && !o.street.landing && o.street.kind === 'lane') until = min(until, on(o.a, o.b)); else bad = true; }); if (bad || until < 8) continue;
+        let until = 1e9, bad = false; B.all(b, 1, o => { if (o.house !== undefined) until = min(until, o.home ? o.house : o.house * 12 + 6); else if (o.street && !o.street.trail && !o.street.landing && o.street.kind === 'lane') until = min(until, on(o.a, o.b)); else bad = true; }); if (bad || until < 8 || !near(fx, fz)) continue;
         B.add({ ...b, field: strips.length }); strips.push([fx, fz, yaw, l, wid - 2, until > 1e8 ? 1e9 : floor(until)]); break;
       } if (strips.length >= MAX.field) break;
     }
@@ -349,4 +356,3 @@ export function route(plan, from, to, counts = null) {
   const o = []; for (let i = last; i >= 0; i = back[i]) o.push([W.x[i], W.z[i], W.up[i]]); return [start, ...o.reverse(), end];
 }
 
-export { laying, hearthOf } from './town_old.js';                        // for the region layer as it was; goes with it

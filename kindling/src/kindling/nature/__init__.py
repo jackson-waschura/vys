@@ -24,7 +24,7 @@ from .water import smooth01
 # Stops the compiler from working the same field out again inside every later formula that reads it.
 _once = jax.lax.optimization_barrier
 SUN_W = 1361.0
-SEA_CAP = 240.0          # W week/m2/K: the top ~35 m of sea
+SEA_CAP = 240.0          # W week/m2/K: the top ~35 m of sea, as deep as the warmth of one ordinary year is stirred down
 CRUST_EVERY = 4
 SPELL = .45              # a dry spell of one standard deviation cuts rain by e^-this
 DROUGHT = 1.2             # how dry a spell (in its own standard deviations) must be to be called a drought
@@ -61,6 +61,12 @@ def _odd_years(key, t, al):
     return air.noise(jax.random.fold_in(key, 7001), t, 45.0, al.slow, 2)
 
 
+def sea_cap(causes):
+    """W week/m2/K of the water that takes part in a year. Heat mixes down as the root of the time it is given: seasons that
+    last for years warm and cool far more water than ours do."""
+    return SEA_CAP * jnp.sqrt(jnp.maximum(causes.year_scale, .05))
+
+
 def _climate(w, cfg, t, pace=1.0):
     """Weather, water and plants for week `t` (float). Returns the new world and what hazards need to know."""
     n = cfg.n_face
@@ -87,7 +93,7 @@ def _climate(w, cfg, t, pace=1.0):
     absorbed, noon, near = _absorbed(w, al, n, t, sea, cover)
     absorbed, ash, cover = _once((absorbed, ash, cover))
     T0 = sky.temp + lp * up
-    cap = jnp.where(sea, SEA_CAP * (1 - .8 * sky.ice), 3 + 6 * wat.moist) + 15 * ca.air / 1.2
+    cap = jnp.where(sea, sea_cap(ca) * (1 - .8 * sky.ice), 3 + 6 * wat.moist) + 15 * ca.air / 1.2
     push = 13 * fast[0] + 6 * slow[0]
     T, Ta = air.heat(T0, cap, absorbed + air.fine(push, al), ca, al, n)
     T = jnp.clip(T, -110, 95)
@@ -159,7 +165,7 @@ def _climate(w, cfg, t, pace=1.0):
     light = jnp.clip(.25 + absorbed / 180, 0, 1) * (1 - .4 * ash)
     suit = jnp.where(land, life.growing(temp, b["moist"], light) * (1 - .35 * uv), 0)
     suit = _once(suit)
-    wood = life.workers_near(w, cfg, life.wood_taken(w)) if cfg.max_sites > 1 else 0.0
+    wood = life.felled(w, cfg, life.wood_taken(w)) if cfg.max_sites > 1 else 0.0
     forest = jnp.where(land, life.forest(lif.forest, suit, temp, b["moist"], lif.farm, wood, n, pace), 0)
     new = w.replace(sky=sky.replace(temp=temp, rain=rain, snow=b["snow"], ice=jnp.clip(ice, 0, 1), wind=wind, uv=uv, ash=ash),
                     water=wat.replace(flow=flow, speed=speed, moist=jnp.clip(b["moist"], 0, 1), lake=lake),
@@ -366,7 +372,7 @@ def init(w, cfg, g):
     small = _first_guess(small, c2.n_face)
     year = 52.0 * jnp.maximum(w.causes.year_scale, .05)
     whole = lambda weeks: (jnp.ceil(weeks / year) * year).astype(jnp.int32)
-    lead_in, watch = whole(676), whole(260)                         # then at least five years are watched, by season (13 parts)
+    lead_in, watch = whole(676 * jnp.sqrt(jnp.maximum(w.causes.year_scale, 1.))), whole(260)                         # then at least five years are watched, by season (13 parts)
     settle = 8
     t0 = w.step.astype(jnp.int32) - settle - watch
 
@@ -433,7 +439,9 @@ def init(w, cfg, g):
     def calm(i, y):
         z, x = _climate(y, cfg, (start - settle + i).astype(jnp.float32))
         return _living(z, x, cfg)[0]
-    return jax.lax.fori_loop(0, settle, calm, w)
+    w = jax.lax.fori_loop(0, settle, calm, w)
+    # The first people know the seasons of their planet: `lead` makes their memory of it and drops this.
+    return w.replace(learn=w.learn.replace(lead={"seasons": (Ty.T, jnp.float32(-settle))}))
 
 
 def _strain(w, cfg):
@@ -442,3 +450,7 @@ def _strain(w, cfg):
     slip = hazard.crust(w, jnp.zeros(C), 0, cfg)[3]
     s = jnp.where(w.land.stress.max() > 0, w.land.stress, hazard.scramble(jnp.arange(C), w.causes.seed + 5) * .7 * (slip > 0))
     return jax.lax.fori_loop(0, 120, lambda i, x: hazard.crust(w, x, 104, cfg)[0], s)
+
+
+# `economy` is built on `nature`, yet nature needs its sum for felled wood. Loaded here, last, and never while a step is being traced.
+from .. import economy as _economy  # noqa: E402, F401

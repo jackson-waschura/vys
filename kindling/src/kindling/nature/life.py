@@ -1,8 +1,10 @@
 """Living land: forest, wild game, crops, soil, pollution and sickness."""
 import math
+import types
 import jax
 import jax.numpy as jnp
 from ..core.det import segsum
+from ..core.grid import make_grid
 from ..core.names import E, J
 from .air import around, finer
 from .hazard import _sizes, scramble
@@ -21,20 +23,40 @@ def growing(T, moist, light=1.0):
     return smooth01(T, 2, 17) * (1 - smooth01(T, 34, 48)) * smooth01(moist, .06, .45) * light
 
 
-def workers_near(w, cfg, per_site):
-    """Spread a per-site amount over the ground its people can walk to (~10 km); result is per km2. Worked out on cells of
-    about 4 km where the map is finer than that, so the cost and the reach are the same at every size."""
+def _walking(w, cfg):
+    """The ground people walk, on cells of about 4 km where the map is finer than that, so the cost and the reach are the same
+    at every size: (cells an edge, km2 of each, [S] where each site is or -1, spread: one figure per cell -> spread over walks of ~10 km)."""
     n = cfg.n_face
     m = min((d for d in range(1, n + 1) if n % d == 0), key=lambda d: (d < min(n, 96), d))
     k = n // m
     g, km = _sizes(m)
     c = jnp.clip(w.sites.cell, 0)
     c = (c // (n * n)) * m * m + (c // n % n) // k * m + (c % n) // k
-    x = segsum(jnp.where(w.sites.alive, jnp.minimum(per_site, 1e6), 0.0), jnp.where(w.sites.alive, c, -1), 6 * m * m, q=1e-2)
     rounds = math.ceil(ROAM / km ** 2 / .2)
     a = ROAM / km ** 2 / rounds
-    x = jax.lax.fori_loop(0, rounds, lambda _, x: x + a * (around(x, m).sum(1) - 4 * x), x)
-    return finer(x / g.area, n)
+    spread = lambda x: jax.lax.fori_loop(0, rounds, lambda _, x: x + a * (around(x, m).sum(1) - 4 * x), x)
+    return m, g.area, jnp.where(w.sites.alive, c, -1), spread
+
+
+def workers_near(w, cfg, per_site):
+    """Spread a per-site amount over the ground its people can walk to (~10 km); result is per km2."""
+    m, area, c, spread = _walking(w, cfg)
+    x = segsum(jnp.where(w.sites.alive, jnp.minimum(per_site, 1e6), 0.0), c, 6 * m * m, q=1e-2)
+    return finer(spread(x) / area, cfg.n_face)
+
+
+def felled(w, cfg, tonnes):
+    """[C] t of wood per km2 of forest taken this week from ground within a walk of each site, `tonnes` [S] in all: more where
+    more stands, none from bare ground, so that the trees lost are the wood people got."""
+    m, area, c, spread = _walking(w, cfg)
+    f = w.life.forest
+    k = cfg.n_face // m
+    if k > 1:
+        f = f.reshape(6, m, k, m, k).mean((2, 4)).reshape(-1)
+    t = segsum(jnp.where(w.sites.alive, jnp.minimum(tonnes, 1e6), 0.0), c, 6 * m * m, q=1e-3)
+    reach = spread(f)                                                   # walking there is as far as walking back
+    rate = spread(jnp.where(reach > 1e-6, t / jnp.maximum(reach, 1e-6), 0.0))
+    return finer(rate / area, cfg.n_face)
 
 
 def forest_rates(suit, T, moist):
@@ -43,11 +65,12 @@ def forest_rates(suit, T, moist):
     return FOREST_GROW * suit, FOREST_GROW * loss
 
 
-def forest(f, suit, T, moist, farm, wood_t_km2, n, pace=1.0):
+def forest(f, suit, T, moist, farm, felled_t_km2, n, pace=1.0):
+    """`felled_t_km2`: t felled this week for every km2 of closed forest that stood here."""
     grow, loss = forest_rates(suit, T, moist)
     seeds = around(f, n).max(1) * .02
-    f = f + pace * (grow * (f + seeds) * (1 - f) - loss * f)
-    return jnp.clip(jnp.minimum(f - wood_t_km2 / WOOD_PER_KM2, 1 - farm), 0, 1)
+    grown = pace * (grow * (f + seeds) * (1 - f) - loss * f)
+    return jnp.clip(jnp.minimum(f - jnp.minimum(f * felled_t_km2 / WOOD_PER_KM2, f) + grown, 1 - farm), 0, 1)
 
 
 def game(x, f, suit, T, snow, moist, farm, dirt, hunters, height, ice, n):
@@ -108,6 +131,12 @@ def sickness(w, cfg, T, moist, dirt, lake, key_salt, t):
 
 
 def wood_taken(w):
-    """t/week felled at each site: axes swung by hand plus what cutting machines deliver when people go for wood."""
-    lab = w.sites.labour[:, J["wood"]]
-    return .6 * lab + jnp.minimum(w.sites.output[:, E["cut"]], 25 * lab)
+    """[S] t of wood that came in at each site last week, by the very sum `economy` makes: hands and tools, sawing machines, and
+    how thick the wood stands. Stores have changed a little since, so it can differ by the odd per cent."""
+    from ..economy import make, needs                                   # `economy` is built on `nature`: see the end of __init__
+    s, cell = w.sites, jnp.clip(w.sites.cell, 0)
+    pop = jnp.where(s.alive, s.pop, 0).astype(jnp.float32)
+    here = segsum(pop, jnp.where(s.alive, cell, -1), w.road.shape[0], 1.)
+    tool = needs.tools(w)[0] * (.75 + .25 * jnp.clip(s.output[:, E["press"]] / (.002 * pop + 1e-3), 0, 1))
+    now = types.SimpleNamespace(cell=cell, mult=.7 + 1.1 * tool, share=pop / jnp.maximum(here[cell], 1), ripe=needs.worth_reaping(w, cell))
+    return make.timber(w, now, s.output, jax.tree.map(jnp.asarray, make_grid(round((w.road.shape[0] / 6) ** .5))))

@@ -118,16 +118,12 @@ export function create(ctx) {
     }
     if (run) buf.stop(); return buf.n - from;
   }
-  /** Does this stretch cross on a bridge? (Built by region.js.) A ford is a road like any other, only paler where the water runs over it. */
-  function bridged(l) {
-    if (l.bridge !== undefined) return l.bridge; if (!l.kind.includes(1)) return l.bridge = false; const m = l.mid; let best = null, bd = 1e9; for (const c of ways.crossings.values()) { if (c.kind === 'ferry') continue; const p = c.place, d = (p[0] - m[0]) ** 2 + (p[1] - m[1]) ** 2 + (p[2] - m[2]) ** 2; if (d < bd) { bd = d; best = c; } }
-    return l.bridge = !!best && best.kind === 'bridge';
-  }
   function lay(dist) {
     const t0 = performance.now(); ref[0] = E.x; ref[1] = E.y; ref[2] = E.z; laidDist = rig.dist; laidT = view.t; laidMix = view.mix; growing = false; spare = shot ? 1e9 : 60; roads.n = trade.n = 0; let nr = 0, nw = 0; const snow = view.a.field('snow');
     const every = ctx.opts.trade !== false;
     if (every) for (const q of ways.pieces.values()) {
-      const l = q.line, deck = bridged(l) ? 1 : 0, half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true; const s = snow && dist < 60 ? snow[grid.locate(l.mid[0], l.mid[1], l.mid[2])] / 255 : 0;
+      const l = q.line, deck = l.bridge ? 1 : 0,          // a bridge is built by region.js; a ford is a road like any other, only paler where the water runs over it
+        half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true; const s = snow && dist < 60 ? snow[grid.locate(l.mid[0], l.mid[1], l.mid[2])] / 255 : 0;
       if (put(roads, l, (a, o, i) => { a[o + 4] = half; a[o + 5] = l.kind[i] === SEA ? 0 : l.kind[i] && !deck ? strength * .5 : strength; a[o + 6] = q.use; a[o + 7] = l.kind[i] ? deck : 0; a[o + 10] = s; a[o + 11] = 0; }, dist < 1.5)) nr++;
     }
     if (every && U.uTrade.value > .01) for (const p of ways.list) {
@@ -307,17 +303,17 @@ export function create(ctx) {
   function mask(kind) { if (only !== null) for (const [m, was] of wasVisible) m.visible = was; only = kind; U.uFlat.value = kind === null ? 0 : 1; if (kind !== null) for (const [m, k] of KIND) { wasVisible.set(m, m.visible); if (k !== kind) m.visible = false; } }
   let unprobe = null; import('../probe.js').then(({ Probe }) => { if (!gone) unprobe = (ctx.probe ||= new Probe()).register('flows', { kinds, items, mask }); }); let gone = false;
 
-  let asked = 0, laidTrade; const look = { x: 0, y: 0, z: 0, dist: 1, eye: E };
+  let asked = 0, laidAt = 0, laidVersion = -1, laidTrade; const look = { x: 0, y: 0, z: 0, dist: 1, eye: E };
   return {
     update(vw, dt) {
       if (view.land) source.set(view.land); group.visible = !!(view.a && view.land); if (!group.visible) return; if (only !== null) mask(null);
       const dist = rig.dist * RADIUS_KM; U.uEye.value.copy(E); U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km; U.uPx.value = view.px / rig.dist; U.uPxM.value = view.px / rig.dist / view.dpr / M; U.uDark.value = 1 - view.day;
       U.uTrade.value = smooth(9, 30, dist); U.uFarther.value = .002 + .006 * smooth(6, 60, dist); snowNow = dist < 14 ? view.a.field('snow')[grid.locate(rig.focus.x, rig.focus.y, rig.focus.z)] / 255 : 0; U.uLamps.value = smooth(45, 160, dist);
-      const was = ways.version, wasLand = ways.land; ways.tell(view, dt);
+      const wasLand = ways.land; ways.tell(view, dt);
       if (shot || view.time - asked > .3 || view.time < asked) { asked = view.time; look.x = rig.focus.x; look.y = rig.focus.y; look.z = rig.focus.z; look.dist = Math.max(rig.dist, 4 / RADIUS_KM); look.eye = E; ways.ask(look); }
       for (const p of ways.list) if (p.way && p.alive < 1) { p.alive = Math.min(1, p.alive + dt / .8); growing = true; }
       const moved = span3(E.x - ref[0], E.y - ref[1], E.z - ref[2]);
-      if (growing || was !== ways.version || wasLand !== ways.land || laidT !== view.t || laidMix !== view.mix || laidTrade !== ctx.opts.trade || moved > rig.dist * .05 || Math.abs(Math.log(rig.dist / (laidDist || 1e-9))) > .05) { laidTrade = ctx.opts.trade; lay(dist); }
+      if (((growing || laidVersion !== ways.version || laidT !== view.t || laidMix !== view.mix) && (shot || view.time - laidAt > .07 || view.time < laidAt)) || wasLand !== ways.land || laidTrade !== ctx.opts.trade || moved > rig.dist * .05 || Math.abs(Math.log(rig.dist / (laidDist || 1e-9))) > .05) { laidTrade = ctx.opts.trade; laidAt = view.time; laidVersion = ways.version; lay(dist); }
       U.uRef.value.set(ref[0] - E.x, ref[1] - E.y, ref[2] - E.z); trade.mesh.visible = U.uTrade.value > .01 && trade.n > 3; stats.pairs = ways.list.length; stats.queue = ways.missing || 0;
       traffic(dist, dt); mark(dist); events(dist); authority(dt);
     },

@@ -134,7 +134,7 @@ void main() {
     if (mpp < .07) gs = gs * .7 + (noise(vHere.zxy * vec3(4., 8., 4.)).w * .55 + noise(vHere * vec3(16., 8., 16.)).w * .45 * smoothstep(.03, .012, mpp)) * smoothstep(.07, .03, mpp);          // blades
     float lush = sat(smoothstep(.10, .55, damp + g1.w * .16 + g2.w * .10) * smoothstep(-3., 7., temp)), clump = g3.w * .55 + gs * .50 + g2.w * .55 + g1.w * .40;
     vec3 grass = mix(vec3(.740,.630,.420), vec3(.400,.500,.265), lush); grass = mix(grass, vec3(.600,.555,.470), smoothstep(5., -6., temp) * .7);
-    grass *= 1. + clump * .52; grass = mix(grass, vec3(.655,.555,.425), smoothstep(.16, .42, g2.w * .7 + g1.w * .5 - g3.w * .3) * .5);
+    grass *= .90 + clump * .56; grass = mix(grass, vec3(.655,.555,.425), smoothstep(.16, .42, g2.w * .7 + g1.w * .5 - g3.w * .3) * .5);
     float bloom = smoothstep(.55, .72, gs + g2.w * .35) * lush * smoothstep(8., 14., temp) * smoothstep(.10, .03, mpp);
     grass = mix(grass, fract(sin(dot(floor(vHere), vec3(12.99, 78.23, 37.72))) * 43758.55) > .5 ? vec3(.93,.86,.55) : vec3(.86,.62,.60), bloom * .8);
     col = mix(col, grass, turf * .74 * (1. - wood * .72) * (1. - rock * .7));

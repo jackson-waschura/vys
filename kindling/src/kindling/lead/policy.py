@@ -15,6 +15,7 @@ import numpy as np
 from ..core import config as K
 from ..core.det import segsum
 from ..core.names import P, PL, T
+from ..people import seasons
 from .tree import unit
 
 FEATURES = ["bias", "fed", "warm", "food_weeks", "fuel", "goods", "housed", "temp", "outlook", "worst", "game", "land",
@@ -23,7 +24,6 @@ FEATURES = ["bias", "fed", "warm", "food_weeks", "fuel", "goods", "housed", "tem
 F = len(FEATURES)
 FI = {n: i for i, n in enumerate(FEATURES)}
 HID = 16
-BINS = 16                 # a settlement remembers how warm each sixteenth of the climate year was
 FORESIGHT = 0.85          # weight of next season's worth against this one's
 HUNCH = 0.15              # size of the seasonal lean, in logits (training uses more; the value lives in learn.lead)
 
@@ -114,30 +114,19 @@ def features(w, cfg, mem):
     sat = lambda v, half: v / (jnp.abs(v) + half)
     per = lambda v, half: sat(jnp.maximum(v, 0) / heads, half)
     temp = w.sky.temp[c]
-    phase = _phase(w)
     cal = mem["calendar"]
-    ahead = cal[:, (phase + jnp.arange(1, 5)) % BINS].mean(1)        # the coming quarter of the climate year
+    part = seasons.year_weeks(w) / seasons.BINS
+    ahead = seasons.ahead(w, cal, [part * k for k in (1, 2, 3, 4)]).mean(1)      # the coming quarter of the climate year
+    worst = jnp.where(seasons.known(cal), cal, temp[:, None]).min(1)
     x = [jnp.ones(cfg.max_sites), s.fed, s.warm, sat(food_weeks(w), 8.),
          per((s.stock * props[:, P["energy"]] * (props[:, P["food"]] < .02)).sum(1) * 1000, 3000.),
          per((s.stock * (props[:, P["hardness"]] > 3) * (props[:, P["food"]] <= 0)).sum(1), .1),
-         jnp.clip(s.house / heads, 0, 1.5), temp / 30, (ahead - temp) / 20, (cal.min(1) - temp) / 30,
+         jnp.clip(s.house / heads, 0, 1.5), temp / 30, ahead / 20, (worst - temp) / 30,
          w.life.game[c], w.land.soil[c] * w.water.moist[c] * jnp.clip((temp + 5) / 20, 0, 1), w.life.crop[c],
          w.life.forest[c], sat(w.land.ore[c].sum(1), 10.), sat(w.water.speed[c], 1.), mem["threat"], w.life.plague,
          w.sky.uv[c], jnp.log2(heads) / 10, sat((s.count * (s.machine >= 0)).sum(1) / heads, .1)]
     x = jnp.concatenate([jnp.stack(x, 1), s.want], 1)
     return jnp.where(s.alive[:, None], jnp.clip(jnp.nan_to_num(x), -3, 3), 0.)
-
-
-def _phase(w):
-    year = jnp.maximum(K.STEPS_PER_YEAR * w.causes.year_scale, 1.)
-    return jnp.floor(jnp.mod(w.step / year, 1.) * BINS).astype(jnp.int32) % BINS
-
-
-def remember_weather(w, mem):
-    t = jnp.nan_to_num(w.sky.temp[jnp.clip(w.sites.cell, 0)])
-    ph = _phase(w)
-    cal = mem["calendar"]
-    return cal.at[:, ph].set(cal[:, ph] + .3 * (t - cal[:, ph]))
 
 
 def hunch(uid, step, seed):

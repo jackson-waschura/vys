@@ -1,114 +1,122 @@
-// Between orbit and workshop: towns that grow and fall to ruin, their fields, pits, mills and smoke; rivers with
-// water in them; woods. From far away towns, trees and carts are drawn larger than life (course.js `larger`), so a
-// town is something to look at from 60 km up, and they shrink to true size by the time you stand in the street.
+// Towns, woods, fields and bridges, all in true metres at every height. Nothing here grows with the camera.
 //
-// How a town is drawn. town.js decides once where everything could stand. Each frame one row of numbers per visible
-// town goes to the GPU (homes, stores, water works, crops, how warm, how wealthy, ...), and the vertex shader raises,
-// ruins or hides each thing by comparing its index with those numbers. Playing, scrubbing and seasons therefore cost
-// one small texture. Machines set the works: a design that gives more power in flowing water gets a mill by the
-// river, one that gives more in wind a sail tower, one that burns fuel a furnace, the rest a crew shed.
+// How a town is drawn. Its plan (town.js, laid out in the land worker) says once where everything could stand. Each picture one row
+// of numbers per town goes to the GPU (homes, stores, water works, crops, how warm, how wealthy, ...), and the vertex shader raises,
+// ruins or hides each thing by comparing its index with those numbers. Playing, scrubbing and seasons cost one small texture.
+//
+// What is seen from where. Within some kilometres of the eye houses and trees stand up. Farther off the same roofs and crowns, at the
+// same places, are painted into the ground cloth (paint.js), as streets, fields, yards and shadows are at every height. A picture of a
+// town that is 30 pixels wide is therefore the true town, filtered; the ink mark of layers/flows.js takes over where that is too small.
 //
 // For other layers, ctx.region:
-//   K                                how much larger than life things are now (1 below about 700 m)
-//   town(uid)                        {slot, uid, dir, K, radius (m), hearth {x, z}, plan (town.js layout)} or null if not on screen
-//   place(uid, x, z, out)            unit vector of a spot x (east), z (south) metres from the site's middle, true size
-//   home(uid, out)                   unit vector of the hearth, on screen or not
-//   yard(uid, design, copy)          {x, z, yaw, kind: 'water'|'wind'|'fire'|'crew'} the paved yard kept for a machine
-//   kindOf(design)                   the same classification
-//   stats
+//   town(uid)               {uid, dir, X, Z, up, radius (m), plan, counts} or null if it is not laid out; counts[cat]: how many of each category stand
+//   place(uid, x, z, out)   unit vector of the spot x (east), z (south) metres from the town's seat
+//   home(uid, out)          unit vector of the seat, on screen or not
+//   yard(uid, design, copy) {x, z, up, yaw, kind: 'water'|'wind'|'fire'|'crew', r} the level place kept for a machine
+//   kindOf(design), stats
 import * as THREE from 'three';
 import { M, RELIEF, RADIUS_KM, groundRadius, faceCoords, dirs } from '../grid.js';
 import { shared } from '../shaders/globe-common.js';
-import { courses, larger, hash, Course } from '../course.js';
-import { laying, hearthOf, homes, CAT, MAX, KIND, PAINT } from '../town.js';
-import { shape, SHAPES } from '../props.js';
+import { LandSource, seats } from '../land/index.js';
+import { Probe } from '../probe.js';
+import { paintOf } from '../paint.js';
+import { hash } from '../land/noise.js';
+import { Cleared, homes, CAT, MAX, PAINT, KIND as ALL } from '../town.js';
+import { shape, span } from '../props.js';
+import { sortOf } from '../machine/compile.js';
 import * as G from '../shaders/region.js';
-import { eased } from './ground.js';
 
 /** Math.hypot, but quick and without leaving anything behind for the garbage collector. */
 const span3 = (x, y, z = 0) => Math.sqrt(x * x + y * y + z * z);
-
-const NEAR = [350, 500, 1000, 1600];     // metres within which a tree is drawn in full, by quality
-const COLS = 10, STEP = 12;
+const COLS = 12, STEP = 12, SLOTS = 96;
+// by quality: towns laid out; metres from the eye where houses are but roofs in the cloth; every tree up to `all`, the last at `far`,
+// standing ones up to `stand`, in full up to `full`; room for trees painted and for each kind standing; plants by the wayside
 const TIER = [
-  { towns: 28, items: 5000, trees: 4500, reach: .7, tufts: 700, river: 1 },
-  { towns: 44, items: 9000, trees: 7000, reach: .85, tufts: 1600, river: 1 },
-  { towns: 72, items: 16000, trees: 13000, reach: 1.1, tufts: 3600, river: 1.4 },
-  { towns: 96, items: 26000, trees: 20000, reach: 1.35, tufts: 5200, river: 1.8 }];
-// how far a shape reaches from its middle, how tall it is (for its shadow; negative = stretched along x), and its chimney
-const BODY = { hut: [3, 4.6], gable: [4.1, 5.6], hip: [4.9, 6], store: [3.9, 7.4], hall: [7.4, 11], shed: [3.8, 3.2], mill: [4.6, 6.6], windmill: [3, 11], furnace: [2.6, 9], headframe: [2.4, 9], well: [1.2, 1.9], stall: [1.7, 2], stack: [1.5, 1.9], pile: [1.3, 1], boat: [1.6, 1.2], bridge: [1, -1], weir: [1, -1], jetty: [0, 0], heap: [3.6, 1.9], bush: [1.1, 1.2] };
+  { towns: 40, house: 3600, all: 1000, stand: 1800, far: 9000, full: 170, trees: 9000, up: 5000, tufts: 700 },
+  { towns: 60, house: 4600, all: 1400, stand: 2500, far: 10000, full: 260, trees: 14000, up: 7000, tufts: 1600 },
+  { towns: 80, house: 6000, all: 1900, stand: 3400, far: 12000, full: 500, trees: 24000, up: 12000, tufts: 3600 },
+  { towns: 96, house: 8000, all: 2600, stand: 4600, far: 15000, full: 900, trees: 40000, up: 20000, tufts: 5200 }];
+// how far a shape reaches from its middle and how tall it is (for its shadow; negative: none), seen from above: length along x, along z, what roof (see ROOF_FRAG; -1 none), and which kind it is to the probe
+const BODY = {
+  hut: [3, 4.6, 7, 7, 2, 1], gable: [4.1, 5.6, 7.2, 9.6, 0, 1], hip: [4.9, 6, 9, 11, 1, 1], store: [3.9, 7.4, 7.6, 9, 1, 1], hall: [7.4, 11, 13, 19.4, 1, 1], shed: [3.8, 3.2, 8, 6.4, 1, 2], mill: [4.6, 6.6, 8.2, 9.2, 0, 2], windmill: [3, 11, 5.4, 5.4, 2, 2],
+  furnace: [2.6, 9, 4.8, 4.8, 3, 2], headframe: [2.4, 9, 5, 5, 6, 2], well: [1.2, 1.9, 2.4, 2, 0, 0], stall: [1.7, 2, 3.6, 2.7, 0, 0], stack: [1.5, 1.9, 3.2, 3.2, 4, 0], pile: [1.3, 1, 2.8, 1.5, 6, 0], boat: [1.6, 0, 5.4, 1.5, -1, 0], weir: [1, -1, 1, 4, -1, 2], jetty: [4.5, 0, 9, 2.2, -1, 0], heap: [3.6, 1.9, 8, 8, 5, 0], bush: [1.1, 1.2, 2.2, 2.2, -1, 0] };
+const TYPE = { ...PAINT, square: PAINT.yard };
+const KIND = ALL.filter(k => BODY[k]);                                      // bridges are built one by one: `span`
 const LIGHT = new Set(['stall', 'stack', 'pile', 'boat', 'bush']);          // gone with the people, never a ruin
-const FLUE = { hut: [0, 4.6, 0, .8], gable: [1.75, 6.5, -2.2, .9], hip: [0, 7.2, -4.3, 1], hall: [0, 11, 0, 1], furnace: [0, 9.3, -1, 2], shed: null };
+const FLUE = { hut: [0, 4.6, 0, .8], gable: [1.75, 6.5, -2.2, .9], hip: [0, 7.2, -4.3, 1], hall: [0, 11, 0, 1], furnace: [0, 9.3, -1, 2] };
+const KINDS = { house: 1, works: 2, tree: 3, field: 4, road: 5 }, WORN = 5;     // numbers of the kinds that are painted
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), mixf = (a, b, t) => a + (b - a) * t;
 const smooth = (a, b, x) => { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
+const seedOf = (a, b, c = 0) => hash(a | 0, b | 0, c | 0);
 
-/** What moves a machine, from what the workshop measured under different water, wind and fuel. */
-export function kindOf(d) {
-  if (!d) return 'crew';
-  const p = d.power || [], still = Math.max(p[0] || 0, 1);
-  if (Math.max(p[1] || 0, p[2] || 0) > still * 1.3) return 'water';
-  if (Math.max(p[3] || 0, p[4] || 0) > still * 1.3) return 'wind';
-  return Math.max(...(d.fuel || [0])) > 0 ? 'fire' : 'crew';
+/** What moves a machine: 'water' | 'wind' | 'fire' | 'crew', as the workshop has it. */
+export const kindOf = sortOf;
+
+/** What a crossing needs built: metres along its own axes from the level of the water, heights as they are drawn. */
+export function spec(c, X, Y, Z, land, ways, half) {
+  const local = (x, y, z, up) => { const dx = (x - Y.x) / M, dy = (y - Y.y) / M, dz = (z - Y.z) / M; return [dx * X.x + dy * X.y + dz * X.z, (up - c.level) * RELIEF, dx * Z.x + dy * Z.y + dz * Z.z]; }, ramps = [];
+  if (c.kind === 'bridge') for (const w of ways) {
+    const g = w.crossings.find(q => q.id === c.id); if (!g) continue; ramps.length = 0;
+    for (const go of [-1, 1]) { const r = []; let i = 0; while (i < w.n && w.s[i] < g.s) i++; if (go < 0) i--; for (; i >= 0 && i < w.n; i += go) { const off = Math.abs(w.s[i] - g.s) - g.length / 2; if (off < -.05) continue; const x = w.dir[i * 3], y = w.dir[i * 3 + 1], z = w.dir[i * 3 + 2], ground = land.height(x, y, z), p = local(x, y, z, w.up[i]); p.push((ground - c.level) * RELIEF); r.push(p); if (off > 90 || w.up[i] - ground < .06 && off > 1) break; } ramps.push(r); }
+    break;
+  }
+  const bed = [-.5, -.25, 0, .25, .5].map(t => { const l = t * c.length * M, x = Y.x + X.x * l, y = Y.y + X.y * l, z = Y.z + X.z * l; return (land.height(x, y, z) - c.level) * RELIEF; });
+  const shore = [-1, 1].map(e => { const l = (c.sea ? e * (c.back || 4) : e * (c.length / 2 + 3)) * M; return (land.height(Y.x + X.x * l, Y.y + X.y * l, Y.z + X.z * l) - c.level) * RELIEF; });
+  return { kind: c.kind, back: c.back, shore, sea: !!c.sea, length: c.length, half: half + .35, deck: (c.deck - c.level) * RELIEF, bed, ramps, stone: c.half > 5 || (c.use ?? 0) > .6 };
 }
 
 export function create(ctx) {
-  const { scene, data, grid, tex, view, rig, surface, bus } = ctx, sh = shared(ctx), course = courses(ctx, sh.uniforms.uNoise.value), ground = eased(grid);
-  const cellKm = grid.cell_km, S = data.S, group = new THREE.Group(); group.name = 'region'; scene.add(group);
-  const F = n => data.manifest.fields.find(x => x.name === n) || { lo: 0, hi: 1 }, lohi = n => { const f = F(n); return new THREE.Vector2(f.lo, f.hi); };
-  let T = TIER[ctx.opts.quality];
-  const SLOTS = 96;
+  const { scene, data, grid, tex, view, rig, bus } = ctx, sh = shared(ctx), source = ctx.land ||= new LandSource(grid), paint = paintOf(ctx), probe = ctx.probe ||= new Probe();
+  const cellKm = grid.cell_km, S = data.S, E = rig.eye, group = new THREE.Group(), cloth = new THREE.Scene(); group.name = 'region'; scene.add(group);
+  const lohi = n => { const f = data.manifest.fields.find(x => x.name === n) || { lo: 0, hi: 1 }; return new THREE.Vector2(f.lo, f.hi); };
+  let T = TIER[ctx.opts.quality], places = seats(data.sites), tick = 0;
+  const shot = () => ctx.app.opts.shot;
   const rows = new Float32Array(SLOTS * COLS * 4), siteTex = new THREE.DataTexture(rows, COLS, SLOTS, THREE.RGBAFormat, THREE.FloatType);
   siteTex.minFilter = siteTex.magFilter = THREE.NearestFilter; siteTex.needsUpdate = true;
   const U = {
-    ...tex.uniforms, ...sh.uniforms, uRight: { value: rig.right }, uUp: { value: rig.up }, uSite: { value: siteTex }, uTime: { value: 0 }, uEyeH: { value: 900 }, uPxM: { value: 1 },
-    uTemp: { value: lohi('temp') }, uSnowR: { value: lohi('snow') }, uEyeHi: { value: new THREE.Vector3() }, uEyeLo: { value: new THREE.Vector3() }, uK: { value: 1 }, uCell: { value: cellKm * 1000 }, uShow: { value: 0 }, uLook: { value: new THREE.Vector4(0, 0, 0, 0) }
+    ...tex.uniforms, ...sh.uniforms, ...paint.brush, uRight: { value: rig.right }, uUp: { value: rig.up }, uSite: { value: siteTex }, uEye: { value: rig.eye }, uTime: { value: 0 }, uEyeH: { value: 900 }, uPxM: { value: 1 }, uTemp: { value: lohi('temp') },
+    uLook: { value: new THREE.Vector4(0, 0, 0, 0) }, uStand: { value: T.house }, uThin: { value: new THREE.Vector4() }, uLamp: { value: new THREE.Vector3(0, 0, 1) }, uDay: { value: 1 }, uAlone: { value: 0 }
   };
-  const stats = { towns: 0, items: 0, trees: 0, rebuilds: 0, layoutMs: 0, treeMs: 0 };
-  const make = (geo, vertexShader, fragmentShader, order, extra = {}, own = {}) => {
+  const stats = { towns: 0, items: 0, trees: 0, standing: 0, squares: 0, rebuilds: 0, treeMs: 0, get paintMs() { return paint.ms; } };
+  const make = (geo, vertexShader, fragmentShader, order, extra = {}, own = {}, into = group) => {
     const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({ uniforms: { ...U, ...own }, vertexShader, fragmentShader, ...extra }));
-    m.frustumCulled = false; m.renderOrder = order; m.visible = false; group.add(m); return m;
+    m.frustumCulled = false; m.renderOrder = order; m.visible = false; into.add(m); return m;
   };
-  const soft = { transparent: true, depthWrite: false };
+  const soft = { transparent: true, depthWrite: false }, dye = { transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor };
 
-  // ---- buffers: one per shape, plus paint, shadows + glow, smoke ---------------------------------------------------
-  const attrs = (geo, buf, stride) => { ['aA', 'aB', 'aC', 'aV'].slice(0, stride / 4).forEach((n, i) => geo.setAttribute(n, new THREE.InterleavedBufferAttribute(buf, 4, i * 4))); };
+  // ---- buffers: one per shape, plus what is painted, lamps and smoke ----------------------------------------------------
+  const attrs = (geo, buf, stride) => { ['aA', 'aB', 'aC', 'aV'].slice(0, stride / 4).forEach((n, i) => geo.setAttribute(n, new THREE.InterleavedBufferAttribute(buf, 4, i * 4))); geo._maxInstanceCount = undefined; };
   class Pool {
-    constructor(geo, stride = STEP, cap = 256, far = null) { this.geo = geo; this.far = far; this.stride = stride; this.n = 0; this.alloc(cap); }
+    constructor(geos, stride = STEP, cap = 256) { this.geos = geos; this.stride = stride; this.n = 0; this.alloc(cap); }
     alloc(cap) {
-      const old = this.a; this.a = new Float32Array(cap * this.stride); if (old) this.a.set(old.subarray(0, this.n * this.stride));
-      this.buf = new THREE.InstancedInterleavedBuffer(this.a, this.stride).setUsage(THREE.DynamicDrawUsage); attrs(this.geo, this.buf, this.stride); if (this.far) attrs(this.far, this.buf, this.stride);
-      if (old) { this.geo.dispose(); this.far?.dispose(); } this.geo._maxInstanceCount = undefined; if (this.far) this.far._maxInstanceCount = undefined;
+      const old = this.a; this.a = new Float32Array(cap * this.stride); if (old) { this.a.set(old.subarray(0, this.n * this.stride)); for (const g of this.geos) g.dispose(); }
+      this.buf = new THREE.InstancedInterleavedBuffer(this.a, this.stride).setUsage(THREE.DynamicDrawUsage); for (const g of this.geos) attrs(g, this.buf, this.stride);
     }
-    room(k) { const need = (this.n + k) * this.stride; if (need > this.a.length) this.alloc(Math.ceil(need / this.stride * 1.6)); }
-    done(mesh) { this.geo.instanceCount = this.n; if (this.far) this.far.instanceCount = this.n; mesh.visible = this.n > 0; if (this.n) { this.buf.clearUpdateRanges(); this.buf.addUpdateRange(0, this.n * this.stride); this.buf.needsUpdate = true; } }
+    put(src, slot, room, cat, at = 3) {
+      const st = this.stride, need = (this.n + src.length) * st; if (need > this.a.length) this.alloc(Math.ceil(need / st * 1.6)); let n = this.n;
+      for (const r of src) { if (r[cat + 1] >= room[r[cat] | 0]) continue; const o = n++ * st; for (let j = 0; j < st; j++) this.a[o + j] = r[j]; this.a[o + at] = slot; } this.n = n;
+    }
+    done(...meshes) { for (const g of this.geos) g.instanceCount = this.n; for (const m of meshes) m.visible = this.n > 0; if (this.n) { this.buf.clearUpdateRanges(); this.buf.addUpdateRange(0, this.n * this.stride); this.buf.needsUpdate = true; } }
   }
-  const solid = new THREE.ShaderMaterial({ defines: { OPENS: 1 }, uniforms: U, vertexShader: G.BUILD_VERT, fragmentShader: G.BUILD_FRAG, side: THREE.FrontSide });
+  const plane = () => { const p = new THREE.PlaneGeometry(1, 1), g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', p.attributes.position); g.setIndex(p.index); g.instanceCount = 0; return g; };
+  const solid = new THREE.ShaderMaterial({ defines: { OPENS: 1, FADES: 1 }, uniforms: U, vertexShader: G.BUILD_VERT, fragmentShader: G.BUILD_FRAG });
   const pools = {}, meshes = {};
-  for (const k of KIND) { const g = shape(k); pools[k] = new Pool(g, STEP, 256, shape(k, true)); const m = meshes[k] = new THREE.Mesh(g, solid); m.frustumCulled = false; m.renderOrder = 3; m.visible = false; group.add(m); }
-  const plane = (w, h) => { const p = new THREE.PlaneGeometry(1, 1, w, h), g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', p.attributes.position); g.setIndex(p.index); g.instanceCount = 0; return g; };
-  const paintPool = new Pool(plane(3, 2), STEP, 1024, plane(1, 1)), paintMesh = make(paintPool.geo, G.PAINT_VERT, G.PAINT_FRAG, 1.2, { ...soft, side: THREE.DoubleSide });
-  const shadePool = new Pool(plane(1, 1), STEP, 1024), shadeMesh = make(shadePool.geo, G.SHADE_VERT, G.SHADE_FRAG, 1.6, { ...soft, side: THREE.DoubleSide });
-  const glowGeo = plane(1, 1), glowMesh = make(glowGeo, G.GLOW_VERT, G.GLOW_FRAG, 5, { ...soft, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
+  for (const k of KIND) { const g = shape(k); pools[k] = new Pool([g, shape(k, true)]); const m = meshes[k] = new THREE.Mesh(g, solid); m.frustumCulled = false; m.renderOrder = 3; m.visible = false; group.add(m); }
+  const paintPool = new Pool([plane()], STEP, 1024), streetPool = new Pool([plane()], 16, 512), flatPool = new Pool([plane()], STEP, 1024), glowPool = new Pool([plane()], STEP, 512);
+  const paintMesh = make(paintPool.geos[0], G.PAINT_VERT, G.PAINT_FRAG, 1, dye, {}, cloth), streetMesh = make(streetPool.geos[0], G.STREET_VERT, G.STREET_FRAG, 2, dye, {}, cloth);
+  const shadeMesh = make(flatPool.geos[0], G.SHADE_VERT, G.SHADE_FRAG, 4, dye, {}, cloth), roofMesh = make(flatPool.geos[0], G.ROOF_VERT, G.ROOF_FRAG, 5, dye, {}, cloth);
+  const glowMesh = make(glowPool.geos[0], G.GLOW_VERT, G.GLOW_FRAG, 5, { ...soft, side: THREE.DoubleSide, blending: THREE.AdditiveBlending });
   const puff = new THREE.InstancedBufferGeometry(); { const p = [], ix = []; for (let i = 0; i < 12; i++) { p.push(-1, -1, i, 1, -1, i, 1, 1, i, -1, 1, i); ix.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4, i * 4 + 2, i * 4 + 3); } puff.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); puff.setIndex(ix); puff.instanceCount = 0; }
-  const smokePool = new Pool(puff, 16, 256), smokeMesh = make(puff, G.SMOKE_VERT, G.SMOKE_FRAG, 6, { ...soft, side: THREE.DoubleSide });
+  const smokePool = new Pool([puff], 16), smokeMesh = make(puff, G.SMOKE_VERT, G.SMOKE_FRAG, 6, { ...soft, side: THREE.DoubleSide });
+  paint.scene = cloth; for (const k in KINDS) paint.kinds.add(k);
 
   // ---- every site there ever was -----------------------------------------------------------------------------------------
   let past = [];                       // sites with an end, for ruins: {uid, cell, end (frame)}
-  const born = new Map();              // cell -> true: where towns ever stood, for the way roads leave
   function census() {
-    past = []; const before = new Set(born.keys()), apart = new Map(twin); born.clear(); twin.clear(); const held = new Map();
-    for (const k in data.sites) {
-      const s = data.sites[k]; born.set(s.cell, true); let h = held.get(s.cell); if (!h) held.set(s.cell, h = []);
-      // two towns that ever stood in one cell at the same time keep apart; one founded after the other fell rises on its ruins
-      let n = 0; for (const o of h) if ((o.ended_step ?? Infinity) > (s.founded_step ?? 0) && (s.ended_step ?? Infinity) > (o.founded_step ?? 0)) n++;
-      if (n) twin.set(+k, n); h.push(s); if (s.ended_step !== null && s.ended_step !== undefined) past.push({ uid: +k, cell: s.cell, end: (s.ended_step - data.step0) / data.stepsPerFrame, pop: 0, asked: false }); }
-    // a town that appears may turn the streets of its neighbours: those plans are looked over, one by one, while the old ones stand
-    if (before.size !== born.size || [...born.keys()].some(c => !before.has(c))) census_++;
-    for (const uid of new Set([...apart.keys(), ...twin.keys()])) if (apart.get(uid) !== twin.get(uid)) { const s = byUid.get(uid); if (s) release(s); for (const k of plans.keys()) if (k.startsWith(uid + ':')) plans.delete(k); }
+    past = []; places = seats(data.sites);
+    for (const k in data.sites) { const s = data.sites[k]; if (s.ended_step !== null && s.ended_step !== undefined) past.push({ uid: +k, cell: s.cell, end: (s.ended_step - data.step0) / data.stepsPerFrame, pop: 0 }); }
+    for (const [uid, p] of plans) if (p.seat !== places.get(uid)) { plans.delete(uid); const s = byUid.get(uid); if (s) release(s); }
   }
-  let census_ = 0, eraLand = null, eraCensus = -1, eraKey = '';
-  /** What a plan depends on: the land, and where towns ever stood. */
-  const era = () => { if (eraLand !== view.land.key || eraCensus !== census_) { eraLand = view.land.key; eraCensus = census_; eraKey = `${eraLand}|${census_}`; } return eraKey; };
   const kinds = new Map(), kind = id => { let k = kinds.get(id); if (k === undefined) { const d = data.designById.get(id); k = kindOf(d); if (d) kinds.set(id, k); } return k; };
   const smelts = id => { const e = data.designById.get(id)?.effect; if (!e) return 0; for (const r of e) if (r[4] > .1 || r[0] > .1 && r[4] > 0) return 1; return 0; };
   // what struck a town: raids, fires and quakes leave holes that are mended over a couple of years
@@ -117,93 +125,51 @@ export function create(ctx) {
   const ledger = () => { const num = e => typeof e.kind === 'number' ? e.kind : data.manifest.names.events.indexOf(e.kind); harm = data.events.filter(e => HARM[num(e)] && e.cell >= 0).map(e => ({ kind: num(e), cell: e.cell, uid: e.site_uid, t: (e.step - data.step0) / data.stepsPerFrame, mag: e.mag || .3 })); };
 
   // ---- plans ---------------------------------------------------------------------------------------------------------------
-  const plans = new Map(), v = new THREE.Vector3(), X = new THREE.Vector3(), Y = new THREE.Vector3(), Z = new THREE.Vector3(), O = new Float64Array(6);
-  const twin = new Map();              // uid -> how many older sites stood in its cell in its own time
-  /** East (X), up (Y) and south (Z) at a site. A second town in one cell stands a little way off. */
-  function basis(cell, uid) {
-    grid.dir(cell, Y); X.set(-Y.y, Y.x, 0).normalize(); Z.crossVectors(X, Y);
-    const k = twin.get(uid); if (!k) return;
-    const a = k * 2.4 + cell, d = .3 * cellKm / RADIUS_KM; Y.addScaledVector(X, Math.cos(a) * d).addScaledVector(Z, Math.sin(a) * d).normalize(); X.set(-Y.y, Y.x, 0).normalize(); Z.crossVectors(X, Y);
+  const plans = new Map();             // uid -> {seat, land: asked for in this land, wait: promise, plan: the finished one, kept until a newer is there}
+  /** The plan of a town, or null while it is on its way. Asks again when the land changed; until the answer comes the old one stands. */
+  function plan(uid, urgency) {
+    let p = plans.get(uid); if (!p) plans.set(uid, p = { seat: places.get(uid), land: null, wait: null, plan: null });
+    p.used = tick; if (p.seat === undefined || !source.now) return null;
+    if (p.land !== source.now) { const land = p.land = source.now, wait = p.wait = source.town(p.seat, uid, urgency); wait.then(r => { if (p.wait !== wait) return; p.wait = null; if (r && r !== p.plan) { ready(r, uid, land.seat(p.seat)); p.plan = r; } else if (!r) p.plan = null; }); } else if (p.wait) source.town(p.seat, uid, urgency);
+    return p.plan;
   }
-  /** Where everything stands in a town, worked out on the spot if need be. */
-  function plan(uid, cell) {
-    const old = plans.get(`${uid}:${cell}`); if (old && old.land === era()) return old;
-    const g = planning(uid, cell); for (;;) { const r = g.next(); if (r.done) return r.value; }
-  }
-  let sketch = null;                   // the plan being drawn: {key, land, steps}
-  /** The same without keeping a picture waiting: null until it is ready. One town at a time; `ms` is what this picture can give. */
-  function planSoon(uid, cell, ms) {
-    const key = `${uid}:${cell}`, old = plans.get(key); if (old && old.land === era()) return old;
-    if (!sketch || sketch.land !== era()) sketch = { key, land: era(), steps: planning(uid, cell) };
-    if (sketch.key !== key && sketch.asked > tick - 3) return null;       // still busy with one that is wanted too
-    if (sketch.key !== key) sketch = { key, land: era(), steps: planning(uid, cell) };
-    sketch.asked = tick;
-    for (const until = performance.now() + ms; ;) { const r = sketch.steps.next(); if (r.done) { sketch = null; return r.value; } if (performance.now() > until) return null; }
-  }
-  /** The river that runs through the middle of a town, in the frame that basis() has just set, or null. */
-  function streamOf(uid, cell, land) {
-    if (land.river[cell] < 60 || twin.get(uid) || !course.riverRun(course.rivers(land), cell, O, 0)) return null;
-    v.set(O[0], O[1], O[2]); return { angle: Math.atan2(v.dot(Z), v.dot(X)), half: Course.halfWidth(land.river[cell]) };
-  }
-  function* planning(uid, cell) {
-    const key = `${uid}:${cell}`, land = view.land, age = era(); let t0 = performance.now(), ms = 0; basis(cell, uid);
-    const rest = () => { ms += performance.now() - t0; }, on = () => { t0 = performance.now(); };
-    // roads leave a cell towards its neighbours; the likeliest are those with other towns that way
-    const out = [];
-    for (let q = 0; q < 4; q++) { let c = cell, near = 0; for (let i = 1; i <= 9; i++) { c = grid.nbr[c * 4 + q]; if (land.height[c] <= 0) break; if (born.has(c)) { near = 10 - i; break; } if (i < 5) near += .1; } const c1 = grid.nbr[cell * 4 + q]; if (land.height[c1] <= 0) near = -1; course.node(c1, born.has(c1), O, 0); v.set(O[0], O[1], O[2]).sub(Y); out.push({ a: Math.atan2(v.dot(Z), v.dot(X)), near }); }
-    out.sort((a, b) => b.near - a.near);
-    const river = streamOf(uid, cell, land);
-    let coast = false; for (let q = 0; q < 4; q++) { const c1 = grid.nbr[cell * 4 + q], side = q < 2 ? 2 : 0; if (land.height[c1] <= 0 || land.height[grid.nbr[c1 * 4 + side]] <= 0 || land.height[grid.nbr[c1 * 4 + side + 1]] <= 0) coast = true; }      // little room there
-    // a new land often has the same river running through the same town: then it stands as it stood
-    const arms = out.filter(o => o.near >= 0).map(o => o.a), same = `${arms}|${river?.angle}|${river?.half}|${coast}`, old = plans.get(key);
-    if (old && old.same === same) { old.land = age; return old; }
-    const steps = laying(uid, arms, river); let p;
-    for (;;) { const r = steps.next(); if (r.done) { p = r.value; break; } rest(); yield; on(); }
-    rest(); yield; on();
-    // to buffers: per shape, slot left empty
-    p.same = same; p.coast = coast; p.land = age; p.by = new Map(); p.shade = []; p.smoke = [];
-    let i = 0;
-    for (const [k, x, z, yaw, size, height, cat, index, seed] of p.items) {
-      const b = BODY[k], lod = k === 'hall' || k === 'bridge' || k === 'weir' ? 0 : hash(uid, i++, 5) * (cat === CAT.home ? .98 : cat === CAT.store ? .7 : .35);
-      const row = [x, z, yaw, 0, size, height, cat + (LIGHT.has(k) ? .25 : 0), index, seed, lod, b[0], b[1]];
-      let list = p.by.get(k); if (!list) p.by.set(k, list = []); list.push(row);
-      if (i % 100 === 99) { rest(); yield; on(); }
-      if (b[1] > 0) p.shade.push(row);
-      const f = FLUE[k]; if (f && (k !== 'hut' && k !== 'gable' && k !== 'hip' || hash(uid, i, 9) < .42)) p.smoke.push([...row, ...f]);
+  /** From a plan to rows for the buffers. The fourth place of each is left for the town's slot. */
+  function ready(p, uid, seat) {
+    const X = p.X, Z = p.Z; p.at = { dir: new THREE.Vector3(...seat.dir), X: new THREE.Vector3(...X), Z: new THREE.Vector3(...Z), up: seat.up };
+    p.by = new Map(); p.flat = []; p.glow = []; p.smoke = []; let i = 0;
+    for (const [k, x, z, yaw, size, height, cat, index, seed, up] of p.items) {
+      const b = BODY[k], c = cat + (LIGHT.has(k) ? .25 : 0), high = up - seat.up, row = [x, z, yaw, 0, size, height, c, index, seed, high, b[0], b[1]]; i++; let list = p.by.get(k); if (!list) p.by.set(k, list = []); list.push(row);
+      const r = Math.max(size, .4), dx = k === 'mill' ? -3 * r : 0; if (b[1] > 0) p.flat.push([x + Math.cos(yaw) * dx, z - Math.sin(yaw) * dx, yaw, 0, b[2] * r, b[3] * r, c, index, seed, b[1] * height, b[4] < 0 ? -1 : b[4] + (b[5] ? 0 : .3), b[0] * r]); if (b[1] > 2.5 && b[5]) p.glow.push(row);
+      const f = FLUE[k]; if (f && (k !== 'hut' && k !== 'gable' && k !== 'hip' || seedOf(uid, i, 9) < .42)) p.smoke.push([...row, ...f]);
     }
-    rest(); yield; on();
-    p.ground = p.paint.map(([type, x, z, yaw, len, wid, cat, index, seed]) => [x, z, yaw, 0, len, wid, cat, index, seed, 0, PAINT[type], 0]);
-    rest(); yield; on();
-    const out_ = Float64Array.from(p.ground.filter(g => g[10] === PAINT.field), g => span3(g[0], g[1])).sort();                      // how far out the fields lie, nearest first
-    p.eaten = Array.from(p.far, r => { let a = 0, b = out_.length; while (a < b) { const m = a + b >> 1; if (out_[m] < r + 12) a = m + 1; else b = m; } return a; });
-    p.ground.sort((a, b) => order(a[10]) - order(b[10]));
-    rest(); yield; on();
-    // the fields again, nearest first as they are ploughed, for the trees that keep out of them: middle, turn, half sizes, how far out
-    const fields = p.ground.filter(g => g[10] === PAINT.field).sort((a, b) => a[7] - b[7]), F = p.fields = new Float32Array(fields.length * 8);
-    fields.forEach((g, i) => { const l = g[4] * .5 + 3, w = g[5] * .5 + 3; F.set([g[0], g[1], Math.cos(g[2]), Math.sin(g[2]), l, w, g[7], span3(l, w)], i * 8); }); p.wide = 0; for (let i = 0; i < F.length; i += 8) p.wide = Math.max(p.wide, span3(F[i], F[i + 1]) + F[i + 7]);
-    rest(); stats.layoutMs = Math.max(stats.layoutMs * .9, ms);
-    plans.set(key, p); if (plans.size > 260) plans.delete(plans.keys().next().value);
-    return p;
+    p.ground = [[0, 0, seedOf(uid, 5) * 6, 0, 1, 1, 0, 0, seedOf(uid, 6), 1e9, WORN, 0]]; const type = t => typeof t === 'number' ? t : TYPE[t] ?? PAINT.yard;
+    for (const [t, x, z, yaw, len, wid, cat, index, seed, , until = 1e9] of [...p.paint].sort((a, b) => order(type(a[0])) - order(type(b[0])))) if (type(t) !== PAINT.street) p.ground.push([x, z, yaw, 0, len, wid, cat, index, seed, until, type(t), type(t) === PAINT.field ? KINDS.field : 0]);
+    // streets: a ribbon each. The mitre at a point is as long as it takes for both pieces to keep their width
+    p.ways = [];
+    for (const st of p.streets || []) {
+      const q = st.pts.filter((a, i) => !i || span3(a[0] - st.pts[i - 1][0], a[1] - st.pts[i - 1][1]) > .3), n = q.length, seed = seedOf(uid, p.ways.length, 3); if (n < 2) continue; let s = 0; const side = [];
+      for (let i = 0; i < n; i++) { const a = q[Math.max(0, i - 1)], b = q[i], c = q[Math.min(n - 1, i + 1)]; let ux = b[0] - a[0], uz = b[1] - a[1], vx = c[0] - b[0], vz = c[1] - b[1]; const l = span3(ux, uz), m = span3(vx, vz); if (l) { ux /= l; uz /= l; } if (m) { vx /= m; vz /= m; } let nx = -(uz + vz), nz = ux + vx; const k = span3(nx, nz) || 1; nx /= k; nz /= k; const w = l && m ? Math.min(1.8, 1 / Math.max(.3, nx * -vz + nz * vx)) : 1; side.push(nx * w, nz * w); }
+      for (let i = 1; i < n; i++) { const a = q[i - 1], b = q[i], l = span3(b[0] - a[0], b[1] - a[1]); p.ways.push([a[0], a[1], b[0], b[1], side[i * 2 - 2], side[i * 2 - 1], side[i * 2], side[i * 2 + 1], 0, st.width, st.cat ?? CAT.home, Math.max(0, b[3] ?? 0), s, s += l, seed, (i === 1 ? 1 : 0) + (i === n - 1 ? 2 : 0)]); }
+    }
+    p.cleared = new Cleared(p); p.reach = p.wide || 700;
   }
-  const order = t => t === PAINT.field ? 0 : t === PAINT.pit ? 1 : t === PAINT.street ? 2 : 3;
+  const order = t => t === PAINT.field ? 0 : t === PAINT.pit ? 1 : 2;
 
   // ---- which towns are on screen --------------------------------------------------------------------------------------------
-  const slots = Array.from({ length: SLOTS }, (_, i) => ({ slot: i, uid: -1, cell: -1, plan: null, seen: 0, near: 0, q: 1, lod: 1, dir: new THREE.Vector3(), X: new THREE.Vector3(), Z: new THREE.Vector3(), r: 1, K: 1, radius: 0, fade: 0, peak: 0, ended: null, wind: [0, 0], hue: [0, 0, 0], hearth: null, room: new Float32Array(8) }));
-  const byUid = new Map(), cand = []; let candN = 0, tick = 0, dirty = false, waitingPlans = false;
+  const slots = Array.from({ length: SLOTS }, (_, i) => ({ slot: i, uid: -1, cell: -1, plan: null, seen: 0, near: 0, dir: new THREE.Vector3(), X: new THREE.Vector3(), Z: new THREE.Vector3(), up: 0, radius: 0, fade: 0, peak: 0, peakAt: -1, ended: null, wind: [0, 0], counts: new Float32Array(8), room: new Float32Array(8) }));
+  const byUid = new Map(), cand = []; let candN = 0, dirty = false, waiting = false; const REACH = 190;
   const offer = (uid, cell, near, weight, ended) => { const c = cand[candN] ||= {}; c.uid = uid; c.cell = cell; c.near = near; c.rank = near - weight; c.ended = ended; candN++; };
-  const far = Math.min(75, 7.2 * cellKm), nearFade = far * .55;
   /** Does anybody live in this cell now? */
   function settled(cell) { const t = view.a.sites; for (let r = 0; r < t.n; r++) if (t.rows[r * t.stride + S.cell] === cell) return true; return false; }
   function choose(dist) {
-    candN = 0; tick++;
-    const h = view.height_km, reachKm = Math.min(Math.sqrt(2 * RADIUS_KM * (h + 1.5)) + 6, dist * 3.2 + cellKm * 1.2), reach = Math.cos(Math.min(1.5, reachKm / RADIUS_KM)), f = rig.focus, xyz = grid.xyz;
-    if (dist < far) {
+    candN = 0;
+    const reachKm = Math.min(Math.sqrt(2 * RADIUS_KM * (view.height_km + 1.5)) + 6, dist * 1.6 + 12), reach = Math.cos(Math.min(1.2, reachKm / RADIUS_KM)), f = rig.focus, xyz = grid.xyz;
+    if (dist < REACH) {
       for (const fr of view.b === view.a ? [view.a] : [view.a, view.b]) {
         const t = fr.sites;
         for (let r = 0; r < t.n; r++) {
           const o = r * t.stride, c = t.rows[o + S.cell] * 3, dot = f.x * xyz[c] + f.y * xyz[c + 1] + f.z * xyz[c + 2];
-          if (dot < reach) continue;
-          if (fr !== view.a && view.a.sites.find(t.rows[o]) >= 0) continue;
+          if (dot < reach || fr !== view.a && view.a.sites.find(t.rows[o]) >= 0) continue;
           offer(t.rows[o], t.rows[o + S.cell], Math.acos(Math.min(1, dot)) * RADIUS_KM, Math.log(1 + t.rows[o + S.pop]) * .06 * dist, null);
         }
       }
@@ -214,24 +180,20 @@ export function create(ctx) {
       }
     }
     // the nearest ones win when there are more than we may draw
-    const max = Math.min(T.towns, SLOTS);
-    if (candN > max) { cand.length = candN; cand.sort((a, b) => a.rank - b.rank); }
-    const n = Math.min(candN, max);
-    let planned = 0; waitingPlans = false;
+    const max = Math.min(T.towns, SLOTS); if (candN > max) { cand.length = candN; cand.sort((a, b) => a.rank - b.rank); }
+    const n = Math.min(candN, max); waiting = false;
     for (let i = 0; i < n; i++) {
-      const c = cand[i]; let s = byUid.get(c.uid);
-      if (s && s.cell !== c.cell) { release(s); s = null; }
-      if (!s) {
-        s = null; for (const x of slots) if (x.uid < 0) { s = x; break; }
-        if (!s) continue;
-        const p = ctx.app.opts.shot ? plan(c.uid, c.cell) : planSoon(c.uid, c.cell, planned++ ? 0 : 4); if (!p) { waitingPlans = true; continue; }
-        s.plan = p; s.uid = c.uid; s.cell = c.cell; s.fade = ctx.app.opts.shot ? 1 : 0; s.peak = 0; s.peakAt = -1; s.lod = 0; byUid.set(c.uid, s); dirty = true;
-        basis(c.cell, c.uid); s.dir.copy(Y); s.X.copy(X); s.Z.copy(Z);
-        const lat = Math.abs(Y.z), a = (lat < .5 ? Math.PI : 0) + (hash(c.uid, 3) - .5) * 1.4; s.wind[0] = Math.cos(a); s.wind[1] = Math.sin(a);
-      } else if (s.plan.land !== era()) { const p = ctx.app.opts.shot ? plan(c.uid, c.cell) : planSoon(c.uid, c.cell, planned++ ? 0 : 4); if (!p) waitingPlans = true; else if (p !== s.plan) { s.plan = p; dirty = true; } }
+      const c = cand[i]; let s = byUid.get(c.uid); const p = plan(c.uid, 5 + Math.max(0, c.near) * .5), w = plans.get(c.uid); if (w.wait || !source.now) waiting = true;
+      if (!p) { if (s) release(s); continue; }
+      if (!s) { for (const x of slots) if (x.uid < 0) { s = x; break; } if (!s) continue; s.uid = c.uid; s.fade = shot() ? 1 : 0; s.peak = 0; s.peakAt = -1; byUid.set(c.uid, s); s.plan = null; }
+      if (s.plan !== p) {
+        s.plan = p; s.cell = c.cell; s.dir.copy(p.at.dir); s.X.copy(p.at.X); s.Z.copy(p.at.Z); s.up = p.at.up; dirty = true;
+        const lat = Math.abs(s.dir.z), a = (lat < .5 ? Math.PI : 0) + (seedOf(c.uid, 3) - .5) * 1.4; s.wind[0] = Math.cos(a); s.wind[1] = Math.sin(a);
+      }
       s.seen = tick; s.near = c.near; s.ended = c.ended;
     }
     for (const s of slots) if (s.uid >= 0 && s.seen !== tick) release(s);
+    if (plans.size > 300) for (const [k, p] of plans) if (tick - p.used > 600) { plans.delete(k); if (plans.size < 220) break; }
     stats.towns = byUid.size;
   }
   function release(s) { byUid.delete(s.uid); s.uid = -1; s.plan = null; rows[s.slot * COLS * 4 + 3] = 0; dirty = true; }
@@ -248,29 +210,25 @@ export function create(ctx) {
   }
 
   // ---- the row of numbers ------------------------------------------------------------------------------------------------------
-  const works = new Float32Array(4), WORK = { water: 0, wind: 1, fire: 2, crew: 3 }, rgb = [0, 0, 0], rgb2 = [0, 0, 0];
+  const works = new Float32Array(4), WORK = { water: 0, wind: 1, fire: 2, crew: 3 }, rgb = [0, 0, 0];
   const lut = n => data.lut[n], cellv = (n, c) => { const l = lut(n), a = view.a.field(n), b = view.b.field(n); return mixf(l[a[c]], l[b[c]], view.mix); };
   const byte = (n, c) => { const a = view.a.field(n), b = view.b.field(n); return mixf(a[c], b[c], view.mix) / 255; };
-  const E = rig.eye; let peaks = 0;                                       // how many towns may look through the past in this picture
-  function state(s, dist, dt) {
+  let peaks = 0;                                       // how many towns may look through the past in this picture
+  const was_ = new Float32Array(SLOTS * COLS * 4);     // the rows as they were when the cloth was last told that something changed
+  function state(s, dt) {
     const a = view.a.sites, b = view.b.sites, ra = a.find(s.uid), rb = b.find(s.uid), m = view.mix, o = s.slot * COLS * 4, c = s.cell;
     const get = col => mixf(ra >= 0 ? a.at(ra, col) : 0, rb >= 0 ? b.at(rb, col) : 0, m), one = col => ra >= 0 && rb >= 0 ? mixf(a.at(ra, col), b.at(rb, col), m) : ra >= 0 ? a.at(ra, col) : rb >= 0 ? b.at(rb, col) : 0;
     const pop = get(S.pop), fed = one(S.fed), warm = one(S.warm), power = one(S.power), wealth = smooth(.02, .45, power / Math.max(60, pop)), key = Math.floor(view.t / 4);
-    if ((s.peakAt !== key || !s.peak) && (peaks-- > 0 || ctx.app.opts.shot)) { s.peakAt = key; s.peak = Math.max(1, peakOf(s)); } else if (!s.peak) { rows[o + 3] = s.K = s.radius = 0; s.q = s.r = 1; return; }
+    if ((s.peakAt !== key || !s.peak) && (peaks-- > 0 || shot())) { s.peakAt = key; s.peak = Math.max(1, peakOf(s)); } else if (!s.peak) { rows[o + 3] = s.radius = 0; return; }
     works.fill(0); let ore = 0;
-    for (let i = 0; i < 6; i++) {
-      for (let f = 0; f < 2; f++) {
-        const t = f ? b : a, r = f ? rb : ra; if (r < 0) continue;
-        const d = t.at(r, S['d' + i]); if (d < 0) continue;
-        const n = t.at(r, S['n' + i]) * (f ? m : 1 - m), k = kind(d); works[WORK[k]] += n; if (k === 'fire') ore += n * smelts(d);
-      }
+    for (let i = 0; i < 6; i++) for (let f = 0; f < 2; f++) {
+      const t = f ? b : a, r = f ? rb : ra; if (r < 0) continue;
+      const d = t.at(r, S['d' + i]); if (d < 0) continue;
+      const n = t.at(r, S['n' + i]) * (f ? m : 1 - m), k = kind(d); works[WORK[k]] += n; if (k === 'fire') ore += n * smelts(d);
     }
-    const some = n => n <= 0 ? 0 : Math.pow(n, .58);
-    const now = homes(pop), was = Math.max(now, homes(s.peak)), live = now > 0 ? now : 0, base = live > 0 ? live : was;                 // counts are kept at their peak when all have gone
-    const share = live > 0 ? was / live : 1, gone = live > 0 ? 0 : 1;
-    // for an empty place the counts are 0 but the shader needs a peak: hold a hair of homes and a huge share
-    const cnt = gone ? 1e-3 : 1, shr = gone ? was / 1e-3 : share;
-    const farm = byte('farm', c), P = s.plan;
+    const some = n => n <= 0 ? 0 : Math.pow(n, .58), P = s.plan, now = homes(pop), was = Math.max(now, homes(s.peak)), live = now > 0 ? now : 0, base = live > 0 ? live : was, share = live > 0 ? was / live : 1, gone = live > 0 ? 0 : 1;
+    // counts are kept at their peak when all have gone. For an empty place they are 0 but the shader needs a peak: hold a hair of homes and a huge share
+    const cnt = gone ? 1e-3 : 1, shr = gone ? was / 1e-3 : share, farm = byte('farm', c);
     const temp = cellv('temp', c), trend = lut('temp')[view.b.field('temp')[c]] - lut('temp')[view.a.field('temp')[c]];
     let hurt = 0, burnt = 0;
     for (let i = 0; i < harm.length; i++) {
@@ -279,339 +237,219 @@ export function create(ctx) {
       hurt = Math.max(hurt, HARM[e.kind] * (.4 + .6 * e.mag) * Math.exp(-age / 7)); burnt = Math.max(burnt, (BURN[e.kind] || 0) * Math.exp(-age / 9));
     }
     const meals = Math.max(Math.exp(-((view.hour - 7.2) ** 2) / 1.6), Math.exp(-((view.hour - 18.4) ** 2) / 3));                 // hearths are fed in the morning and for the evening meal
-    const cap = (P.coast ? .33 : .42) * cellKm * 1000 / (2 * P.half + 260), Kg = larger(dist), K = Math.pow(Math.pow(Kg, -4) + Math.pow(cap, -4), -.25), q = clamp(Kg / K, 1, 2.3);
-    s.fade = Math.min(1, s.fade + dt * 1.6); const fade = s.fade * smooth(far, nearFade, dist);
-    s.q = q; s.K = K * fade; s.radius = P.far[Math.min(MAX.home, Math.round(gone ? was * .6 : now))]; s.pop = pop;
-    sh.folkColor(one(S.folk), rgb);
-    const metres = Math.max(0, ground(view.land.height, s.dir.x, s.dir.y, s.dir.z)), R = 1 + metres * RELIEF * M;
-    s.r = R; s.metres = metres;
-    const w = (i, x, y, z, ww) => { const k = o + i * 4; rows[k] = x; rows[k + 1] = y; rows[k + 2] = z; rows[k + 3] = ww; };
-    w(0, s.dir.x * R - E.x, s.dir.y * R - E.y, s.dir.z * R - E.z, s.K);
-    w(1, s.X.x, s.X.y, s.X.z, metres); w(2, s.dir.x, s.dir.y, s.dir.z, q);
-    const ruinWorks = gone ? .35 : 1;
-    w(3, base * cnt, Math.min(MAX.store, base / 12 * (.5 + .5 * fed)) * cnt, Math.min(P.works[2].length, some(works[0])) * ruinWorks, Math.min(P.works[3].length, some(works[1])) * ruinWorks);
-    w(4, Math.min(P.works[4].length, some(works[2])), Math.min(P.works[5].length, some(works[3])), Math.min(MAX.field, (pop / 6.5 + P.eaten[Math.round(Math.min(MAX.home, now))]) * (.35 + 1.1 * farm) * (.6 + .4 * fed)), P.pit ? Math.min(3, .75 * Math.pow(ore, .45)) : 0);
+    s.fade = Math.min(1, s.fade + dt * 1.6); s.radius = P.far ? P.far[Math.min(MAX.home, Math.round(gone ? was * .6 : now))] : 60 + 12 * Math.sqrt(now); s.pop = pop; sh.folkColor(one(S.folk), rgb);
+    const R = groundRadius(s.up), w = (i, x, y, z, ww) => { const k = o + i * 4; rows[k] = x; rows[k + 1] = y; rows[k + 2] = z; rows[k + 3] = ww; }, hx = Math.fround(s.dir.x), hy = Math.fround(s.dir.y), hz = Math.fround(s.dir.z), ruinWorks = gone ? .35 : 1, room = k => P.works[k]?.length ?? 0;
+    w(0, s.dir.x * R - E.x, s.dir.y * R - E.y, s.dir.z * R - E.z, s.fade); w(1, s.X.x, s.X.y, s.X.z, s.up); w(2, s.dir.x, s.dir.y, s.dir.z, smooth(0, 8, base) * (s.ended ? 1 - .7 * clamp((view.t - s.ended.end) / 240, 0, 1) : 1));
+    w(3, base * cnt, Math.min(MAX.store, base / 12 * (.5 + .5 * fed)) * cnt, Math.min(room(2), some(works[0])) * ruinWorks, Math.min(room(3), some(works[1])) * ruinWorks);
+    w(4, Math.min(room(4), some(works[2])), Math.min(room(5), some(works[3])), Math.min(MAX.field, pop * .30 * (.35 + 1.1 * farm) * (.6 + .4 * fed) + (P.eaten?.[Math.round(now)] || 0)), P.pit ? Math.min(3, .75 * Math.pow(ore, .45)) : 0);
     w(5, rgb[0], rgb[1], rgb[2], warm * (.55 + .45 * fed) * (gone ? 0 : 1));
     w(6, shr, s.ended ? clamp((view.t - s.ended.end) / 240, 0, 1) : 0, wealth, (.34 + .66 * smooth(17, 0, temp)) * (.62 + .38 * meals) * warm * (gone ? 0 : 1));
-    // more of something than was sent to the GPU: send again, with room to spare
-    for (let i = 0; i < 8; i++) if (rows[o + 12 + i] * shr > s.room[i]) { dirty = true; break; }
-    w(7, temp, trend, byte('snow', c), s.radius); w(8, fed, byte('moist', c), hurt, burnt); w(9, s.wind[0], s.wind[1], byte('ash', c) + byte('dirt', c) * .4, fade * smooth(far * .8, far * .35, dist));
+    w(7, temp, trend, byte('snow', c), s.radius); w(8, fed, byte('moist', c), hurt, burnt); w(9, s.wind[0], s.wind[1], byte('ash', c) + byte('dirt', c) * .4, 0); w(10, hx, hy, hz, 0); w(11, s.dir.x - hx, s.dir.y - hy, s.dir.z - hz, 0);
+    for (let i = 0; i < 8; i++) { s.counts[i] = rows[o + 12 + i]; if (rows[o + 12 + i] * shr > s.room[i]) dirty = true; }        // more of something than was sent to the GPU: send again, with room to spare
+    // the cloth is painted again when something on it would look different
+    let off = Math.abs(rows[o + 3] - was_[o + 3]) * 3; for (let i = 12; i < 40; i++) if (i !== 27) off = Math.max(off, Math.abs(rows[o + i] - was_[o + i]) / (i === 24 || i === 28 || i === 31 ? 4 : i < 20 ? 1 : .3)); if (off > .04) { was_.set(rows.subarray(o, o + COLS * 4), o); paint.touch(); }
   }
 
   // ---- filling the buffers ----------------------------------------------------------------------------------------------------------
-  const list = [];
   function fill() {
-    dirty = false; stats.rebuilds++;
-    for (const k of KIND) pools[k].n = 0; paintPool.n = shadePool.n = smokePool.n = 0;
-    list.length = 0; for (const s of slots) if (s.uid >= 0) list.push(s);
-    list.sort((a, b) => a.near - b.near);
-    let left = T.items; stats.items = 0;
-    const put = (pool, src, slot, maxLod, room) => {
-      pool.room(src.length); const st = pool.stride; let n = pool.n;
-      for (const r of src) { if (r[9] > maxLod || r[7] >= room[r[6] | 0]) continue; const o = n++ * st; for (let j = 0; j < st; j++) pool.a[o + j] = r[j]; pool.a[o + 3] = slot; }
-      const k = n - pool.n; pool.n = n; return k;
-    };
-    for (const s of list) {
-      const thin = 1.75 / Math.pow(s.lod, 1.6 * smooth(14, 90, rows[s.slot * COLS * 4 + 12])), budget = left > 900 ? 1 : left > 0 ? .4 : .12, max = Math.min(thin, s.near > view.height_km * 2.2 + 3 ? .5 : 2) * budget;
-      for (let i = 0, o = s.slot * COLS * 4; i < 8; i++) s.room[i] = rows[o + 12 + i] * rows[o + 24] * 1.3 + 5;
-      for (const [k, src] of s.plan.by) left -= put(pools[k], src, s.slot, max, s.room);
-      put(paintPool, s.plan.ground, s.slot, 9, s.room); put(shadePool, s.plan.shade, s.slot, max, s.room); put(smokePool, s.plan.smoke, s.slot, max * .8, s.room);
+    dirty = false; stats.rebuilds++; const all = [paintPool, streetPool, flatPool, glowPool, smokePool]; for (const k of KIND) pools[k].n = 0; for (const p of all) p.n = 0; stats.items = 0;
+    for (const s of slots) if (s.uid >= 0 && s.plan) {
+      for (let i = 0, o = s.slot * COLS * 4; i < 8; i++) s.room[i] = rows[o + 12 + i] * Math.max(1, rows[o + 24]) * 1.3 + 5; const P = s.plan, r = s.room;
+      if (s.near < T.house / 1000 * 1.3 + 3) { for (const [k, src] of P.by) pools[k].put(src, s.slot, r, 6); smokePool.put(P.smoke, s.slot, r, 6); }
+      paintPool.put(P.ground, s.slot, r, 6); streetPool.put(P.ways, s.slot, r, 10, 8); flatPool.put(P.flat, s.slot, r, 6); glowPool.put(P.glow, s.slot, r, 6); s.standing = s.near < T.house / 1000 * 1.3 + 3;
     }
-    for (const k of KIND) { pools[k].done(meshes[k]); stats.items += pools[k].n; }
-    paintPool.done(paintMesh); shadePool.done(shadeMesh); smokePool.done(smokeMesh);
-    attrs(glowGeo, shadePool.buf, STEP); glowGeo._maxInstanceCount = undefined; glowGeo.instanceCount = shadePool.n; glowMesh.visible = shadePool.n > 0;
+    for (const k of KIND) { pools[k].done(meshes[k]); stats.items += pools[k].n; } paintPool.done(paintMesh); streetPool.done(streetMesh); flatPool.done(shadeMesh, roofMesh); glowPool.done(glowMesh); smokePool.done(smokeMesh); paint.touch();
   }
 
   // ---- woods -------------------------------------------------------------------------------------------------------------------------------
-  // A lattice of 2^15 steps per cube face (14.4 m). Level L keeps one tree of each 2^L x 2^L block, and the one it keeps
-  // is always one that the level below had too, so rising through the levels only ever takes trees away.
-  const N0 = 32768;
-  /** Is this spot inside one of the town's fields, as large as the town is drawn now? */
-  function ploughed(s, p) {
-    if (!(s.K > 0)) return false;
-    const u = (p[0] * s.X.x + p[1] * s.X.y + p[2] * s.X.z) / (M * s.K), w = (p[0] * s.Z.x + p[1] * s.Z.y + p[2] * s.Z.z) / (M * s.K), n = rows[(s.slot * COLS + 4) * 4 + 2];
-    const F = s.plan.fields; if (u * u + w * w > s.plan.wide * s.plan.wide) return false;
-    for (let i = 0; i < F.length && F[i + 6] < n; i += 8) {
-      const dx = u - F[i], dz = w - F[i + 1], r = F[i + 7]; if (dx > r || dx < -r || dz > r || dz < -r) continue;
-      const c = F[i + 2], q = F[i + 3]; if (Math.abs(c * dx - q * dz) < F[i + 4] && Math.abs(q * dx + c * dz) < F[i + 5]) return true;
-    }
-    return false;
+  // Every place where a tree can stand comes from the land module, in squares some 900 m wide, each a list in the order of leaving out.
+  // From these a list for the GPU is gathered, a little in each picture: what is in view and near enough to show.
+  const SQ = 512, squares = new Map(), v = new THREE.Vector3(), O = new Float64Array(3), up2 = [0, 0, 0];
+  const wood = { sets: [0, 1].map(() => ({ at: new THREE.Vector3(), n: 0, near: [0, 0], far: [0, 0] })), live: 0, job: null, eye: new THREE.Vector3(9, 9, 9), back: new THREE.Vector3(), key: '', list: [], missing: 0, cap: 0, up: 0, dist: 0, thin: 1, all: 0 };
+  const treeOwn = { uAt: { value: new THREE.Vector3() }, uAtC: { value: new THREE.Vector3() } }, flatGeo = plane(), crowns = make(flatGeo, G.STAMP_VERT, G.STAMP_FRAG, 7, { ...dye, defines: { CROWN: 1 } }, treeOwn, cloth), shades = make(flatGeo, G.STAMP_VERT, G.STAMP_FRAG, 6, dye, treeOwn, cloth);
+  const treeKinds = ['broad', 'conifer'].map((name, i) => { const own = { ...treeOwn, uWild: { value: 0 }, uWildAt: { value: new THREE.Vector4() }, uTall: { value: i ? 8.6 : 7.4 } }, full = make(shape(name), G.TREE_VERT, G.TREE_FRAG, 3, {}, own), plain = new THREE.Mesh(shape(name, true), full.material); plain.frustumCulled = false; plain.renderOrder = 3; plain.visible = false; group.add(plain); return { full, plain }; });
+  const stamps = [null, null], standing = [[null, null], [null, null]], fresh = n => new THREE.InstancedInterleavedBuffer(new Float32Array(n * 8), 8).setUsage(THREE.DynamicDrawUsage);
+  function roomForTrees() { if (wood.cap === T.trees && wood.up === T.up) return; wood.cap = T.trees; wood.up = T.up; wood.job = null; wood.key = ''; for (const i of [0, 1]) { stamps[i] = fresh(T.trees); standing[i] = [fresh(T.up), fresh(T.up)]; wood.sets[i].n = 0; wood.sets[i].near = [0, 0]; wood.sets[i].far = [0, 0]; } showTrees(0); }
+  const bindTrees = (g, buf, from) => { g.setAttribute('aT', new THREE.InterleavedBufferAttribute(buf, 4, from * 8)); g.setAttribute('aU', new THREE.InterleavedBufferAttribute(buf, 4, from * 8 + 4)); g._maxInstanceCount = undefined; };
+  function showTrees(i) {
+    wood.live = i; const s = wood.sets[i]; bindTrees(flatGeo, stamps[i], 0); flatGeo.instanceCount = s.n;
+    treeKinds.forEach((k, q) => { bindTrees(k.full.geometry, standing[i][q], 0); k.full.geometry.instanceCount = s.near[q]; bindTrees(k.plain.geometry, standing[i][q], wood.up - s.far[q]); k.plain.geometry.instanceCount = s.far[q]; });
+    stats.trees = s.n; stats.standing = s.near[0] + s.near[1] + s.far[0] + s.far[1]; paint.touch();
   }
-  class Scatter {
-    constructor(names, defines, tall, wild) {
-      this.wild = wild; this.cap = 0; this.sets = [0, 1].map(() => ({ level: -99, pools: null, at: new THREE.Vector3(), n: 0 }));
-      this.kinds = names.map((name, i) => {
-        const g = shape(name), far = wild ? null : shape(name, true), geo2 = plane(1, 1), own = { uAt: { value: new THREE.Vector3() }, uFocus: { value: new THREE.Vector3() }, uScale: { value: 1 }, uThin: { value: 0 }, uReach: { value: 1 }, uWild: { value: wild ? 1 : 0 }, uFade: { value: 0 }, uTall: { value: tall[i] }, uGeo: { value: null }, uGeoRes: { value: 1 } };
-        const mesh = make(g, G.TREE_VERT, G.TREE_FRAG, 3, { defines: { ...defines[i] }, side: wild ? THREE.DoubleSide : THREE.FrontSide }, own);
-        const shade = wild ? null : make(geo2, G.TREE_SHADE_VERT, G.TREE_SHADE_FRAG, 1.7, { ...soft, defines: { ...defines[i] }, side: THREE.DoubleSide }, own);
-        let wood = null; if (far) { wood = new THREE.Mesh(far, mesh.material); wood.renderOrder = mesh.renderOrder; wood.frustumCulled = false; wood.visible = false; mesh.parent.add(wood); }
-        return { g, far, geo2, own, mesh, shade, wood, buf: [null, null], n: [0, 0], near: [0, 0], from: -1 };
-      });
-      this.live = 0; this.job = null;
+  const cone = { tx: 0, ty: 0 };
+  /** Is the spot p (unit vector, metres up) in the picture, give or take `room` metres? */
+  function inView(x, y, z, up, room, most) {
+    const r = 1 + up * RELIEF * M, X = (x * r - E.x) / M, Y = (y * r - E.y) / M, Z = (z * r - E.z) / M; if (X * X + Y * Y + Z * Z > most * most) return false;
+    const { right: a, up: b, back: c } = rig, d = -(X * c.x + Y * c.y + Z * c.z), w = Math.max(d, 0); room += w * .06; return d > -room && Math.abs(X * a.x + Y * a.y + Z * a.z) < w * cone.tx + room && Math.abs(X * b.x + Y * b.y + Z * b.z) < w * cone.ty + room;
+  }
+  /** Which squares of trees are in the picture; asks for those that are not here yet. */
+  function look(dist) {
+    const L = wood.list; L.length = 0; wood.missing = 0; const step = 620, reach = Math.min(T.far, dist * 1000 * (.6 + 6 * Math.sin(rig.tilt()) ** 2) + 1000), n = Math.ceil(reach / step), Y = rig.focus, X = rig.right, up = Math.max(0, ctx.surface.metres(Y)), seen = tick; v.crossVectors(X, Y);
+    for (let j = -n; j <= n; j++) for (let i = -n; i <= n; i++) {
+      const a = i * step * M, b = j * step * M; let x = Y.x + X.x * a + v.x * b, y = Y.y + X.y * a + v.y * b, z = Y.z + X.z * a + v.z * b; const l = 1 / Math.sqrt(x * x + y * y + z * z); x *= l; y *= l; z *= l; if (!inView(x, y, z, up, 700 + dist * 60, T.far + 700)) continue;
+      const fc = faceCoords(x, y, z), qi = clamp(Math.floor((fc.a + 1) / 2 * SQ), 0, SQ - 1), qj = clamp(Math.floor((fc.b + 1) / 2 * SQ), 0, SQ - 1), key = (fc.f * SQ + qj) * SQ + qi; let s = squares.get(key); if (s?.seen === seen) continue;
+      if (!s) { s = { key, f: fc.f, i: qi, j: qj, t: null, wait: null, land: null, dir: new Float64Array(3), road: null, roadAt: -1, towns: '' }; dirs(s.f, (qi + .5) / SQ * 2 - 1, (qj + .5) / SQ * 2 - 1, s.dir); squares.set(key, s); }
+      s.seen = seen; const r = 1 + up * RELIEF * M; s.away = span3(s.dir[0] * r - E.x, s.dir[1] * r - E.y, s.dir[2] * r - E.z) / M; L.push(s);
     }
-    resize(cap) {
-      if (cap === this.cap) return; this.cap = cap; this.job = null; this.sets[0].level = this.sets[1].level = -99;
-      for (const k of this.kinds) for (let i = 0; i < 2; i++) k.buf[i] = new THREE.InstancedInterleavedBuffer(new Float32Array(cap * 8), 8).setUsage(THREE.DynamicDrawUsage);
-      this.bind(0);
+    L.sort((a, b) => a.away - b.away);
+    for (const s of L) {
+      if (s.land !== source.now) { s.land = source.now; const w = s.wait = source.trees(s.f, 9, s.i, s.j, 12 + s.away / 400); w.then(t => { if (s.wait !== w) return; s.wait = null; if (t && t !== s.t) { s.t = t; s.v = (s.v || 0) + 1; } }); }
+      if (s.wait) wood.missing++;
     }
-    bind(i) {
-      this.live = i;
-      for (const k of this.kinds) { k.from = -1; for (const g of [k.g, k.geo2]) { g.setAttribute('aT', new THREE.InterleavedBufferAttribute(k.buf[i], 4, 0)); g.setAttribute('aU', new THREE.InterleavedBufferAttribute(k.buf[i], 4, 4)); g._maxInstanceCount = undefined; } }
-    }
-    /** Start gathering plants around the focus. span: metres to cover. */
-    start(level, span) {
-      const { f, a, b } = faceCoords(rig.focus.x, rig.focus.y, rig.focus.z), cells = N0 / 2 ** level, i0 = Math.floor((a + 1) / 2 * cells), j0 = Math.floor((b + 1) / 2 * cells), half = Math.ceil(span / (RADIUS_KM * 1000 * Math.PI / 2 / cells));
-      const set = this.sets[1 - this.live]; set.level = level; set.at.copy(rig.focus); set.span = span; set.version = dyn; set.t = view.t; set.k = larger(rig.dist * RADIUS_KM);
-      this.job = { set, buf: 1 - this.live, f, i0, j0, half, j: 0, level, n: this.kinds.map(() => 0), cells };
-    }
-    /** Look at some more of the lattice; true when a finished set has just been shown. */
-    work(budget) {
-      const J = this.job; if (!J) return false;
-      const g = grid.n, P = grid.padIndex, p = g + 2, fa = view.a.field('forest'), fb = view.b.field('forest'), ma = view.a.field('moist'), at = J.set.at;
-      const until = performance.now() + budget; let checks = 0;
-      for (; J.j <= J.half * 2; J.j++, J.i = -J.half) for (let i = J.i ?? -J.half; i <= J.half; i++) {
-        if ((++checks & 31) === 0 && performance.now() > until) { J.i = i; return false; }
-        const jj = J.j & 1 ? (J.j + 1) >> 1 : -(J.j >> 1);                             // from the middle outwards
-        if (i * i + jj * jj > J.half * J.half) continue;
-        let I = J.i0 + i, Q = J.j0 + jj, up = J.level + 1;
-        const pick = hash(I >> 1, (Q >> 1) + J.f * 70001, up), stays = Math.floor(pick * 4) === (I & 1) + (Q & 1) * 2;
-        for (let l = J.level; l > 0; l--) { const h = Math.floor(hash(I, Q + J.f * 70001, l) * 4); I = I * 2 + (h & 1); Q = Q * 2 + (h >> 1); }
-        const s1 = hash(I, Q + J.f * 70001, 0), s2 = hash(I, Q + J.f * 70001, 101), s3 = hash(I, Q + J.f * 70001, 202);
-        const den = J.level < 0 ? J.cells : N0, ga = (I + .1 + s1 * .8) / den * 2 - 1, gb = (Q + .1 + s2 * .8) / den * 2 - 1;
-        if (!this.wild) {                                       // no wood here now or in the next frame: do not even send it
-          const u = clamp((ga + 1) * g / 2 + .5, 0, g + .999), w = clamp((gb + 1) * g / 2 + .5, 0, g + .999), iu = Math.min(g, u | 0), iw = Math.min(g, w | 0), o = (J.f * p + iw) * p + iu;
-          const c0 = P[o], c1 = P[o + 1], c2 = P[o + p], c3 = P[o + p + 1], most = Math.max(fa[c0], fa[c1], fa[c2], fa[c3], fb[c0], fb[c1], fb[c2], fb[c3]) / 255;
-          const hedge = Math.max(ma[c0], ma[c1], ma[c2], ma[c3]) / 255 * .10;             // a few trees stand in hedges wherever it is not dry
-          if (Math.max(most < .04 ? 0 : most * 1.3 + .12, hedge) < (s3 * 7.31) % 1) continue;
-        }
-        dirs(J.f, ga, gb, O, 0);
-        const lat = Math.abs(O[2]), cold = lat * 1.25 + Math.max(0, ground(view.land.height, O[0], O[1], O[2])) / 3800, k = this.kinds.length > 1 && (this.wild ? s1 < .018 : cold + (hash(I >> 5, Q >> 5, 7) - .5) * .5 + (s1 - .5) * .22 > .62) ? 1 : 0;
-        const n = J.n[k]; if (n >= this.cap) continue;
-        // the town whose clearing it might stand in
-        let slot = -1, md = 1e9;
-        for (const s of slots) if (s.uid >= 0) { const dx = s.dir.x - O[0], dy = s.dir.y - O[1], dz = s.dir.z - O[2], d = Math.sqrt(dx * dx + dy * dy + dz * dz) / M; if (d < md) { md = d; slot = s.slot; } }
-        if (md > cellKm * 600) slot = -1;
-        if (slot >= 0 && !this.wild && ploughed(slots[slot], O)) continue;
-        const A = this.kinds[k].buf[J.buf].array, o = n * 8;
-        A[o] = O[0] - at.x; A[o + 1] = O[1] - at.y; A[o + 2] = O[2] - at.z; A[o + 3] = s3; A[o + 4] = slot; A[o + 5] = md; A[o + 6] = this.wild ? 1e4 : (stays ? 1 : -1) * waterside(O); A[o + 7] = s1 * 6.283;
-        J.n[k]++;
+    for (const [k, s] of squares) if (s.seen !== seen && (s.wait || squares.size > 160)) { if (s.wait) source.forget(s.wait); squares.delete(k); if (squares.size < 120 && !s.wait) break; }
+    stats.squares = L.length;
+  }
+  /** Which small boxes of a square a road runs through: a tree there would stand in it. */
+  function roadsIn(s) {
+    const V = ctx.roads?.version ?? 0; if (s.roadAt === V) return s.road; s.roadAt = V; const set = s.road = new Set(), [cx, cy, cz] = s.dir; if (!ctx.roads) return set;
+    ctx.roads.each(r => { const w = r.way, D = w.dir; let near = 0; for (let i = 0; i < w.n; i++) {
+      const o = i * 3, dx = D[o] - cx, dy = D[o + 1] - cy, dz = D[o + 2] - cz, d = dx * dx + dy * dy + dz * dz; if (i && (d < (750 * M) ** 2 || near)) { const ex = D[o] - D[o - 3], ey = D[o + 1] - D[o - 2], ez = D[o + 2] - D[o - 1], k = Math.ceil(span3(ex, ey, ez) / M / 4); if (k < 300) for (let q = 0; q <= k; q++) { const t = q / k - 1; mark(set, D[o] + ex * t, D[o + 1] + ey * t, D[o + 2] + ez * t); } } near = d < (750 * M) ** 2; } });
+    return set;
+  }
+  const BOX = 6 * M, box = (x, y, z) => (Math.floor(x / BOX) + 60000) * 1.44e10 + (Math.floor(y / BOX) + 60000) * 1.2e5 + Math.floor(z / BOX) + 60000;
+  const mark = (set, x, y, z) => { for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) set.add(box(x + a * BOX * .7, y + b * BOX * .7, z + c * BOX * .7)); };
+  const tree = (a, o, x, y, z, up, size, least, rank, born) => { a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = up; a[o + 4] = size; a[o + 5] = least; a[o + 6] = rank; a[o + 7] = born; };
+  function* gather(dist) {
+    const J = 1 - wood.live, set = wood.sets[J], A = stamps[J].array, B = standing[J], fa = view.a.field('forest'), fb = view.b.field('forest'), at = set.at.copy(rig.focus), room = 25 + dist * 190; let n = 0, work = 0; const near = [0, 0], far = [0, 0], towns = [];
+    for (const s of wood.list.slice()) {
+      const t = s.t; if (!t) continue; if (s.born === undefined) { s.born = shot() ? -99 : U.uTime.value + .2; wood.fresh = performance.now() + 1500; } const share = Math.min(1, (wood.all * 1.1 / Math.max(1, s.away - 660)) ** 2), most = Math.min(t.n, Math.ceil(t.n * (share * 1.24 + .03))), road = roadsIn(s); towns.length = 0; for (const q of slots) if (q.uid >= 0 && q.plan && span3(q.dir.x - s.dir[0], q.dir.y - s.dir[1], q.dir.z - s.dir[2]) < (q.plan.reach + 700) * M) towns.push(q); yield;
+      for (let k = 0; k < most; k++) {
+        if ((++work & 63) === 0) yield; const o3 = k * 3, x = t.dir[o3], y = t.dir[o3 + 1], z = t.dir[o3 + 2], least = t.least[k], up = t.up[k]; if (!inView(x, y, z, up, room, T.far)) continue;
+        if (Math.max(grid.sample(fa, x, y, z), grid.sample(fb, x, y, z)) / 255 + .01 < least || road.size && road.has(box(x, y, z))) continue; let off = false;
+        for (const q of towns) { const dx = (x - q.dir.x) / M, dy = (y - q.dir.y) / M, dz = (z - q.dir.z) / M, a = dx * q.X.x + dy * q.X.y + dz * q.X.z, b = dx * q.Z.x + dy * q.Z.y + dz * q.Z.z, R = q.plan.reach + 8; const d2 = a * a + b * b; if (d2 < R * R && (d2 < (q.radius * 1.5) ** 2 && seedOf(t.id[k], 77) > .10 + .9 * smooth(q.radius * .75, q.radius * 1.5, Math.sqrt(d2)) || q.plan.cleared.at(a, b, q.counts, 1.5 + t.size[k] * 2.5))) { off = true; break; } } if (off) continue;
+        const id = t.id[k], side = 32768, i = id % side, j = Math.floor(id / side) % side, needle = Math.abs(z) * 1.25 + up / 3800 + (seedOf(i >> 5, j >> 5, 7) - .5) * .5 + (seedOf(i, j, 9) - .5) * .22 > .62 ? 1 : 0, rank = k / t.n - 2 * needle;
+        if (n < T.trees) tree(A, n++ * 8, x - at.x, y - at.y, z - at.z, up, t.size[k], least, rank, s.born); const r = 1 + up * RELIEF * M, away = span3(x * r - E.x, y * r - E.y, z * r - E.z) / M;
+        if (away < T.stand * 1.25 && near[needle] + far[needle] < T.up) tree(B[needle].array, (away < T.full ? near[needle]++ : T.up - 1 - far[needle]++) * 8, x - at.x, y - at.y, z - at.z, up, t.size[k], least, rank, s.born);
       }
-      this.kinds.forEach((k, i) => { const b = k.buf[J.buf]; k.geo2.instanceCount = k.n[J.buf] = J.n[i]; k.near[J.buf] = this.wild ? J.n[i] : this.front(b.array, J.n[i]); b.clearUpdateRanges(); b.addUpdateRange(0, Math.max(1, J.n[i]) * 8); b.needsUpdate = true; });
-      this.bind(J.buf); this.job = null; J.set.n = J.n.reduce((a, b) => a + b, 0);
-      return true;
     }
-    /** Bring the trees within NEAR metres of the middle to the front of the list: those are drawn in full. Returns how many. */
-    front(A, n) {
-      const r = NEAR[ctx.opts.quality] * M, t = this.swap ||= new Float32Array(8); let k = 0;
-      for (let i = 0; i < n; i++) { const o = i * 8; if (span3(A[o], A[o + 1], A[o + 2]) > r) continue; if (i !== k) { t.set(A.subarray(o, o + 8)); A.copyWithin(o, k * 8, k * 8 + 8); A.set(t, k * 8); } k++; }
-      return k;
-    }
-    show(scale, thin, reachM, fade) {
-      const set = this.sets[this.live], on = set.level > -99 && fade > .01;
-      for (const k of this.kinds) {
-        const n = k.n[this.live], near = k.far && plainTrees ? 0 : k.near[this.live];
-        k.g.instanceCount = near; k.mesh.visible = on && near > 0; if (k.shade) k.shade.visible = on && n > 0;
-        if (k.wood) {
-          k.wood.visible = on && n > near; k.far.instanceCount = n - near;
-          if (k.from !== near) { k.from = near; const b = k.buf[this.live]; k.far.setAttribute('aT', new THREE.InterleavedBufferAttribute(b, 4, near * 8)); k.far.setAttribute('aU', new THREE.InterleavedBufferAttribute(b, 4, near * 8 + 4)); k.far._maxInstanceCount = undefined; }
-        }
-        if (!on) continue;
-        const u = k.own; u.uAt.value.set(set.at.x - E.x, set.at.y - E.y, set.at.z - E.z); u.uFocus.value.set(rig.focus.x - E.x, rig.focus.y - E.y, rig.focus.z - E.z);
-        u.uScale.value = scale; u.uThin.value = thin; u.uReach.value = reachM * M; u.uFade.value = fade;
-      }
-      return on;
-    }
+    wood.thin = n >= T.trees || near[0] + far[0] >= T.up || near[1] + far[1] >= T.up ? Math.max(.4, wood.thin * .85) : n < T.trees * .6 ? Math.min(1, wood.thin * 1.08) : wood.thin; set.n = n; set.near = near; set.far = far; const send = (b, from, k) => { if (k) b.addUpdateRange(from * 8, k * 8); }, all = [stamps[J], ...B]; for (const b of all) b.clearUpdateRanges(); send(stamps[J], 0, n); for (const q of [0, 1]) { send(B[q], 0, near[q]); send(B[q], T.up - far[q], far[q]); } for (const b of all) if (b.updateRanges.length) b.needsUpdate = true; showTrees(J);
   }
-  const woods = new Scatter(['broad', 'conifer'], [{}, { CONIFER: 1 }], [7, 8]), wild = new Scatter(['tuft', 'rock'], [{}, {}], [.7, .7], true);
-  let dyn = 0, globeMat = null, plainTrees = false, plainTowns = false;
-  /** Trees keep out of the sea and lakes as the globe paints them, if its baked heights can be read. */
-  function baked() {
-    const m = ctx.globe?.land; if (!m || m === globeMat || m.packed) return; globeMat = m;
-    for (const s of [woods, wild]) for (const k of s.kinds) { k.own.uGeo = m.uGeo; k.own.uGeoRes = m.uGeoRes; for (const x of [k.mesh, k.shade]) if (x) { x.material.uniforms.uGeo = m.uGeo; x.material.uniforms.uGeoRes = m.uGeoRes; x.material.defines.BAKED = 1; x.material.needsUpdate = true; } }
-    U.uGeo = m.uGeo; U.uGeoRes = m.uGeoRes; for (const x of [paintMesh, shadeMesh, riverMesh]) { x.material.uniforms.uGeo = U.uGeo; x.material.uniforms.uGeoRes = U.uGeoRes; }
-    for (const x of [solid, paintMesh.material, shadeMesh.material, riverMesh.material]) { x.defines = { ...x.defines, BAKED: 1 }; x.needsUpdate = true; }
-  }
-  function grow(dist) {
-    const fade = smooth(26, 13, dist), k = larger(dist), lv = Math.max(0, Math.log2(k)), level = Math.floor(lv) + 1, thin = lv + 1 - level, reach = Math.max(950, 1250 * Math.min(k, 1.28 * dist + .7)) * T.reach;
-    if (fade > 0) {
-      const set = woods.sets[woods.live], moved = set.level > -99 ? set.at.distanceTo(rig.focus) / M : 1e9;
-      const job = woods.job, want = set.level !== level || moved > reach * .16 || Math.abs(set.t - view.t) > 3 || set.version !== dyn || k < 4 && Math.abs(Math.log(k / set.k)) > .3;      // fields are drawn larger from afar, and trees make way for them
-      if (want && (!job || job.level !== level || job.set.at.distanceTo(rig.focus) / M > reach * .4)) woods.start(level, reach * 1.22);
-      const t0 = performance.now();
-      if (woods.job) { woods.work(ctx.app.opts.shot ? 1e9 : 2); stats.treeMs = Math.max(stats.treeMs * .98, performance.now() - t0); }
-      stats.trees = woods.sets[woods.live].n;
-    }
-    // while a coarser or finer set is still being gathered, the old one shows all it has
-    const have = woods.sets[woods.live].level;
-    woods.show(1.75 * k, have === level ? thin : have < level ? 1 : 0, reach, fade);
-    const close = smooth(.42, .2, dist);
-    if (close > 0) {
-      const set = wild.sets[wild.live], moved = set.level > -99 ? set.at.distanceTo(rig.focus) / M : 1e9, r = 105 * Math.sqrt(T.reach);
-      if ((set.level < -50 || moved > 18 || set.version !== dyn) && !wild.job) wild.start(Math.log2(Math.sqrt(Math.PI * r * r * 1.5625 / (T.tufts * .97)) / 14.4), r * 1.25);
-      if (wild.job) wild.work(ctx.app.opts.shot ? 1e9 : 1.5);
-      wild.show(1, 0, r, close);
-    } else wild.show(1, 0, 1, 0);
+  let clearKey = '', treesOn = false;
+  function woods(dist) {
+    { const aim = T.all * wood.thin; wood.all = !wood.all || shot() ? aim : wood.all + clamp(aim - wood.all, -aim * .02, aim * .02); } U.uThin.value.set(wood.all, T.far, T.stand * .62, T.stand); const on = dist * 1000 < T.far * 1.15 && !!source.now, set = wood.sets[wood.live]; if (!on) { wood.job = null; wood.key = ''; treesOn = false; for (const k of treeKinds) k.full.visible = k.plain.visible = false; return; }
+    cone.ty = Math.tan(rig.fov * Math.PI / 360) * (1.02 + 2 * Math.max(Math.abs(rig.shift.y) / view.h, Math.abs(rig.shift.x) / view.w)); cone.tx = cone.ty * view.w / view.h; const moved = span3(E.x - wood.eye.x, E.y - wood.eye.y, E.z - wood.eye.z) / M;
+    if (tick % 5 === 0 || shot() || moved > dist * 200) look(dist);
+    if (tick % 20 === 0 || !clearKey || shot()) { clearKey = `${ctx.roads?.version}`; for (const s of slots) if (s.uid >= 0 && s.near < 14) clearKey += `|${s.uid}:${s.plan?.v}:${Array.from(s.counts, x => Math.ceil(x)).join()}`; }
+    let k = `${view.a.i}|${view.b.i}|${clearKey}|${T.all * wood.thin}`; for (const s of wood.list) if (s.t) k += '|' + s.key + ':' + s.v;
+    if (!wood.job && (k !== wood.key && (shot() || ctx.app.headSpeed < 3 || moved > dist * 60) || moved > dist * 60 || rig.back.dot(wood.back) < .9985 || Math.abs(Math.log(dist / (wood.dist || 1))) > .12)) { wood.key = k; wood.eye.copy(E); wood.back.copy(rig.back); wood.dist = dist; wood.job = gather(dist); }
+    if (wood.job) { const t0 = performance.now(), until = t0 + (shot() ? 1e9 : ctx.app.phone ? 1.6 : 2.5); do if (wood.job.next().done) { wood.job = null; break; } while (performance.now() < until); stats.treeMs = Math.max(stats.treeMs * .98, performance.now() - t0); }
+    const s = wood.sets[wood.live], a = treeOwn.uAt.value; a.set(s.at.x - E.x, s.at.y - E.y, s.at.z - E.z); treesOn = s.n > 0; treeKinds.forEach((k, q) => { k.full.visible = s.near[q] > 0; k.plain.visible = s.far[q] > 0; });
+    if (performance.now() < (wood.fresh || 0) || Math.abs(view.t - (wood.t ?? -9)) > .3) { wood.t = view.t; paint.touch(); }
   }
 
-  // ---- rivers --------------------------------------------------------------------------------------------------------------------------------
-  const stripGeo = new THREE.BufferGeometry(); let riverAt = new THREE.Vector3(9, 9, 9), riverKey = null;
-  const riverMesh = make(stripGeo, G.RIVER_VERT, G.RIVER_FRAG, 1.4, { ...soft, side: THREE.DoubleSide });
-  // Two sets of banks: one on screen, one being laid a little at a time.
-  // first, after, step: where the rivers near here run, for trees; river points in a hash of 700 m boxes, and the way from each to the next
-  const MAXV = 24000, HN = 16384, banks = [0, 1].map(() => {
-    const p = new Float32Array(MAXV * 3), lo = new Float32Array(MAXV * 3), ac = new Float32Array(MAXV * 3), s = new Float32Array(MAXV * 4), ix = new Uint16Array(MAXV * 3);
-    return { p, lo, ac, s, ix, at: { position: new THREE.BufferAttribute(p, 3), aLo: new THREE.BufferAttribute(lo, 3), aAcross: new THREE.BufferAttribute(ac, 3), aS: new THREE.BufferAttribute(s, 4) }, index: new THREE.BufferAttribute(ix, 1), first: new Int32Array(HN).fill(-1), after: new Int32Array(MAXV / 2), step: new Float32Array(MAXV / 2 * 3) };
-  });
-  let bank = 0, laying_ = null;
-  const showBanks = () => { const b = banks[bank]; for (const n in b.at) stripGeo.setAttribute(n, b.at[n]); stripGeo.setIndex(b.index); };
-  showBanks(); stripGeo.setDrawRange(0, 0);
-  const per0 = Math.round(clamp(cellKm * 1000 / 170, 8, 56)), FINE = 4, line = new Float64Array((per0 * FINE * 1.35 + 4) * 3), path = new Float64Array(line.length), RA = new Float64Array(3), RB = new Float64Array(3);
-  const BOX = 700 * M, hk = (x, y, z) => (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & (HN - 1);
-  /** Distance to the nearest river in units of that river's half width. */
-  function waterside(p) {
-    const x = Math.floor(p[0] / BOX), y = Math.floor(p[1] / BOX), z = Math.floor(p[2] / BOX); let best = 1e4; const rv = banks[bank], { first, after, step } = rv;
-    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) for (let e = first[hk(x + i, y + j, z + k)]; e >= 0; e = after[e]) {
-      const o = e * 6; let ax = rv.p[o] - p[0], ay = rv.p[o + 1] - p[1], az = rv.p[o + 2] - p[2]; const bx = step[e * 3], by = step[e * 3 + 1], bz = step[e * 3 + 2], l = bx * bx + by * by + bz * bz, t = l > 0 ? clamp(-(ax * bx + ay * by + az * bz) / l, 0, 1) : 0;
-      ax += bx * t; ay += by * t; az += bz * t; const d = Math.sqrt(ax * ax + ay * ay + az * az) / M / (rv.s[e * 8 + 2] * 1.4 + 4); if (d < best) best = d;
+  // ---- grass and stones by the wayside, within some 100 m ----------------------------------------------------------------------------------------
+  const wild = { at: new THREE.Vector3(9, 9, 9), job: null, n: [0, 0], land: null, key: '' }, wildKinds = ['tuft', 'rock'].map(name => { const own = { uAt: { value: new THREE.Vector3() }, uWild: { value: 1 }, uWildAt: { value: new THREE.Vector4() }, uTall: { value: .8 } }; return { own, mesh: make(shape(name), G.TREE_VERT, G.TREE_FRAG, 3, { side: THREE.DoubleSide }, own), buf: null, next: null }; });
+  function* sow() {
+    const c = rig.focus, land = source.now, R = 105 * Math.sqrt(T.tufts / 1600) ** .5, step = Math.sqrt(Math.PI * (R * 1.25) ** 2 / T.tufts), cells = Math.round(RADIUS_KM * 1000 * Math.PI / 2 / step), { f, a, b } = faceCoords(c.x, c.y, c.z), i0 = Math.floor((a + 1) / 2 * cells), j0 = Math.floor((b + 1) / 2 * cells), h = Math.ceil(R * 1.25 / step), at = c.clone(), n = [0, 0]; for (const k of wildKinds) k.next = fresh(T.tufts); const W = { kind: '', bank: 0, half: 0, level: 0, reach: -1, u: 0, dir: new Float64Array(3), height: 0 };
+    for (let j = -h; j <= h; j++) for (let i = -h; i <= h; i++) {
+      if (i * i + j * j > h * h) continue; const I = i0 + i, J = j0 + j, s1 = seedOf(I, J, f + 1), s2 = seedOf(I, J, f + 11), s3 = seedOf(I, J, f + 21); dirs(f, (I + s1) / cells * 2 - 1, (J + s2) / cells * 2 - 1, O); land.water(O[0], O[1], O[2], W); yield; if (W.kind || W.bank < 1.2) continue; const k = s3 < .02 ? 1 : 0; if (n[k] >= T.tufts) continue; let off = false;
+      for (const q of slots) if (q.uid >= 0 && q.plan) { const dx = (O[0] - q.dir.x) / M, dy = (O[1] - q.dir.y) / M, dz = (O[2] - q.dir.z) / M, a = dx * q.X.x + dy * q.X.y + dz * q.X.z, b = dx * q.Z.x + dy * q.Z.y + dz * q.Z.z; if (a * a + b * b < q.plan.reach ** 2 && q.plan.cleared.at(a, b, q.counts)) { off = true; break; } } if (off) continue;
+      const A = wildKinds[k].next.array, o = n[k]++ * 8; A[o] = O[0] - at.x; A[o + 1] = O[1] - at.y; A[o + 2] = O[2] - at.z; A[o + 3] = W.height; A[o + 4] = seedOf(I, J, 31); A[o + 5] = seedOf(I, J, 41); A[o + 6] = 0;
     }
-    return best + 1e-3;
+    wildKinds.forEach((k, i) => { k.mesh.geometry.dispose(); k.buf = k.next; bindTrees(k.mesh.geometry, k.buf, 0); k.mesh.geometry.instanceCount = n[i]; }); wild.at.copy(at); wild.n = n; wild.R = R; wild.land = land;
   }
-  /** Lay the banks around the focus; yields after each stretch of river, and shows them when all are done. */
-  function* rivers() {
-    const rv = banks[1 - bank], { first, after, step } = rv, here = era(); first.fill(-1);
-    const land = view.land, map = course.rivers(land), xyz = grid.xyz, reach = Math.cos(Math.max(40, cellKm * 3) / RADIUS_KM * T.river), f = rig.focus.clone(), fineIn = Math.cos(cellKm * 2.1 / RADIUS_KM); let nv = 0, ni = 0;
-    for (let c = 0; c < grid.C; c++) {
-      const to = map.next[c]; if (to < 0 || f.x * xyz[c * 3] + f.y * xyz[c * 3 + 1] + f.z * xyz[c * 3 + 2] < reach) continue;
-      // close to the eye the bends are drawn in full, further off a stretch every couple of hundred metres will do
-      const per = per0 * (f.x * xyz[c * 3] + f.y * xyz[c * 3 + 1] + f.z * xyz[c * 3 + 2] > fineIn ? FINE : 1), PRE = Math.round(per * .3);
-      if (nv + (per + PRE + 1) * 2 > MAXV) break;
-      const pre = map.from[c] < 0 && born.has(c) ? PRE : 0;
-      course.riverRun(map, c, RA, 0); course.riverRun(map, to, RB, 0);
-      course.thread(xyz, c * 3, xyz, to * 3, RA, 0, RB, 0, .5, per + 1, true, line, pre * 3, born.has(c), born.has(to));
-      // a town at the head of its river has the spring above it, not in its market place
-      for (let i = 0; i < pre; i++) for (let d = 0; d < 3; d++) line[i * 3 + d] = xyz[c * 3 + d] + RA[d] * (i - pre) / per;
-      const n = pre + per;
-      const h0 = Course.halfWidth(land.river[c]), h1 = land.height[to] <= 0 ? h0 * 1.6 + 10 : Course.halfWidth(land.river[to]);
-      for (let i = 0; i <= n; i++) {                                     // the bends
-        const t = (i - pre) / per, x = line[i * 3], y = line[i * 3 + 1], z = line[i * 3 + 2], q = i < n ? i : i - 1;
-        let ax = line[q * 3 + 3] - line[q * 3], ay = line[q * 3 + 4] - line[q * 3 + 1], az = line[q * 3 + 5] - line[q * 3 + 2];
-        let cx = y * az - z * ay, cy = z * ax - x * az, cz = x * ay - y * ax; const l = span3(cx, cy, cz) || 1; cx /= l; cy /= l; cz /= l;
-        const half = mixf(h0, h1, Math.max(0, t)), quiet = (born.has(c) ? smooth(0, .12, Math.abs(t)) : 1) * (born.has(to) ? smooth(0, .12, 1 - t) : 1) * Math.sin(clamp(Math.min(Math.abs(t) * 8, (1 - t) * 8), 0, 1) * Math.PI / 2);
-        const g = 1 / (M * Math.max(420, half * 26)), w = (course.noise(x * g, y * g, z * g) * 1.2 + course.noise(x * g * 2.3 + 3, y * g * 2.3, z * g * 2.3) * .5) * Math.max(70, half * 3.2) * M * quiet;
-        path[i * 3] = x + cx * w; path[i * 3 + 1] = y + cy * w; path[i * 3 + 2] = z + cz * w;
-      }
-      // near the eye, water takes a corner in a long curve; it keeps to its line where it runs through a town
-      if (per > per0) for (let k = 0; k < 40; k++) for (let i = 1; i < n; i++) {
-        const t = (i - pre) / per, w = .5 * (born.has(c) ? smooth(.03, .16, Math.abs(t)) : 1) * (born.has(to) ? smooth(.03, .16, 1 - t) : 1) * smooth(0, .05, Math.min(1, Math.abs(t), 1 - t) + (born.has(c) || born.has(to) ? 0 : .01)); if (w <= 0) continue;
-        for (let d = 0; d < 3; d++) { const o = i * 3 + d; path[o] += ((path[o - 3] + path[o + 3]) / 2 - path[o]) * w; }
-      }
-      for (let i = 0; i <= n; i++) {                                     // the banks, square to the way the water really runs
-        const t = (i - pre) / per, X0 = path[i * 3], Y0 = path[i * 3 + 1], Z0 = path[i * 3 + 2], p = Math.max(0, i - 1) * 3, q = Math.min(n, i + 1) * 3, half = mixf(h0, h1, Math.max(0, t));
-        let ax = path[q] - path[p], ay = path[q + 1] - path[p + 1], az = path[q + 2] - path[p + 2];
-        if (i === 0) { ax = RA[0]; ay = RA[1]; az = RA[2]; } else if (i === n) { ax = RB[0]; ay = RB[1]; az = RB[2]; }
-        let cx = Y0 * az - Z0 * ay, cy = Z0 * ax - X0 * az, cz = X0 * ay - Y0 * ax; const l = span3(cx, cy, cz) || 1; cx /= l; cy /= l; cz /= l;
-        // the spring starts as a thread; the mouth fades into the sea, a side stream into the main one
-        const a = land.height[to] <= 0 ? smooth(1, .72, t) : map.from[to] !== c ? smooth(1, .965, t) : 1, thin = pre ? smooth(-.3, .02, t) * .9 + .1 : map.from[c] < 0 ? smooth(0, .5, t) * .85 + .15 : 1;
-        // a side stream that joins inside a town: how far in, in sixteenths, for the shader to hide while the town is drawn larger than life
-        const side = map.from[to] !== c && born.has(to) ? Math.floor(smooth(.45, .7, t) * 16) * 2 : 0;
-        for (const sd of [-1, 1]) {
-          const o = nv * 3; rv.p[o] = X0; rv.p[o + 1] = Y0; rv.p[o + 2] = Z0; rv.lo[o] = X0 - rv.p[o]; rv.lo[o + 1] = Y0 - rv.p[o + 1]; rv.lo[o + 2] = Z0 - rv.p[o + 2]; rv.ac[o] = cx; rv.ac[o + 1] = cy; rv.ac[o + 2] = cz;
-          rv.s[nv * 4] = sd; rv.s[nv * 4 + 1] = (t - map.down[c]) * cellKm; rv.s[nv * 4 + 2] = half * thin; rv.s[nv * 4 + 3] = a + side; nv++;
-        }
-        { const e = (nv - 2) >> 1, o = e * 6, h = hk(Math.floor(rv.p[o] / BOX), Math.floor(rv.p[o + 1] / BOX), Math.floor(rv.p[o + 2] / BOX)); after[e] = first[h]; first[h] = e; if (i > 0) for (let d = 0; d < 3; d++) step[e * 3 - 3 + d] = rv.p[o + d] - rv.p[o - 6 + d]; step[e * 3] = step[e * 3 + 1] = step[e * 3 + 2] = 0; }
-        if (i < n) { const e = nv - 2; rv.ix[ni++] = e; rv.ix[ni++] = e + 1; rv.ix[ni++] = e + 3; rv.ix[ni++] = e; rv.ix[ni++] = e + 3; rv.ix[ni++] = e + 2; }
-      }
-      yield;
-    }
-    for (const n in rv.at) { const a = rv.at[n]; a.clearUpdateRanges(); a.addUpdateRange(0, nv * a.itemSize); a.needsUpdate = true; }
-    rv.index.clearUpdateRanges(); rv.index.addUpdateRange(0, ni); rv.index.needsUpdate = true;
-    if (riverKey !== here) dyn++;                      // the woods make way for the new banks
-    bank = 1 - bank; showBanks(); stripGeo.setDrawRange(0, ni); riverKey = here; riverAt.copy(f);
+  function meadow(dist) {
+    const close = smooth(.42, .2, dist); if (!close || !source.now) { for (const k of wildKinds) k.mesh.visible = false; wild.job = null; return; } const moved = wild.at.distanceTo(rig.focus) / M;
+    if (!wild.job && (moved > 16 || wild.land !== source.now || wild.key !== clearKey)) { wild.key = clearKey; wild.job = sow(); }
+    if (wild.job) { const until = performance.now() + (shot() ? 1e9 : 1.4); do if (wild.job.next().done) { wild.job = null; break; } while (performance.now() < until); }
+    wildKinds.forEach((k, i) => { k.mesh.visible = wild.n[i] > 0 && wild.land !== null; const a = wild.at; k.own.uAt.value.set(a.x - E.x, a.y - E.y, a.z - E.z); k.own.uWildAt.value.set(rig.focus.x * rig.ground - E.x, rig.focus.y * rig.ground - E.y, rig.focus.z * rig.ground - E.z, wild.R * M * (.3 + .7 * close)); });
   }
 
+  // ---- bridges and landings: one mesh each, built when it comes near ------------------------------------------------------------------------------------
+  const spans = new Map(); let spansAt = -1, spansLand = null;
+  /** A way over the sea needs a landing at both its ends, straight on from where the road stops. */
+  function landings(id, c, list) {
+    let w = null; ctx.roads.each(r => { if (!w && r.way.crossings.some(q => q.id === id)) w = r.way; }); if (!w) return; const g = w.crossings.find(q => q.id === id); let a = 0; while (a < w.n - 1 && w.s[a] < g.s - .01) a++; let b = a; while (b < w.n - 1 && w.s[b] < g.s + g.length - .01) b++;
+    for (const [i, j, k] of [[a, a - 1, id], [b, b + 1, id + '>']]) { if (j < 0 || j >= w.n) continue; const D = w.dir, x = D[i * 3] - D[j * 3], y = D[i * 3 + 1] - D[j * 3 + 1], z = D[i * 3 + 2] - D[j * 3 + 2], l = span3(x, y, z); if (l > 0) list.push([k, { ...c, id: k, show: c.show, place: D.slice(i * 3, i * 3 + 3), dir: [x / l, y / l, z / l], back: Math.min(16, l / M), length: 0 }]); }
+  }
+  function bridges(dist) {
+    const all = ctx.roads?.crossings, near = T.house * 1.3; if (!all || dist * 1000 > near) { for (const b of spans.values()) b.mesh.visible = false; return; }
+    if (spansAt !== ctx.roads.version || spansLand !== source.now || tick % 15 === 0) {
+      spansAt = ctx.roads.version; if (spansLand !== source.now) { spansLand = source.now; for (const b of spans.values()) b.old = true; } let built = 0; const list = []; for (const [id, c] of all) { if (c.kind === 'ford') continue; if (c.sea) landings(id, c, list); else list.push([id, c]); } const there = new Set(list.map(e => e[0]));
+      for (const [id, c] of list) { const [x, y, z] = c.place, away = span3(x - E.x, y - E.y, z - E.z) / M; let b = spans.get(id); if (away > near * 1.2 || b && !b.old && b.version === c.deck + c.length || !shot() && built) continue; built++; if (b) { group.remove(b.mesh); b.mesh.geometry.dispose(); b.mesh.material.dispose(); }
+        const Y = new THREE.Vector3(x, y, z), X = new THREE.Vector3(...c.dir); X.addScaledVector(Y, -X.dot(Y)).normalize(); const Z = new THREE.Vector3().crossVectors(X, Y), ways = [], g = (ctx.roads.each(r => { if (r.way.crossings.some(q => q.id === id)) ways.push(r.way); }), span(spec(c, X, Y, Z, source.now, ways, ctx.roads.half?.(c.use ?? .5) ?? 2))), own = { uAt: { value: new THREE.Vector3() }, uX: { value: X }, uY: { value: Y }, uZ: { value: Z }, uDye: { value: new THREE.Vector3(.7, .4, .28) }, uKind: { value: new THREE.Vector4(seedOf(c.reach ?? 1, (c.u ?? 0) * 1e4), .5, 0, 10) } };
+        const mesh = make(g, G.SPAN_VERT, G.BUILD_FRAG, 3, { defines: { FADES: 1 }, side: THREE.DoubleSide }, own); spans.set(id, { id, c, mesh, own, up: c.level, version: c.deck + c.length, cell: grid.locate(x, y, z), old: false });
+      }
+      for (const [id, b] of spans) if (!there.has(id) || span3(b.c.place[0] - E.x, b.c.place[1] - E.y, b.c.place[2] - E.z) / M > near * 2) { group.remove(b.mesh); b.mesh.geometry.dispose(); b.mesh.material.dispose(); spans.delete(id); }
+    }
+    for (const b of spans.values()) { const p = b.c.place, r = 1 + b.up * RELIEF * M; b.own.uAt.value.set(p[0] * r - E.x, p[1] * r - E.y, p[2] * r - E.z); b.own.uKind.value.z = byte('snow', b.cell); b.mesh.visible = !(b.c.show < .3) && b.own.uAt.value.length() / M < near * 1.3; }
+  }
   // ---- for others ----------------------------------------------------------------------------------------------------------------------------
-  const CATNAME = { water: 2, wind: 3, fire: 4, crew: 5 };
+  const seatOf = uid => { const n = places.get(uid); return n === undefined || !source.now ? null : source.now.seat(n); };
   const api = ctx.region = {
-    K: 1, stats, kindOf,
-    town: uid => byUid.get(uid) || null,
+    stats, kindOf, source,
+    town: uid => { const s = byUid.get(uid); return s?.plan && s.radius > 0 ? s : null; },
     /** Is the town laid out for the land as it lies now? Until then it stands as it stood before. */
-    settled(uid) { const s = byUid.get(uid); return !s || s.plan.land === era(); },
-    /** Where the heart of a town is, on screen or not: a town by a river stands a little off the middle of its cell. */
-    home(uid, out) {
-      const cell = byUid.get(uid)?.cell ?? data.sites[uid]?.cell; if (cell === undefined) return null;
-      if (!view.land || !view.a) return grid.dir(cell, out);
-      let h = plans.get(`${uid}:${cell}`)?.hearth; if (!h) { basis(cell, uid); h = hearthOf(uid, streamOf(uid, cell, view.land)); } return api.place(uid, h.x, h.z, out);
-    },
-    place(uid, x, z, out) { const s = byUid.get(uid), cell = s ? s.cell : data.sites[uid]?.cell; if (cell === undefined) return null; basis(cell, uid); return out.copy(Y).addScaledVector(X, x * M).addScaledVector(Z, z * M).normalize(); },
-    yard(uid, design, copy = 0) {
-      const cell = byUid.get(uid)?.cell ?? data.sites[uid]?.cell; if (cell === undefined || !view.land) return null;
-      const p = plans.get(`${uid}:${cell}`) || plan(uid, cell), k = kindOf(data.designById.get(design)), own = p.works[CATNAME[k]], w = own.length ? own : p.works[5];
-      const y = w[copy % Math.max(1, w.length)]; return y ? { x: y.x, z: y.z, yaw: y.yaw, kind: k } : null;
-    }
+    settled: uid => { const p = plans.get(uid); return !p || !p.wait && p.land === source.now; },
+    home(uid, out) { const s = seatOf(uid); if (s) return out.set(s.dir[0], s.dir[1], s.dir[2]); const c = data.sites[uid]?.cell; return c === undefined ? null : grid.dir(c, out); },
+    place(uid, x, z, out) { const p = plans.get(uid)?.plan; if (!p) return null; return out.copy(p.at.dir).addScaledVector(p.at.X, x * M).addScaledVector(p.at.Z, z * M).normalize(); },
+    yard(uid, design, copy = 0) { const p = plan(uid, 2); if (!p) return null; const k = kindOf(data.designById.get(design)), own = p.works[WORK[k] + 2] || [], w = own.length ? own : p.works[5] || [], y = w[copy % Math.max(1, w.length)]; return y ? { x: y.x, z: y.z, up: y.up, yaw: y.yaw, kind: k, r: y.r ?? 8 } : null; }
   };
 
-  const offs = [bus.on('data', e => { if (e.name === 'sites') { census(); dyn++; } if (e.name === 'events') ledger(); if (e.name === 'designs') kinds.clear(); }), bus.on('land', () => { dyn++; }),
-    bus.on('quality', q => { T = TIER[q]; woods.resize(T.trees); wild.resize(T.tufts); dirty = true; riverKey = null; laying_ = null; })];
-  census(); ledger(); woods.resize(T.trees); wild.resize(T.tufts);
-  let hadTowns = 0, early = 0;
-  /** While still high above: lay out the town nearest to the focus that has no plan yet, so that coming down does not have to. */
-  function prepare() {
-    const t = view.a.sites, x = grid.xyz, f = rig.focus; let best = -1, bd = .97;
-    for (let r = 0; r < t.n; r++) { const c = t.rows[r * t.stride + S.cell] * 3, d = x[c] * f.x + x[c + 1] * f.y + x[c + 2] * f.z; if (d > bd) { const p = plans.get(`${t.rows[r * t.stride]}:${c / 3}`); if (!p || p.land !== era()) { bd = d; best = r; } } }
-    if (best >= 0) planSoon(t.at(best, S.uid), t.at(best, S.cell), 2.5); else course.rivers(view.land);
+  // ---- being examined --------------------------------------------------------------------------------------------------------------------------
+  let masked = null;
+  const it = { kind: '', what: '', id: '', dir: new THREE.Vector3(), up: 0, size: [0, 0, 0], yaw: 0, alpha: 1 };
+  /** How much of a thing of a town stands, as the shader has it. */
+  const stands = (o, cat, i) => { const c = cat | 0, n = rows[o + 12 + c]; return Math.max(clamp(n - i, 0, 1), cat % 1 > .1 ? 0 : clamp(n * rows[o + 24] - i, 0, 1) * (1 - rows[o + 25] * .55)); };
+  const put = (s, x, z, up, yaw) => { it.dir.copy(s.dir).addScaledVector(s.X, x * M).addScaledVector(s.Z, z * M).normalize(); it.up = up === null ? 0 : (up - Math.max(0, ctx.surface.metres(it.dir))) * RELIEF; const d = it.dir, n = Math.abs(d.z) < .99999 ? up2.splice(0, 3, -d.z * d.x, -d.z * d.y, 1 - d.z * d.z) && up2 : [1, 0, 0], ex = -d.y, ey = d.x, a = yaw, fx = Math.cos(a) * s.X.x - Math.sin(a) * s.Z.x, fy = Math.cos(a) * s.X.y - Math.sin(a) * s.Z.y, fz = Math.cos(a) * s.X.z - Math.sin(a) * s.Z.z, l = Math.sqrt(1 - d.z * d.z) || 1; it.yaw = Math.atan2((fx * ex + fy * ey) / l, (fx * n[0] + fy * n[1] + fz * n[2]) / l); };
+  function items(kind, visit) {
+    it.kind = kind; if (!group.visible) return;
+    if (kind === 'house' || kind === 'works') for (const s of byUid.values()) { const o = s.slot * COLS * 4; if (!(rows[o + 3] > 0)) continue; s.plan.items.forEach((t, i) => { const [k, x, z, yaw, size, height, cat, index, seed, up] = t, b = BODY[k]; if (b[5] !== KINDS[kind]) return; it.alpha = stands(o, cat, index) * rows[o + 3]; if (it.alpha < .02) return; put(s, x, z, up, yaw); it.what = k; it.id = `${s.uid}:${i}`; it.size[0] = b[2] * (k === 'weir' ? size : Math.max(size, .4)); it.size[1] = b[1] * height; it.size[2] = b[3] * (k === 'weir' ? 1 : size); if (it.size[1] <= 0) it.size[1] = 1.3; visit(it); }); }
+    if (kind === 'field') for (const s of byUid.values()) { const o = s.slot * COLS * 4; s.plan.ground.forEach((g, i) => { if (g[10] !== PAINT.field) return; it.alpha = stands(o, g[6], g[7]) * rows[o + 3] * (1 - clamp(rows[o + 12] - g[9], 0, 1)); if (it.alpha < .02) return; put(s, g[0], g[1], null, g[2]); it.what = 'field'; it.id = `${s.uid}:f${g[7]}`; it.size[0] = g[4]; it.size[1] = 0; it.size[2] = g[5]; visit(it); }); }
+    if (kind === 'road') for (const s of byUid.values()) { const o = s.slot * COLS * 4; s.plan.ways.forEach((g, i) => { it.alpha = stands(o, g[10], g[11]) * rows[o + 3]; if (it.alpha < .02) return; put(s, (g[0] + g[2]) / 2, (g[1] + g[3]) / 2, null, Math.atan2(-(g[3] - g[1]), g[2] - g[0])); it.what = 'street'; it.id = `${s.uid}:s${i}`; it.size[0] = g[13] - g[12]; it.size[1] = 0; it.size[2] = g[9]; visit(it); }); }
+    if (kind === 'tree' && treesOn) { const s = wood.sets[wood.live], A = stamps[wood.live].array; for (let i = 0; i < s.n; i++) {
+      const o = i * 8, x = A[o] + s.at.x, y = A[o + 1] + s.at.y, z = A[o + 2] + s.at.z, needle = A[o + 6] < -.5, rank = A[o + 6] + (needle ? 2 : 0), f = mixf(grid.sample(view.a.field('forest'), x, y, z), grid.sample(view.b.field('forest'), x, y, z), view.mix) / 255, vis = smooth(0, .035, f - A[o + 5]); if (vis < .02) continue; it.dir.set(x, y, z); const r = groundRadius(A[o + 3]), d = span3(x * r - E.x, y * r - E.y, z * r - E.z) / M, sh = Math.min(1, (wood.all / d) ** 2);
+      it.alpha = smooth(0, .22 * sh + .02, sh * 1.24 + .02 - rank) * (1 - smooth(T.far * .62, T.far, d)); if (it.alpha < .02) continue; const q = A[o + 4], h = mixf(needle ? 7 : 6, needle ? 20 : 16.5, q * q * (3 - 2 * q)) * mixf(.35, 1, vis); it.up = (A[o + 3] - Math.max(0, ctx.surface.metres(it.dir))) * RELIEF; it.what = needle ? 'conifer' : 'broad'; it.id = 't' + Math.round((x + 1) / M / 2) + ',' + Math.round((y + 1) / M / 2) + ',' + Math.round((z + 1) / M / 2); it.yaw = 0; it.size[0] = it.size[2] = h * (needle ? .48 : .8); it.size[1] = h; visit(it); } }
+    if (kind === 'bridge') for (const b of spans.values()) { if (!b.mesh.visible) continue; const d = b.own.uAt.value.length() / M; it.alpha = 1 - smooth(T.house * .8, T.house * 1.25, d); if (it.alpha < .02) continue; it.dir.set(...b.c.place); it.up = (b.c.deck - Math.max(0, ctx.surface.metres(it.dir))) * RELIEF; it.what = b.c.kind; it.id = b.id; it.yaw = yawOf(b.c); it.size[0] = b.c.length; it.size[1] = 1.2; it.size[2] = (ctx.roads?.half?.(b.c.use ?? .5) ?? 2) * 2 + .7; visit(it); }
+  }
+  const yawOf = c => { const [x, y, z] = c.place, [a, b, d] = c.dir, l = Math.sqrt(x * x + y * y) || 1; return Math.atan2((-y * a + x * b) / l, (-z * x * a - z * y * b + l * l * d) / l); };
+  /** One kind alone. Meshes that are hidden now come back at the next update. */
+  function mask(kind) {
+    masked = kind; U.uAlone.value = kind === null ? 0 : 1; const all = new Map(); group.traverse(o => { if (o.isMesh) all.set(o, true); });
+    if (kind === null) { for (const [o] of all) if (o.layers.mask === 0) o.layers.set(0); paint.only(null); return; }
+    const on = new Set(kind === 'tree' ? treeKinds.flatMap(k => [k.full, k.plain]) : kind === 'bridge' ? [...spans.values()].map(b => b.mesh) : kind === 'house' || kind === 'works' ? KIND.filter(k => BODY[k][5] === KINDS[kind]).map(k => meshes[k]) : []);
+    for (const [o] of all) if (on.has(o)) o.layers.set(0); else o.layers.disableAll(); paint.only(KINDS[kind] ?? 0);
+  }
+
+  const offs = [bus.on('data', e => { if (e.name === 'sites') census(); if (e.name === 'events') ledger(); if (e.name === 'designs') kinds.clear(); }), bus.on('quality', q => { T = TIER[q]; U.uStand.value = T.house; roomForTrees(); wild.land = null; dirty = true; }),
+    probe.register('region', { kinds: ['house', 'works', 'tree', 'field', 'road', 'bridge'], items, mask })];
+  paint.prepare = (l, texel) => { crowns.visible = shades.visible = treesOn && texel < 5; const a = wood.sets[wood.live].at; treeOwn.uAtC.value.set(a.x - l.y.x, a.y - l.y.y, a.z - l.y.z); };
+  census(); ledger(); roomForTrees();
+  const lamp = new THREE.Vector3(), w1 = new THREE.Vector3(); let plainTowns = false, wasStanding = '';
+  /** The lamp of a map maker, top left, leaning towards the sun: the same as `lampDir` in the shaders. */
+  function light() {
+    const d = rig.focus, L = U.uSunDir.value, n = L.dot(d); w1.copy(rig.up).multiplyScalar(.78).addScaledVector(rig.right, -.72).normalize().multiplyScalar(.8).addScaledVector(L, .55).addScaledVector(d, .72 - .55 * n).normalize(); const day = smooth(-.10, .20, n);
+    if (w1.dot(lamp) < .9995 || Math.abs(day - U.uDay.value) > .03) { lamp.copy(w1); U.uLamp.value.copy(w1); U.uDay.value = day; paint.touch(); }
   }
 
   return {
     update(vw, dt) {
-      if (!view.a || !view.land || !tex.ready) { group.visible = false; return; }
-      const dist = rig.dist * RADIUS_KM; group.visible = dist < Math.max(far, 26);
-      if (!group.visible) { api.K = larger(dist); if (dist < 400 && (sketch || ++early % 8 === 0)) prepare(); return; }
-      if (tick % 60 === 0) baked();
+      source.set(view.land); if (!view.a || !view.land || !tex.ready) { group.visible = false; return; }
+      const dist = rig.dist * RADIUS_KM; tick++; group.visible = dist < REACH; if (!group.visible) { if (byUid.size) for (const s of slots) if (s.uid >= 0) release(s); if (dirty) fill(); paint.update(view, shot()); return; }
       U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km; U.uPxM.value = 2 * Math.tan(rig.fov * Math.PI / 360) / (view.h * view.dpr) / M;
-      api.K = U.uK.value = larger(dist);
       { const l = U.uLook.value, r = rig.ground, d = dist * 1000; l.set(rig.focus.x * r - E.x, rig.focus.y * r - E.y, rig.focus.z * r - E.z, smooth(110, 60, d)); }
-      const hi = U.uEyeHi.value, lo = U.uEyeLo.value; hi.set(Math.fround(E.x), Math.fround(E.y), Math.fround(E.z)); lo.set(E.x - hi.x, E.y - hi.y, E.z - hi.z);
       // few-pixel things need few triangles; a little slack so the switch does not flutter
-      { const r = NEAR[ctx.opts.quality] / 1000; plainTrees = dist > (plainTrees ? r * .9 : r); } { const far = dist > (plainTowns ? 13 : 14.5); if (far !== plainTowns) { plainTowns = far; for (const k of KIND) meshes[k].geometry = far ? pools[k].far : pools[k].geo; paintMesh.geometry = far ? paintPool.far : paintPool.geo; } }
-      choose(dist); peaks = 1;
-      for (const s of slots) if (s.uid >= 0) {
-        state(s, dist, dt);
-        // how thinned out a far town may be sent; steps wide enough that the shader has long faded what is dropped
-        const need = s.q < 1.12 ? 1 : s.q < 1.5 ? 1.12 : s.q < 2.1 ? 1.5 : 2.1; if (need !== s.lod) { s.lod = need; dirty = true; }
-      }
-      siteTex.needsUpdate = byUid.size > 0;
-      if (dirty && (ctx.app.opts.shot || ctx.upload.take(400000))) fill();
-      if (byUid.size !== hadTowns) { hadTowns = byUid.size; dyn++; }
-      grow(dist);
-      U.uShow.value = smooth(33, 20, dist); riverMesh.visible = U.uShow.value > .01;
-      if (riverMesh.visible) {
-        const away = riverAt.distanceTo(rig.focus) * RADIUS_KM, room = Math.max(9, cellKm * .8);
-        if (laying_ && (laying_.era !== era() || laying_.at.distanceTo(rig.focus) * RADIUS_KM > room * 4)) laying_ = null;
-        if (!laying_ && (riverKey !== era() || away > room)) laying_ = { era: era(), at: rig.focus.clone(), steps: rivers() };
-        if (laying_) { const until = performance.now() + (riverKey === null || away > 40 ? 5 : 2.5); do if (laying_.steps.next().done) { laying_ = null; break; } while (ctx.app.opts.shot || performance.now() < until); }
-      }
-      smokeMesh.visible = smokeMesh.visible && smokePool.n > 0 && dist < 30; if (dist < 30 && smokePool.n) smokeMesh.visible = true;
-      glowMesh.visible = shadePool.n > 0 && view.day < .98;
+      { const far = dist > (plainTowns ? .8 : .9); if (far !== plainTowns) { plainTowns = far; for (const k of KIND) meshes[k].geometry = pools[k].geos[far ? 1 : 0]; } }
+      light(); choose(dist); peaks = 1; for (const s of byUid.values()) { state(s, dt); if (!!s.standing !== s.near < T.house / 1000 * 1.3 + 3) dirty = true; }
+      siteTex.needsUpdate = byUid.size > 0; if (dirty && (shot() || ctx.upload.take(400000))) fill();
+      woods(dist); meadow(dist); bridges(dist); smokeMesh.visible = smokePool.n > 0 && dist < T.house / 1000 * 1.4; glowMesh.visible = glowPool.n > 0 && view.day < .98;
+      paint.update(view, shot());
     },
     pick(ray) {
       const vw = ray.view, d = rig.dist * RADIUS_KM; if (d > 420 || !vw.a) return null;
       const t = vw.a.sites, x = grid.xyz, f = rig.focus, tan = Math.tan(rig.fov * Math.PI / 360); let best = null, bd = 1e9;
       for (let r = 0; r < t.n; r++) {
-        const o = r * t.stride, c = t.rows[o + S.cell] * 3, s = byUid.get(t.rows[o]); if (x[c] * f.x + x[c + 1] * f.y + x[c + 2] * f.z < .75) continue;
-        if (s) v.copy(s.dir); else v.set(x[c], x[c + 1], x[c + 2]);
-        if (v.dot(E) < 1) continue;
-        if (s) v.addScaledVector(s.X, s.plan.hearth.x * s.K * M).addScaledVector(s.Z, s.plan.hearth.z * s.K * M).normalize();
-        v.multiplyScalar(s ? s.r : groundRadius(vw.land.height[c / 3])).sub(E); const z = -v.dot(rig.back); if (z <= 0) continue;
+        const o = r * t.stride, uid = t.rows[o], c = t.rows[o + S.cell] * 3, s = byUid.get(uid); if (x[c] * f.x + x[c + 1] * f.y + x[c + 2] * f.z < .75) continue;
+        let up = 0; if (s) { v.copy(s.dir); up = s.up; } else { const q = seatOf(uid); if (q) { v.set(...q.dir); up = q.up; } else v.set(x[c], x[c + 1], x[c + 2]); }
+        if (v.dot(E) < 1) continue; v.multiplyScalar(groundRadius(up)).sub(E); const z = -v.dot(rig.back); if (z <= 0) continue;
         const px = v.dot(rig.right) / (z * tan * vw.w / vw.h) * vw.w / 2 + vw.w / 2 + rig.shift.x, py = vw.h / 2 - v.dot(rig.up) / (z * tan) * vw.h / 2 + rig.shift.y;
-        const big = s ? Math.min(90, s.radius * s.K * M / z / tan * vw.h / 2 * .8) : 0, q = Math.max(0, span3(px - ray.x, py - ray.y) - big);
-        if (q < ray.radius && q < bd) { bd = q; best = t.rows[o]; }
+        const big = s ? Math.min(90, s.radius * M / z / tan * vw.h / 2 * .8) : 0, q = Math.max(0, span3(px - ray.x, py - ray.y) - big); if (q < ray.radius && q < bd) { bd = q; best = uid; }
       }
       return best === null || d < .12 ? null : { kind: 'site', id: best, distance: bd + 2 };                    // people and machines win when they are hit exactly
     },
-    warm() { baked(); return []; },                          // so that the shaders built ahead are the ones that will be used
-    ready() { return !group.visible || !dirty && !waitingPlans && !woods.job && !laying_ && (tick > 2); },
+    ready() { return !group.visible || !dirty && !waiting && source.settled && !wood.job && !(wood.list.length && wood.missing) && !wild.job && paint.ready; },
     dispose() {
-      offs.forEach(f => f()); scene.remove(group); group.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); paintPool.geo.dispose(); paintPool.far.dispose(); for (const k of KIND) { pools[k].geo.dispose(); pools[k].far.dispose(); } for (const k of woods.kinds) { k.g.dispose(); k.far.dispose(); } siteTex.dispose(); if (ctx.region === api) ctx.region = null;
+      offs.forEach(f => f()); scene.remove(group); for (const root of [group, cloth]) root.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); for (const k of KIND) for (const g of pools[k].geos) g.dispose(); siteTex.dispose(); paint.uniforms.uPaintOn.value = 0; if (ctx.app.closed) paint.dispose(); paint.scene = null; paint.kinds.clear(); paint.prepare = null; if (ctx.region === api) ctx.region = null;
     }
   };
 }

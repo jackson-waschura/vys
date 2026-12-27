@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { M, RADIUS_KM, groundRadius } from './grid.js';
 
 const SIZE = [[1536, 1024, 1024], [2048, 1024, 1024], [2048, 1536, 1024], [3072, 2048, 1024]], N = 3;
-const FAR = 190, NEAR = 120;                          // km from the point looked at where the first paint shows, and where it has its full strength
+const FAR = 190, NEAR = 80;                          // km from the point looked at where the first paint shows, and where it has its full strength
 export const paintOf = ctx => ctx.paint ||= new Paint(ctx);
 
 export class Paint {
