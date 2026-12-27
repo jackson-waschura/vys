@@ -46,6 +46,13 @@ const GOLD = [.90, .66, .24], INK = [.20, .13, .17], MARKS = {
 };
 const MARCH = { 2: 0, 23: 1, 24: 2 }, MAXM = 48, MAXP = 40, MAXA = 400;
 
+/** A boat with boards to stand on: seen from above there was the sea in it. */
+function floored(g) {
+  const p = g.attributes.position, n = g.attributes.normal, q = g.attributes.aPart, N = p.count, out = new THREE.BufferGeometry(), K = [[-2.2, 0], [-1.25, -.42], [1.05, -.42], [2.4, 0], [1.05, .42], [-1.25, .42]]; let like = 0; for (let i = 0; i < N; i++) if (Math.abs(p.getY(i) - .1) < .01) { like = i; break; }
+  for (const [name, a] of [['position', p], ['normal', n], ['aPart', q]]) { const k = a.itemSize, v = new Float32Array((N + 6) * k); for (let i = 0; i < N; i++) for (let d = 0; d < k; d++) v[i * k + d] = a.getComponent(i, d); K.forEach(([x, z], j) => { for (let d = 0; d < k; d++) v[(N + j) * k + d] = name === 'position' ? [x, .3, z][d] : name === 'normal' ? [0, 1, 0][d] : a.getComponent(like, d); }); out.setAttribute(name, new THREE.BufferAttribute(v, k)); }
+  const ix = g.index ? [...g.index.array] : Array.from({ length: N }, (_, i) => i); for (let j = 1; j < 5; j++) ix.push(N, N + j + 1, N + j); out.setIndex(ix); return out;
+}
+
 export function create(ctx) {
   const { scene, data, grid, view, rig, bus, clock } = ctx, sh = shared(ctx), S = data.S, E = rig.eye, shot = !!ctx.app.opts.shot;
   const source = ctx.land ||= new LandSource(grid), ways = new Ways(data, source, { now: shot }); let T = TIER[ctx.opts.quality];
@@ -77,7 +84,8 @@ export function create(ctx) {
   const roads = lines(G.ROAD_VERT, G.ROAD_FRAG, 1.5, 'road'), trade = lines(G.TRADE_VERT, G.TRADE_FRAG, 6.2, 'trade'), marches = lines(G.MARCH_VERT, G.MARCH_FRAG, 8, 'march');
   const loads = instanced(plane, ['aAt', 'aC'], MOST, G.LOAD_VERT, G.LOAD_FRAG, 6.4, 'trade');
   const roll = afloat => ({ side: THREE.DoubleSide, uniforms: { ...U, uAfloat: { value: afloat } } });
-  const carts = instanced(shape('cart'), ['aAt', 'aGo', 'aUp', 'aC'], TIER[3].carts, G.ROLL_VERT, G.ROLL_FRAG, 3, 'cart', roll(0)), boats = instanced(shape('boat'), ['aAt', 'aGo', 'aUp', 'aC'], 60, G.ROLL_VERT, G.ROLL_FRAG, 3, 'boat', roll(1));
+  const carts = instanced(shape('cart'), ['aAt', 'aGo', 'aUp', 'aC'], TIER[3].carts, G.ROLL_VERT, G.ROLL_FRAG, 3, 'cart', roll(0)), boats = instanced(floored(shape('boat')), ['aAt', 'aGo', 'aUp', 'aC'], 60, G.ROLL_VERT, G.ROLL_FRAG, 3, 'boat', roll(1));
+  const shades = mesh(plane.clone(), G.SHADE_VERT, G.SHADE_FRAG, 2.9, 'shade'); { const g = new THREE.InstancedBufferGeometry(), from = carts.mesh.geometry; g.setAttribute('position', plane.attributes.position); g.setIndex(plane.index); for (const n of ['aAt', 'aGo', 'aUp']) g.setAttribute(n, from.attributes[n]); g.instanceCount = 0; shades.geometry = g; }
   const arcs = instanced(strip(28), ['aA', 'aB', 'aP'], MAXA, G.ARC_VERT, G.ARC_FRAG, 9, 'arc');
   const disc = new THREE.PlaneGeometry(1, 1, 20, 20), marks = instanced(disc, ['aAt', 'aUp', 'aM', 'aC'], MAXM, G.MARK_VERT, G.MARK_FRAG, 7, 'event', ink);
   const spots = instanced(plane, ['aAt', 'aUp', 'aC'], 512, G.TOWN_VERT, G.TOWN_FRAG, 7.5, 'townmark', ink);
@@ -158,7 +166,7 @@ export function create(ctx) {
           const there = smooth(0, .015, share - hash(p.a * 31 + dir, p.b, j)); if (!there) continue; const thin = j / many & 1 ? 1 - smooth(.35, .95, fr) : 1; if (thin < .02) continue;
           const s = j * SLOT + run, u = dir ? len - s : s; if (u < 0 || u > len) continue; const ends = Math.min(u, len - u);
           let sea = null, shore = 1e9; for (const q of seas) { if (u > q.a && u < q.b) sea = q; shore = Math.min(shore, Math.abs(u - q.a), Math.abs(u - q.b)); }
-          stand(p, u, dir, sea ? 5 : 1.2); let up = sea ? sea.up : at.up; const r = groundRadius(up), x = v.x * r - E.x, y = v.y * r - E.y, z = v.z * r - E.z, far = span3(x, y, z), px = (sea ? 5 : 3.4) * M / (far * view.px / rig.dist);          // how large the thing itself is seen
+          stand(p, u, dir, sea ? 5 : 1.3); let up = sea ? sea.up : at.up; const r = groundRadius(up), x = v.x * r - E.x, y = v.y * r - E.y, z = v.z * r - E.z, far = span3(x, y, z), px = (sea ? 5 : 3.4) * M / (far * view.px / rig.dist);          // how large the thing itself is seen
           const strong = there * thin * p.alive * p.show, knot = strong * smooth(3.4, 1.6, px) * smooth(3, 12, ends / (metres || 1));
           if (knot > .02 && nl < T.loads) { const o = nl++ * 8, a = loads.a, side = 1.5 * smooth(1.2, .5, px) * view.px * far / rig.dist; const cx = at.ahead[1] * v.z - at.ahead[2] * v.y, cy = at.ahead[2] * v.x - at.ahead[0] * v.z, cz = at.ahead[0] * v.y - at.ahead[1] * v.x; a[o] = x + cx * side; a[o + 1] = y + cy * side; a[o + 2] = z + cz * side; a[o + 3] = 1; sh.folkColor(hueOf(dir ? p.to : p.from), rgb); a[o + 4] = rgb[0]; a[o + 5] = rgb[1]; a[o + 6] = rgb[2]; a[o + 7] = knot; }
           if (px < 1.4 || dist > 14) continue; let real = strong * smooth(1.4, 3, px) * smooth(48, 70, ends) * (sea ? smooth(6, 22, shore) : smooth(3, 14, shore)); if (real < .02) continue;
@@ -172,7 +180,7 @@ export function create(ctx) {
         }
       }
     }
-    loads.show(nl); carts.show(nc); boats.show(nb); stats.loads = nl; stats.carts = nc;
+    loads.show(nl); carts.show(nc); shades.geometry.instanceCount = nc; shades.visible = nc > 0; boats.show(nb); stats.loads = nl; stats.carts = nc;
   }
   const next = { dir: new Float64Array(3), ahead: new Float64Array(3), up: 0, kind: 0 }; let snowNow = 0;
 

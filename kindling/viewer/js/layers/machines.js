@@ -20,7 +20,7 @@ import * as THREE from 'three';
 import * as Town from '../town.js';
 import { M, RADIUS_KM } from '../grid.js';
 import { LandSource, seats } from '../land/index.js';
-import { Yard, Lid } from '../machine/shade.js';
+import { Yard, Cut } from '../machine/shade.js';
 import { Puffs } from '../machine/puffs.js';
 import { Ground } from '../machine/ground.js';
 import { build, digging } from '../machine/build.js';
@@ -44,20 +44,20 @@ export function create(ctx) {
   const { scene, data, bus, rig, view, grid } = ctx, S = data.S, P = data.P, still = () => ctx.app.opts.shot;
   const v = new THREE.Vector3(), ax = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], origin = new THREE.Vector3(), sun = new THREE.Vector3();
   const group = new THREE.Group(); group.name = 'yard'; group.visible = false; group.matrixAutoUpdate = false; scene.add(group);
-  let looks = null, T, yard, ground, puffs, parts = [], machines = [], free = [], uid = -1, key = '', epoch = 0, job = 0, busy = false, tick = 0, W = null, site = null, failed = new Set(), masked = null, moved = 0, places = null, veil = 0, next = -1;
+  let looks = null, T, yard, ground, puffs, cut, parts = [], machines = [], free = [], uid = -1, key = '', epoch = 0, job = 0, busy = false, tick = 0, W = null, site = null, failed = new Set(), masked = null, moved = 0, places = null, veil = 0, next = -1;
   const lamps = Array.from({ length: 4 }, () => ({ x: 0, y: 0, z: 0, power: 0 }));
   const source = ctx.land ||= new LandSource(grid); if (Town.route) { Site.route = Town.route; Site.foot = Town.FOOT; }
 
   function kit() {
     looks = looks || makeLooks(data.mats); T = TIER[ctx.opts.quality]; const rows = T.most + SPARE;
     yard = new Yard(ctx.renderer, looks, { shadow: T.shadow, lamps: T.lamps, machineRows: rows }); free = Array.from({ length: rows }, (_, i) => rows - 1 - i);
-    ground = new Ground(yard, group, { size: 26, n: 14, px: T.px, tiles: rows }); puffs = new Puffs(yard, group, { most: T.puffs, share: T.puffs > 400 ? 1 : .7 });
+    ground = new Ground(yard, group, { size: 26, n: 14, px: T.px, tiles: rows }); cut = new Cut(scene); puffs = new Puffs(yard, group, { most: T.puffs, share: T.puffs > 400 ? 1 : .7 });
   }
-  function clear() { parts.forEach(p => p.dispose()); machines.forEach(m => { m.pit?.dispose(); m.lid?.dispose(); }); parts = []; machines = []; free = Array.from({ length: (T?.most || 0) + SPARE }, (_, i) => (T?.most || 0) + SPARE - 1 - i); puffs?.clear(); ground?.count(0); W = ctx.workshop = site = null; group.visible = false; job++; busy = false; key = ''; uid = -1; veil = 0; }
-  function scrap() { clear(); puffs?.dispose(); ground?.dispose(); yard?.dispose(); yard = null; }
+  function clear() { parts.forEach(p => p.dispose()); machines.forEach(m => { m.pit?.dispose(); }); parts = []; machines = []; free = Array.from({ length: (T?.most || 0) + SPARE }, (_, i) => (T?.most || 0) + SPARE - 1 - i); puffs?.clear(); ground?.count(0); cut?.begin(); cut?.end(); W = ctx.workshop = site = null; group.visible = false; job++; busy = false; key = ''; uid = -1; veil = 0; }
+  function scrap() { clear(); cut?.dispose(); cut = null; puffs?.dispose(); ground?.dispose(); yard?.dispose(); yard = null; }
 
   // ---- frame ----------------------------------------------------------------------------------------------------
-  const inYard = (p, out) => { v.copy(p).sub(origin); out[0] = v.dot(ax[0]) / M; out[1] = v.dot(ax[1]) / M; out[2] = v.dot(ax[2]) / M; return out; };
+  const inYard = (p, out) => { v.copy(p).sub(origin); out[0] = v.dot(ax[0]) / M / site.R0; out[1] = v.dot(ax[1]) / M; out[2] = v.dot(ax[2]) / M / site.R0; return out; };
   function local(dir, out) { const k = 1 / (dir.x * ax[1].x + dir.y * ax[1].y + dir.z * ax[1].z) / M; out[0] = dir.dot(ax[0]) * k; out[1] = dir.dot(ax[2]) * k; return out; }
   /** The ground with the terraces machines stand on. */
   function height(x, z) {
@@ -96,7 +96,8 @@ export function create(ctx) {
       let plan = null; if (source.town) { plan = await source.town(towns().get(id).n, id, 0); if (stop()) return; } else plan = ctx.region?.town(id)?.plan;
       if (uid !== id) { const k = key; clear(); job = mine; busy = true; uid = id; key = k; }
       const s = new Site(land, id, seat, plan); if (site) for (const m of machines) if (Math.abs(s.exact(m.cx, m.cz) - m.at0) > .05) m.stale = true; site = s;
-      ax[0].fromArray(s.X); ax[1].fromArray(s.Y); ax[2].fromArray(s.Z); origin.copy(ax[1]).multiplyScalar(s.R0); group.matrix.makeBasis(...ax).setPosition(origin).scale(v.set(M, M, M)); group.matrixWorldNeedsUpdate = true;
+      ax[0].fromArray(s.X); ax[1].fromArray(s.Y); ax[2].fromArray(s.Z); origin.copy(ax[1]).multiplyScalar(s.R0); // a metre along the ground is measured at sea level (`Site.at`), so it is drawn that little longer up here: without it all would stand .2 m beside its place in a high town
+      group.matrix.makeBasis(...ax).setPosition(origin).scale(v.set(M * s.R0, M, M * s.R0)); group.matrixWorldNeedsUpdate = true;
       if (await rest()) return;
     }
     dye(hue, dyeRgb); yard.u.uDye.value.setRGB(...dyeRgb.map(x => Math.pow(x, 2.2) * .8)); weather(true);
@@ -116,7 +117,7 @@ export function create(ctx) {
         if (await rest()) return; part = yard.mesh(group, m.mesh, T.copies + SPARE); part.design = L.design; part.mode = mode; part.m = m; part.all = []; parts.push(part);
       }
       if (await rest()) return; while (!free.length) { await new Promise(requestAnimationFrame); if (stop()) return; sweep(); }
-      const it = frame(L, part, s, k); if (it.dock) { const g = await digging(it.dock, (x, z) => site.exact(it.x + it.c * x + it.s * z, it.z + it.c * z - it.s * x) - it.y, T.detail, rest); if (stop()) return; dig(it, g); }
+      const it = frame(L, part, s, k); if (it.dock) { const g = await digging(it.dock, (x, z) => site.exact(it.x + it.c * x + it.s * z, it.z + it.c * z - it.s * x) - it.y, T.detail, rest); if (stop()) return; it.pit = yard.mesh(group, g, 1); }
       it.row = free.pop(); it.T = L.n * 7.7 + L.design.id * .37; machines.push(it); part.all.push(it); refill(part); smoke(); dress(it);
       W.epoch = ++epoch; if (await rest()) return;
     }
@@ -135,13 +136,16 @@ export function create(ctx) {
     }
     it.r = Math.hypot(m.core.hi[0] - m.core.lo[0], m.core.hi[2] - m.core.lo[2]) / 2 * .92 + .2; it.c = Math.cos(it.yaw); it.s = Math.sin(it.yaw); it.at0 = site.exact(it.cx, it.cz); it.lights = m.lights.map(l => ({ ...l, of: it, near: 0 })); return it;
   }
-  function dig(it, g) {
-    const p = it.pit = yard.mesh(group, g, 1); const w = (x, z) => site.exact(it.x + it.c * x + it.s * z, it.z + it.c * z - it.s * x) - it.y;
-    it.lid = new Lid(yard, group, it.dock, w, (x, y, z) => [it.x + it.c * x + it.s * z, it.y + y, it.z + it.c * z - it.s * x]);
+  /** What lies inside the docks is left out of the ground. */
+  const rel = new THREE.Vector3(), along = new THREE.Vector3(), over = new THREE.Vector3();
+  function holes() {
+    if (!cut?.mesh) cut = new Cut(scene); cut.begin(); const k = 1 / M / site.R0, on = masked === null && group.visible;
+    if (on) for (const m of machines) if (m.pit && m.there > 0) { rel.set(m.x, m.y, m.z).applyMatrix4(group.matrix).sub(rig.eye); along.copy(ax[0]).multiplyScalar(m.c).addScaledVector(ax[2], -m.s).multiplyScalar(k); over.copy(ax[0]).multiplyScalar(m.s).addScaledVector(ax[2], m.c).multiplyScalar(k * m.dock.s); cut.add(rel, along, over, m.dock, m.there); }
+    cut.end();
   }
   /** Write the instances of one shape again. */
   function refill(part) {
-    part.all.forEach((it, i) => { part.place.array.set([it.x, it.y, it.z, it.yaw], i * 4); part.misc.array.set([it.row, 1, it.there, 0], i * 4); it.slot = i; if (it.pit) { it.pit.place.array.set([it.x, it.y, it.z, it.yaw]); it.pit.misc.array.set([it.row, 1, it.there, 0]); it.pit.place.needsUpdate = it.pit.misc.needsUpdate = true; it.pit.count(it.there > 0 ? 1 : 0); it.lid.there(it.there); } });
+    part.all.forEach((it, i) => { part.place.array.set([it.x, it.y, it.z, it.yaw], i * 4); part.misc.array.set([it.row, 1, it.there, 0], i * 4); it.slot = i; if (it.pit) { it.pit.place.array.set([it.x, it.y, it.z, it.yaw]); it.pit.misc.array.set([it.row, 1, it.there, 0]); it.pit.place.needsUpdate = it.pit.misc.needsUpdate = true; it.pit.count(it.there > 0 ? 1 : 0); } });
     part.place.needsUpdate = part.misc.needsUpdate = true; part.count(part.all.length);
   }
   function smoke() { puffs.clear(); for (const it of machines) { const { x, y, z, c, s } = it; it.rows = it.m.emitters.map(e => puffs.add(e, x + c * e.at[0] + s * e.at[2], y + e.at[1], z + c * e.at[2] - s * e.at[0], c * e.dir[0] + s * e.dir[2], e.dir[1], c * e.dir[2] - s * e.dir[0])); } }
@@ -153,7 +157,7 @@ export function create(ctx) {
   }
   /** Take away what has gone. */
   function sweep(all = false) {
-    for (let i = machines.length - 1; i >= 0; i--) { const m = machines[i]; if (!m.leaving || !all && m.come > 0) continue; machines.splice(i, 1); m.part.all.splice(m.part.all.indexOf(m), 1); refill(m.part); if (m.pit) { m.pit.dispose(); m.lid.dispose(); } ground.begin(m.row); ground.end(); free.push(m.row); smoke(); if (!m.part.all.length) { m.part.dispose(); parts.splice(parts.indexOf(m.part), 1); } W && (W.epoch = ++epoch); }
+    for (let i = machines.length - 1; i >= 0; i--) { const m = machines[i]; if (!m.leaving || !all && m.come > 0) continue; machines.splice(i, 1); m.part.all.splice(m.part.all.indexOf(m), 1); refill(m.part); if (m.pit) { m.pit.dispose(); } ground.begin(m.row); ground.end(); free.push(m.row); smoke(); if (!m.part.all.length) { m.part.dispose(); parts.splice(parts.indexOf(m.part), 1); } W && (W.epoch = ++epoch); }
   }
 
   // ---- working conditions ----------------------------------------------------------------------------------------------
@@ -182,7 +186,7 @@ export function create(ctx) {
       for (const m of machines) { const a = m.there; if (a <= 0) continue; const c = m.m.core; site.at(m.cx, m.cz, dir); seen.id = `${uid}:${m.name}`; seen.what = m.dock ? 'water mill, machine ' + m.design.id : `${m.kind} machine ${m.design.id}`; seen.up = m.dock ? 0 : m.y - site.exact(m.cx, m.cz); seen.size[0] = c.hi[0] - c.lo[0]; seen.size[1] = c.hi[1] - Math.min(0, c.lo[1]); seen.size[2] = c.hi[2] - c.lo[2]; seen.yaw = Math.atan2(m.c, m.s); seen.alpha = a; visit(seen); }
     },
     mask(kind) { masked = kind; if (yard) dressed(); } });
-  function dressed() { const on = masked === null; yard.u.uWhite.value = on ? 0 : 1; group.visible = !!W && (on || masked === 'machine' || masked === 'person'); ground.mesh.visible = puffs.mesh.visible = on; for (const p of parts) p.mesh.visible = p.all.length > 0 && (on || masked === 'machine'); for (const m of machines) if (m.pit) m.pit.mesh.visible = m.lid.mesh.visible = on && m.there > 0; puffs.low.visible = puffs.low.visible && on; }
+  function dressed() { const on = masked === null; yard.u.uWhite.value = on ? 0 : 1; group.visible = !!W && (on || masked === 'machine' || masked === 'person'); ground.mesh.visible = puffs.mesh.visible = on; for (const p of parts) p.mesh.visible = p.all.length > 0 && (on || masked === 'machine'); for (const m of machines) if (m.pit) m.pit.mesh.visible = on && m.there > 0; }
 
   // ---- every frame -------------------------------------------------------------------------------------------------------
   const foot = new THREE.Vector3(), byNear = (a, b) => a.near - b.near, order = [];
@@ -213,18 +217,18 @@ export function create(ctx) {
       const e = 1 - Math.exp(-dt * 1.4), B = yard.bones, dark = 1 - smooth(.25, .6, yard.day), far = smooth(SEEN[0], SEEN[1], W.px * 5) * veil; let gone = false; order.length = 0; ground.fade(far);
       for (const m of machines) {
         m.come = still() ? 1 : cl(m.come + (m.leaving ? -dt : dt) * 1.6, 0, 1); if (m.leaving && m.come <= 0) gone = true; const t = far * m.come;
-        if (Math.abs(t - m.there) > .01 || t !== m.there && (t === 0 || t === 1)) { m.there = t; m.part.misc.array[m.slot * 4 + 2] = t; m.part.misc.needsUpdate = true; if (m.pit) { m.pit.misc.array[2] = t; m.pit.misc.needsUpdate = true; m.pit.count(t > 0 ? 1 : 0); m.lid.there(t); } }
+        if (Math.abs(t - m.there) > .01 || t !== m.there && (t === 0 || t === 1)) { m.there = t; m.part.misc.array[m.slot * 4 + 2] = t; m.part.misc.needsUpdate = true; if (m.pit) { m.pit.misc.array[2] = t; m.pit.misc.needsUpdate = true; m.pit.count(t > 0 ? 1 : 0); } }
         m.fast += (m.goal - m.fast) * e; m.fire += (m.goalFire - m.fire) * e; m.frost += (m.goalFrost - m.frost) * e; m.T += dt * m.fast;
         B.state(m.row, m.T, m.fast, .15 + .85 * m.fire, m.frost); m.m.pose(m.T, B.data, B.at(m.row));
         drive(puffs, m.rows, m.m, m.T, time + m.row * 3.1, m.fast * t, m.fire * t, m.frost, dark);
         for (const l of m.lights) { if (l.torch && dark < .02) continue; l.near = Math.hypot(m.x - W.focus[0], m.z - W.focus[2]); order.push(l); }
       }
-      if (gone) sweep(); B.send();
+      if (gone) sweep(); B.send(); holes();
       order.sort(byNear); const n = Math.min(order.length, T.lamps);
       for (let i = 0; i < n; i++) { const l = order[i], m = l.of, q = lamps[i]; q.x = m.x + m.c * l.at[0] + m.s * l.at[2]; q.y = m.y + l.at[1]; q.z = m.z + m.c * l.at[2] - m.s * l.at[0]; q.power = l.power * (l.torch ? dark : m.fire) * 1.6 * m.there; }
       yard.fires(lamps, n, time);
       puffs.u.uRight.value.set(rig.right.dot(ax[0]), rig.right.dot(ax[1]), rig.right.dot(ax[2])); puffs.u.uUp.value.set(rig.up.dot(ax[0]), rig.up.dot(ax[1]), rig.up.dot(ax[2]));
-      puffs.u.uWind.value.set(env.wind * .11, 0, env.wind * .05); puffs.send(); puffs.low.visible = puffs.mesh.visible && W.dist < 400 && machines.some(m => m.dock && m.there > 0);
+      puffs.u.uWind.value.set(env.wind * .11, 0, env.wind * .05); puffs.send();
       if (masked !== null) dressed();
       if (W.dist < 900 && masked === null) yard.shadows(W.focus[0], W.focus[1], W.focus[2], cl(W.dist * .62, 9, 90)); else u.uShadowOn.value = 0;
     },
@@ -242,7 +246,7 @@ export function create(ctx) {
     warm() {
       if (!data.designs.length || !data.mats.length) return []; if (!yard) kit();
       const none = new THREE.BufferGeometry(), on = (mat, target = null) => [new THREE.Mesh(none, mat), target];
-      return [on(yard.machineMat), on(yard.material(yard.bones, { PEOPLE: 1 })), ...(yard.target ? [on(yard.machineDepth, yard.target), on(yard.depthMaterial(yard.bones, { PEOPLE: 1 }), yard.target)] : [])];
+      return [...(cut?.mesh ? [on(cut.mat)] : []), on(yard.machineMat), on(yard.material(yard.bones, { PEOPLE: 1 })), ...(yard.target ? [on(yard.machineDepth, yard.target), on(yard.depthMaterial(yard.bones, { PEOPLE: 1 }), yard.target)] : [])];
     },
     ready() { return rig.dist / M / 1000 > FAR || !view.a || !data.designs.length || !data.mats.length || !!source.now && !busy && tick > 2 && (next < 0 || uid === next); },
     dispose() { offs.forEach(f => f()); unasked?.(); scrap(); scene.remove(group); }

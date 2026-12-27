@@ -458,9 +458,9 @@ I draw, and answer the probe for: `machine`, `person`. A machine is as big as th
   they come in dissolving pixel by pixel over a factor of 1.5 in distance, at the place and size they keep. Please draw no stand-in for the machine itself: the sheds, mills and furnaces beside it are yours.
 - **Where**: the places `works[cat]` of the town's plan (`source.town`; without it a stand-in of my own, `Site.yard`). I ask for a circle of 8 m (`r`) with nothing in it: no paint thicker than a tint, no house, tree, bush or street.
 - **Water machines stand in a dock**: a cutting in the bank, open to the river, so that the river itself runs under their wheels (these reach to the bottom of the frame, .3 m below the water). The
-  machine stands on a boarded floor kept dry by planks, 3 to 4 m below the grass. The ground's mesh need not know: machines, docks and people are drawn *before* the ground (`renderOrder` -3), then an unseen lid
-  over the dock (-2) that writes only depth, so that the ground behind it fails the depth test there (`Lid` in `machine/shade.js`). For this to work:
-  - *globe*: the ground is drawn after -2 with the usual depth test, and nobody clears the depth or draws anything opaque without depth test after -3. As it is now (ground 0, water and sky 1) it is right.
+  machine stands on a boarded floor kept dry by planks, 3 to 4 m below the grass. While a dock is there I give the globe's mesh a copy of its own material that leaves out every point of the ground
+  within a dock's outline (`Cut` in `machine/shade.js`). For this to work:
+  - *globe*: the mesh of the ground keeps the name 'ground', and its fragment shader an `in vec3 vRel` (the place from the eye) and one last `void main() {`. If that changes the docks fill with grass. A copy made of the material at another time than the start must share the same uniforms.
   - *region*: nothing flat may be drawn over the pit after the ground. With the ground cloth inside the globe's own shader that is so already.
   - *town*: `works[2]`: I take the nearest stretch of bank and put the dock there: 9 m along the river to each side and 11 m back from the water's edge must be free of houses, streets, trees, boats and jetties. The place itself
     10 m from the edge, please, and the mill house (region's, with no wheel of its own if you can) beside the dock, not between it and the river. At least 20 m from bridges, at most 200 m from the seat.
@@ -468,6 +468,7 @@ I draw, and answer the probe for: `machine`, `person`. A machine is as big as th
     own, as in the owner's picture; please make `kindOf = sortOf`, so that sheds and machines agree. The nth machine of a sort has `works[cat][n]`, counted first over the first copy of each design in the order of their ids, then over the second copies (`wanted()` in `layers/machines.js`).
     Only a `works[2]` with `level` gets a dock; if none has, I look for a bank myself, and a town without any keeps the machine dry on land, its wheel still.
 - `ctx.workshop` (null when no yard is up): `{uid, group, site, height(x, z), local(dir, out), machines [{design, m, x, y, z, yaw, r, dock}], eye, focus, dist, px}`: a frame in metres round the town's seat, x along `plan.X`, z along `plan.Z`, y up in drawn metres (`machine/site.js`).
+  **For everybody with a flat frame about a town**: a plan's x and z are metres at the level of the sea (`dir = Y + X x M + Z z M`). A group that stands at the town's height must be scaled by `M * R0` along X and Z, `R0` being its radius; with a plain `M` things stand up to .7 m beside their place.
 - `ctx.crew.where(personId, out)` -> unit vector of a named person now, or null.
 - **What I use of others**: `plan.walk`/`route` and `Cleared` (town), `region.town(uid).counts` (who may live in a house that stands), `surface.metres(p)` (globe: what is drawn, close up), `land.water` and `along` (land),
   `ctx.roads.crossings` for decks if `route` does not already give their heights.

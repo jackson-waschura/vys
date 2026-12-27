@@ -217,3 +217,10 @@ void main() {
   }
   a = sat(a) * s; c *= mix(1., mix(.16, 1.15, add), dark); gl_FragColor = vec4(c, mix(1., .35, add * max(dark, .4))) * a;
 }`;
+
+/** The dark under a cart: without it a cart hovers. It shares the carts' own numbers. */
+export const SHADE_VERT = `#define M ${M.toExponential(9)}
+${SMALL}${LIGHT_GLSL}
+in vec4 aAt, aGo, aUp; out vec2 vQ; flat out float vA;
+void main() { vec3 f = normalize(aGo.xyz), s = normalize(cross(f, aUp.xyz)); vQ = position.xy * 2.; vA = aAt.w * mix(.22, .42, dayAt(aUp.xyz)); vec3 rel = aAt.xyz + (f * (position.x * 8.4 + 1.2) + s * position.y * 3.3 + aUp.xyz * .06) * M; float dist = length(rel); rel *= 1. - .12 * M / max(dist, 4. * M) - .002; gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.); }`;
+export const SHADE_FRAG = `precision highp float; in vec2 vQ; flat in float vA; void main() { vec2 q = abs(vQ); float a = smoothstep(1., .45, q.y) * smoothstep(1., .72, q.x) * (vQ.x > .1 ? .6 : 1.); gl_FragColor = vec4(0., 0., 0., a * vA); }`;

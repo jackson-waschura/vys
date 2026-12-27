@@ -57,6 +57,7 @@ def test_ways_keep_out_of_water_and_walls(still):
 
 def test_a_day_in_a_town(life):
     assert life["towns"] and life["people"] and life["machines"] == life["asked"]
+    assert life["aside"] < .02, "what is drawn stands beside its place"      # metres
     assert not life["wet"] and not life["apart"], life["bad"]
     assert life["sunk"] <= life["people"] * 1e-3 and life["inWall"] <= life["people"] * 1e-4, life["bad"]
     assert life["jumps"]["most"] < 5, life["bad"]                             # metres a second

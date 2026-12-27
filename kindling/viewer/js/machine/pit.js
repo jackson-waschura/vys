@@ -1,7 +1,7 @@
 // The dock of a water machine: a cutting in the bank, open to the river, with a boarded floor for the machine and its crew.
 //
 // The wheels of a design reach to the bottom of its frame, so the frame must stand lower than the river. The hole this
-// needs is not dug in the ground's own mesh: `Lid` in shade.js keeps the ground from being drawn over it.
+// needs is not dug in the ground's own mesh: `Cut` in shade.js leaves out what of the ground lies inside it.
 //
 // Metres in the machine's own frame: x downstream, y up from its floor, z across. `s` (1 or -1) tells on which side the river lies.
 import { Kit, hash } from './kit.js';
@@ -42,6 +42,7 @@ export function dock(d, ground, detail = 1) {
     for (let i = 0; i < n; i++) {
       const p = P[i], r = P[i + 1], N = [nx, 0, nq * s]; k.mat = stone ? X.earth : X.plank; k.seed = stone ? 0 : i * .37;
       if (stone) { face([at(p[0], foot, p[1]), at(r[0], foot, r[1]), at(r[0], r[2], r[1]), at(p[0], p[2], p[1])], N, [[p[3], foot], [r[3], foot], [r[3], r[2]], [p[3], p[2]]]); continue; }
+      { const o = -.05, A = [p[0] + nx * o, p[1] + nq * o], B = [r[0] + nx * o, r[1] + nq * o]; k.mat = X.coal; face([at(A[0], foot, A[1]), at(B[0], foot, B[1]), at(B[0], r[2], B[1]), at(A[0], p[2], A[1])], N, [[p[3], foot], [r[3], foot], [r[3], r[2]], [p[3], p[2]]]); k.mat = X.plank; }          // dark behind the gaps
       const hi = Math.max(p[2], r[2]), rowsN = Math.max(1, Math.round((hi - foot) / .3));                                    // lying boards, each its own piece of wood
       for (let j = 0; j < rowsN; j++) { const f = j / rowsN, g = (j + 1) / rowsN, Y = (e, t) => foot + (e[2] - foot) * t; k.seed = hash(i >> 1, j) * 9; const o = .012 * ((j + (i >> 1)) & 1), X0 = p[0] + nx * o, Q0 = p[1] + nq * o, X1 = r[0] + nx * o, Q1 = r[1] + nq * o; face([at(X0, Y(p, f), Q0), at(X1, Y(r, f), Q1), at(X1, Y(r, g) - .012, Q1), at(X0, Y(p, g) - .012, Q0)], N, [[.1, p[3]], [.1, r[3]], [.1 + (g - f) * (hi - foot), r[3]], [.1 + (g - f) * (hi - foot), p[3]]]); }
     }
@@ -67,7 +68,7 @@ export function dock(d, ground, detail = 1) {
   // a ladder up the back wall
   { const x = xe - .8, g = ground(x, -back * s) + .75; k.mat = X.log; k.seed = 2; for (const o of [-.23, .23]) k.hose([at(x + o, 0, -back + .55), at(x + o, g, -back + .14)], .035, 6); k.mat = X.peg; const n = Math.max(2, Math.floor((g - .3) / .3)); for (let i = 1; i <= n; i++) { const t = i / (n + .8); k.hose([at(x - .25, g * t, -back + .55 - .41 * t), at(x + .25, g * t, -back + .55 - .41 * t)], .022, 5); } }
   // ---- the river comes in, a hair under its own surface where the two overlap; a small step down into the race and out of it
-  k.mat = X.water; k.seed = 0; const y = x => level + d.grade * (x - (xs + xe) / 2) - .012, f = q => (q - qa) / (out - qa) * flare, lap = out - .02;
+  k.mat = X.water; k.seed = 0; const y = x => level + d.grade * (x - (xs + xe) / 2) - .012, f = q => (q - qa) / (out - qa) * flare, lap = out + .4;
   const wet = (l, r, q0, q1) => { const n = Math.max(1, Math.round(q1 - q0)); for (let i = 0; i < n; i++) { const a = q0 + (q1 - q0) * i / n, b = q0 + (q1 - q0) * (i + 1) / n, m = Math.max(1, Math.round((r(b) - l(b)) / 1.4)), p = (q, j) => { const x = l(q) + (r(q) - l(q)) * j / m; return [x, y(x), q]; }; for (let j = 0; j < m; j++) { const V = [p(a, j), p(a, j + 1), p(b, j + 1), p(b, j)]; face(V.map(v => at(...v)), [0, 1, 0], V.map(v => [v[2] * s, v[0], .5]), .5 / 6); } } };
   wet(q => xs - f(q), () => xs, qa, lap); wet(() => xe, q => xe + f(q), qa, lap); if (lap > front) wet(() => xs, () => xe, front, lap);
   for (const [x, n] of [[xs, 1], [xe, 1]]) { const a = Math.max(y(x), level), b = Math.min(y(x), level) - .02; face([at(x, b, qa), at(x, b, qb), at(x, a, qb), at(x, a, qa)], [n, 0, 0], [[qa, b, 1.6], [qb, b, 1.6], [qb, a, 1.6], [qa, a, 1.6]], 1.6 / 6); }

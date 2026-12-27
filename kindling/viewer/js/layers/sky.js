@@ -3,6 +3,7 @@
 // The recording keeps the season's average weather and not single days, so when it rains is made up here: more often
 // where the ground is moist, never where it is parched, and as snow when the season is that cold.
 import * as THREE from 'three';
+import { Probe } from '../probe.js';
 import { shared } from '../shaders/globe-common.js';
 import { M } from '../grid.js';
 import { hash } from '../land/noise.js';
@@ -48,7 +49,7 @@ export function create(ctx) {
       const f = view.focus, c = ctx.grid.locate(f.x, f.y, f.z), m = view.a.field('moist'), t = view.a.field('temp'), l = ctx.data.lut?.temp;
       if (m && t && l) { want = shower(c, m[c] / 255, view.time) * near; cold = 1 - smooth(-1, 2.5, l[t[c]]); }
     }
-    wet += (want - wet) * (ctx.app.opts.shot ? 1 : Math.min(1, dt * .8)); fall.visible = wet > .02 && opts.clouds !== false; if (!fall.visible) { was.copy(e); return; }
+    wet += (want - wet) * (ctx.app.opts.shot ? 1 : Math.min(1, dt * .8)); fall.visible = wet > .02 && opts.clouds !== false && !bare; if (!fall.visible) { was.copy(e); return; }
     const up = FU.uUpward.value.copy(e).normalize(), x = FU.uEast.value, z = FU.uSouth.value, s = FU.uShift.value;
     x.addScaledVector(up, -x.dot(up)); if (x.lengthSq() < .01) x.copy(rig.right); x.normalize(); z.crossVectors(x, up);          // carried along with the eye: no direction is north, or it would whirl at the poles
     step.copy(e).sub(was).multiplyScalar(1 / M); was.copy(e); s.x = (s.x + step.dot(x)) % 5780; s.y = (s.y + step.dot(up)) % 5780; s.z = (s.z + step.dot(z)) % 5780;
@@ -56,6 +57,8 @@ export function create(ctx) {
     FU.uBox.value.set(d, cold, wet, 2 * Math.tan(rig.fov * Math.PI / 360) / view.h); fallGeo.instanceCount = DROPS[opts.quality] || 4400;
   }
   scene.add(sky, clouds, fall);
+  // while the exam looks at one kind alone there is no sky behind it
+  let bare = false; const offProbe = (ctx.probe ||= new Probe()).register('sky', { kinds: [], items() {}, mask(kind) { bare = kind !== null; sky.visible = !bare; if (bare) clouds.visible = fall.visible = false; } });
   let wind = 0, seeThrough = 0;                                  // a measuring overlay clears the sky
   return {
     update(view, dt) {
@@ -72,12 +75,12 @@ export function create(ctx) {
       // from above they are weather; lower down they would only be in the way
       const on = opts.clouds === false ? 0 : smooth(70, 420, view.height_km) * (1 - (seeThrough = Math.min(1, Math.max(0, seeThrough + (opts.overlay ? dt : -dt) * 3))));
       S.uCloudOn.value = on; U.uFade.value = on;
-      clouds.visible = on > .01;
+      clouds.visible = on > .01 && !bare;
       let ash = 0;
       if (view.a) { const f = view.a.field('ash'), g = view.b.field('ash'); if (f) { const c = ctx.grid.locate(e.x, e.y, e.z); ash = (f[c] * (1 - view.mix) + g[c] * view.mix) / 255; } }
       weather(view, dt);
       U.uVeil.value += (Math.max(ash * .8, wet * .55) - U.uVeil.value) * Math.min(1, dt * 3);
     },
-    dispose() { scene.remove(sky, clouds, fall); fallGeo.dispose(); fall.material.dispose(); quad.dispose(); ball.dispose(); sky.material.dispose(); clouds.material.dispose(); wool.dispose(); baker.dispose(); }
+    dispose() { offProbe(); scene.remove(sky, clouds, fall); fallGeo.dispose(); fall.material.dispose(); quad.dispose(); ball.dispose(); sky.material.dispose(); clouds.material.dispose(); wool.dispose(); baker.dispose(); }
   };
 }

@@ -7,7 +7,6 @@
 import * as THREE from 'three';
 import { N_LOOKS } from './looks.js';
 import { tagFloats } from './kit.js';
-import { rows } from './pit.js';
 
 /** Rows of rigid motions. Row layout: texel 0 = state (4 floats), then 3 texels per body. */
 export class Bones {
@@ -48,8 +47,8 @@ void skin(out vec3 P, out vec3 N) {
 const DISSOLVE = `/** Leave out points in an even pattern until a share t of them is left. */
 void dissolve(float t) { if (t < .999) { ivec2 q = ivec2(gl_FragCoord.xy) & 7; int x = q.x ^ q.y, m = ((x & 1) << 5) | ((q.y & 1) << 4) | ((x & 2) << 2) | ((q.y & 2) << 1) | ((x & 4) >> 1) | ((q.y & 4) >> 2); if ((float(m) + .5) / 64. >= t) discard; } }
 `;
-/** Machines, docks and people are drawn before the ground (0), and the lids of docks in between: see Lid. */
-export const FIRST = -3, LID = -2;
+/** Machines, docks and people are drawn before the ground (0), which they hide a good deal of. */
+export const FIRST = -3;
 
 /** Lighting shared by the machine, people and ground shaders. Works in yard space. */
 export const LIGHT = /* glsl */`
@@ -181,7 +180,8 @@ void main() {
     float foam = smoothstep(.62, .9, a * .6 + b * .45 + .10 * sp - .08) * smoothstep(.3, 1.6, sp);
     foam = max(foam, smoothstep(1.7, 3.2, sp) * smoothstep(.25, .75, noise(vec3(q.x * 13., q.y * 1.1, 3.))));
     c = mix(c * .8, c * 1.5, b * .5) ; c = mix(c, c2, foam * .9);
-    N = normalize(N + vec3(a - .5, 0., b - .5) * .35); rough = .06; spec = mix(.5, .05, foam); wrap = .6;
+    float calm = smoothstep(.4, .48, sp) * smoothstep(.7, .52, sp); c = mix(c, c * vec3(.19, .36, .44), calm);          // the river itself, as it comes into a dock: of the colour the globe gives it
+    N = normalize(N + vec3(a - .5, 0., b - .5) * .35); rough = .06; spec = mix(.5, .05, foam) * (1. - .6 * calm); wrap = .6;
     vec3 ice = mix(vec3(.62, .73, .78), vec3(.86, .92, .94), noise(p * 5.)); ice *= .82 + .18 * smoothstep(.0, .05, abs(noise(p * 3.) - .5));
     c = mix(c, ice, frost); alphaIce = frost; heat = 0.; ao = 1.;
   }
@@ -311,24 +311,28 @@ export class Yard {
 }
 const smooth = (a, b, x) => { x = Math.min(1, Math.max(0, (x - a) / (b - a))); return x * x * (3 - 2 * x); };
 
-/** The lid of a dock. What stands in the dock is drawn before the ground; then this lid, unseen, which sets the depth of everything below it to
- *  its own; then comes the ground, and stops at the lid. So one looks into the hole, a hill in front still hides it, and the ground's own mesh knows nothing. */
-export class Lid {
-  /** d: the dock; ground(x, z) in its machine's frame; at(x, y, z) -> the frame of `parent`. */
-  constructor(yard, parent, d, ground, at) {
-    const R = rows(d), m = 10, pos = [], up = [], ix = [], put = (x, y, q, l) => { pos.push(...at(x, y, q * d.s)); up.push(l); return up.length - 1; };
-    const grid = R.map(r => Array.from({ length: m + 1 }, (_, j) => { const x = r[0] + (r[1] - r[0]) * j / m; return [x, r[2], Math.max(ground(x, r[2] * d.s), d.level + d.grade * x)]; })), top = grid.map(r => r.map(([x, q, y]) => put(x, y, q, 1)));
-    for (let i = 0; i + 1 < top.length; i++) for (let j = 0; j < m; j++) ix.push(top[i][j], top[i][j + 1], top[i + 1][j + 1], top[i][j], top[i + 1][j + 1], top[i + 1][j]);
-    const n = grid.length - 1, rim = []; for (let j = 0; j < m; j++) rim.push([0, j]); for (let i = 0; i < n; i++) rim.push([i, m]); for (let j = m; j > 0; j--) rim.push([n, j]); for (let i = n; i > 0; i--) rim.push([i, 0]);
-    const low = rim.map(([i, j]) => { const [x, q, y] = grid[i][j]; return put(x, y - .3, q, 0); }); rim.forEach(([i, j], k) => { const l = (k + 1) % rim.length, a = top[i][j], b = top[rim[l][0]][rim[l][1]]; ix.push(a, b, low[l], a, low[l], low[k]); });
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('aUp', new THREE.Float32BufferAttribute(up, 1)); g.setIndex(ix);
-    this.u = { uThere: { value: 1 }, uEye: yard.u.uEye };
-    this.mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, defines: { LAMPS: yard.lamps }, uniforms: this.u, colorWrite: false, side: THREE.DoubleSide,
-      // the farther away, the more the ground as drawn may differ from the ground as it is
-      vertexShader: 'in float aUp; uniform vec3 uEye; void main() { vec3 p = position; p.y += aUp * (.12 + .0008 * distance(uEye, p)); gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.); }',
-      fragmentShader: `precision highp float; ${DISSOLVE} uniform float uThere; out vec4 o; void main() { dissolve(uThere); o = vec4(0.); }` }));
-    this.mesh.frustumCulled = false; this.mesh.renderOrder = LID; parent.add(this.mesh);
+/** The ground without what lies inside the docks: the globe's own material (mesh 'ground'), which passes over every point within a dock's outline. So one
+ *  looks into the hole and, over the river, out of it again; hills in front hide it, from whatever side and however coarsely the ground is drawn.
+ *  It takes the place of the globe's material only while a dock is there, so elsewhere the ground costs what it did. */
+const DOCKS = 8;
+export class Cut {
+  constructor(scene) {
+    const mesh = this.mesh = scene.getObjectByName?.('ground'), base = this.base = mesh?.material; if (!base?.fragmentShader?.includes('in vec3 vRel')) { this.mesh = null; return; }
+    this.list = Array.from({ length: DOCKS * 4 }, () => new THREE.Vector4()); this.n = { value: 0 }; const f = base.fragmentShader, at = f.lastIndexOf('void main() {'), head = 'void main() {';
+    this.mat = new THREE.ShaderMaterial({ uniforms: { ...base.uniforms, uDock: { value: this.list }, uDocks: this.n }, vertexShader: base.vertexShader, side: base.side, defines: base.defines, glslVersion: base.glslVersion, fragmentShader: `${f.slice(0, at)}
+uniform vec4 uDock[${DOCKS * 4}]; uniform int uDocks;                     // of each: place from the eye, share there; along the river, start; towards it, start; end, race, end, how much wider it gets
+${DISSOLVE.replace('void dissolve(float t) {', 'bool left_(float t) { if (t >= .999) return true;').replace('if (t < .999) {', '{').replace('if ((float(m) + .5) / 64. >= t) discard; }', 'return (float(m) + .5) / 64. < t; }')}
+void docks() {
+  for (int i = 0; i < uDocks; i++) {
+    vec3 p = vRel - uDock[i * 4].xyz; vec4 X = uDock[i * 4 + 1], Q = uDock[i * 4 + 2], E = uDock[i * 4 + 3]; float q = dot(p, Q.xyz); if (q < Q.w || q > E.z) continue;
+    float x = dot(p, X.xyz), e = max(0., (q - E.y) / (E.z - E.y)) * E.w; if (x > X.w - e && x < E.x + e && left_(uDock[i * 4].w)) discard;
   }
-  there(t) { this.u.uThere.value = t; this.mesh.visible = t > 0; }
-  dispose() { this.mesh.parent?.remove(this.mesh); this.mesh.geometry.dispose(); this.mesh.material.dispose(); }
+}
+${head} docks();${f.slice(at + head.length)}` });
+  }
+  begin() { this.k = 0; }
+  /** rel: the machine's place from the eye, X, Q: along the river and towards it, unit vectors of the planet each divided by the length of a metre; d: its dock. */
+  add(rel, X, Q, d, there) { if (!this.mesh || this.k >= DOCKS || there <= 0) return; const L = this.list, o = this.k++ * 4; L[o].set(rel.x, rel.y, rel.z, there); L[o + 1].set(X.x, X.y, X.z, d.xs); L[o + 2].set(Q.x, Q.y, Q.z, -d.back); L[o + 3].set(d.xe, d.qa, d.out, d.flare); }
+  end() { if (!this.mesh) return; this.n.value = this.k; const m = this.k ? this.mat : this.base; if (this.mesh.material !== m) this.mesh.material = m; }
+  dispose() { if (!this.mesh) return; this.mesh.material = this.base; this.mat.dispose(); }
 }
