@@ -7,6 +7,7 @@
 //                                                  phone, columns on a wide screen
 //   ask(ctx, msg)                                  one question to the live planet, answered as a promise
 import { zoomOf } from '../camera.js';
+import { RADIUS_KM } from '../grid.js';
 
 const css = new URL('./ui.css', import.meta.url).href;
 if (!document.querySelector(`link[href="${css}"]`)) document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: css }));
@@ -137,6 +138,9 @@ const DARK = new Set(['site_abandoned', 'machine_burst', 'knowhow_lost', 'leader
 const HEIGHT = { quake: 160, eruption: 160, meteor: 200, drought: 160, freeze: 160, flood: 90, fire: 90, split: 90, merge: 90, raid: 60, conquest: 60, trade_opened: 90,
   invention: .4, first_of_kind: .4, machine_built: .4, machine_burst: .4, machine_worn_out: .4, new_material: .4, leader_rises: .5, leader_dies: .5 };
 
+/** How far the signs reach that show what happened to a whole stretch of land, km (MARKS in layers/flows.js). From lower down they are not drawn: one would stand inside them. */
+const REACH = { eruption: 15, flood: 13, drought: 34, freeze: 34, fire: 8, meteor: 26 };
+
 const FALL = ['#b8452f', '#d98a3d', '#dcb14c', '#7f9a5a', '#3f8f86', '#3d6d9c', '#5b4f8f', '#a34a78'];
 /** Colour of a people, the same as on the cloth when the globe layer is there. */
 export const folkCss = (ctx, hue) => (ctx.app?.cloth?.folkCss || ctx.globe?.folkCss || (x => FALL[Math.floor((((x % 1) + 1) % 1) * 8)]))(hue);
@@ -151,6 +155,7 @@ class Words {
     this.ctx = ctx; this.d = ctx.data; this.peoples = {}; this.version = 0;
     this.shares = new Map();
     ctx.bus.on('data', ({ name }) => { this.version++; this.cache = null; if (name === 'events' || name === 'cast') this.readPeoples(); });
+    ctx.bus.on('seek', () => { if (this.trip) this.trip.until = 0; });
     this.readPeoples();
   }
   readPeoples() {
@@ -206,7 +211,10 @@ class Words {
   }
   /** Where an event happened, as a cell, or -1. */
   cell(e) { return e.cell >= 0 ? e.cell : this.d.sites[e.site_uid]?.cell ?? -1; }
-  height(e) { return HEIGHT[this.kind(e)] || 14; }
+  height(e) {
+    const km = HEIGHT[this.kind(e)] || 14, r = REACH[this.kind(e)], { view, rig } = this.ctx; if (!r) return km;
+    return Math.max(km, r * (.55 + .45 * (e.mag ?? .5)) * view.h / (2 * Math.tan(rig.fov * Math.PI / 360) * .24 * Math.min(view.w, view.h)));
+  }
 
   /** The frame nearest to `t` in memory. */
   frame(t = this.ctx.clock.t) { return this.d.nearest(t); }
@@ -223,20 +231,32 @@ class Words {
     return step > 1 ? all.filter((_, i) => i % step === 0) : all;
   }
 
-  /** Go to a moment: a little before it, above the place, then play into it. */
+  /** The town an event belongs to: its own, or the one that its title names, as long as that stands; -1 if there is none. */
+  town(e) {
+    if (e.site_uid >= 0) return e.site_uid; const c = this.cell(e); if (c < 0 || !e.title) return -1; const X = this.ctx.grid.xyz; let best = -1, bd = 9;
+    for (const u in this.d.sites) { const s = this.d.sites[u]; if (!s.name || !e.title.includes(s.name) || (s.founded_step ?? 0) > e.step || s.ended_step != null && s.ended_step < e.step) continue; const d = Math.hypot(...[0, 1, 2].map(k => X[c * 3 + k] - X[s.cell * 3 + k])); if (d < bd) { bd = d; best = +u; } }
+    return best;
+  }
+  /** Go to a moment: a little before it, above the place, then play into it and stop there. Who was playing already goes on. */
   goEvent(e, { play = true, fly = true, open = true } = {}) {
-    const { clock, bus, rig, grid } = this.ctx, cell = this.cell(e), km = this.height(e), mine = this.trip = {};
+    const { clock, bus, rig, grid } = this.ctx, cell = this.cell(e), { dir, km } = this.look(e), on = clock.playing && !this.trip?.until, mine = this.trip = {};
     const rate = 5 * Math.pow(.004, zoomOf(cell >= 0 && fly ? km : rig.height_km)) * clock.speed;
     clock.pause();
     clock.seek(play ? Math.max(0, e.step ? clock.frameOfStep(e.step) - clamp(rate * 3, .3, 4) : e.frame) : e.frame);
     if (open) bus.emit('select', { kind: 'event', id: e.id, quiet: true });
-    const start = () => { if (play && this.trip === mine) clock.play(); };
+    const start = () => { if (!play || this.trip !== mine) return; clock.play(); const t = e.step ? clock.frameOfStep(e.step) : e.frame; if (!on) mine.until = Math.min(clock.n - 1, Math.max(t + .05, Math.floor(t) + 1.1)); };
     if (cell < 0 || !fly) return start();
-    rig.flyTo({ dir: this.spot(e, km), height_km: km }).then(start);
+    rig.flyTo({ dir, height_km: km }).then(start);
   }
-  /** The hearth of the town where it happened when we look from close by, else the middle of the cell. */
-  spot(e, km) { const { rig, grid, home } = this.ctx, v = rig.focus.clone(); return km < 40 && e.site_uid >= 0 && home(e.site_uid, v) || grid.dir(this.cell(e), v); }
-  goPlace(e) { const km = this.height(e); if (this.cell(e) >= 0) this.ctx.rig.flyTo({ dir: this.spot(e, km), height_km: km }); }
+  /** Called while time runs: at the moment one came to see it stands still, and its sign plays over and over (layers/flows.js). */
+  arrive() { const { clock } = this.ctx, T = this.trip; if (!T?.until) return; if (!clock.playing) T.until = 0; else if (clock.t >= T.until) { clock.pause(); clock.seek(T.until); T.until = 0; } }
+  /** Where to look from: over the hearth of the town where it happened; and when it happened near a town that its title names, from where one sees both. */
+  look(e) {
+    const { rig, grid, home } = this.ctx, v = rig.focus.clone(), km = this.height(e); const c = this.cell(e), own = this.d.sites[e.site_uid]?.cell; if (e.site_uid >= 0 && (e.cell < 0 || own === e.cell) && home(e.site_uid, v)) return { dir: v, km };          // a raid is written under the town that set out, in the cell of the one that was struck
+    const u = c < 0 ? -1 : this.town(e); if (c >= 0) grid.dir(c, v); const at = v.clone(); if (u < 0 || !home(u, at)) return { dir: v, km };
+    const apart = Math.acos(clamp(at.dot(v), -1, 1)) * RADIUS_KM; if (apart > 90) return { dir: v, km }; return { dir: v.add(at).normalize(), km: Math.max(km, apart * 4) };
+  }
+  goPlace(e) { if (this.cell(e) >= 0) { const { dir, km } = this.look(e); this.ctx.rig.flyTo({ dir, height_km: km }); } }
   goSite(uid, km) { const { rig, home } = this.ctx, v = rig.focus.clone(); if (home(uid, v)) rig.flyTo({ dir: v, height_km: km }); else this.goCell(this.siteRow(uid)?.get('cell') ?? this.d.sites[uid]?.cell ?? -1, km); }
   goCell(cell, km) { const { rig, grid } = this.ctx; if (cell >= 0) rig.flyTo({ dir: grid.dir(cell, rig.focus.clone()), height_km: km }); }
 }

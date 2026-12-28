@@ -246,7 +246,7 @@ export function create(ctx) {
 
   return {
     update(v, dt) {
-      const now = performance.now(), t = clock.t;
+      w.arrive(); const now = performance.now(), t = clock.t;
       if (glide) { clock.seek(t + glide * dt); glide *= Math.exp(-dt * 4.5); if (Math.abs(glide) < .3) glide = 0; }
       const x = clock.n > 1 ? t / (clock.n - 1) * W : 0;
       if (Math.abs(x - headX) > .05) { headX = x; head.style.transform = `translateX(${x.toFixed(2)}px)`; }
