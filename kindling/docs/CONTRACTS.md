@@ -470,7 +470,8 @@ sea of the ground right there: draw at `groundRadius(up)`. No `K`. `at(plan, x, 
 - `streets`: `{pts: [[x, z, up, on]..], width, cat, kind: 'road' | 'lane' | 'path'}`: lines to draw as **one ribbon each**, rounded at the ends (region). The stretch to point k is there while the
   count of `cat` exceeds its `on`. A street of kind 'road' lies exactly on the last stretch of a real road between towns, so its paving simply covers the road that flows draws (same middle line, a little wider).
   `pts[0]` is the end nearer to the hearth and `on` never falls along a line. So at any count the streets hang together from the hearth outwards. Paths belong to a work (`cat` 2 to 5, or 7 for the pit); each begins on the bare
-  earth of its yard, 6 m from the middle, and goes the shortest way to the hearth, over the grass or on by what is trodden already. A street of the town comes together with the house at its end.
+  earth of its yard, 6 m from the middle, and goes the shortest way to the hearth, over the grass or on by what is trodden already. Its line goes on
+  under the street all the way to the hearth, so it never hangs on a road that has no house yet (`tests/picture/paths.mjs`). A street of the town comes together with the house at its end.
 - `idle`: like `items` (kinds `pile`, `stack`, `heap`): what lies in the middle of a yard as long as no machine is drawn there. *region* leaves it out where one is (`aside.js`). One or two more things at the edge of a yard are plain `items`.
 - `paint`: `[type, x, z, yaw, length, width, cat, index, seed, up, until]` for yards, squares, gardens (`green`), fields, pits. A field whose place is wanted by houses later is gone when the count of
   homes exceeds `until`; `plan.eaten[homes]` says how many are gone, to be added to the count of fields tilled.

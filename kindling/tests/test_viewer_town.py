@@ -67,3 +67,11 @@ def test_a_town_reads_well_from_above():
         pytest.skip("no recording at hand")
     r = subprocess.run(["node", ROOT / "tests/picture/town.mjs", ROOT / "runs/tot", "12"], capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
+
+
+def test_every_path_reaches_the_square():
+    # with one house as with ninety: no path begins in the meadow because the road it goes on by is not there yet
+    if not (ROOT / "runs/tot/manifest.json").exists() or not (ROOT / "runs/tot/sites.json").exists():
+        pytest.skip("no recording at hand")
+    r = subprocess.run(["node", ROOT / "tests/picture/paths.mjs", ROOT / "runs/tot", "12"], capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
