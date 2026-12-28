@@ -35,7 +35,7 @@ void main() {
       if (k >= 1.) { rel = there; h = hp; wet = wp; a.xyz = ap; b = bp; } else { rel = mix(rel, there, k); h = mix(h, hp, k); wet = mix(wet, wp, k); a.xyz = mix(a.xyz, ap, k); b = mix(b, bp, k); }
     }
   }
-  float cell = S.z * ${f(Math.PI / 4 / M / 32)} * (1. + k), s = .06;                                       // metres between points: what the groves were asked for
+  float cell = S.z * ${f(Math.PI / 4 / M / 32)} * (1. + k), s = .15;                                       // metres between points: what the groves were asked for
   vec4 len = vec4(3100., 1130., 410., 130.), am = vec4(.62, .56, .44, .30), gone = 1. - smoothstep(vec4(1.), vec4(3.), len / cell); s += dot(gone, am * am);
   vWood = vec4(a.z, sqrt(s), b); vSlope = a.xy; vLand = vec4(h, wet.x, cell, wet.y); vRel = rel; vHere = L.xyz + (rel - C.xyz) * ${f(1 / M)}; vFace = S.w; vAB = S.xy + position.xy / 32. * S.z;
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * (rel + (p.xyz / max(length(p.xyz), 1e-9) * .4 - D.xyz) * (position.z * L.w)), 1.);          // the skirt leans outwards, under the neighbour: one that is seen edge-on has no depth to speak of, and shone through rivers
@@ -115,17 +115,18 @@ void main() {
 
   // ---- woods: the very groves whose trees stand there (land/wood.js). The recorded share as it is, not frayed, because the trees ask for it so
   float forest = fieldUV(1, faceUV(d)).r, wood = woodCover(forest, vWood.x, vWood.y) * ground;
-  vec3 leaf = mix(vec3(.300,.405,.285), vec3(.430,.480,.290), sat(.45 + big * .7 + mid * .5));
-  leaf = mix(leaf, vec3(.225,.355,.320), smoothstep(12., 2., cool) * .70);                                                // needle woods of the cold
-  leaf = mix(leaf, vec3(.510,.515,.320), smoothstep(.42, .12, damp) * .60);                               // dry scrub
-  leaf = mix(leaf, vec3(.200,.370,.240), smoothstep(16., 26., temp) * smoothstep(.45, .8, damp) * .70);   // wet heat
-  leaf = mix(leaf, vec3(.640,.430,.250), smoothstep(11., 5., temp) * smoothstep(-6., 2., temp) * sat(.42 + big * 1.4 + mid * .7) * .8);      // turning
-  leaf = mix(leaf, vec3(.400,.390,.360), smoothstep(1., -10., temp) * .65);
+  // the colour is the mean of the trees one finds there (leafOf and needles in shaders/region.js), with the shade between them: broad ones, and needle trees where it is cold all the year
+  float spruce = smoothstep(.2, .8, abs(d.z) * 1.25 + h / 3800. - .36 + w2.w * .35 + w3.w * .25), lush_ = smoothstep(16., 26., temp) * smoothstep(.45, .8, damp);
+  vec3 broad = mix(vec3(.345,.420,.262), vec3(.395,.440,.270), sat(.45 + big * .7 + mid * .5)); broad = mix(broad, vec3(.245,.375,.245), lush_ * .6); broad = mix(broad, vec3(.440,.450,.285), smoothstep(.42, .12, damp) * .5);
+  broad = mix(broad, vec3(.600,.375,.205), smoothstep(11., 5., temp) * smoothstep(-6., 2., temp) * .80); broad = mix(broad, vec3(.385,.355,.325), smoothstep(1., -8., temp) * .8);
+  vec3 needle = mix(vec3(.245,.335,.250), vec3(.560,.440,.220), .24 * smoothstep(9., 4., temp) * smoothstep(-8., 0., temp)); needle = mix(needle, vec3(.300,.320,.300), smoothstep(-8., -25., temp) * .6);
+  vec3 leaf = mix(broad, needle, spruce);
   vec4 crown = wood > .02 && mpp < 60. ? wave(TURN * at, 131.) * .5 + wave(at * TURN, 53.) * .7 + (mpp < 13. ? wave(TURN * at.zxy, 23.) : vec4(0.)) : vec4(0.);          // tree tops, some 15 m apart
-  wood = mix(wood, smoothstep(.30, .70, wood + crown.w * .45), smoothstep(34., 12., mpp) * smoothstep(1.2, 3.5, mpp));                    // its edge is made of trees
+  wood = mix(wood, smoothstep(.12, .88, wood + crown.w * .34), smoothstep(15., 6., mpp) * smoothstep(1.2, 3.5, mpp));                    // its edge is made of trees, and none is ruled with a knife
   if (uMask == 3) { gl_FragColor = vec4(vec3(wood), 1.); return; }
   float floor_ = smoothstep(6., 1.6, mpp);                                                                // lower down the trees themselves stand there, on a dark floor
-  col = mix(col, leaf * (1. + crown.w * .42 + mid * .22 + small * .16) * mix(1., .92, floor_), wood * mix(.92, .70, floor_));
+  col = mix(col, leaf * (1. + crown.w * .42 + mid * .22 + small * .16) * mix(1., .92, floor_), wood * mix(mix(.86, .62, smoothstep(5., 24., mpp)), .76, floor_)  * mix(1.18, 1., smoothstep(.25, .7, ndv)));          // seen aslant the trees hide the ground between them
+           // from high up woodland is a quiet tint, not the loudest thing on the map
 
   // ---- standing on it: grass in clumps, dry patches, bare earth, the odd flower ----
   float turf = sat(log2(48. / mpp) / 6.) * ground;        // blades and clumps come evenly over many steps of coming closer, and round the very colour the land has from afar: where you arrive is what you aimed at
@@ -220,7 +221,8 @@ void main() {
   float nl = mix(dot(d, uSunDir), max(dot(d, uSunDir), .5), over), day = smoothstep(-.10, .20, nl), bold = mix(4.6, 2.4, smoothstep(160., 1.5, uEyeH));          // map relief is drawn bolder from afar
   vec3 G = slope * bold * mix(.10 * smoothstep(20., 200., uEyeH), 1., ground) + (T1 * (net.b - .5) + T2 * (net.a - .5)) * 1.1 * uHaveDye * (1. - near) * ground;
   if (uEyeH > 30.) G += noise(d * 13. + noise(d * 5.).xyz).xyz * .055 * smoothstep(30., 300., uEyeH);                       // the drape of the silk
-  G += ((w2.xyz * .06 + w3.xyz * .10 + w4.xyz * .13 + w5.xyz * .14) * (1. + snow * 1.1) + (w6.xyz * .15 + w7.xyz * .16 + w8.xyz * .13) * (1. - snow * .72)) * ground * (.5 + rock)          /* snow lies in long drifts and fills what is small */ + crown.xyz * wood * .55 * (1. - floor_) + (w7.xyz * .16 + (w1.xyz * .05 + w2.xyz * .06 + w3.xyz * .07 + w4.xyz * .08 + w5.xyz * .08 + w6.xyz * .07) * (1. + ice * 1.2)) * (1. - ground);
+  float plain = mix(.5, 1., max(snow, rock));                                                              // sand is smoother than snow and rock, or a desert looks like a leopard's skin
+  G += ((w2.xyz * .06 + w3.xyz * .10 + w4.xyz * .13 + w5.xyz * .14 * plain) * (1. + snow * 1.1) + (w6.xyz * .15 * plain + w7.xyz * .16 + w8.xyz * .13) * (1. - snow * .72)) * ground * (.5 + rock)          /* snow lies in long drifts and fills what is small */ + crown.xyz * wood * .55 * (1. - floor_) + (w7.xyz * .16 + (w1.xyz * .05 + w2.xyz * .06 + w3.xyz * .07 + w4.xyz * .08 + w5.xyz * .08 + w6.xyz * .07) * (1. + ice * 1.2)) * (1. - ground);
   // woods stand up from the ground like stitches on silk: lit on one side, a shadow on the other
   { vec3 dx = dFdx(vRel), dy = dFdy(vRel), r1 = cross(dy, d), r2 = cross(d, dx); float det = dot(dx, r1); vec3 up = (r1 * clamp(dFdx(wood), -.6, .6) + r2 * clamp(dFdy(wood), -.6, .6)) / (abs(det) < fw * fw * .02 ? 1e9 : det) * max(${f(14 * M)}, fw * .55) * (1. - floor_) * smoothstep(620., 120., mpp) * mix(.40, 1., smoothstep(15., 70., mpp)); up /= 1. + length(up) * .8; G += up * (dot(up, lampDir(d)) < 0. ? .55 : 1.); }
   G -= d * dot(G, d); G /= 1. + length(G) * .72; vec3 N = normalize(d - G), lamp = lampDir(d);
@@ -241,7 +243,7 @@ void main() {
   { vec3 o = max(c - .76, 0.); c = c - o + .21 * (1. - exp(-o / .21)); }                          // the brightest folds bend towards white instead of being cut off there
 
   // ---- night: the same cloth by starlight, and a glow over the towns
-  float dark = 1. - day; c = mix(starlight(col, lit) * (1. + snow * .5) * mix(1.22, 1., ground), c, day);          // the sea shines a little under the moon: a coast is to be seen at night
+  float dark = 1. - day; c = mix(starlight(col, lit) * (1. + snow * .5) * mix(1.22, 1., ground) * mix(vec3(1.), vec3(.88,.82,.69), max(ice, snow * ground)), c, day);          // white by moonlight is grey-blue, not violet;          // the sea shines a little under the moon: a coast is to be seen at night
   float ppl = F2.g * uHaveDye, pw = F2.b; vec3 ember = mix(vec3(1.,.44,.15), vec3(1.,.80,.46), smoothstep(.25, .75, pw));
   vec3 lights = ember * (pow(net.r, 6.) * (1.5 + .6 * pw) + net.r * net.r * net.r * .10 + dye.a * dye.a * .02) * ground;
   c += lights * dark * (1. - over * .7) * uNightGlow * smoothstep(3., 60., uEyeH);                 // closer than this, houses have their own windows

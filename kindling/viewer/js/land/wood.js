@@ -10,7 +10,7 @@ export const TREES = 32768;                                    // places for tre
 /** The noise of the groves, about -2..2 around 0, without what is finer than `scale` metres. */
 export function grove(x, y, z, scale = 0) { let s = 0; for (let i = 0; i < 4; i++) { const l = OCT[i][0], g = scale > 0 ? smooth(1, 3, l / scale) : 1; if (g <= 0) break; s += g * OCT[i][1] * noise(x * K / l + 31 * i, y * K / l + 7, z * K / l - 13 * i); } return s * SPREAD; }
 /** How soft the edge of a grove is when only things of `scale` metres are seen: pass it to `cover`. */
-export function soft(scale = 0) { let s = .06; if (scale > 0) for (const [l, a] of OCT) { const g = 1 - smooth(1, 3, l / scale); s += g * a * a; } return Math.sqrt(s); }
+export function soft(scale = 0) { let s = .15; if (scale > 0) for (const [l, a] of OCT) { const g = 1 - smooth(1, 3, l / scale); s += g * a * a; } return Math.sqrt(s); }
 /** Share of the ground under trees where the recording says `forest` (0..1) and the groves' noise is n. */
 export function cover(forest, n, softness) { if (forest <= 0) return 0; const s = 2 * Math.sin(Math.asin(clamp(forest, .001, .999) * 2 - 1) / 3), d = (2 * s / Math.sqrt(1 - s * s) - n) / softness, q = d / Math.sqrt(4 + d * d); return .5 + q * (.75 - .25 * q * q); }
 /** The same for shaders: grove noise from a tile's blue channel is n = (b * 255. - 128.) / 42. */
@@ -24,15 +24,27 @@ const v = new Float64Array(3);
  *  They stand on dry ground; keep them off roads, houses and fields yourself. The same trees whatever else is asked, and for all
  *  time: a tree is there when the forest at its place (grid.sample of the recorded share, 0..1) is above its `least`.
  *  -> {n, dir: x y z.., up: m, least, size: 0..1 for its height and turn, id}. In the order in which to leave them out: the
- *  first tenth of the list is the same wood with a tenth of its trees. */
-export function trees(land, face, level, i, j) {
+ *  first tenth of the list is the same wood with a tenth of its trees. young: with `young`, {n, dir, up, least, size} of the two younger
+ *  trees beside each place k, at k * 2 and k * 2 + 1 (least 9: none, too near the water), or a closed wood would be a park. */
+export function trees(land, face, level, i, j, young = false) {
   const N = TREES, side = N >> level, near = soft(0), out = []; let W = land.waterNear;
   for (let y = j * side; y < (j + 1) * side; y++) for (let x = i * side; x < (i + 1) * side; x++) {
     dirs(face, -1 + (x + .5 + (hash(x, y, face * 4 + 1) - .5) * .8) * 2 / N, -1 + (y + .5 + (hash(x, y, face * 4 + 2) - .5) * .8) * 2 / N, v); const X = v[0], Y = v[1], Z = v[2], from = least(grove(X, Y, Z), hash(x, y, face * 4 + 3), near); if (from > .985) continue;
     W = land.water(X, Y, Z, W); if (W.kind || W.bank < 2.5) continue; out.push([hash(x, y, face * 4 + 5), X, Y, Z, W.height, from, hash(x, y, face * 4 + 4), (face * N + y) * N + x]);
   }
   out.sort((a, b) => a[0] - b[0] || a[7] - b[7]); const n = out.length, t = { face, level, i, j, n, dir: new Float64Array(n * 3), up: new Float32Array(n), least: new Float32Array(n), size: new Float32Array(n), id: new Float64Array(n) };
-  out.forEach((o, k) => { t.dir[k * 3] = o[1]; t.dir[k * 3 + 1] = o[2]; t.dir[k * 3 + 2] = o[3]; t.up[k] = o[4]; t.least[k] = o[5]; t.size[k] = o[6]; t.id[k] = o[7]; }); return t;
+  out.forEach((o, k) => { t.dir[k * 3] = o[1]; t.dir[k * 3 + 1] = o[2]; t.dir[k * 3 + 2] = o[3]; t.up[k] = o[4]; t.least[k] = o[5]; t.size[k] = o[6]; t.id[k] = o[7]; }); if (young) t.young = younger(land, t); return t;
+}
+function younger(land, t) {
+  const n = t.n * 2, m = { n, dir: new Float64Array(n * 3), up: new Float32Array(n), least: new Float32Array(n).fill(9), size: new Float32Array(n) }; let W = land.waterNear;
+  for (let k = 0; k < t.n; k++) {
+    const x = t.dir[k * 3], y = t.dir[k * 3 + 1], z = t.dir[k * 3 + 2], id = t.id[k], i = id % 32768, j = Math.floor(id / 32768) | 0, turn = hash(i, j, 51) * 6.2832, l = Math.sqrt(x * x + y * y) || 1e-9;
+    for (let q = 0; q < 2; q++) {
+      const o = k * 2 + q, a = turn + q * (2.2 + 1.6 * hash(i, j, 52)), r = (5 + 2.6 * hash(i, j, 53 + q)) / K, e = Math.cos(a) * r, g = Math.sin(a) * r; let X = x - y / l * e - z * x / l * g, Y = y + x / l * e - z * y / l * g, Z = z + l * g; const f = 1 / Math.sqrt(X * X + Y * Y + Z * Z); X *= f; Y *= f; Z *= f;
+      W = land.water(X, Y, Z, W); if (W.kind || W.bank < 7) continue; m.dir[o * 3] = X; m.dir[o * 3 + 1] = Y; m.dir[o * 3 + 2] = Z; m.up[o] = W.height; m.size[o] = .02 + .5 * hash(i, j, 55 + q) * (.4 + .6 * t.size[k]); m.least[o] = Math.min(.99, t.least[k] + .01 + .05 * hash(i, j, 57 + q));
+    }
+  }
+  return m;
 }
 
 /** The fields of a town, nearest first: {dir, along (unit vector of the furrows), length, width, up, id}, in blocks that lie by

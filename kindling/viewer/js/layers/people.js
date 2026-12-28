@@ -143,11 +143,12 @@ export function create(ctx) {
   /** Nudge a goal out of buildings, machines and water. */
   function settle(g, p) {
     spot[0] = g.x; spot[1] = g.z; site.clear(spot, walls, .5); g.x = spot[0]; g.z = spot[1]; if (!crowded(p, g.x, g.z)) return;
-    for (let n = 1; n < 28; n++) { const a = n * 2.4 + p.seed * 6, d = .45 + .45 * Math.sqrt(n), x = g.x + Math.sin(a) * d, z = g.z + Math.cos(a) * d; if (crowded(p, x, z)) continue; spot[0] = x; spot[1] = z; site.clear(spot, walls, .5); if (span3(spot[0] - x, spot[1] - z) > .01) continue; g.x = x; g.z = z; return; }
+    for (let n = 1; n < 90; n++) { const a = n * 2.4 + p.seed * 6, d = .45 + .45 * Math.sqrt(n), x = g.x + Math.sin(a) * d, z = g.z + Math.cos(a) * d; if (crowded(p, x, z)) continue; spot[0] = x; spot[1] = z; site.clear(spot, walls, .5); if (span3(spot[0] - x, spot[1] - z) > .01) continue; g.x = x; g.z = z; return; }
   }
+  const ring = [0, 0];
   /** Does somebody else stand there, or will before long? */
   function crowded(p, x, z) {
-    for (const s of seats) if (s.who && s.who !== p && s.s.kind !== 'capstan' && span3(s.x - x, s.z - z) < APART) return true;
+    for (const s of seats) if (s.who && s.who !== p) if (s.s.kind !== 'capstan') { if (span3(s.x - x, s.z - z) < APART) return true; } else { const c = turn(s.m, s.s.centre[0], s.s.centre[2], ring); if (span3(c[0] - x, c[1] - z) < Math.max(s.s.r, .4) + APART) return true; }          // they walk all the way round
     for (const o of folk) if (o !== p && !o.fresh && o.goal.act !== 'home' && !o.seat && (span3(o.goal.x - x, o.goal.z - z) < APART || o.path && span3(o.x - x, o.z - z) < APART)) return true; return false;
   }
   /** Put p somewhere on the way it is about to go, u (0..1) of its length along, or the next free place after that. */

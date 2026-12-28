@@ -29,7 +29,7 @@ import { conditions, sortOf } from '../machine/compile.js';
 import { makeLooks, dye } from '../machine/looks.js';
 import { soil, drive } from '../machine/show.js';
 import { Site, PLACE, MANY, wanted as listed, copies } from '../machine/site.js';
-import { plan as docked } from '../machine/pit.js';
+import { plan as docked, lip } from '../machine/pit.js';
 export { GIRTH } from '../machine/site.js';
 
 const TIER = [
@@ -118,7 +118,7 @@ export function create(ctx) {
         if (await rest()) return; part = yard.mesh(group, m.mesh, ROWS); part.design = L.design; part.mode = mode; part.m = m; part.all = []; parts.push(part);
       }
       if (await rest()) return; while (!free.length) { await new Promise(requestAnimationFrame); if (stop()) return; sweep(); }
-      const it = frame(L, part, s, k); if (it.dock) { const here = site, g = await digging(it.dock, (x, z) => here.exact(it.x + it.c * x + it.s * z, it.z + it.c * z - it.s * x) - it.y, T.detail, rest); if (stop()) return; it.pit = yard.mesh(group, g, 1); }
+      const it = frame(L, part, s, k); if (it.dock) { const here = site, g = await digging(it.dock, (x, z) => here.exact(it.x + it.c * x + it.s * z, it.z + it.c * z - it.s * x) - it.y, T.detail, rest); if (stop()) return; it.pit = yard.mesh(group, g, 1); edge(it, here); }
       it.row = free.pop(); it.T = L.n * 7.7 + L.design.id * .37; machines.push(it); part.all.push(it); refill(part); smoke(); dress(it);
       W.epoch = ++epoch; if (await rest()) return;
     }
@@ -136,6 +136,12 @@ export function create(ctx) {
       let y = -1e9; for (let i = 0; i < 9; i++) y = Math.max(y, site.exact(s.x + (i % 3 - 1) * it.flat * .7, s.z + (Math.floor(i / 3) - 1) * it.flat * .7)); it.y = y + .04;
     }
     it.r = Math.hypot(m.core.hi[0] - m.core.lo[0], m.core.hi[2] - m.core.lo[2]) / 2 * .92 + .2; it.c = Math.cos(it.yaw); it.s = Math.sin(it.yaw); it.at0 = site.exact(it.cx, it.cz); it.lights = m.lights.map(l => ({ ...l, of: it, near: 0 })); return it;
+  }
+  /** The lip of a dock goes where the dock goes. */
+  function edge(it, here) {
+    const at = (x, z) => [it.x + it.c * x + it.s * z, it.z + it.c * z - it.s * x], p = it.pit, m = lip(it.dock, (x, z) => here.exact(...at(x, z)) - it.y), l = yard.mesh(p.mesh, m, 1), { count, dispose } = p;
+    l.geo.setAttribute('iPlace', p.place); l.geo.setAttribute('iMisc', p.misc); p.count = n => { count(n); l.count(n); }; p.dispose = () => { l.dispose(); dispose.call(p); };
+    const drawn = (x, z) => { const [a, b] = at(x, z), q = here.at(a, b); return here.rise(ctx.globe.up(q[0], q[1], q[2]), a, b) - it.y; }; p.fit = () => { if (ctx.globe?.up && m.fit(drawn)) l.geo.attributes.position.needsUpdate = true; };
   }
   /** What lies inside the docks is left out of the ground. */
   const rel = new THREE.Vector3(), along = new THREE.Vector3(), over = new THREE.Vector3();
@@ -225,7 +231,7 @@ export function create(ctx) {
         drive(puffs, m.rows, m.m, m.T, time + m.row * 3.1, m.fast * t, m.fire * t, m.frost, dark);
         for (const l of m.lights) { if (l.torch && dark < .02) continue; l.near = Math.hypot(m.x - W.focus[0], m.z - W.focus[2]); order.push(l); }
       }
-      if (gone) sweep(); B.send(); holes();
+      if (gone) sweep(); B.send(); holes(); if (still()) { for (const m of machines) m.pit?.fit?.(); } else if (machines.length) machines[tick % machines.length].pit?.fit?.();
       order.sort(byNear); const n = Math.min(order.length, T.lamps);
       for (let i = 0; i < n; i++) { const l = order[i], m = l.of, q = lamps[i]; q.x = m.x + m.c * l.at[0] + m.s * l.at[2]; q.y = m.y + l.at[1]; q.z = m.z + m.c * l.at[2] - m.s * l.at[0]; q.power = l.power * (l.torch ? dark : m.fire) * 1.6 * m.there; }
       yard.fires(lamps, n, time);

@@ -444,7 +444,8 @@ height; nothing grows with the camera. The colour of woods from afar is the glob
 - **What is seen from where.** Which trees, houses and bridges there are never depends on the quality, only how they are drawn: houses stand up to 3.6 km from the eye (farther on better phones) and dissolve into their painted
   roofs from 2.3 km; trees stand up to 1.9 km from the eye (3.2 km on the best) and go over to painted crowns, all of them, until a crown is some two pixels wide: each fades by itself between 2.7 and 7.5 km (`seenTo` in
   `shaders/region.js`), and the ground's own colour of woods goes on alone. Bridges go between 4.8 and 7.5 km. The cloth is there from 190 km, in full from 80 km.
-- **Woods.** At every place of `source.trees` stand one grown tree and, within 8 m, two younger ones, or a closed wood would be a park. For each square a row for each of them goes to the graphics chip once and
+- **Woods.** At every place of `source.trees` stand one grown tree and, within 8 m, two younger ones, or a closed wood would be a park. The younger ones come from the land's worker too, on its exact ground: `source.trees(face, 9, i, j, urgency, true)` gives them as
+  `young`, asked for only near the eye (each look at the water costs time). How many tufts and stones there are is the same on every device. For each square a row for each of them goes to the graphics chip once and
   is worked out again only when its towns, its own stretches of road or its forest changed; what stands near the eye is gathered anew as the camera moves. A square whose neighbour is not there yet thins out towards it.
   Needle or broad is decided by latitude and height (`needles` in `shaders/region.js`), never by the hour; broad trees and larches turn in autumn. Whoever paints woods from afar should use the same share and the mean of `leafOf`.
 - **Snow** on fields, yards and the worn ground of towns is the ground's own: where it lies the paint goes, down to faint furrows.
@@ -491,9 +492,10 @@ I draw, and answer the probe for: `machine`, `person`. A machine is as big as th
 - **No far version is needed from anybody.** The real machines of the town nearest to the focus are drawn from where five metres are 2.6 px, whole from 4.4 px, and people from 1.5 px tall, whole from 2.6 px;
   they come in dissolving pixel by pixel over a factor of 1.5 in distance, at the place and size they keep. Please draw no stand-in for the machine itself: the sheds, mills and furnaces beside it are yours.
 - **Where**: the places `works[cat]` of the town's plan (`source.town`; without it a stand-in of my own, `Site.yard`). I ask for a circle of 8 m (`r`) with nothing in it: no paint thicker than a tint, no house, tree, bush or street.
+- **How many**: the same on every device. For k machines of one design min(3, ceil(log2(k + 1))) are shown (`copies` in `machine/site.js`; region.js sets up as many yards), at most `MANY` in a town, and the same people.
 - **Water machines stand in a dock**: a cutting in the bank, open to the river, so that the river itself runs under their wheels (these reach to the bottom of the frame, .3 m below the water). The
   machine stands on a boarded floor kept dry by planks, 3 to 4 m below the grass. While a dock is there I give the globe's mesh a copy of its own material that leaves out every point of the ground
-  within a dock's outline (`Cut` in `machine/shade.js`). For this to work:
+  within a dock's outline (`Cut` in `machine/shade.js`). `plan.docks` lists them. From afar the ground is drawn coarser and may lie above the walls: a lip of earth on them (`lip` in `machine/pit.js`) is kept as high as `ctx.globe.up`. For this to work:
   - *globe*: the mesh of the ground keeps the name 'ground', and its fragment shader an `in vec3 vRel` (the place from the eye) and one last `void main() {`. If that changes the docks fill with grass. A copy made of the material at another time than the start must share the same uniforms.
   - *region*: nothing flat may be drawn over the pit after the ground. With the ground cloth inside the globe's own shader that is so already.
   - *town*: `works[2]`: I take the nearest stretch of bank and put the dock there: 9 m along the river to each side and 11 m back from the water's edge must be free of houses, streets, trees, boats and jetties. The place itself

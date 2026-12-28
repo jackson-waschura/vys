@@ -18,7 +18,7 @@ export class Work {
   adopt(q) { this.take(Land.from(this.gridOf(q.n), q.pack), q.version); }
   // null: of a land no longer here. The page has the newer one by now and asks again
   tile(q) { return this.has(q.version)?.tile(q.face, q.level, q.i, q.j, q.n) || null; }
-  trees(q) { const L = this.has(q.version); return L ? trees(L, q.face, q.level, q.i, q.j) : null; }
+  trees(q) { const L = this.has(q.version); return L ? trees(L, q.face, q.level, q.i, q.j, q.young) : null; }
   *way(q) { return yield* this.roads.walk(q.a, q.b); }
   *fields(q) { const ways = []; for (const b of q.to) { const w = yield* this.roads.walk(q.seat, b); if (w) ways.push(w); } return fields(this.land, this.land.seat(q.seat), { ways, most: q.most }); }
   /** The plan of a town: town.js. */

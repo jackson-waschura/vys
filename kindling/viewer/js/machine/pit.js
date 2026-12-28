@@ -76,5 +76,17 @@ export function dock(d, ground, detail = 1) {
   k.bakeShade((x, y, z) => { const q = z * s, g = Math.min(ground(Math.min(xe, Math.max(xs, x)), z) - y, 3); if (g <= 0) return 0; const a = Math.min(q + back, Math.min(x - xs, xe - x) + (q > qa ? f(q) : 0)); return Math.min(1, Math.max(0, .42 * Math.exp(-Math.max(0, a) * 1.1) * Math.min(1, g) + .06 * g)); });
   return k.done();
 }
+/** A lip of earth on the walls of a dock. From farther off the ground is drawn coarser and may lie above their tops: between the two one would see the sky under
+ *  the planet. `fit` raises the lip to the ground as it is drawn, and returns whether anything changed. ground: as for `dock`. */
+export function lip(d, ground) {
+  const k = new Kit(1), { s, xs, xe, back, qa, out, flare } = d, C = [[xe + flare, out], [xe, qa], [xe, -back], [xs, -back], [xs, qa], [xs - flare, out], [xe + flare, out]]; k.mat = X.earth; k.seed = 0;
+  for (let c = 1; c < C.length; c++) {
+    const a = C[c - 1], b = C[c], L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.ceil(L / 1.2)), nx = (b[1] - a[1]) / L, nz = -(b[0] - a[0]) / L * s;
+    for (let i = 0; i < n; i++) { const v = [[i, 0], [i + 1, 0], [i + 1, 1], [i, 1]].map(([j, up]) => { const x = a[0] + (b[0] - a[0]) * j / n, z = (a[1] + (b[1] - a[1]) * j / n) * s; return k.v(x, ground(x, z) + up, z, nx, 0, nz, j * L / n, up, 0, 0); }); k.quad(...v); }
+  }
+  const m = k.done(), low = new Float32Array(m.n); for (let i = 0; i < m.n; i++) low[i] = ground(m.pos[i * 3], m.pos[i * 3 + 2]);
+  m.fit = drawn => { let changed = false; for (let i = 0; i < m.n; i++) { const o = i * 3, y = i % 4 < 2 ? low[i] - .02 : low[i] + Math.min(6, Math.max(0, (drawn(m.pos[o], m.pos[o + 2]) || low[i]) - low[i] + .12)); if (Math.abs(m.pos[o + 1] - y) > .02) { m.pos[o + 1] = y; changed = true; } } return changed; };
+  return m;
+}
 /** Heights between the points of such a grid. */
 export const over = (d, { N, x0, q0, W, L, g }) => (x, z) => { const a = Math.min(N - 1.001, Math.max(0, (x - x0) / W * (N - 1))), b = Math.min(N - 1.001, Math.max(0, (z * d.s - q0) / L * (N - 1))), i = a | 0, j = b | 0, u = a - i, w = b - j; return (g[j * N + i] * (1 - u) + g[j * N + i + 1] * u) * (1 - w) + (g[j * N + N + i] * (1 - u) + g[j * N + N + i + 1] * u) * w; };

@@ -6,6 +6,7 @@ import { FIELD_GLSL } from '../textures.js';
 import { NOISE_GLSL, LIGHT_GLSL } from './globe-common.js';
 import { CLOTH_GLSL } from '../paint.js';
 import { FADE_GLSL } from './fade.js';
+import { ASIDE_GLSL } from '../aside.js';
 
 const f = x => x.toExponential(9);
 const MATH = /* glsl */`
@@ -24,10 +25,10 @@ const vec3 SNOW = vec3(.940,.945,.950), EARTH = vec3(.705,.603,.468);`;
 
 /** One row per town in uSite; see `state()` in layers/region.js for the columns. */
 const SITE_GLSL = /* glsl */`
-uniform highp sampler2D uSite; uniform float uTime;
+uniform highp sampler2D uSite; uniform float uTime;${ASIDE_GLSL}
 struct Town { vec3 at, X, Y, Z, hi, lo; float show, up, worn; vec4 n0, n1, folk, a, b, c, d; };
 Town town(float slot) {
-  int s = int(slot + .5); Town t;
+  int s = int(slot + .5); Town t; slotOf = float(s);
   vec4 v = texelFetch(uSite, ivec2(0, s), 0); t.at = v.xyz; t.show = v.w;
   v = texelFetch(uSite, ivec2(1, s), 0); t.X = v.xyz; t.up = v.w;
   v = texelFetch(uSite, ivec2(2, s), 0); t.Y = v.xyz; t.worn = v.w; t.Z = cross(t.X, t.Y);
@@ -42,7 +43,7 @@ float countOf(Town t, float cat) { int c = int(cat + .1); return c < 4 ? t.n0[c]
 vec3 stand(Town t, vec2 xz, float up, float h) { vec3 o = (t.X * xz.x + t.Z * xz.y) * M; float c = dot(o, o) * .5; return t.at + o * (1. - c) + t.Y * ((up * RELIEF + h) * M - c); }
 /** x: how much of it stands (0..1), y: how much of a ruin it is. */
 vec2 standing(Town t, float cat, float idx, float seed) {
-  float n = countOf(t, cat), alive = sat(n - idx), was = sat(n * t.a.x - idx);
+  float n = countOf(t, cat), alive = sat(n - idx) * idleOf(cat, idx), was = sat(n * t.a.x - idx);
   float hurt = step(fract(seed * 17.3), t.c.z) * alive;
   float ruin = max(was * (1. - alive), hurt);
   if (fract(cat) > .1) return vec2(alive * (1. - hurt), 0.);
@@ -58,11 +59,11 @@ in vec4 aA, aB, aC;           // x z yaw slot | size height category index | see
 in vec4 aPart;`;
 
 export const BUILD_VERT = `${VMATH}${SITE_GLSL}${BUILD_ATTR}
-out vec3 vRel, vN, vD, vObj; flat out vec3 vFolk; flat out vec4 vS, vT; out vec4 vP; flat out float vPart; flat out float vOpen, vFade; uniform vec4 uLook; uniform float uStand;     // uLook: the point looked at, relative to the eye, and whether that is close; uStand: metres from the eye where houses are but paint
+out vec3 vRel, vN, vD, vObj; flat out vec3 vFolk; flat out vec4 vS, vT; out vec4 vP; flat out float vPart; flat out float vFade; uniform float uStand;     // uStand: metres from the eye where houses are but paint
 void main() {
   Town t = town(aA.w);
   vec2 st = standing(t, aB.z, aB.w, aC.x);
-  float vis = st.x; vFade = (1. - smoothstep(uStand * .64, uStand, away(t, aA.xy))) * t.show;
+  float vis = st.x; vFade = (1. - smoothstep(uStand * .64, uStand, away(t, aA.xy))) * t.show * (1. - goneOf(aB.z, aB.w));                 // a house between the eye and what it looks at goes as a whole
   if (vis <= .002 || vFade <= 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float part = aPart.x, pivot = aPart.w; vec3 p = position, n = normal;
   if (pivot > 0.) {
@@ -83,8 +84,6 @@ void main() {
   float cy = cos(aA.z), sy = sin(aA.z); mat2 yaw = mat2(cy, -sy, sy, cy);
   p.xz = yaw * p.xz; n.xz = yaw * n.xz;
   vec3 up = t.Y, rel = stand(t, aA.xy, aC.y, 0.) + (t.X * p.x + t.Z * p.z + up * p.y) * M;
-  // a house between the eye and what it looks at is cut down to its walls, as in a doll's house
-  { vec3 mid = stand(t, aA.xy, aC.y, 2.5); float L = length(uLook.xyz), along = dot(mid, uLook.xyz) / L, side = length(mid - uLook.xyz * (along / L)) / M; vOpen = uLook.w * smoothstep(.97, .86, (along / M + aC.z * aB.x * .7) / (L / M)) * smoothstep(aC.z * aB.x + 5.5, aC.z * aB.x + 1.5, side) * step(aB.z, 5.5); }
   vRel = rel; vN = t.X * n.x + t.Z * n.z + up * n.y; vD = up; vObj = position; vFolk = t.folk.rgb;
   vPart = part; vP = vec4(aPart.yz, high, n.y);
   vS = vec4(aC.x, st.y, t.folk.w, t.b.z); vT = vec4(t.a.z, t.c.w, t.b.x, t.a.y);
@@ -95,9 +94,6 @@ export const BUILD_FRAG = `precision highp float;
 ${MATH}${LIGHT_GLSL}${COLOURS}${FADE_GLSL}
 uniform float uTime, uPxM, uAlone;
 in vec3 vRel, vN, vD, vObj; flat in vec3 vFolk; flat in vec4 vS, vT; in vec4 vP; flat in float vPart;
-#ifdef OPENS
-flat in float vOpen;
-#endif
 #ifdef FADES
 flat in float vFade;
 #endif
@@ -107,9 +103,6 @@ void main() {
   there = thinned(vFade);
 #endif
   if (uAlone > .5) { gl_FragColor = vec4(vec3(1.), there); return; }
-#ifdef OPENS
-  if (vOpen > .02 && vP.z > 1.1 + 1.2 * fract(sin(dot(floor(vObj.xz * 1.3), vec2(12.9, 78.2))) * 437.5) * .5 && vOpen > fract(52.9829 * fract(dot(floor(gl_FragCoord.xy), vec2(.06711, .00584))))) discard;
-#endif
   int part = int(vPart + .5); float seed = vS.x, ruin = vS.y, wealth = vT.x, near = smoothstep(.25, .06, length(vRel) * uPxM);   // metres per pixel
   vec3 N = normalize(vN), col; vec3 emit = vec3(0.); float ao = mix(.62, 1., smoothstep(-.2, 2.6, vP.z)), day = dayAt(vD), dark = 1. - day;
   vec3 plaster = mix(vec3(.88,.80,.69), vec3(.78,.66,.53), fract(seed * 7.)), timber = mix(vec3(.47,.35,.26), vec3(.36,.27,.22), fract(seed * 3.));
@@ -184,7 +177,7 @@ out vec2 vQ; flat out vec3 vFolk; flat out vec4 vI, vB, vC; flat out vec2 vSize;
 void main() {
   Town t = town(aA.w); float type = aC.z, n = countOf(t, aB.z), alive = sat(n - aB.w), was = sat(n * t.a.x - aB.w);
   float vis = max(alive, was * (1. - t.a.y)) * t.show * (1. - sat(t.n0.x - aC.y));
-  vec2 size = aB.xy; if (type > 4.5) { size = vec2(t.b.w * 2.5 + 40.); vis = t.worn * t.show; } if (uOnly > -.5 && abs(uOnly - aC.w) > .1) vis = 0.;
+  vec2 size = aB.xy; if (type > 4.5) { size = vec2(t.b.w * 3.4 + 60.); vis = t.worn * t.show; } if (uOnly > -.5 && abs(uOnly - aC.w) > .1) vis = 0.;
   if (vis <= .003) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float cy = cos(aA.z), sy = sin(aA.z); vec2 q = position.xy * (size + uTexel * 2.);
   vQ = q; vSize = size; vPx = max(uTexel, uFine); vFolk = t.folk.rgb; vI = vec4(aC.x, type, vis, was * (1. - alive)); vB = t.b; vC = vec4(t.c.xy, t.d.z, t.c.w);
@@ -225,7 +218,9 @@ void main() {
     col = mix(col, vec3(.30,.40,.42), smoothstep(.24, .16, r) * smoothstep(.2, .5, vC.y));
   } else if (type == 5) {
     // ground that many feet have worn: the town's own tint from far off
-    vec2 w = vec2(noise(vec3(q * .011, seed * 9.)).w, noise(vec3(q * .031, seed * 5.)).w); float r = length(q / h) + w.x * .34 + w.y * .16; a = smoothstep(1., .25, r) * mix(.44, .74, smoothstep(1.2, 6., px)) * (1. + n2 * .3 * smoothstep(3., 1., px)); col = mix(EARTH, vFolk, .10) * (.97 + w.y * .10);
+    // from afar the same with a clear rim, in the clearing that the town has eaten into the wood
+    vec2 w = vec2(noise(vec3(q * .011, seed * 9.)).w, noise(vec3(q * .031, seed * 5.)).w); float r = length(q / h) + w.x * .26 + w.y * .12, far = smoothstep(1.5, 6., px), core = smoothstep(.70, mix(.18, .50, far), r) * mix(.44, .90, far) * (1. + n2 * .3 * smoothstep(3., 1., px));
+    float open = smoothstep(1., mix(.55, .80, far), r) * mix(.10, .62, far) * smoothstep(.12, .40, vC.y); a = max(core, open); col = mix(vec3(.60,.62,.40), mix(EARTH * mix(1., 1.13, far), vFolk, .10), sat(core / max(a, .01))) * (.97 + w.y * .10);
   } else { a = smoothstep(0., 4., edge) * .5; col = vec3(.55,.62,.38); }
   float white = smoothstep(.40, .60, vB.z + n * .07 + n2 * .03); if (type == 1) white *= .6; if (type == 5) white *= .5;                       // trodden snow is no longer white: so a town is found in winter too
   // snow is the ground's own: where it lies the paint goes, down to faint furrows and trodden ways. White of its own beside another white looked like sheets of paper
@@ -239,9 +234,9 @@ void main() {
 /** Streets: one ribbon, piece after piece, mitred where two pieces meet and round at both ends. */
 export const STREET_VERT = `${CLOTH}
 in vec4 aA, aB, aC, aV;       // from x z, to x z | mitres there, 1 = across | slot width category index | metres along, there and here, seed, ends (1 begins, 2 ends, + 4 x (1 + index of the next piece): it ends here until that is there)
-out vec3 vQ; flat out vec4 vI; flat out vec4 vB;
+out vec3 vQ; flat out vec4 vI; flat out vec4 vB; flat out float vRun;
 void main() {
-  Town t = town(aC.x); float n = countOf(t, aC.z), alive = sat(n - aC.w), was = sat(n * t.a.x - aC.w), vis = max(alive, was * (1. - t.a.y)) * t.show;
+  Town t = town(aC.x); vRun = min(aV.y - aV.x, 8.); float n = countOf(t, aC.z), alive = sat(n - aC.w), was = sat(n * t.a.x - aC.w), vis = max(alive, was * (1. - t.a.y)) * t.show;
   if (vis <= .003 || uOnly > -.5 && abs(uOnly - 5.) > .1) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float half_ = aC.y * .5, seen = max(half_, uTexel * .6), out_ = seen * 1.3 + uTexel, e = position.x + .5; vec2 a = aA.xy, b = aA.zw, d = normalize(b - a + 1e-5);
   float first = step(.5, mod(aV.w, 2.)), last = max(step(1.5, mod(aV.w, 4.)), step(3.5, aV.w) * step(max(n, n * t.a.x) - floor(aV.w / 4.) + 1., .5)), past = (e < .5 ? -first : last) * out_;
@@ -250,10 +245,11 @@ void main() {
   gl_Position = lie(t, p);
 }`;
 export const STREET_FRAG = `precision highp float; ${NOISE_GLSL}${MATH}${COLOURS}${LAY}
-in vec3 vQ; flat in vec4 vI; flat in vec4 vB;
+in vec3 vQ; flat in vec4 vI; flat in vec4 vB; flat in float vRun;
 void main() {
+  float half_ = vI.x * mix(.42, 1., smoothstep(-1., vRun, vI.w - vQ.y));                              // a street runs out narrow, as the last feet leave it
   float past = max(max(vI.z - vQ.y, vQ.y - vI.w), 0.), off = length(vec2(vQ.x, past)), px = vB.y; vec3 np = vec3(vQ.y * .13, vQ.x * .16, vB.x * 16.); float n = noise(np).w, n2 = noise(np * vec3(3.1, 4.7, 1.)).w;
-  float edge = vI.x - off + (n * .55 + n2 * .28) * min(1., vI.x * .4) , soft = max(.55, px * .9), a = smoothstep(-soft * .7, soft, edge) * vI.y;
+  float edge = half_ - off + (n * .55 + n2 * .28) * min(1., half_ * .4) , soft = max(.55, px * .9), a = smoothstep(-soft * .7, soft, edge) * vI.y;
   // two ruts, a paler crown between them, grass creeping in from the sides
   float near = smoothstep(.95, .22, px), rut = smoothstep(.42, .12, abs(off - .78 - n * .12)) * near; vec3 col = EARTH * (1. + n2 * .09 + n * .05); col = mix(col, vec3(.575,.465,.355), rut * .55);
   col = mix(col, vec3(.60,.57,.40), smoothstep(.9, .1, edge) * (.35 + n2 * .3) * near * vB.w);
@@ -276,7 +272,8 @@ void main() {
   float px = vI.w, seed = vI.x, a; int roof = int(vI.y + .5); vec2 e = vSize - abs(vQ), N = vec2(sign(vQ.x), 0.); vec3 col = roofOf(seed, vB.x, vFolk);        // roof: 0 ridge along z, 1 hipped, 2 round, 3 stone, 4 hay, 5 spoil, 6 wood
   if (roof == 2 || roof == 3 || roof == 4 || roof == 5) { a = smoothstep(-px * .5, px * .5, vSize.x - length(vQ)); N = normalize(vQ + 1e-4); } else { a = sat(e.x / px + .5) * sat(e.y / px + .5); if (roof == 1 && e.y < e.x) N = vec2(0., sign(vQ.y)); }
   if (roof == 3) col = vec3(.60,.56,.53); else if (roof == 4) col = vec3(.84,.69,.38); else if (roof == 5) col = vec3(.48,.43,.41); else if (roof == 6) col = vec3(.49,.38,.29);
-  col *= .93 + .36 * dot(N, vLamp); col = mix(col, SNOW, smoothstep(.42, .62, vB.y + (fract(seed * 19.) - .5) * .07) * .70);
+  col *= (.93 + .36 * dot(N, vLamp)) * mix(1., .70, smoothstep(2.5, 7., px));                              // a cluster of dark roofs on pale ground: so a town is found from afar
+  col = mix(col, SNOW, smoothstep(.42, .62, vB.y + (fract(seed * 19.) - .5) * .07) * .70);
   col = mix(col, vec3(.40,.41,.32), vB.z * .6); col = mix(col, vec3(.13,.11,.11), vB.w * (.45 + .5 * step(fract(seed * 31.), .7))); lay(col, a * vI.z);
 }`;
 export const SHADE_VERT = `${CLOTH}${FLAT_ATTR}
@@ -285,7 +282,7 @@ void main() {
   Town t = town(aA.w); vec2 st = standing(t, aB.z, aB.w, aC.x); float vis = st.x * t.show; if (vis <= .002 || aC.y <= 0. || uOnly > -.5) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float r = aC.w * 1.1, tall = aC.y * vis * mix(1., .35, st.y); vec2 to = -vec2(dot(uLamp, t.X), dot(uLamp, t.Z)) / max(dot(uLamp, t.Y), .35), e = normalize(to + 1e-5);
   float len = min(length(to) * tall, 26.); vec2 q = vec2(mix(-r * 1.35, len + r * 1.35, position.x + .5), position.y * r * 2.7);
-  vQ = q; vL = vec2(len, r); vPx = uTexel; vA = (.12 + .34 * uDay) * smoothstep(0., .5, vis); gl_Position = lie(t, aA.xy + e * q.x + vec2(-e.y, e.x) * q.y);
+  vQ = q; vL = vec2(len, r); vPx = uTexel; vA = (.12 + .34 * uDay) * smoothstep(0., .5, vis) * (1. - goneOf(aB.z, aB.w)); gl_Position = lie(t, aA.xy + e * q.x + vec2(-e.y, e.x) * q.y);
 }`;
 export const SHADE_FRAG = `precision highp float; in vec2 vQ; flat in vec2 vL; flat in float vA, vPx;
 void main() { float x = vQ.x - clamp(vQ.x, 0., vL.x), d = length(vec2(x, vQ.y)) / vL.y, a = smoothstep(1.25 , .6, d) * (1. - .45 * smoothstep(0., vL.x + vL.y, vQ.x)) * vA; gl_FragColor = vec4(vec3(.10, .07, .11) * a, a); }`;
@@ -295,7 +292,7 @@ export const SMOKE_VERT = `${VMATH}${SITE_GLSL}
 in vec4 aA, aB, aC; in vec4 aV;       // aV: chimney x y z in the building, strength (> 1: a furnace)
 out vec2 vQ; out float vA; flat out vec3 vD, vC; out vec3 vRel; uniform float uStand;
 void main() {
-  Town t = town(aA.w); vec2 st = standing(t, aB.z, aB.w, aC.x); float hot = aV.w > 1. ? 1. : t.a.w, vis = st.x * (1. - st.y) * hot * t.show * (1. - smoothstep(uStand * .7, uStand * 1.3, away(t, aA.xy)));
+  Town t = town(aA.w); vec2 st = standing(t, aB.z, aB.w, aC.x); float hot = aV.w > 1. ? 1. : t.a.w, vis = (1. - goneOf(aB.z, aB.w)) * st.x * (1. - st.y) * hot * t.show * (1. - smoothstep(uStand * .7, uStand * 1.3, away(t, aA.xy)));
   if (vis <= .01) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float n = position.z, big = aV.w, ph = fract(n / 12. + uTime * (.040 + .015 * aC.x) + aC.x * 7.), w = 1. - ph;
   float cy = cos(aA.z), sy = sin(aA.z); vec3 v = aV.xyz * vec3(aB.x, aB.y, aB.x); v.xz = vec2(cy * v.x + sy * v.z, -sy * v.x + cy * v.z);

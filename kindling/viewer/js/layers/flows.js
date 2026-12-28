@@ -223,7 +223,7 @@ export function create(ctx) {
       const r = groundRadius(q.up), d = q.dir, x = d.x * r - E.x, y = d.y * r - E.y, z = d.z * r - E.z, far = span3(x, y, z), deep = -(x * rig.back.x + y * rig.back.y + z * rig.back.z); q.seen = deep > 0 && d.x * E.x + d.y * E.y + d.z * E.z > 1.0003; if (!q.seen || n >= spots.max) { q.show = 0; continue; }
       q.x = (x * rig.right.x + y * rig.right.y + z * rig.right.z) / (deep * tan) * H + W + rig.shift.x; q.y = H - (x * rig.up.x + y * rig.up.y + z * rig.up.z) / (deep * tan) * H + rig.shift.y; q.px = M / (far * view.px / rig.dist);        // pixels to a metre there
       q.face = -(d.x * x + d.y * y + d.z * z) / far;                    // seen edge-on, along the ground, there is no spot and no name
-      q.r = markOf(q.pop) * small; q.show = on ? smooth(.5, 6, q.pop) * smooth(34, 14, TOWN * q.px) : 0; const lamp = U.uLamps.value; if (q.show < .01 && lamp < .01) continue;
+      q.r = markOf(q.pop) * small; q.show = on ? smooth(.5, 6, q.pop) * smooth(62, 26, TOWN * q.px) : 0; const lamp = U.uLamps.value; if (q.show < .01 && lamp < .01) continue;
       const o = n++ * 12; a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = q.r; a[o + 4] = d.x; a[o + 5] = d.y; a[o + 6] = d.z; a[o + 7] = smooth(180, 420, q.pop); sh.folkColor(q.hue, rgb); a[o + 8] = rgb[0]; a[o + 9] = rgb[1]; a[o + 10] = rgb[2]; a[o + 11] = q.show;
     }
     spots.show(n);

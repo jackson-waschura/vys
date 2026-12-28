@@ -222,7 +222,12 @@ export class Squares {
   up(x, y, z) {
     const { f, a, b } = faceCoords(x, y, z), l = 1 << BASE, u = (a + 1) / 2, v = (b + 1) / 2; let t = this.map.get(keyOf(f, BASE, clamp(Math.floor(u * l), 0, l - 1), clamp(Math.floor(v * l), 0, l - 1))); if (!t) return NaN;
     for (;;) { const L = 2 ** (t.level + 1), q = (clamp(Math.floor(u * L), 0, L - 1) & 1) + 2 * (clamp(Math.floor(v * L), 0, L - 1) & 1), k = t.kids[q]; if (!k || k.drawn < this.tick - 1) break; t = k; }
-    const L = 2 ** t.level, U = (u * L - t.i) * N, V = (v * L - t.j) * N, h = this.on(t, U, V), R = this.source.now?.rivers; for (const i of t.lakes) if (R && shoreOf(R.lakes, i, x, y, z, t.scale) < 0 && R.lakes[i + 4] > h) return R.lakes[i + 4]; return Math.max(0, h);
+    const L = 2 ** t.level, U = (u * L - t.i) * N, V = (v * L - t.j) * N, R = this.source.now?.rivers; let h = this.on(t, U, V);
+    if (t.up && t.lent !== this.tick && this.near) {                          // half way over to the coarser square, as VERT in shaders/globe-surface.js has it (`turning`)
+      const E = this.eye, r = 1 + h * RELIEF * M, n = this.near[t.level - 1] * this.tight, k = Math.max(clamp((Math.hypot(x * r - E.x, y * r - E.y, z * r - E.z) / n - .52) / .465, 0, 1), 1 - t.born * t.born * (3 - 2 * t.born));
+      if (k > 0) h += (this.on(t.up, (U + (t.i & 1) * N) / 2, (V + (t.j & 1) * N) / 2) - h) * k;
+    }
+    for (const i of t.lakes) if (R && shoreOf(R.lakes, i, x, y, z, t.scale) < 0 && R.lakes[i + 4] > h) return R.lakes[i + 4]; return Math.max(0, h);
   }
   dispose() { this.gone = true; this.off(); for (const w of this.wanted.values()) this.source.forget(w.p); for (const t of [this.pos, this.att, this.river, this.table]) t.dispose(); this.map.clear(); }
 }

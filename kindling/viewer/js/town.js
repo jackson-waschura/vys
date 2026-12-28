@@ -8,6 +8,7 @@
 import { hash, noise, smooth } from './land/noise.js';
 import { newWater } from './land/land.js';
 import { grove } from './land/wood.js';
+import { docks, berth } from './machine/site.js';
 
 export const CAT = { home: 0, store: 1, water: 2, wind: 3, fire: 4, crew: 5, field: 6, pit: 7 };
 export const MAX = { home: 260, store: 20, water: 8, wind: 7, fire: 8, crew: 6, field: 260, pit: 3 };
@@ -349,7 +350,8 @@ export function* layTown(land, number, uid, ways) {
   // ---- what others need of it ---------------------------------------------------------------------------------------------------------------------------------------------------------
   const n = N.x.length, walk = { x: Float32Array.from(N.x), z: Float32Array.from(N.z), up: Float32Array.from(N.up), deck: Uint8Array.from(N.deck), start: new Int32Array(n + 1), next: null }, next = []; for (let i = 0; i < n; i++) { if (i % 500 === 499) yield; walk.start[i] = next.length; for (const [b] of N.next[i]) next.push(b); } yield; walk.start[n] = next.length; walk.next = Int32Array.from(next);
   yield; const wet = new Uint8Array(SIDE * SIDE); for (let k = 0; k < wet.length; k++) wet[k] = S.open[k] ? 0 : 1; yield; let wide = 40; for (const p of paint) wide = max(wide, hypot(p[1], p[2]) + hypot(p[4], p[5]) / 2); for (const s of streets) for (const p of s.pts) wide = max(wide, hypot(p[0], p[1])); yield;
-  return { uid, seat: number, dir: S.dir, X: S.X, Z: S.Z, up: N.up[0], items, idle, paint, streets, works, pit, doors, walk, wet, far, eaten, homes: home, stores: store, fields: strips.length, wide, shore, hearth: { x: 0, z: 0 }, square: SQ };
+  const plan = { uid, seat: number, dir: S.dir, X: S.X, Z: S.Z, up: N.up[0], items, idle, paint, streets, works, pit, doors, walk, wet, far, eaten, homes: home, stores: store, fields: strips.length, wide, shore, hearth: { x: 0, z: 0 }, square: SQ };
+  plan.docks = yield* docks(land, uid, seat, plan, FOOT); return plan;                     // where the water machines will stand: {x, z, ..} or null each
 }
 const FIELD = [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0], [0, 1], [0, -1], [-.5, 1], [.5, 1], [-.5, -1], [.5, -1]];
 
@@ -359,6 +361,9 @@ export class Cleared {
     this.b = new Boxes(); this.p = { x: 0, z: 0, c: 1, s: 0, u: 0, v: 0 }; const B = this.b;
     for (const [k, x, z, yaw, size, , cat, index] of plan.items) if (FOOT[k]) B.add(boxOf(k, x, z, yaw, size, { is: cat === CAT.home || cat === CAT.store ? 'house' : 'works', cat, index, thing: k }));
     for (const [t, x, z, yaw, l, w, cat, index, , , until] of plan.paint) B.add(box(x, z, yaw, l / 2, w / 2, { is: t === 'field' ? 'field' : t === 'green' ? 'garden' : t === 'yard' && cat === CAT.home ? 'street' : 'works', cat, index, until, flat: true }));
+    // nothing ever grows where a machine can stand in the bank, nor in a weir
+    for (const e of plan.docks || []) if (e) B.add({ ...berth(e), is: 'works', cat: CAT.water, index: -1, flat: true });
+    for (const [k, x, z, yaw, size, , cat, index] of plan.items) if (k === 'weir') B.add(box(x, z, yaw, size / 2, 2, { is: 'works', cat, index, flat: true }));
     for (const s of plan.streets) for (let i = 1; i < s.pts.length; i++) { const a = s.pts[i - 1], b = s.pts[i]; B.add(along(a[0], a[1], b[0], b[1], s.width / 2, { is: 'street', cat: s.cat, index: b[3], flat: true })); }
   }
   /** '' where nothing is, else 'house' | 'works' | 'street' | 'garden' | 'field'. counts: how many of each category stand; none: whatever may ever be there. r: metres to keep off.

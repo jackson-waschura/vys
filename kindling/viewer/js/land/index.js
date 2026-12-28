@@ -59,8 +59,8 @@ export class LandSource {
   // ---- asking: every promise is kept as long as somebody wants it. It gives null only for what does not exist, or was forgotten.
   /** Land.tile. urgency: the least first; ask again for the same square to change it, that costs nothing. */
   tile(face, level, i, j, n = 32, urgency = level) { return this.ask('t' + face + '/' + level + '/' + i + '/' + j + '/' + n, { do: 'tile', face, level, i, j, n }, urgency, { face, level, i, j }); }
-  /** The trees of a square: see wood.js `trees`. */
-  trees(face, level, i, j, urgency = 20) { return this.ask('w' + face + '/' + level + '/' + i + '/' + j, { do: 'trees', face, level, i, j }, urgency, { face, level, i, j }); }
+  /** The trees of a square: see wood.js `trees`; young: the younger ones beside them too, which takes three times as long. */
+  trees(face, level, i, j, urgency = 20, young = false) { return this.ask((young ? 'y' : 'w') + face + '/' + level + '/' + i + '/' + j, { do: 'trees', face, level, i, j, young }, urgency, { face, level, i, j }); }
   /** The road between two towns' places (numbers from `seats`), or null where there is none. See roads.js `lay` for what it says. */
   way(a, b, urgency = 50) { return this.ask('r' + Math.min(a, b) + '-' + Math.max(a, b), { do: 'way', a, b }, urgency, null); }
   /** The fields of the town at a place, clear of its roads to the places in `to`: see wood.js `fields`. */

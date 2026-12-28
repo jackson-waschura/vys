@@ -34,8 +34,8 @@ for (const a of args) {
   const seat = seats(sites), byId = new Map(designs.map(d => [d.id, d])); let roads = null;
   for (let r = 0; r < now.sites.n; r++) {
     const uid = now.sites.at(r, S.uid), num = seat.get(uid), s = source.now.seat(num); if (!s || s.drowned || only && !only.includes(uid)) continue; const place = `${path.basename(dir)}, frame ${frame}, ${sites[uid].name} (${uid})`;
-    const plan = await source.town(num, uid), pop = now.sites.at(r, S.pop), W = [0, 0, 0, 0], { sortOf } = await use('machine/compile.js'); for (let i = 0; i < 6; i++) { const q = now.sites.at(r, S['n' + i]), d = byId.get(now.sites.at(r, S['d' + i])); if (q > 0 && d) W[['water', 'wind', 'fire', 'crew'].indexOf(sortOf(d))] += q; }
-    const home = Town.homes(pop), counts = [home, home / 12, ...W.map((q, i) => Math.min(plan.works[i + 2].length, q ** .58)), Math.min(260, pop * .3), 1]; roads ||= new Roads(source.now);
+    const plan = await source.town(num, uid), pop = now.sites.at(r, S.pop), W = [0, 0, 0, 0], { sortOf } = await use('machine/compile.js'); for (let i = 0; i < 6; i++) { const q = now.sites.at(r, S['n' + i]), d = byId.get(now.sites.at(r, S['d' + i])); if (q > 0 && d) W[['water', 'wind', 'fire', 'crew'].indexOf(sortOf(d))] += [0, 1, 2, 2][q] ?? 3; }
+    const home = pop > 0 ? Math.max(1, Math.round(Town.homes(pop))) : 0, counts = [home, home / 12, ...W.map((q, i) => Math.min(plan.works[i + 2].length, q)), Math.min(260, pop * .3), 1]; roads ||= new Roads(source.now);
     const cross = new Map(); { const g = Town.roadsBy(roads, num); let q; do q = g.next(); while (!q.done); for (const { way } of q.value) for (const c of way.crossings) cross.set(c.id, { ...c, show: 1 }); }
     /** The town as a device of this quality shows it. */
     const show = async (quality, shot) => {
