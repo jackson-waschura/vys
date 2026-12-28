@@ -81,7 +81,7 @@ vec4 tuned2(vec4 f) { return vec4(f.r, tuned(f.g, uMapS.y, uMapO.y), tuned(f.b, 
 
 /** Snow on open ground: 0..1 of it white, from the recorded byte (0..1) of `snow`. A dusting under 3 kg/m2, all white from some 12 on. The one rule for ground, roofs, trees and roads. */
 export const SNOW_GLSL = /* glsl */`float snowShare(float logged) { return smoothstep(.10, .32, logged); }          // of a byte that went through tuned0
-float snowOn(float raw) { return snowShare(tuned(raw, uMapS.x, uMapO.x)); }`;                            // of the byte itself; needs REMAP_GLSL
+float snowOn(float raw) { return snowShare(tuned(raw, uMapS.x, uMapO.x)); }`;          // of the byte itself; needs REMAP_GLSL
 /** The same for scripts: f = snowOf(data), f(byte 0..1) -> 0..1. */
 export const snowOf = data => { const [s, o] = remap(data, 'snow'); return b => { const x = Math.min(1, Math.max(0, ((b < .002 ? 0 : b * s + o) - .10) / .22)); return x * x * (3 - 2 * x); }; };
 
@@ -117,15 +117,17 @@ vec3 drift(vec3 d, float t) {
 }
 /** r: how much sky the clouds take, g: people, b: ash, a: moisture. All of the country round d. */
 vec4 below(vec3 d) { return textureLod(uCover, faceUV(d), 0.); }
+/** The winter round d, smoothed. r: snow on its logarithm (snowShare), g: ice on the sea, b: mean height in metres, a: temperature as recorded */
+vec4 winter(vec3 d) { return textureLod(uCover, faceUV(d) + vec3(0., 0., 6.), 0.) * vec4(1.25, 1., 8000., 1.); }
 float cloudCover(vec3 d) {
-  float e = (d.z - uCloudLat) * 4.2, h = (abs(d.z) - .5) * 5., belt = exp(-e * e) * .16 - exp(-h * h) * .07;
+  float e = (d.z - uCloudLat) * 3., h = (abs(d.z) - .5) * 4., belt = exp(-e * e) * .13 - exp(-h * h) * .06;
   return below(d).r + belt;
 }
 vec4 cloudTex(vec3 d) {
   vec4 a = textureLod(uClouds, faceUV(drift(d, uCloudTime.x)), 0.), b = textureLod(uClouds, faceUV(drift(d, uCloudTime.y)), 0.);
   return mix(b, a, uCloudTime.z);
 }
-float cloudAmount(vec4 c, float cover) { return smoothstep(.0, .30, c.r - (1.02 - cover)) ; }`;
+float cloudAmount(vec4 c, float cover) { float x = clamp((c.r - (.96 - cover)) / .50, 0., 1.); return x * x * (3. - 2. * x); }          /* a long way from nothing to thick: no cloud is cut out with scissors */`;
 
 export { RGB as FOLK_RING };
 

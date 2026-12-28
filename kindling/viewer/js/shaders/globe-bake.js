@@ -1,6 +1,7 @@
 // Textures drawn once by the GPU and then only read, so the globe itself stays cheap:
-//   Dye      once per recorded frame: where the colour of the peoples and the power of their towns soaked into the cloth.
-//   Clouds   once: wisps.
+//   Dye      once per recorded frame: whose land is where, round the seats of the towns, and how bright those are by night.
+//   Fine     once: grass, scrub, waves, tree tops. Clouds   once: wisps.
+//   Cover    as time goes: the weather of the country, smoothed: for clouds, snow and sea ice.
 // Every face carries a border of PAD texels that repeats what lies past its edge. Each texel is computed from its
 // direction alone, so both sides of a cube edge agree and no seam can appear.
 import * as THREE from 'three';
@@ -38,8 +39,8 @@ export class Baker {
       minFilter: mips ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter, magFilter: THREE.LinearFilter, colorSpace: THREE.NoColorSpace });
     return t;
   }
-  flat(res) {
-    const t = new THREE.WebGLRenderTarget(res, res, { type: THREE.UnsignedByteType, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false });
+  flat(res, half = false) {
+    const t = new THREE.WebGLRenderTarget(res, res, { type: half && this.half ? THREE.HalfFloatType : THREE.UnsignedByteType, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false });
     t.texture.colorSpace = THREE.NoColorSpace;
     return t;
   }
@@ -69,71 +70,50 @@ void faceTangents(float f, vec3 d, out vec3 t1, out vec3 t2) {
 
 // ---- dye ----------------------------------------------------------------------------------------------------------
 
-// The colour itself: a stain where people live, deep at their towns.
-const DYE_FRAG = `${FIELD_GLSL}${REMAP_GLSL}${NOISE_GLSL}${DYE_GLSL}${TEXEL}
+// The land of a people begins at the true seats of its towns and is lost some way out; hills hold it up and valleys lead it on. rgb: the colour, a: how much theirs the place is.
+export const RIM = .30;                                            // where on that scale the pen line runs round it
+const DYE_FRAG = `${FIELD_GLSL}${NOISE_GLSL}${DYE_GLSL}${TEXEL}
 uniform sampler2D uNet;
 void main() {
-  vec3 d = faceDir(uFace, texelAB()); float cell = 1.5708 / uN, f = 1. / cell;
-  vec3 w = noise(d * f * .8 + 5.).xyz * .5 + noise(d * f * 2.3).xyz * .25 + noise(d * f * 5.9 + 3.).xyz * .13;
-  vec3 q = normalize(d + w * cell * .40);
-  // people work the land some way out from where they sleep: two rings of samples, about nine kilometres out
-  float reach = max(cell * .8, .032), who = tuned2(field(2, q)).g * 2.; vec4 hue = field(3, q) * 2.;
-  vec3 o = normalize(cross(q, abs(q.z) < .8 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))), v = cross(q, o);
-  for (int i = 0; i < 12; i++) {
-    float a = float(i) * 1.0472 + (i < 6 ? 0. : .5236);
-    vec3 z = q + (o * cos(a) + v * sin(a)) * reach * (i < 6 ? 1. : .5);
-    who += tuned2(field(2, z)).g; hue += field(3, z);
-  }
-  who /= 14.; hue /= 14.;
-  // pigment runs down into valleys and along the shore and is slow to climb
-  float here = landUV(faceUV(d)).r, round0 = 0.; for (int i = 0; i < 4; i++) { float a = float(i) * 1.5708 + .4; round0 += max(landUV(faceUV(normalize(d + (o * cos(a) + v * sin(a)) * cell * .9))).r, 0.); }
-  who *= clamp(1. - (here - round0 * .25) * .0011, .55, 1.4) * mix(1., .72, smoothstep(500., 2200., here));
-  vec4 net = textureLod(uNet, vUV, 0.);
-  float grain = noise(d * f * 7. + w * 2.).w * .5 + noise(d * f * 17.).w * .4;
-  float stain = smoothstep(.04 + grain * .06, .80, who);                           // log density, so a hamlet still tints
-  stain += .20 * smoothstep(.07, .15, stain) * (1. - smoothstep(.15, .34, stain));                    // it dries to a darker rim
-  float dens = stain * stain * .75 + stain * .34 + net.b * 3.4;                         // deepest where the houses are, not where the middle of the map's cell is
-  vec2 hv = hue.xy - .50196; float strength = smoothstep(.0, .025, length(hv));
-  vec3 dye = mix(vec3(.45, .36, .29), folkDye(folkHue(hue)), strength);
-  gl_FragColor = vec4(dye, 1. - exp(-dens * .8));
+  vec3 d = faceDir(uFace, texelAB()); float cell = 1.5708 / uN, f = 1. / cell; vec3 t1 = normalize(cross(d, abs(d.z) < .8 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))), t2 = cross(d, t1);
+  vec3 w = noise(d * f * .8 + 5.).xyz * .5 + noise(d * f * 2.3).xyz * .3 + noise(d * f * 5.9 + 3.).xyz * .16;
+  vec2 uv = vUV + vec2(dot(w, t1), dot(w, t2)) * cell / 1.5708 * .28; vec4 own = textureLod(uNet, uv, 0.); float s = own.b * 2.;
+  float here = max(landUV(faceUV(d)).r, 0.), round0 = 0.; for (int i = 0; i < 4; i++) { float a = float(i) * 1.5708 + .4; round0 += max(landUV(faceUV(normalize(d + (t1 * cos(a) + t2 * sin(a)) * cell * .9))).r, 0.); }
+  s *= clamp(1. - (here - round0 * .25) * .0008, .6, 1.3) * (1. + noise(d * f * 9. + w * 2.).w * .16);
+  float h = atan(own.g / max(own.b, 1e-4) * 2. - 1., own.r / max(own.b, 1e-4) * 2. - 1.) / 6.2831853;
+  gl_FragColor = vec4(folkDye(h), s / (.75 + s));
 }`;
 
 const NET_FRAG = `${TEXEL}
-uniform sampler2D uNet, uDye;
-float H(vec2 o) { vec4 n = textureLod(uNet, vUV + o / uRes, 0.); return textureLod(uDye, vUV + o / uRes, 0.).a * .8 + n.b * .25; }
-void main() {
-  vec4 n = textureLod(uNet, vUV, 0.);
-  vec2 g = vec2(H(vec2(1., 0.)) - H(vec2(-1., 0.)), H(vec2(0., 1.)) - H(vec2(0., -1.)));
-  gl_FragColor = vec4(n.b, n.g, g * .5 / (.25 + length(g)) + .5);
-}`;
+uniform sampler2D uNet; void main() { vec4 n = textureLod(uNet, vUV, 0.); gl_FragColor = vec4(n.b, n.g, 0., 1.); }`;
 
 const BLOB_VERT = `${GRID_GLSL.replace(/^/, 'uniform float uN;')}
-in vec3 aFrom; in vec4 aVal; uniform float uFace, uRes; out vec3 vW; out vec2 vAcross;       // aVal: radius in cells, ink, power, a number of its own
+in vec3 aFrom, aOwn; in vec4 aVal; uniform float uFace, uRes, uLands; out vec3 vW; out vec2 vAcross;       // aVal: radius in cells, ink, power, a number of its own; aOwn: hue of its people, how far their land goes (radians), how much it counts
 void main() {
   float cell = 1.5708 / uN; vec3 C = faceDir(uFace, vec2(0.)), t = faceDir(uFace, vec2(.2, 0.)), U = normalize(t - C * dot(t, C)), V = cross(C, U);
-  float r = max(aVal.x * cell, 2.2 * 1.5708 / uRes);
+  float r = uLands > .5 ? aOwn.y : max(aVal.x * cell, 2.2 * 1.5708 / uRes);
   vec3 p = normalize(aFrom + (U * position.x + V * position.y) * r);
   float c = dot(p, C); vec2 ab = atan(vec2(dot(p, U), dot(p, V)) / max(c, .05)) * 1.2732395447;
   gl_Position = dot(aFrom, C) < .4 ? vec4(9., 9., 9., 1.) : vec4(ab * (uRes - ${2 * PAD}.) / uRes, 0., 1.);
-  vW = aVal.yzw; vAcross = position.xy;
+  vW = uLands > .5 ? aOwn : aVal.yzw; vAcross = position.xy;
 }`;
 
 export class DyeBake {
   constructor(baker, ctx, noise, res, sets = 3) {
     this.b = baker; this.ctx = ctx; this.res = res;
     this.sets = Array.from({ length: sets }, () => ({ dye: baker.array(res, 6, false), net: baker.array(res, 6, false), frame: null, next: null, face: 6, used: 0, stale: false }));
-    this.scratch = baker.flat(res); this.scratchDye = baker.flat(res);
+    this.scratch = baker.flat(res); this.scratchLand = baker.flat(res, true);
     const t = ctx.tex.uniforms;
     const c = ctx.app.cloth.uniforms;
     this.map = Object.fromEntries(['people', 'power', 'flowgoods'].map(n => [n, remap(ctx.data, n)]));
     const u = this.u = { uMapS: c.uMapS, uMapO: c.uMapO, uFieldA: { value: null }, uFieldB: { value: null }, uLand: t.uLand, uMix: { value: 0 }, uN: t.uN, uNoise: noise,
-      uFace: { value: 0 }, uRes: { value: res }, uNet: { value: this.scratch.texture }, uDye: { value: this.scratchDye.texture } };
+      uFace: { value: 0 }, uRes: { value: res }, uNet: { value: this.scratch.texture }, uLands: { value: 0 } };
     this.mDye = baker.material(u, DYE_FRAG);
     this.mNet = baker.material(u, NET_FRAG);
-    const line = (geo, vert, frag) => {
+    const line = (geo, vert, frag, equation = THREE.MaxEquation) => {
       const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({
         uniforms: u, vertexShader: vert, fragmentShader: frag, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
-        transparent: true, blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor
+        transparent: true, blending: THREE.CustomBlending, blendEquation: equation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor
       }));
       m.frustumCulled = false; return m;
     };
@@ -141,12 +121,13 @@ export class DyeBake {
     const geo = new THREE.InstancedBufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); geo.setIndex([0, 1, 2, 0, 2, 3]);
     const buf = this.townBuf = new THREE.InstancedInterleavedBuffer(new Float32Array(Math.min(16384, 4096) * 10), 10).setUsage(THREE.DynamicDrawUsage);
-    geo.setAttribute('aFrom', new THREE.InterleavedBufferAttribute(buf, 3, 0)); geo.setAttribute('aVal', new THREE.InterleavedBufferAttribute(buf, 4, 6));
+    geo.setAttribute('aFrom', new THREE.InterleavedBufferAttribute(buf, 3, 0)); geo.setAttribute('aOwn', new THREE.InterleavedBufferAttribute(buf, 3, 3)); geo.setAttribute('aVal', new THREE.InterleavedBufferAttribute(buf, 4, 6));
     geo.instanceCount = 0; this.towns = geo;
     this.netScene.add(line(geo, BLOB_VERT, `in vec3 vW; in vec2 vAcross; void main() {
       float a = atan(vAcross.y, vAcross.x), r = length(vAcross) * (1.04 + .09 * sin(a * 2. + vW.z) + .06 * sin(a * 3. - vW.z * 3.) + .03 * sin(a * 7. + vW.z * 5.));
       float s = clamp(1. - r, 0., 1.); s = s * s * (3. - 2. * s);
       gl_FragColor = vec4(0., s * vW.y, s * vW.x, 0.); }`));
+    this.landScene = new THREE.Scene(); this.landScene.add(line(geo, BLOB_VERT, `in vec3 vW; in vec2 vAcross; void main() { float r = dot(vAcross, vAcross); if (r > 1.) discard; float w = exp(-r * 3.2) * (1. - r) * vW.z * .5, a = vW.x * 6.2831853; gl_FragColor = vec4((cos(a) * .5 + .5) * w, (sin(a) * .5 + .5) * w, w, 0.); }`, THREE.AddEquation));
     this.lut = null; this.tick = 0; this.work = null;
   }
 
@@ -161,6 +142,7 @@ export class DyeBake {
       const s = land?.seat(places.get(Math.round(T.at(r, uid)))), d = s ? s.dir : xyz, e = s ? 0 : c * 3; b[o] = d[e]; b[o + 1] = d[e + 1]; b[o + 2] = d[e + 2];
       const big = Math.min(1, Math.log10(1 + pop) / 3.6);
       b[o + 6] = Math.max(.16 + .62 * big * big, (7.5 + 5 * big * big) / grid.cell_km);      // even the first camp must show from space
+      b[o + 3] = T.at(r, S.folk); b[o + 4] = (15 + 17 * big) / 300; b[o + 5] = .55 + .45 * big;
       b[o + 7] = .3 + .7 * big; b[o + 8] = pw > 0 ? Math.min(1, Math.max(0, Math.log(pw / POWER.lo) / Math.log(POWER.hi / POWER.lo))) : 0; b[o + 9] = c % 63;
     }
     this.towns.instanceCount = n; this.townBuf.clearUpdateRanges(); this.townBuf.addUpdateRange(0, Math.max(1, n) * 10); this.townBuf.needsUpdate = true;
@@ -194,10 +176,8 @@ export class DyeBake {
       u.uFieldA.value = u.uFieldB.value = src.tex; u.uMix.value = 0;
       while (s.face < 6 && faces-- > 0) {
         u.uFace.value = s.face;
-        this.b.draw(this.scratch, 0, null, this.netScene, true);
-        this.b.draw(this.scratchDye, 0, this.mDye);
-        this.b.draw(s.dye, s.face, this.mDye);
-        this.b.draw(s.net, s.face, this.mNet);
+        u.uLands.value = 1; this.b.draw(this.scratchLand, 0, null, this.landScene, true); u.uNet.value = this.scratchLand.texture; this.b.draw(s.dye, s.face, this.mDye);
+        u.uLands.value = 0; this.b.draw(this.scratch, 0, null, this.netScene, true); u.uNet.value = this.scratch.texture; this.b.draw(s.net, s.face, this.mNet);
         s.face++;
       }
       if (s.face >= 6) s.frame = f;
@@ -205,25 +185,77 @@ export class DyeBake {
   }
   dispose() {
     for (const s of this.sets) { s.dye.dispose(); s.net.dispose(); }
-    for (const t of [this.scratch, this.scratchDye, this.mDye, this.mNet, this.towns]) t.dispose();
-    for (const m of this.netScene.children) m.material.dispose();
+    for (const t of [this.scratch, this.scratchLand, this.mDye, this.mNet, this.towns]) t.dispose();
+    for (const m of [...this.netScene.children, ...this.landScene.children]) m.material.dispose();
   }
+}
+
+// ---- what is too fine for the noise -------------------------------------------------------------------------------
+
+// Two small pictures that repeat without a seam, drawn once and read with mipmaps, so that they are crisp from near and never flicker from afar.
+const PERIOD = /* glsl */`
+in vec2 vUV;
+uint H(ivec2 i, int p, int k) { i = (i % p + p) % p; uint h = uint(i.x) * 0x27d4eb2du ^ (uint(i.y) + 0x165667b1u) * 0x9e3779b1u ^ (uint(k) + 0x3c6ef372u) * 0x85ebca6bu; h = (h ^ (h >> 15)) * 0x2c1b3c6du; h = (h ^ (h >> 12)) * 0x297a2d39u; return h ^ (h >> 15); }
+vec4 R(ivec2 i, int p, int k) { uint h = H(i, p, k); return vec4(h & 255u, h >> 8 & 255u, h >> 16 & 255u, h >> 24) / 255.; }
+float gn(vec2 uv, int p, int k) {          // gradient noise, p steps to a picture
+  vec2 q = uv * float(p), f = fract(q), u = f * f * f * (f * (f * 6. - 15.) + 10.); ivec2 i = ivec2(floor(q)); vec4 v;
+  for (int c = 0; c < 4; c++) { ivec2 o = ivec2(c & 1, c >> 1); float a = R(i + o, p, k).x * 6.2831853; v[c] = dot(vec2(cos(a), sin(a)), f - vec2(o)); }
+  return mix(mix(v.x, v.y, u.x), mix(v.z, v.w, u.x), u.y) * 1.5;
+}
+/** Domes that lie on each other: height of the topmost, and a number of its own. */
+vec2 domes(vec2 uv, int p, int k, float lo, float hi, float share) {
+  vec2 q = uv * float(p); ivec2 i = ivec2(floor(q)); vec2 best = vec2(0.);
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { ivec2 c = i + ivec2(x, y); vec4 r = R(c, p, k); if (r.w > share) continue; float w = mix(lo, hi, r.z), d = length(q - vec2(c) - .5 - (r.xy - .5) * .9) / w; if (d < 1.) { float t = sqrt(1. - d * d) * w; if (t > best.x) best = vec2(t, fract(r.z * 7.3 + r.w * 3.1)); } }
+  return best;
+}`;
+// r: grass, blade over blade; a: scrub, bushes standing alone and in clumps
+const TURF_FRAG = `${PERIOD}
+void main() {
+  vec2 uv = vUV, w = uv + vec2(gn(uv, 6, 1), gn(uv, 6, 2)) * .03; float f = gn(w, 7, 3) * .5 + gn(w, 15, 4) * .4 + gn(w, 31, 5) * .3, blades = 0.;
+  for (int l = 0; l < 5; l++) { int p = 26 + l * 7; vec2 q = w * float(p); ivec2 i = ivec2(floor(q));
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { ivec2 c = i + ivec2(x, y); vec4 r = R(c, p, 20 + l); float a = r.z * 6.2831853, len = .55 + .5 * r.w; vec2 e = vec2(cos(a), sin(a)), v = q - vec2(c) - r.xy; float s = dot(v, e) / len, t = abs(dot(v, vec2(-e.y, e.x))); if (s < 0. || s > 1.) continue; blades = max(blades, smoothstep(.13 * (1.1 - s), .02, t) * (.35 + .65 * fract(r.w * 9.7)) * (.5 + .5 * s)); } }
+  float thick = gn(uv, 5, 8) * .6 + gn(uv, 11, 9) * .5; vec2 b = domes(uv, 34, 11, .22, .62, clamp(.16 + thick * .55, 0., .8)), c = domes(uv, 61, 12, .25, .6, clamp(.12 + thick * .4, 0., .6)); b.x = max(b.x, c.x * .55);
+  gl_FragColor = vec4(clamp(.30 + f * .22 + blades * .42, 0., 1.), .5, .5, clamp(b.x * (1.1 + .5 * b.y), 0., 1.));
+}`;
+// r: waves of the sea, mostly running one way; a: a closed wood seen from above
+const WAVE_FRAG = `${PERIOD}
+void main() {
+  vec2 uv = vUV; uv += vec2(gn(uv, 5, 31), gn(uv, 5, 32)) * .022; float h = 0., all = 0.;
+  for (int i = 0; i < 26; i++) { vec4 r = R(ivec2(i, 7), 64, 40); float n = 3. + 24. * float(i) / 26. * (.8 + .4 * r.x), a = .6 + (r.y - .5) * 2.1; vec2 k = floor(vec2(cos(a), sin(a)) * n + .5); float ph = dot(k, uv) * 6.2831853 + r.z * 6.2831853, m = 1. / (1.6 + length(k) * .32); h += (1. - 1.55 * pow(abs(sin(ph * .5)), .85)) * m; all += m; }
+  h = h / all * 1.35 + gn(uv, 48, 33) * .10; vec2 t = domes(vUV + vec2(gn(vUV, 40, 35), gn(vUV, 40, 36)) * .004, 38, 34, .52, .86, 1.), y = domes(vUV, 63, 37, .35, .75, .55); t.x = max(t.x, y.x * .55);
+  gl_FragColor = vec4(clamp(.5 + h * .62, 0., 1.), .5, .5, clamp(t.x * (.72 + .5 * t.y), 0., 1.));
+}`;
+const SLOPE_FRAG = /* glsl */`in vec2 vUV; uniform sampler2D uFrom; uniform float uSteep; void main() { vec2 e = vec2(1. / 512., 0.); vec4 c = textureLod(uFrom, vUV, 0.);
+  gl_FragColor = vec4(c.r, .5 + uSteep * (textureLod(uFrom, vUV + e, 0.).r - textureLod(uFrom, vUV - e, 0.).r), .5 + uSteep * (textureLod(uFrom, vUV + e.yx, 0.).r - textureLod(uFrom, vUV - e.yx, 0.).r), c.a); }`;
+/** {turf, wave}: 512 x 512, rgba: height, its slope to the right and up, the second picture. */
+export function bakeFine(baker, renderer) {
+  const from = baker.flat(512), out = {}, u = { uFrom: { value: from.texture }, uSteep: { value: 1 } }; from.texture.wrapS = from.texture.wrapT = THREE.RepeatWrapping; const slope = baker.material(u, SLOPE_FRAG);
+  for (const [name, frag, steep] of [['turf', TURF_FRAG, 1], ['wave', WAVE_FRAG, 1.6]]) {
+    const m = baker.material(u, frag), t = out[name] = new THREE.WebGLRenderTarget(512, 512, { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, anisotropy: Math.min(6, renderer.capabilities.getMaxAnisotropy()) });
+    t.texture.colorSpace = THREE.NoColorSpace; baker.draw(from, 0, m); u.uSteep.value = steep; baker.draw(t, 0, slope); m.dispose();
+  }
+  slope.dispose(); from.dispose(); return out;
 }
 
 // ---- clouds -------------------------------------------------------------------------------------------------------
 
-const CLOUD_FRAG = `${GRID_GLSL.replace(/^/, 'uniform float uN;')}${NOISE_GLSL}${TEXEL}
+// Its noise is worked out here and turned askew at every step: the volume that serves the ground has four points to a wave, square with the axes, and drew edges as with a ruler.
+const CLOUD_FRAG = `${GRID_GLSL.replace(/^/, 'uniform float uN;')}${TEXEL}
+vec3 grad(ivec3 i) { uint h = uint(i.x) * 0x27d4eb2du ^ (uint(i.y) + 0x165667b1u) * 0x9e3779b1u ^ (uint(i.z) + 0x3c6ef372u) * 0x85ebca6bu; h = (h ^ (h >> 15)) * 0x2c1b3c6du; h = (h ^ (h >> 12)) * 0x297a2d39u; h ^= h >> 15; float z = float(h & 65535u) / 32767.5 - 1., a = float(h >> 16) / 65535. * 6.2831853, r = sqrt(max(0., 1. - z * z)); return vec3(r * cos(a), r * sin(a), z); }
+/** xyz: slope, w: height, about -1..1 */
+vec4 gn(vec3 p) {
+  ivec3 i = ivec3(floor(p)); vec3 f = fract(p), u = f * f * f * (f * (f * 6. - 15.) + 10.), du = 30. * f * f * (f * (f - 2.) + 1.); vec4 o = vec4(0.);
+  for (int c = 0; c < 8; c++) { ivec3 k = ivec3(c & 1, c >> 1 & 1, c >> 2); vec3 g = grad(i + k), e = vec3(k), s = mix(1. - u, u, e), ds = du * (e * 2. - 1.); float v = dot(g, f - e); o += vec4(g * (s.x * s.y * s.z) + v * ds * vec3(s.y * s.z, s.x * s.z, s.x * s.y), v * s.x * s.y * s.z); }
+  return o * vec4(vec3(.55), 1.55);
+}
+const mat3 ASKEW = mat3(.36,.48,-.8, -.8,.6,0., .48,.64,.6);
 void main() {
-  vec3 d = faceDir(uFace, texelAB());
-  vec3 p = d * vec3(2.6, 2.6, 4.4);
-  vec3 w = noise(p * .8 + 2.).xyz + .5 * noise(p * 1.9 + 5.).xyz;
-  // curl the wisps round a few slow eddies
-  vec3 c = cross(d, w); p += c * 1.15;
-  vec3 w2 = noise(p * 2.7).xyz; p += cross(d, w2) * .34;
-  float v = 0., a = .55, f = 1.;
-  for (int i = 0; i < 7; i++) { vec4 n = noise(p * f + float(i) * 3.7); v += n.w * a; p += cross(d, n.xyz) * .10 / f; a *= .53; f *= 2.07; }
-  float comb = noise(vec3(p.xy * 7., p.z * 26.) + w * 2.).w * .5 + noise(vec3(p.xy * 15., p.z * 60.)).w * .5;    // carded wool
-  gl_FragColor = vec4(clamp(.5 + v * .62 + comb * .055, 0., 1.), .5 + .5 * comb, clamp(.5 + noise(d * 3. + 8.).w, 0., 1.), 1.);
+  vec3 d = faceDir(uFace, texelAB()), p = ASKEW * d * 2.7;
+  vec3 w = gn(p * .8 + 2.3).xyz + .5 * (gn(p * 1.9 + 5.1).xyz * ASKEW); p += cross(ASKEW * d, w) * .85;                      // curled round a few slow eddies
+  p += cross(ASKEW * d, gn(p * 2.7).xyz) * .22; float v = 0., a = .55; vec3 q = p;
+  for (int i = 0; i < 7; i++) { vec4 n = gn(q + float(i) * 3.7); v += n.w * a; q = ASKEW * (q * 2.03 + cross(d, n.xyz) * .12) + 1.7; a *= .54; }
+  vec3 along = normalize(cross(vec3(0., 0., 1.), d) + 1e-4); vec3 c = ASKEW * (d * 9. + w * 1.4); float comb = gn(vec3(dot(c, along) * .5, c.yz * 1.7)).w * .6 + gn(c * 3.1).w * .4;          // carded wool
+  gl_FragColor = vec4(clamp(.5 + v * .54 + comb * .09, 0., 1.), clamp(.5 + .5 * comb, 0., 1.), clamp(.5 + gn(d * 3. + 8.).w, 0., 1.), 1.);
 }`;
 
 export function bakeClouds(baker, noise, res, n) {
@@ -244,17 +276,30 @@ void main() {
   }
   gl_FragColor = sum / all;
 }`;
-/** What the clouds go by: the country below, blurred: a face a picture while time runs, nothing while it stands. */
+// The winter of a place, smoothed over some ten kilometres, or its edges would be those of the cells of the recording. r: snow, on its logarithm (globe-common.js, SNOW), g: sea ice, b: mean height (km), a: temperature as recorded
+const WINTER_FRAG = `${FIELD_GLSL}${REMAP_GLSL}${TEXEL}
+void main() {
+  vec3 d = faceDir(uFace, texelAB()), o = normalize(cross(d, abs(d.z) < .8 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))), v = cross(d, o); float cell = 1.5708 / uN, all = 0., ground = 0.; vec4 sum = vec4(0.);
+  for (int i = 0; i < 28; i++) { float k = (float(i) + .5) / 28., a = float(i) * 2.39996, w = exp(-k * 2.6); vec3 u = faceUV(normalize(d + (o * cos(a) + v * sin(a)) * sqrt(k) * cell * 1.9)); vec4 f = tuned0(fieldUV(0, u)); float e = landUV(u).r, dry = smoothstep(-60., 20., e); sum += w * vec4(f.g * dry, f.b * (1. - dry), max(e, 0.) * .001 * dry, f.r); all += w; ground += w * dry; }          // snow is recorded on land alone, ice at sea
+  gl_FragColor = sum / max(vec4(ground, all - ground, ground, all), .001) * vec4(.8, 1., .125, 1.);
+}`;
+/** What clouds, snow and ice go by: some faces a picture while time runs, nothing while it stands. Layers 0..5 the country for the clouds, 6..11 its winter. */
 export class CoverBake {
   constructor(baker, tex, maps) {
-    const n = tex.uniforms.uN.value; this.b = baker; this.tex = tex; this.res = n + 2; this.t = baker.array(this.res, 6, false); this.face = 0; this.left = 6; this.key = '';
-    this.u = { ...tex.uniforms, uMapS: maps.uMapS, uMapO: maps.uMapO, uFace: { value: 0 }, uRes: { value: this.res } }; this.m = baker.material(this.u, COVER_FRAG.replace(/vec2 texelAB\(\) \{.*\}/, 'vec2 texelAB() { return (vUV * (uN + 2.) - 1.) / uN * 2. - 1.; }'));
+    const n = tex.uniforms.uN.value; this.b = baker; this.tex = tex; this.res = n + 2; this.t = baker.array(this.res, 12, true); this.face = 0; this.left = 6; this.key = '';
+    this.u = { ...tex.uniforms, uMapS: maps.uMapS, uMapO: maps.uMapO, uFace: { value: 0 }, uRes: { value: this.res } }; [this.m, this.w] = [COVER_FRAG, WINTER_FRAG].map(f => baker.material(this.u, f.replace(/vec2 texelAB\(\) \{.*\}/, 'vec2 texelAB() { return (vUV * (uN + 2.) - 1.) / uN * 2. - 1.; }')));
   }
   get texture() { return this.t.texture; }
   /** all: do not wait, the picture is for a test. */
-  update(all) {
-    const x = this.tex; if (!x.ready) return; const key = `${x.show[0].frame?.i} ${x.show[1].frame?.i} ${x.mix.toFixed(2)} ${x.landVersion}`; if (key !== this.key) { this.left = this.key ? 6 : 12; if (!this.key) all = true; this.key = key; }
-    for (let n = all ? 6 : 1; n > 0 && this.left > 0; n--) { this.left--; this.face = (this.face + 1) % 6; this.u.uFace.value = this.face; this.b.draw(this.t, this.face, this.m); }
+  update(all, stamp) {
+    const x = this.tex; if (!x.ready || stamp === this.stamp) return; this.stamp = stamp; const key = `${x.show[0].frame?.i} ${x.show[1].frame?.i} ${x.mix.toFixed(2)} ${x.landVersion}`; if (key !== this.key) { this.left = this.key ? 6 : 12; if (!this.key) all = true; this.key = key; }
+    for (let n = all ? 6 : 2; n > 0 && this.left > 0; n--) { this.left--; this.face = (this.face + 1) % 6; this.u.uFace.value = this.face; this.b.draw(this.t, this.face, this.m); this.b.draw(this.t, this.face + 6, this.w); }
   }
-  dispose() { this.t.dispose(); this.m.dispose(); }
+  dispose() { this.t.dispose(); this.m.dispose(); this.w.dispose(); }
+}
+/** The one of these that ground and sky share. `use()` when a layer goes. */
+export function coverOf(ctx, uniforms) {
+  if (ctx.app.cover) { ctx.app.cover.users++; return ctx.app.cover; }
+  const baker = new Baker(ctx.renderer), c = ctx.app.cover = new CoverBake(baker, ctx.tex, uniforms), over = c.dispose.bind(c); c.users = 1; uniforms.uCover.value = c.texture;
+  c.dispose = () => { if (--c.users) return; over(); baker.dispose(); ctx.app.cover = null; uniforms.uCover.value = null; }; return c;
 }

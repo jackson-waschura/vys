@@ -12,7 +12,7 @@
 import * as THREE from 'three';
 import { RELIEF, M } from '../grid.js';
 import { shared } from '../shaders/globe-common.js';
-import { Baker, DyeBake } from '../shaders/globe-bake.js';
+import { Baker, DyeBake, bakeFine, coverOf } from '../shaders/globe-bake.js';
 import { VERT, FRAG, WATER_VERT, WATER_FRAG } from '../shaders/globe-surface.js';
 import { paintOf } from '../paint.js';
 import { Probe } from '../probe.js';
@@ -27,7 +27,7 @@ export async function create(ctx) {
   const { scene, camera, tex, data, view, renderer, rig } = ctx, sh = shared(ctx), E = rig.eye, V3 = () => new THREE.Vector3();
   const baker = new Baker(renderer), limit = renderer.capabilities.maxTextureSize, gl = renderer.getContext(), layers = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS);
   const lohi = n => { const f = data.manifest.fields.find(x => x.name === n) || { lo: 0, hi: 1 }; return new THREE.Vector2(f.lo, f.hi); };
-  const paint = paintOf(ctx);
+  const paint = paintOf(ctx), fineCloth = bakeFine(baker, renderer), cover = coverOf(ctx, sh.uniforms);
   const source = ctx.land;
   const squares = new Squares(source, { slots: Math.min(layers, ctx.opts.quality < 2 ? 768 : 1200), points: Math.min(layers, 160), towns: () => seats(data.sites).values() });
   const U = {
@@ -35,7 +35,8 @@ export async function create(ctx) {
     uPos: { value: squares.pos }, uAtt: { value: squares.att }, uInfo: { value: squares.table }, uRiver: { value: squares.river },
     uDyeA: { value: null }, uDyeB: { value: null }, uNetA: { value: null }, uNetB: { value: null }, uDyeRes: { value: 1 }, uDyeMix: { value: 0 }, uHaveDye: { value: 0 },
     uPx: { value: .001 }, uDpr: { value: 1 }, uTime: { value: 0 }, uEyeH: { value: 900 }, uNightGlow: { value: 1.25 }, uEyeHi: { value: V3() }, uEyeLo: { value: V3() }, uRight: { value: rig.right }, uUp: { value: rig.up },
-    uOver: { value: new THREE.Vector4(0, 0, 0, 0) }, uTemp: { value: lohi('temp') }, uHigh: { value: new THREE.Vector2(400, 1600) }, uDetail: { value: 1 }, uMask: { value: 0 }
+    uOver: { value: new THREE.Vector4(0, 0, 0, 0) }, uTemp: { value: lohi('temp') }, uHigh: { value: new THREE.Vector2(400, 1600) }, uDetail: { value: 1 }, uMask: { value: 0 },
+    uTurf: { value: fineCloth.turf.texture }, uWave: { value: fineCloth.wave.texture }, uTown: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) }, uTownR: { value: Array.from({ length: 8 }, () => new THREE.Vector2(1, 0)) }, uTowns: { value: 0 }
   };
 
   // ---- one square of net, drawn once for every square of ground, with a skirt that hides hair cracks between neighbours
@@ -111,6 +112,18 @@ export async function create(ctx) {
     U.uHaveDye.value = Math.min(1, U.uHaveDye.value + (ctx.app.opts.shot ? 1 : dt * 2.5));
   }
 
+  // ---- by night: the towns nearest to the place looked at, each a pool of light on the ground
+  const seat = new THREE.Vector3(), lit = []; let when = 0;
+  function lamps() {
+    const U8 = U.uTown.value, f = view.focus, T = view.a?.sites, S = data.S, h = view.height_km; if (h > 420 || !T || f.dot(view.sun) > .45) { U.uTowns.value = 0; lit.length = 0; return; }
+    if (when-- <= 0 || ctx.app.opts.shot) {
+      when = 12; lit.length = 0; for (let r = 0; r < T.n; r++) { if (!ctx.home(Math.round(T.at(r, S.uid)), seat)) continue; const a = seat.distanceTo(f) * 300; if (a > 60 + h * 2) continue; lit.push({ a, d: seat.clone(), pop: T.at(r, S.pop), pw: T.at(r, S.power) }); }
+      lit.sort((a, b) => a.a - b.a); lit.length = Math.min(8, lit.length); for (const l of lit) { const g = squares.up(l.d.x, l.d.y, l.d.z); l.r = 1 + Math.max(0, g === g ? g : 0) * RELIEF * M; }
+    }
+    U.uTowns.value = lit.length; const deep = Math.log(Math.max(h, .3)), up = THREE.MathUtils.smoothstep(6.2 - deep, 0, 3) * (.5 + .5 * THREE.MathUtils.smoothstep(deep, -1.2, 1));          // nothing at 400 km, all of it from some twenty on; less again where the windows light the streets themselves
+    lit.forEach((l, i) => { U8[i].set(l.d.x * l.r - E.x, l.d.y * l.r - E.y, l.d.z * l.r - E.z, up * Math.min(1.1, .35 + .22 * Math.log10(1 + l.pop))); U.uTownR.value[i].set(150 + 24 * Math.sqrt(l.pop), Math.min(1, Math.max(0, Math.log10(1 + l.pw / Math.max(1, l.pop) * 10) / 2))); });
+  }
+
   // ---- overlays -----------------------------------------------------------------------------------------------------
   let ids = [0, 0];
   function overlay(dt) {
@@ -149,6 +162,7 @@ export async function create(ctx) {
     update(view, dt) {
       squares.take(ctx.app.opts.shot ? 64 : tier.take); squares.ease(ctx.app.opts.shot ? 9 : dt);
       if (view.a && tex.ready) soak(dt);
+      cover.update(!!ctx.app.opts.shot, ctx.app.frames); lamps();
       if (source.high) U.uHigh.value.fromArray(source.high); overlay(dt);
       const hi = U.uEyeHi.value, lo = U.uEyeLo.value; hi.set(Math.fround(E.x), Math.fround(E.y), Math.fround(E.z)); lo.set(E.x - hi.x, E.y - hi.y, E.z - hi.z);
       U.uPx.value = 2 * Math.tan(rig.fov * Math.PI / 360) / (view.h * view.dpr); U.uDpr.value = view.dpr; U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km;
@@ -158,7 +172,7 @@ export async function create(ctx) {
     warm() { return dye.sets.flatMap(s => [s.dye, s.net].map(t => [() => renderer.initRenderTarget(t)])); },
     ready() { return source.settled && squares.calm && !!view.a && !!dye.has(view.a) && !!dye.has(view.b) && dye.has(view.a).face >= 6 && dye.has(view.b).face >= 6 && pair[0] === dye.has(view.a); },
     dispose() {
-      offs.forEach(f => f()); offProbe(); squares.dispose(); scene.remove(mesh, water); net.dispose(); run.dispose(); mat.dispose(); water.material.dispose(); dye.dispose(); baker.dispose();
+      offs.forEach(f => f()); offProbe(); squares.dispose(); scene.remove(mesh, water); net.dispose(); run.dispose(); mat.dispose(); water.material.dispose(); dye.dispose(); cover.dispose(); for (const t of Object.values(fineCloth)) t.dispose(); baker.dispose();
       if (ctx.globe?.stats === stats) ctx.globe = null;
     }
   };

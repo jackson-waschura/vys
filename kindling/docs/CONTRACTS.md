@@ -245,7 +245,8 @@ the most in the recording. The ground under them only turns pale and has no colo
 
 One land, worked out from the recorded heights and `down` alone. No three.js; the same code in the page, in its workers and in Node.
 Tests: `tests/test_viewer_land.py` says what must hold, `tests/viewer_land.mjs` and `tests/viewer_land_flaws.mjs` measure it.
-`tests/picture/land.mjs` asks what eyes found wrong with the picture; the exam and `tests/test_picture_land.py` run it. Where the hills lie between the rivers: `relief.js`.
+`tests/picture/land.mjs` asks what eyes found wrong with the picture; the exam and `tests/test_picture_land.py` run it, and so for `tests/picture/land-lines.mjs`, which asks whether the lines of the land look grown: rivers off the map's grid,
+springs that begin small, one shore to a lake, roads a cart could climb. Where the hills lie between the rivers: `relief.js`. Where the rivers lie between the cells: `net.js`.
 
 **The rule that makes zoom levels agree:** there is one function `height(dir, scale)`. `scale` is the distance in metres between the
 points you ask for; detail finer than that fades out, nothing else changes. It runs only on the CPU. The GPU is given its results as
@@ -314,7 +315,7 @@ From afar a river is thinner than a pixel: draw 1.5 pixels and take some of the 
 const w = land.water(x, y, z, newWater());   // {kind: '' | 'sea' | 'lake' | 'river', bank, half, level, dir: flow, reach, u, height}
 ```
 `bank` is metres to the water's edge, below 0 in the water. Up to 45 m it is exact; beyond, the water is *at least* that far. `reach` is -1 where no river is near. Rivers are 3 to 90 m
-from middle to bank where they end, half of them under 5; none falls more than 25 in 100. Lakes: `land.rivers.lakes`, x y z, radius, level of each; their shore is where `water` says so.
+from middle to bank where they end, half of them under 5; none falls more than 25 in 100. Lakes: `land.rivers.lakes`, x y z, radius, level of each; their shore is where `water` says so, or `shoreOf` in `rivers.js`, whose `scale` leaves out bays too small to see.
 How *full* a river is may follow the recorded `river`; its bed and line may not.
 
 ### Where a town stands: labels, marks, trade lines, camera, picking, town plan
@@ -327,6 +328,7 @@ A town never moves while the land stays. A god's edit moves those in the cells r
 (measured on the hardest edit there is, a 900 m mountain that turns a river: 1 place in 200 beyond four cells, the farthest by 2.4 km, where a river's course itself changed). So ask `seat` again after `on`. Never use the middle of the cell.
 `drowned`: in this land the cell is under water or has no dry spot. Then `dir` is the middle of the cell and `up` the water: a name can be written there, but build nothing.
 By a river the place is 40 m from the bank; `reach, u` is the river beside it, `land.along(reach, u)` the point of it, `side` 1: the town lies left of the flow.
+A cell's second and third place may have no river (`reach` -1) where its brook is steep or narrow: there they stand on a level terrace.
 **How level it is:** within 200 m in every direction (3 m more or less). At 300 m in 3 of 4 directions or more; at 450 m in some 7 of 10, where the others have risen by 20 m, in
 one town of ten by 60 to 80 m: that is the wall of its valley, and the valley runs along the river. So let a plan follow the river, and ask `water(..).height` before a house is put further out than 200 m.
 
@@ -428,6 +430,9 @@ Nobody else draws ground, sea, lakes, rivers, banks or shores, or cuts a hole in
   ```
 - Squares are about as fine as 3 px. Within 1 km that is centimetres off `height`; from 10 km up it may be some metres: there use `up`, or lay things on the ground with the ground cloth.
 - Draw order: ground 0 (writes depth), rivers 1 (see-through, they write no depth: piers and posts show through), then flows' roads 1.5 and the rest. Nothing of mine is pulled towards the eye by more than .1 m + .1 % of the distance.
+- *What lies on the ground* is read at a true size and never by the height of the eye. Grass, scrub, waves and closed woods are two small pictures that repeat (`bakeFine`), laid turned over each other from 7 m to 300 km; between 0.9 and 8 m
+  a pixel the globe draws the very trees of `land/wood.js` from above (`crowns`), so the region finds them where they were. `winter(d)` gives snow, sea ice, mean height and warmth smoothed over some ten kilometres: snow goes by it and by height
+  and slope, not by the cell. The colours of the peoples begin at the towns' true seats; they are ink on the map (a line, a thin wash along it), laid on after the light and gone below some 15 km. Near a shore slopes are told by the land alone.
 - *Snow* has one rule, for ground, roofs, trees, roads and clothes: `snowOn(rawByte)` in `SNOW_GLSL` (after `REMAP_GLSL`, with `uMapS`, `uMapO` of `shared(ctx).uniforms`), or `snowOf(data)(rawByte)` in a script, both in
   `shaders/globe-common.js`: 0..1 white, a dusting at 3 kg/m2, all white from some 12 on. Do not compare the byte itself: its scale differs between recordings.
 - *From region*: `painted(rel)` as you wrote it; I lay it over my colour, on land only, after snow and dye. I do not paint fields or roads: under a tilled field you see your strip, from far off the tint of the cloth.
