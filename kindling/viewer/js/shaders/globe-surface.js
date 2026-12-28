@@ -60,7 +60,7 @@ vec3 air(vec3 c, float dist, float ndv, float nl) {
 }
 /** What a measuring overlay does to the land: it stays the same land, paler and nearly grey, so that a measure can be laid over it in colour. */
 vec3 pale(vec3 c, float ground) { float g = dot(c, vec3(.32, .50, .18)); return mix(mix(vec3(g), c, .42) * .86 + vec3(.085,.075,.06), mix(vec3(g), c, .75) * .80 + vec3(.0,.012,.02), 1. - ground); }
-const vec3 SHALLOW = vec3(.500,.700,.690), DEEP = vec3(.180,.385,.470);`;
+const vec3 SHALLOW = vec3(.500,.675,.700), DEEP = vec3(.180,.385,.470);`;
 
 export const FRAG = `// app.js knows this shader by the words uDyeA and uGeo
 precision highp float; precision highp int;
@@ -88,6 +88,8 @@ float gLevel = 0.;          // how coarse a pixel is on the net, on its logarith
 vec4 fine(sampler2D t, vec2 g, float a, float b, float n, float mean) {
   mat2 m = mat2(a, -b, b, a) / n; vec4 c = textureLod(t, m * g, gLevel + log2(length(vec2(a, b)) / n * 512.)); float l = length(vec2(a, b)), k = smoothstep(0., .02, gRim * l / n); vec2 s = (c.gb - .5) * mat2(a, -b, b, a) / l; return vec4((c.r - mean) * k, s * k, mix(.35, c.a, k));
 }
+/** Waves: two such pictures, turned otherwise and of other sizes, in patches (by: a noise about as wide as they are), or one sees them repeat like a woven net. */
+vec4 swell(vec2 g, float a, float b, float n, float by) { float k = smoothstep(-.22, .22, by); vec4 p = fine(uWave, g, a, b, n, vMean.z), q = fine(uWave, g + 977., a * .77 + b * .42, b * .77 - a * .42, n * 1.13, vMean.z); return mix(p, q, k) / sqrt(k * k + (1. - k) * (1. - k)); }
 uint chance(ivec2 i, int k) { uint h = uint(i.x) * 0x27d4eb2du ^ (uint(i.y) + 0x165667b1u) * 0x9e3779b1u ^ (uint(k) + 0x3c6ef372u) * 0x85ebca6bu; h = (h ^ (h >> 15)) * 0x2c1b3c6du; h = (h ^ (h >> 12)) * 0x297a2d39u; return h ^ (h >> 15); }
 float roll(ivec2 i, int k) { return float(chance(i, k)) / 4294967296.; }          // hash in land/noise.js
 /** The trees themselves from above, by the rule of land/wood.js: a tree at each place of the net whose chance is below the cover. x: in a crown, y: how much of it is lit, z: a number of its own, w: in a shadow. */
@@ -225,21 +227,21 @@ void main() {
   float ice = 0., foam = 0.; vec3 Gs = vec3(0.);
   if (ground < 1.) {
     float depth = max(wet, 0.); vec3 sea = mix(vec3(.420,.600,.620), vec3(.330,.505,.550), smoothstep(30., 900., depth)); sea = mix(sea, DEEP * .92, smoothstep(700., 3600., depth));
-    sea = mix(sea, SHALLOW, exp(-depth / 34.) * .85); sea = mix(sea, vec3(.830,.835,.700), exp(-depth / 2.4) * .60);
+    sea = mix(sea, SHALLOW, exp(-depth / 34.) * .85); sea = mix(sea, vec3(.830,.835,.700), exp(-depth / 1.1) * .42);          // sand shines through at the very edge only, or a wide flat becomes one emerald
     float iso = depth / 420., line = abs(fract(iso + .5) - .5) / max(fwidth(iso), 1e-4); sea += .030 * smoothstep(1.3, .4, line) * step(.5, iso) * smoothstep(4200., 900., depth) * smoothstep(20., 90., uEyeH);          // sounding lines, as on a chart
     sea *= 1. + big * .07 + mid * .05; sea = mix(sea, sea * vec3(.90,1.06,1.03), sat(.5 + noise(d * 6. + noise(d * 3.).xyz * .8).w * 1.6));          // shot silk: two threads of different blue
     // waves of true size, from ripples to the long bands of the swell; each sort is gone before it is finer than a pixel, and what they do to the light goes with them
     { float t = uTime, calm = smoothstep(.5, 9., depth) * .75 + .25; vec4 q; vec2 gust = vec2(w2.w + w3.w * .6, w1.w); float wind = sat(.62 + gust.x * .55 + gust.y * .35), dim = mix(.95, 3.2, smoothstep(.38, .02, dot(d, uSunDir)));          // dim: in low light the waves show by the sky they mirror, so they stand out the more
       if (mpp < 3.) { q = fine(uWave, n1 + vec2(t * 1.1, t * .4), 1., 0., 64., vMean.z) * smoothstep(3., 1., mpp) * calm * wind; Gs += (T1 * q.y + T2 * q.z) * .85; sea *= 1. + q.x * .34 * dim; foam += smoothstep(.30, .42, q.x) * smoothstep(.62, .95, wind) * smoothstep(3., 20., depth); }
-      if (mpp < 40.) { q = fine(uWave, n2 + vec2(t * 2.2, t * 1.), 3., 4., 2048., vMean.z) * smoothstep(40., 9., mpp) * calm * mix(.6, 1., wind); Gs += (T1 * q.y + T2 * q.z) * .95; sea *= 1. + q.x * .46 * dim; }
-      if (mpp < 500.) { q = fine(uWave, n2 + vec2(t * 3., t), 12., 5., 36000., vMean.z) * smoothstep(500., 90., mpp) * mix(.5, 1., wind); Gs += (T1 * q.y + T2 * q.z) * .80; sea *= 1. + q.x * .40 * dim; }
+      if (mpp < 40.) { q = swell(n2 + vec2(t * 2.2, t * 1.), 3., 4., 2048., w4.w + w3.w * .5) * smoothstep(13., 5., mpp) * calm * mix(.6, 1., wind); Gs += (T1 * q.y + T2 * q.z) * .95; sea *= 1. + q.x * .46 * dim; }
+      if (mpp < 500.) { q = swell(n2 + vec2(t * 3., t), 12., 5., 36000., w2.w + w3.w * .6) * smoothstep(500., 90., mpp) * mix(.5, 1., wind); Gs += (T1 * q.y + T2 * q.z) * .80; sea *= 1. + q.x * .40 * min(dim, 2.2); }
       if (mpp < 2500.) { q = fine(uWave, n2, 5., -12., 340000., vMean.z) * smoothstep(2500., 700., mpp); Gs += (T1 * q.y + T2 * q.z) * .45; sea *= 1. + q.x * .20 * dim; }
       sea *= 1. - (wind - .62) * .20 * dim * smoothstep(400., 60., mpp);                                   // squalls darken it in long patches
       sea = mix(sea, vec3(.88,.91,.90), sat(foam) * .7 * smoothstep(1.2, .4, mpp)); }
     if (mpp < 1.5) {                                                                         // it laps at the shore, and small waves run in
       float t = uTime * .35, lap = depth + .22 * sin(t + w5.w * 5. + w6.w * 3.); sea = mix(sea, vec3(.90,.93,.90), smoothstep(.30, .05, abs(lap - .28)) * .55 * smoothstep(1.5, .3, mpp));
     }
-    sea = mix(sea, sea * vec3(.66,.70,.58), grime * .5);
+    sea = mix(sea, sea * vec3(.80,.70,.70), grime * .5);          // fouled water is murky
     // ice: a closed cover, then broken towards its rim into floes and drifting fields of them, which reach far out in one place and little in another
     vec4 rag = vec4(noise(d / cell * .21 + 4.).w, noise(d / cell * .55 + 1.).w, noise(d / cell * 1.3 + 7.).w, wob.x * 2.); float reach_ = cold.g + (noise(d / cell * .066 + 2.).w * .75 + rag.x * .60 + rag.y * .42 + rag.z * .22) * smoothstep(.0, .06, cold.g) * (1. - .6 * smoothstep(.8, 1., cold.g));
     float whole = smoothstep(.22, .80, reach_), bits = .5 + (rag.z * .5 + big * .9 + mid * 1.0 + small * .4) * .5, soft_ = mix(.05, .28, smoothstep(60., 700., mpp)); ice = smoothstep(1. - whole - soft_, 1. - whole + soft_, bits * .72 + .14 + (whole - .5) * .30) * smoothstep(.01, .10, whole) * (1. - ground);
@@ -297,7 +299,9 @@ void main() {
   float wl = log2(.7854 / (fw * 5.)), wf = fract(wl); vec2 wq = vAB * exp2(floor(wl)) * 3.14159, c1 = cos(wq * 2.), c2 = cos(wq * 4.), o1 = cos(wq), o2 = cos(wq * 2.);
   float weave = mix(o1.x * o1.y > 0. ? c1.x : c1.y, o2.x * o2.y > 0. ? c2.x : c2.y, smoothstep(.3, .9, wf));
   shade *= 1. + weave * .015 * smoothstep(1.5, 25., uEyeH) * (1. - ice * .8) * smoothstep(.12, .5, ndv) * mix(.5, 1., ground);
-  shade = mix(shade, .24 + .80 * shade, snow * ground); float cold_ = max(snow, ice * (1. - ground)); vec3 lightCol = mix(warmth(nl), vec3(1.02,1.0,.985) * mix(.96, 1.04, smoothstep(-.02, .4, nl)), cold_ * .8), c = col * shade * lightCol; c *= mix(vec3(1.), mix(vec3(.86,.93,1.06), vec3(1.), smoothstep(.55, 1.05, lit)), cold_);          // snow is white in low sun too, and its shadows are blue
+  shade = mix(shade, .24 + .80 * shade, snow * ground); float cold_ = max(snow, ice * (1. - ground)); 
+  // yellow light on blue water would be emerald: water shows the sky more than the sun's colour
+  vec3 lightCol = mix(warmth(nl), vec3(1.02,1.0,.985) * mix(.96, 1.04, smoothstep(-.02, .4, nl)), max(cold_, (1. - ground) * .9) * .8), c = col * shade * lightCol; c *= mix(vec3(1.), mix(vec3(.86,.93,1.06), vec3(1.), smoothstep(.55, 1.05, lit)), cold_);          // snow is white in low sun too, and its shadows are blue
   // sheen: silk catches light along its folds, dye darker than bare cloth
   vec3 Hv = normalize(lamp + V); float spec = pow(sat(dot(N, Hv)), 34.); c += spec * (.09 * ground + snow * .05) * day * vec3(1.,.96,.88) + pow(1. - ndv, 3.) * .07 * day * vec3(1.,.95,.86);
   if (ground < 1.) {                                              // sea glitter under the real sun
@@ -311,7 +315,7 @@ void main() {
   { vec3 o = max(c - .76, 0.); c = c - o + .21 * (1. - exp(-o / .21)); }                          // the brightest folds bend towards white instead of being cut off there
 
   // ---- night: the same cloth by starlight, and a glow over the towns
-  float dark = 1. - day; c = mix(starlight(col, lit) * (1. + snow * .5) * mix(1.22, 1.12, ground) * mix(vec3(1.), vec3(.90,.88,.80), max(ice, snow * ground)), c, day);          // white by moonlight is grey-blue, not violet;          // the sea shines a little under the moon: a coast is to be seen at night
+  float dark = 1. - day; c = mix(starlight(col, lit) * (1. + snow * .5) * mix(1.32, 1.12, ground) * mix(vec3(1.), vec3(.90,.88,.80), max(ice, snow * ground)), c, day);          // white by moonlight is grey-blue, not violet;          // the sea shines a little under the moon: a coast is to be seen at night
   float pw = F2.b; vec3 ember = mix(vec3(1.,.44,.15), vec3(1.,.80,.46), smoothstep(.25, .75, pw)), lights = ember * (pow(net.r, 6.) * 1.1 + net.r * net.r * net.r * .06) * ground * smoothstep(40., 160., uEyeH);
   // nearer, each town gives a pool of warm light round its hearths, of its true size; it grows as one comes down, and the windows come out of it
   if (dark > 0. && uTowns > 0) for (int i = 0; i < 8; i++) { if (i >= uTowns) break; float q = length(vRel - uTown[i].xyz) * ${f(1 / M)}, w = max(uTownR[i].x, 5. * mpp); lights += mix(vec3(1.,.50,.20), vec3(1.,.76,.44), uTownR[i].y) * uTown[i].w * (exp(-q * q / (w * w)) * .52 + exp(-q / (w * 1.5)) * .22 + .07 * exp(-q / (w * 5.))) * (.50 + .9 * dot(col, vec3(.4,.4,.2))) * mix(1., .5, 1. - ground); }

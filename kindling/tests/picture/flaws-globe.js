@@ -14,8 +14,8 @@ function standsOut({ W, H, a }, pts) {
   }
   v.sort((x, y) => x - y); return v.length ? v[v.length >> 2] : NaN;
 }
-/** The river that a town stands on, down to the sea, in pixels. */
-const river = (B, uid) => B.page.evaluate(async uid => { const { ctx } = window.__kindling, { seats } = await import('./js/land/seats.js'), L = ctx.land.now, R = L.rivers, s = L.seat(seats(ctx.data.sites).get(uid)), q = new Float64Array(8), out = []; let r = s.reach, u = s.u; for (let n = 0; r >= 0 && n < 8; n++) { for (; u <= (R.end[r] >= 2 ? R.mouth[r] - 1 : 24); u += .1) { L.along(r, u, q); out.push([q[0], q[1], q[2]]); } if (R.end[r] >= 2) break; u = R.join[r]; r = R.next[r]; } const P = window.__exam.pixels(out).filter(Boolean), l = [P[0]]; for (const p of P) { const z = l[l.length - 1]; if (Math.hypot(p[0] - z[0], p[1] - z[1]) >= 2) l.push(p); } return l; }, uid);
+/** The river that a town stands on, down to the sea, in pixels. Where the town stands by the spring, without the upper part: it is meant to begin as a trickle. */
+const river = (B, uid) => B.page.evaluate(async uid => { const { ctx } = window.__kindling, { seats } = await import('./js/land/seats.js'), L = ctx.land.now, R = L.rivers, s = L.seat(seats(ctx.data.sites).get(uid)), q = new Float64Array(8), out = []; let r = s.reach, u = s.u; for (let n = 0; r >= 0 && n < 8; n++) { for (; u <= (R.end[r] >= 2 ? R.mouth[r] - 1 : 24); u += .1) { L.along(r, u, q); out.push([q[0], q[1], q[2]]); } if (R.end[r] >= 2) break; u = R.join[r]; r = R.next[r]; } const P = window.__exam.pixels(out).filter(Boolean), l = [P[0]]; for (const p of P) { const z = l[l.length - 1]; if (Math.hypot(p[0] - z[0], p[1] - z[1]) >= 2) l.push(p); } return R.main[s.reach] < 0 ? l.slice(l.length * .4 | 0) : l; }, uid);
 
 async function brashiog(B, R, { C }) {
   for (const overlay of [null, 'power']) for (const km of [200, 100, 50, 20, 8]) {
@@ -49,7 +49,8 @@ async function arrive(B, R, { C }) { let first = null; for (const km of [13.6, 7
 async function clouds(B, R, { C }) {
   for (const [lat, lon, km] of [[-7.5, -152.8, 300], [-56.413, 67.889, 735], [-56.413, 67.889, 415], [20, 20, 735]]) { await B.go({ frame: 370, lat, lon, km, tilt: 0, heading: 0, hour: 11, overlay: null }); await B.call('weather', true); await B.go({ km }); const on = await B.take({ masks: ['sea'] }); await B.call('weather', false); await B.go({ km }); const off = await B.take({ masks: [] }), { W, H } = on.colour, D = new Float32Array(W * H); for (let i = 0; i < W * H; i++) { const l = lum(off.colour.a, i * 3); D[i] = 150 * (lum(on.colour.a, i * 3) - l) / Math.max(60, 245 - l); }          // how thick, not how bright: the same veil lightens dark woods more than the sea
     let long = 0; for (const [p, q, e] of [[W, H, 1], [H, W, W]]) for (let x = 8; x < p - 8; x++) { let run = 0; for (let y = 8; y < q - 6; y++) { const i = e === 1 ? y * W + x : x * W + y; const st = k => Math.abs(D[i + e + k * e] - D[i - e + k * e]); const wet = on.masks.sea.a, shore = [-5, -3, 0, 3, 5].some(k => wet[i + k * e] > 128 !== wet[i] > 128);          // beside a shore the step may be that of the land: a veil whitens the sea and not the snow
-      if (!shore && st(0) > 9 && st(0) > 3 * Math.max(st(-3), st(3))) long = Math.max(long, ++run); else run = 0; } }
+      const rim = [-9, -5, 5, 9].some(k => lum(off.colour.a, (i + k * e) * 3) < 48);          // the edge of the planet itself is no cloud
+      if (!shore && !rim && st(0) > 9 && st(0) > 3 * Math.max(st(-3), st(3))) long = Math.max(long, ++run); else run = 0; } }
     R.add(C.F('no ruler in the clouds', 0, long, 26, 'px', `the longest dead straight edge is ${long} px`), `${lat} ${lon} ${km} km`, () => [on.colour, off.colour]); } await B.call('weather', true);
 }
 async function mouth(B, R, { C }) {
