@@ -156,7 +156,7 @@ export function create(ctx) {
       const l = q.line, half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true; const s = snow && dist < 60 ? snow[grid.locate(l.mid[0], l.mid[1], l.mid[2])] / 255 : 0;
       const h = q.home;                                  // 0 at the start, 1 at the end, -1 nowhere: at which end there is a town. Metres along run evenly between points, so any few of them will do
       const side = siblings.length > 1 && siblings.includes(q) ? beside(q) : null;
-      if (put(roads, l, (a, o, i) => { a[o + 4] = G.EDGE.pack(half, side ? side[i * 2] : G.EDGE.none, side ? side[i * 2 + 1] : G.EDGE.none); a[o + 5] = l.kind[i] === SEA || l.ferry && l.kind[i] ? 0 : strength; a[o + 6] = q.use; a[o + 7] = 0; a[o + 10] = s; a[o + 11] = h < 0 ? 1e5 : h ? q.len - l.s[i] : l.s[i]; }, dist < 1.5, side)) nr++;
+      if (put(roads, l, (a, o, i) => { a[o + 4] = G.EDGE.pack(half, side ? side[i * 2] : G.EDGE.none, side ? side[i * 2 + 1] : G.EDGE.none); a[o + 5] = l.kind[i] === SEA || l.ferry && l.kind[i] ? 0 : strength; a[o + 6] = q.use; a[o + 7] = l.kind[i] === 1 && !l.ferry ? 1 : 0; a[o + 10] = s; a[o + 11] = h < 0 ? 1e5 : h ? q.len - l.s[i] : l.s[i]; }, dist < 1.5, side)) nr++;
     }
     if (every && U.uStitch.value.z > .01) for (const p of ways.list) {
       const l = p.line, w = p.go + p.back; if (!l || !w) continue; const strength = p.busy * p.alive; if (strength < .01) continue; const use = ways.use(w), ha = hueOf(p.from), hb = hueOf(p.to), L = p.way.length, go = share(p, p.go) * .6, back = share(p, p.back) * .6, seed = hash(p.a, p.b);

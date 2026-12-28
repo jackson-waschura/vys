@@ -3,7 +3,7 @@
 // coordinates in metres for windows, planks and shingles, and for moving parts the height of the axle.
 import * as THREE from 'three';
 
-export const PART = { wall: 0, roof: 1, wood: 2, stone: 3, ember: 4, flag: 5, wheel: 6, sails: 7, dark: 8, leaf: 9, trunk: 10, hay: 11, cloth: 12, spoil: 13, load: 14, earth: 15 };
+export const PART = { wall: 0, roof: 1, wood: 2, stone: 3, ember: 4, flag: 5, wheel: 6, sails: 7, dark: 8, leaf: 9, trunk: 10, hay: 11, cloth: 12, spoil: 13, load: 14, earth: 15, way: 16, plank: 17 };          // way: a road's own surface, u metres from its middle, v metres to where the road takes over; plank: v metres along the bridge
 
 class Shape {
   constructor() { this.p = []; this.n = []; this.a = []; this.pivot = 0; }
@@ -127,8 +127,12 @@ const MAKE = {
   stack(s) { s.turned([[1.5, -.3], [1.7, 1.2], [1.2, 2.3], [0, 3]], 7, PART.hay); },
   pile(s) { for (let i = 0; i < 3; i++) s.beam([-1.4, .3, -.55 + i * .55], [1.4, .3, -.55 + i * .55], .5, T); for (let i = 0; i < 2; i++) s.beam([-1.35, .78, -.27 + i * .55], [1.35, .78, -.27 + i * .55], .48, T); s.beam([-1.3, 1.22, 0], [1.3, 1.22, 0], .46, T); },
   boat(s) { const H = [[-2.7, .75, 0], [-1.4, .55, .72], [1.2, .55, .72], [2.9, .9, 0], [1.2, .55, -.72], [-1.4, .55, -.72]], K = [[-2.1, -.1, 0], [-1.2, -.25, .32], [1, -.25, .32], [2.3, -.1, 0], [1, -.25, -.32], [-1.2, -.25, -.32]]; for (let i = 0; i < 6; i++) { const j = (i + 1) % 6; s.quad(K[i], K[j], H[j], H[i], T); s.quad(H[i], H[j], K[j].map((v, d) => d === 1 ? .1 : v), K[i].map((v, d) => d === 1 ? .1 : v), PART.dark); } s.beam([.3, .1, 0], [.3, 4.6, 0], .13, T); s.tri([.2, 4.4, 0], [-1.9, 1.1, .25], [.2, 1, 0], PART.cloth, [[0, 3], [-2, 0], [0, 0]]); s.tri([.2, 4.4, 0], [.2, 1, 0], [-1.9, 1.1, .25], PART.cloth, [[0, 3], [0, 0], [-2, 0]]); },
-  // drawn 1 m long along x and stretched
-  weir(s) { s.quad([-.5, -.6, 3.2], [.5, -.6, 3.2], [.5, 1.3, .6], [-.5, 1.3, .6], S); s.quad([.5, -1, -.8], [-.5, -1, -.8], [-.5, 1.3, -.6], [.5, 1.3, -.6], S); s.quad([-.5, 1.3, .6], [.5, 1.3, .6], [.5, 1.3, -.6], [-.5, 1.3, -.6], T); },
+  // z runs with the river. What is within .5 m of the middle is stretched from bank to bank; beyond, x is 5 more than the metres past its end (BUILD_VERT). The water that runs over it: FALL_VERT
+  weir(s) {
+    s.quad([-.5, -.9, 3.6], [.5, -.9, 3.6], [.5, .30, .45], [-.5, .30, .45], S); s.quad([.5, -1, -2.6], [-.5, -1, -2.6], [-.5, .34, -.45], [.5, .34, -.45], S);
+    s.quad([-.5, .36, .5], [.5, .36, .5], [.5, .36, -.5], [-.5, .36, -.5], T); s.quad([-.5, -.4, .5], [.5, -.4, .5], [.5, .36, .5], [-.5, .36, .5], T);
+    for (const e of [-1, 1]) { s.box(e * 5.3, -2.2, .2, 2.8, 3.25, 5.4, S, S, .9); s.box(e * 4.5, -1, .2, .42, 2.9, .42, T); s.box(e * 4.5, -1, -1.6, .34, 2.5, .34, T); }
+  },
   jetty(s) { s.box(4, .45, 0, 9, .25, 2.2, T); for (const x of [0, 4, 8]) for (const z of [-.9, .9]) s.box(x, -2, z, .28, 3.1, .28, T); },
   heap(s) { s.turned([[4.4, -.6], [3, 1.6], [1.1, 3.2], [0, 3.6]], 8, PART.spoil); },
   bush(s) { s.knot(0, .7, 0, 1.15, .95, PART.leaf, 2); },
@@ -150,6 +154,8 @@ const plain = (s, w, h, d, k, part = W) => { const X = w / 2, Z = d / 2; for (co
 const tent = (s, y, w, h, d) => { const X = w / 2, Z = d / 2; s.quad([X, y, Z], [X, y, -Z], [0, y + h, -Z], [0, y + h, Z], R); s.quad([-X, y, -Z], [-X, y, Z], [0, y + h, Z], [0, y + h, -Z], R); s.tri([-X, y, Z], [X, y, Z], [0, y + h, Z], W, [[-X, 9], [X, 9], [0, 9 + h]]); s.tri([X, y, -Z], [-X, y, -Z], [0, y + h, -Z], W, [[-X, 9], [X, 9], [0, 9 + h]]); };
 /** What `draw` adds, moved aside: wings keep their place from far off. */
 const beside = (s, x, z, draw) => { const from = s.p.length; draw(); for (let i = from; i < s.p.length; i += 3) { s.p[i] += x; s.p[i + 2] += z; } };
+/** The trunk of a tree seen from afar: three triangles from the ground up into the crown. Without it the crown hangs in the air. */
+const foot = (s, r, y) => s.turned([[r, -.6], [0, y]], 3, PART.trunk);
 const LOW = {
   hut(s) { s.turned([[2.7, 0], [2.6, 1.75]], 5, W); s.turned([[3.5, 1.35], [0, 4.95]], 5, R); },
   gable(s) { plain(s, 6, 2.7, 8.4, 0); tent(s, 2.3, 7.2, 3.4, 9.4); beside(s, -3.9, 1.2, () => plain(s, 2.2, 1.8, 4, 0)); s.quad([-5.4, 1.65, 3.4], [-3, 2.65, 3.4], [-3, 2.65, -1], [-5.4, 1.65, -1], R); },
@@ -169,14 +175,14 @@ const LOW = {
   heap(s) { s.turned([[4.4, 0], [1.6, 2.8], [0, 3.6]], 5, PART.spoil); },
   bush(s) { s.turned([[.8, 0], [1.1, .8], [0, 1.6]], 4, PART.leaf); },
   broad(s) {
-    const lobe = (x, y, z, rings, sides, phase) => { const from = s.p.length; s.turned(rings, sides, PART.leaf, x, z, phase); for (let i = from; i < s.p.length; i += 3) { const a = s.p[i] - x, b = s.p[i + 1] - y, c = s.p[i + 2] - z, l = Math.hypot(a, b, c) || 1; s.n[i] = a / l; s.n[i + 1] = b / l; s.n[i + 2] = c / l; } };      // lit as if it were round
+    foot(s, .44, 3.6); const lobe = (x, y, z, rings, sides, phase) => { const from = s.p.length; s.turned(rings, sides, PART.leaf, x, z, phase); for (let i = from; i < s.p.length; i += 3) { const a = s.p[i] - x, b = s.p[i + 1] - y, c = s.p[i + 2] - z, l = Math.hypot(a, b, c) || 1; s.n[i] = a / l; s.n[i + 1] = b / l; s.n[i + 2] = c / l; } };      // lit as if it were round
     lobe(-.1, 3.3, 0, [[2.55, 2.6], [1.95, 5.9], [0, 7.2]], 8, 0); lobe(1.75, 2.2, .95, [[1.6, 2.4], [0, 4.8]], 5, .1);
   },
-  conifer(s) { fir(s, [[2.6, 1.1], [1.15, 4.7]], 5, 0); fir(s, [[1.85, 4], [0, 8.6]], 5, .1); },
+  conifer(s) { foot(s, .34, 2.6); fir(s, [[2.6, 1.1], [1.15, 4.7]], 5, 0); fir(s, [[1.85, 4], [0, 8.6]], 5, .1); },
   cart(s) { s.box(0, .5, 0, 3.2, 1.3, 1.7, PART.load, PART.load, .8); s.box(3.7, .4, 0, 2.2, 1.2, .75, PART.trunk); }
 };
 /** A bridge with its ramps, or a landing for a ferry, as one mesh. Metres: x over the water, z along it, y up from the water's level.
- *  o: {kind, sea, length, half: half the width, deck: height, bed: five heights under it, ramps: two lists of [x, y, z, ground], foot: half the width where a ramp meets the road, stone, under: for each landing its places from the land outwards, [x, ground]} */
+ *  o: {kind, sea, length, half: half the width, deck: height, bed: five heights under it, ramps: two lists of [x, y, z, ground], road: half the width of the road, stone, under: for each landing its places from the land outwards, [x, ground]} */
 export function span(o) {
   const s = new Shape(), w = o.half, K = o.stone ? S : T, rail = (a, b) => { for (const y of o.stone ? [] : [.55, 1]) s.beam([a[0], a[1] + y, a[2]], [b[0], b[1] + y, b[2]], .11, T); if (o.stone) wallOf(a, b, -.1, .85, .32); s.box(a[0], a[1] - .2, a[2], o.stone ? .5 : .17, o.stone ? 1.2 : 1.32, o.stone ? .5 : .17, K); };
   const wallOf = (a, b, lo, hi, thick, lo2 = lo) => { const dx = b[0] - a[0], dz = b[2] - a[2], l = Math.hypot(dx, dz) || 1, nx = -dz / l * thick / 2, nz = dx / l * thick / 2, P = (p, k, y) => [p[0] + nx * k, p[1] + y, p[2] + nz * k]; s.quad(P(a, 1, lo), P(b, 1, lo2), P(b, 1, hi), P(a, 1, hi), K); s.quad(P(b, -1, lo2), P(a, -1, lo), P(a, -1, hi), P(b, -1, hi), K); s.quad(P(a, 1, hi), P(b, 1, hi), P(b, -1, hi), P(a, -1, hi), K); };
@@ -191,30 +197,44 @@ export function span(o) {
     }
     return plainOf(s);
   }
-  // the middle line from the foot of one ramp to the foot of the other; at each point the ground under it and whether water is there
-  const [A, B] = o.ramps.length === 2 && o.ramps[0].length && o.ramps[1].length ? o.ramps : [[[-o.length / 2, o.deck, 0, o.deck - 1]], [[o.length / 2, o.deck, 0, o.deck - 1]]], line = [...A].reverse().map(p => [...p]), L = line[line.length - 1], N = B[0], n = Math.max(1, Math.min(9, Math.round(Math.hypot(N[0] - L[0], N[2] - L[2]) / (o.stone ? 9 : 5.5))));
-  const first = line.length - 1; for (let i = 1; i < n; i++) { const t = i / n, b = o.bed[Math.round(t * 4)]; line.push([L[0] + (N[0] - L[0]) * t, L[1] + (N[1] - L[1]) * t, L[2] + (N[2] - L[2]) * t, b]); } const last = line.length; for (const p of B) line.push([...p]);
-  const foot = o.foot || w, side = line.map((p, i) => { const a = line[Math.max(0, i - 1)], b = line[Math.min(line.length - 1, i + 1)], dx = b[0] - a[0], dz = b[2] - a[2], l = Math.hypot(dx, dz) || 1, W = i && i < line.length - 1 ? w : line.length > 3 ? foot : w; return [-dz / l * W, dx / l * W]; }), at = (i, k, y = 0) => [line[i][0] + side[i][0] * k, line[i][1] + y, line[i][2] + side[i][1] * k];
-  for (let i = 0; i + 1 < line.length; i++) {
-    const wet = i >= first && i < last, j = i + 1, top = [at(i, 1), at(j, 1), at(j, -1), at(i, -1)]; s.quad(...top, wet && !o.stone ? T : PART.earth);
-    if (!wet) { for (const k of [1, -1]) { const lo = p => Math.min(-.3, line[p][3] - line[p][1] - 1.2); const a = at(i, k), b = at(j, k); if (k > 0) s.quad([a[0], a[1] + lo(i), a[2]], [b[0], b[1] + lo(j), b[2]], b, a, S); else s.quad([b[0], b[1] + lo(j), b[2]], [a[0], a[1] + lo(i), a[2]], a, b, S); if (line[i][1] - line[i][3] > .9 && line[j][1] - line[j][3] > .5) rail(at(i, k * .94), at(j, k * .94)); } continue; }
+  // The deck runs straight from L to N, `bed` is the ground under it. Its ramps are the road itself, raised: as wide as the road, on its own line, and
+  // looking like it (PART.way), so that nobody can say where one begins and the other ends (layers/flows.js lets its road fade out along the ramp).
+  const none = o.ramps.length < 2 || !o.ramps[0].length || !o.ramps[1].length, ends = none ? [[[-o.length / 2, o.deck, 0, o.deck - 1]], [[o.length / 2, o.deck, 0, o.deck - 1]]] : o.ramps, L = ends[0][0], N = ends[1][0], road = o.road || w, span_ = Math.hypot(N[0] - L[0], N[2] - L[2]), n = Math.max(1, Math.min(9, Math.round(span_ / (o.stone ? 9 : 5.5))));
+  const line = Array.from({ length: n + 1 }, (_, i) => { const t = i / n; return [L[0] + (N[0] - L[0]) * t, L[1] + (N[1] - L[1]) * t, L[2] + (N[2] - L[2]) * t, i && i < n ? o.bed[Math.round(t * 4)] : i ? N[3] : L[3]]; }), ux = -(N[2] - L[2]) / span_ * w, uz = (N[0] - L[0]) / span_ * w, at = (i, k, y = 0) => [line[i][0] + ux * k, line[i][1] + y, line[i][2] + uz * k];
+  /** A strip of the way's surface between two places on its line; u, v as PART.way and PART.plank want them. */
+  const strip = (a, b, na, nb, h, va, vb, part) => { const P = (p, q, k) => [p[0] + q[0] * k, p[1], p[2] + q[1] * k], A = P(a, na, h), B = P(b, nb, h), C = P(b, nb, -h), D = P(a, na, -h); s.tri(A, B, C, part, [[h, va], [h, vb], [-h, vb]]); s.tri(A, C, D, part, [[h, va], [-h, vb], [-h, va]]); };
+  for (let i = 0; i < n; i++) {
+    const j = i + 1, nx = [ux / w, uz / w]; strip(line[i], line[j], nx, nx, w, span_ * i / n + 50, span_ * j / n + 50, o.stone ? PART.way : PART.plank);
     for (const k of [1, -1]) {
       const a = at(i, k), b = at(j, k);
       if (o.stone) { const m = 6, rise = Math.max(.6, Math.min(line[i][1] - .15, 3)); for (let q = 0; q < m; q++) { const t = q / m, u = (q + 1) / m, y = t => -.45 - rise * (1 - Math.sin(t * Math.PI)), p = t => a.map((v, c) => v + (b[c] - v) * t), P = p(t), Q = p(u); wallOf(P, Q, y(t), 0, .4, y(u)); const e = at(i, -k), f = at(j, -k), R = e.map((v, c) => v + (f[c] - v) * t), V = e.map((v, c) => v + (f[c] - v) * u); if (k > 0) s.quad([R[0], R[1] + y(t), R[2]], [V[0], V[1] + y(u), V[2]], [Q[0], Q[1] + y(u), Q[2]], [P[0], P[1] + y(t), P[2]], S); } }
       else { wallOf(a, b, -.5, .02, .22); s.beam([a[0], a[1] - .4, a[2]], [b[0], b[1] - .4, b[2]], .3, T); }
       rail(at(i, k * .95), at(j, k * .95));
     }
-    if (i > first) { const p = line[i], deep = Math.min(p[3], -.4) - 1; if (o.stone) { const yaw = Math.atan2(side[i][0], side[i][1]), c = Math.cos(yaw), n = Math.sin(yaw), from = s.p.length; s.box(0, deep, 0, 1.7, p[1] - .5 - deep, w * 2 + 1.1, S, S, .86); for (let q = from; q < s.p.length; q += 3) { const x = s.p[q], z = s.p[q + 2], u = s.n[q], v = s.n[q + 2]; s.p[q] = p[0] + x * c + z * n; s.p[q + 1] += 0; s.p[q + 2] = p[2] - x * n + z * c; s.n[q] = u * c + v * n; s.n[q + 2] = -u * n + v * c; } } else { for (const k of [.8, -.8]) { const a = at(i, k); s.beam([a[0], deep, a[2]], [a[0], a[1] - .3, a[2]], .34, T); } const a = at(i, .85, -.55), b = at(i, -.85, -.55); s.beam(a, b, .3, T); } }
+    if (i) { const p = line[i], deep = Math.min(p[3], -.4) - 1; if (o.stone) { const yaw = Math.atan2(ux, uz), c = Math.cos(yaw), v = Math.sin(yaw), from = s.p.length; s.box(0, deep, 0, 1.7, p[1] - .5 - deep, w * 2 + 1.1, S, S, .86); for (let q = from; q < s.p.length; q += 3) { const x = s.p[q], z = s.p[q + 2], a = s.n[q], b = s.n[q + 2]; s.p[q] = p[0] + x * c + z * v; s.p[q + 2] = p[2] - x * v + z * c; s.n[q] = a * c + b * v; s.n[q + 2] = -a * v + b * c; } } else { for (const k of [.8, -.8]) { const a = at(i, k); s.beam([a[0], deep, a[2]], [a[0], a[1] - .3, a[2]], .34, T); } const a = at(i, .85, -.55), b = at(i, -.85, -.55); s.beam(a, b, .3, T); } }
   }
-  for (const k of [1, -1]) s.box(...at(last, k * .95, -.2), o.stone ? .5 : .17, o.stone ? 1.2 : 1.32, o.stone ? .5 : .17, K);
+  for (const k of [1, -1]) s.box(...at(n, k * .95, -.2), o.stone ? .5 : .17, o.stone ? 1.2 : 1.32, o.stone ? .5 : .17, K);
+  for (const i of [0, n]) {                                    // where the deck rests on the bank: a wall under it, and a sill on which the road ends
+    const e = i ? 1 : -1, g = line[i][3] - line[i][1] - 1.2, dx = uz / w * e, dz = -ux / w * e, P = (k, y, out) => { const p = at(i, k, y); return [p[0] + dx * out, p[1], p[2] + dz * out]; };
+    for (const [y0, y1, out, k] of [[g, -.05, .3, 1.06]]) { const f = [P(-k * e, y0, -out), P(k * e, y0, -out), P(k * e, y1, -out), P(-k * e, y1, -out)], b = [P(-k * e, y0, out), P(k * e, y0, out), P(k * e, y1, out), P(-k * e, y1, out)]; s.quad(b[1], b[0], b[3], b[2], S); s.quad(f[0], f[1], f[2], f[3], S); s.quad(f[1], b[1], b[2], f[2], S); s.quad(b[0], f[0], f[3], b[3], S); s.quad(f[3], f[2], b[2], b[3], K); }
+  }
+  if (!none) for (const r of ends) {
+    const q = [r[0]]; for (let i = 1; i < r.length; i++) { const a = r[i - 1], b = r[i], m = Math.ceil(Math.hypot(b[0] - a[0], b[2] - a[2]) / 2); for (let j = 1; j <= m; j++) q.push(a.map((v, c) => v + (b[c] - v) * j / m)); } if (q.length < 2) continue;
+    const far = [0]; for (let i = 1; i < q.length; i++) far.push(far[i - 1] + Math.hypot(q[i][0] - q[i - 1][0], q[i][2] - q[i - 1][2])); const total = far[far.length - 1], side = q.map((p, i) => { const a = q[Math.max(0, i - 1)], b = q[Math.min(q.length - 1, i + 1)], dx = b[0] - a[0], dz = b[2] - a[2], l = Math.hypot(dx, dz) || 1; return [-dz / l, dx / l]; });
+    for (let i = 0; i + 1 < q.length; i++) {
+      strip(q[i], q[i + 1], side[i], side[i + 1], road, total - far[i], total - far[i + 1], PART.way);
+      const out = p => .8 + Math.max(0, p[1] - p[3]) * 1.5, Q = (p, sd, u, y) => [p[0] + sd[0] * u, y, p[2] + sd[1] * u];            // its shoulders fall off to the ground on both sides
+      for (const k of [1, -1]) { const a = q[i], b = q[i + 1], ua = road + out(a), ub = road + out(b), va = total - far[i], vb = total - far[i + 1], A = Q(a, side[i], k * road, a[1]), B = Q(b, side[i + 1], k * road, b[1]), C = Q(b, side[i + 1], k * ub, Math.min(b[3], b[1]) - .2), D = Q(a, side[i], k * ua, Math.min(a[3], a[1]) - .2); s.tri(...(k > 0 ? [D, C, B] : [B, C, D]), PART.way, k > 0 ? [[ua, va], [ub, vb], [road, vb]] : [[-road, vb], [-ub, vb], [-ua, va]]); s.tri(...(k > 0 ? [D, B, A] : [A, B, D]), PART.way, k > 0 ? [[ua, va], [road, vb], [road, va]] : [[-road, va], [-road, vb], [-ua, va]]); }
+    }
+  }
   return plainOf(s);
 }
 const plainOf = s => { const g = s.build(), o = new THREE.BufferGeometry(); for (const k in g.attributes) o.setAttribute(k, g.attributes[k]); return o; };
 /** Trees some tens of pixels tall and less, of which there are thousands. */
 const LAST = {
-  broad(s) { const from = s.p.length; s.turned([[2.6, 2.3], [2.2, 5.6], [0, 7.3]], 5, PART.leaf); for (let i = from; i < s.p.length; i += 3) { const a = s.p[i], b = s.p[i + 1] - 3.6, c = s.p[i + 2], l = Math.hypot(a, b, c) || 1; s.n[i] = a / l; s.n[i + 1] = b / l; s.n[i + 2] = c / l; } },
-  conifer(s) { fir(s, [[2.45, 1.1], [0, 8.6]], 5, 0); }
+  broad(s, far) { if (far < 3) foot(s, .5, 3.6); const from = s.p.length; s.turned([[2.6, 2.3], [2.2, 5.6], [0, 7.3]], 5, PART.leaf); for (let i = from; i < s.p.length; i += 3) { const a = s.p[i], b = s.p[i + 1] - 3.6, c = s.p[i + 2], l = Math.hypot(a, b, c) || 1; s.n[i] = a / l; s.n[i + 1] = b / l; s.n[i + 2] = c / l; } },
+  conifer(s, far) { if (far < 3) foot(s, .4, 2.6); fir(s, [[2.45, 1.1], [0, 8.6]], 5, 0); }
 };
-/** far: true or 1: the plain version, for things a few pixels tall; 2: the plainest, where there is one. */
-export function shape(name, far = false) { const s = new Shape(), make = far > 1 && LAST[name] || far && LOW[name] || MAKE[name]; make(s); return s.build(); }
+/** far: true or 1: the plain version, for things a few pixels tall; 2: the plainest, where there is one; 3: that without its trunk, for trees so far off that it is less than a point wide. */
+export function shape(name, far = false) { const s = new Shape(), make = far > 1 && LAST[name] || far && LOW[name] || MAKE[name]; make(s, far); return s.build(); }
 export const SHAPES = Object.keys(MAKE);
