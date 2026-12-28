@@ -10,6 +10,8 @@ export const GIRTH = { hut: 3, gable: 4.1, hip: 4.9, store: 3.9, hall: 8, shed: 
 export const PLACE = { water: 2, wind: 3, fire: 4, crew: 5 };       // the works of town.js
 /** The most machines and copies of one design shown of a town, on every device: what stands in a place is no matter of how fast the picture is. */
 export const MANY = 12, COPIES = 3;
+/** Thrown by `y` and `bank` when they have to look at new ground after the time `site.until`. */
+export const LATER = new Error('later');
 const HALF = 512, SIDE = 32, ROW = 2 * HALF / SIDE, SPAN = 9, BACK = 11;
 const len = Math.hypot, cl = (x, a, b) => x < a ? a : x > b ? b : x;
 
@@ -38,7 +40,7 @@ export class Site {
     this.land = land; this.uid = uid; this.seat = seat; this.up = seat.up; this.counts = counts;
     this.plan = plan && plan.X && plan.walk ? plan : null;                                      // a plan of the older sort is in another place
     this.Y = arr(seat.dir); [this.X, this.Z] = this.plan ? [arr(this.plan.X), arr(this.plan.Z)] : axes(this.Y);
-    this.R0 = groundRadius(this.up); this.w = newWater(); this.p = [0, 0, 0]; this.squares = new Map(); if (this.plan?.docks) this.docks = this.plan.docks;
+    this.R0 = groundRadius(this.up); this.w = newWater(); this.p = [0, 0, 0]; this.squares = new Map(); this.until = Infinity; this.fresh = 0; this.known = new Map(); if (this.plan?.docks) this.docks = this.plan.docks;
   }
   /** -> unit vector, in `out` */
   at(x, z, out = this.p) { const { X, Y, Z } = this, a = x * M, b = z * M; let p = X[0] * a + Y[0] + Z[0] * b, q = X[1] * a + Y[1] + Z[1] * b, r = X[2] * a + Y[2] + Z[2] * b; const l = 1 / Math.sqrt(p * p + q * q + r * r); out[0] = p * l; out[1] = q * l; out[2] = r * l; return out; }
@@ -53,7 +55,7 @@ export class Site {
   look(x, z, what) {
     if (!(x > -HALF && z > -HALF && x < HALF && z < HALF)) return what ? this.water(x, z).bank : this.exact(x, z);
     const a = x + HALF, b = z + HALF, fa = Math.floor(a), fb = Math.floor(b), i = fa / SIDE | 0, j = fb / SIDE | 0, u = fa - i * SIDE, v = fb - j * SIDE, q = this.square(i, j), s = a - fa, t = b - fb, W = SIDE + 1;
-    const get = (e, f) => { const o = (f * W + e) * 2; if (q[o] !== q[o]) { const X = i * SIDE + e - HALF, Z = j * SIDE + f - HALF, w = this.water(X, Z); q[o] = this.rise(w.height, X, Z); q[o + 1] = cl(w.bank, -99, 999); } return q[o + what]; };
+    const get = (e, f) => { const o = (f * W + e) * 2; if (q[o] !== q[o]) { if (this.until < Infinity && ++this.fresh > 4 && performance.now() > this.until) throw LATER; const X = i * SIDE + e - HALF, Z = j * SIDE + f - HALF, w = this.water(X, Z); q[o] = this.rise(w.height, X, Z); q[o + 1] = cl(w.bank, -99, 999); } return q[o + what]; };
     return (get(u, v) * (1 - s) + get(u + 1, v) * s) * (1 - t) + (get(u, v + 1) * (1 - s) + get(u + 1, v + 1) * s) * t;
   }
   /** The bare ground. */
@@ -136,8 +138,14 @@ export class Site {
   }
   /** Points [x, z, y or null for the ground] from a to b, a itself left out, or null: no way that somebody could walk. walls: from walls(). */
   way(ax, az, bx, bz, walls) {
+    const key = [ax, az, bx, bz].map(v => Math.round(v * 100)).join(), had = this.known.get(key); if (had) return had.map(p => [...p]);
+    const w = this.seekWay(ax, az, bx, bz, walls, key); if (!w) return null; this.keep(key, w); return w.map(p => [...p]);
+  }
+  /** Remember what took long, and leave the rest for the next picture if it is time. Whoever changes walls or `counts` clears `known`. */
+  keep(key, what) { if (this.known.size > 300) this.known.clear(); this.known.set(key, what); if (this.until < Infinity && performance.now() > this.until) throw LATER; return what; }
+  seekWay(ax, az, bx, bz, walls, key) {
     const near = len(bx - ax, bz - az) < 45 && this.round(ax, az, bx, bz, walls); if (near) return near; if (!this.plan || !Site.route) return this.round(ax, az, bx, bz, walls);
-    const r = Site.route(this.plan, [ax, az], [bx, bz], this.counts); if (!(r?.length > 2)) return null;
+    const r = this.known.get('r' + key) || this.keep('r' + key, Site.route(this.plan, [ax, az], [bx, bz], this.counts) || []); if (!(r?.length > 2)) return null;
     for (let i = 1; i < r.length - 1; i++) if (r[i][2] != null && this.bank(r[i][0], r[i][1]) < 0 && !this.spanned(r[i][0], r[i][1])) return null;
     const out = []; let px = ax, pz = az, left = false;               // left: a point that could not be reached was passed over
     for (let i = 1; i < r.length; i++) {

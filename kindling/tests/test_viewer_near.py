@@ -67,3 +67,11 @@ def test_a_day_in_a_town(life):
     assert not life["wet"] and not life["apart"], life["bad"]
     assert life["sunk"] <= life["people"] * 1e-3 and life["inWall"] <= life["people"] * 1e-4, life["bad"]
     assert life["jumps"]["most"] < 5, life["bad"]                             # metres a second
+
+
+def test_the_crowd_does_not_know_the_camera():
+    """The same people at the same places, whichever way one comes to a town."""
+    if not (HERE.parent / "runs/tot/manifest.json").exists():
+        pytest.skip("needs the recording runs/tot")
+    p = subprocess.run(["node", HERE / "picture/crowd.mjs", "tot:370", "--towns", "2,0"], capture_output=True, text=True, timeout=900)
+    assert p.returncode == 0, p.stdout + p.stderr

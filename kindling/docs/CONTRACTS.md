@@ -507,6 +507,9 @@ I draw, and answer the probe for: `machine`, `person`. A machine is as big as th
     Only a `works[2]` with `level` gets a dock; if none has, I look for a bank myself, and a town without any keeps the machine dry on land, its wheel still.
 - `ctx.workshop` (null when no yard is up): `{uid, group, site, height(x, z), local(dir, out), machines [{design, m, x, y, z, yaw, r, dock}], eye, focus, dist, px}`: a frame in metres round the town's seat, x along `plan.X`, z along `plan.Z`, y up in drawn metres (`machine/site.js`).
   **For everybody with a flat frame about a town**: a plan's x and z are metres at the level of the sea (`dir = Y + X x M + Z z M`). A group that stands at the town's height must be scaled by `M * R0` along X and Z, `R0` being its radius; with a plain `M` things stand up to .7 m beside their place.
+- **Where people are** follows from the recording and `view.time` alone. Home, trade and post at a machine hang on who they are; the day is cut into turns of 34 to 106 s and the goal of turn k is worked out from k (`decide`). Who comes to a town
+  finds everybody where they would be had one watched all along (`arrive`; a few who are on walks longer than a turn may be some way off, at most 1 in 10). A still picture is always second 100 of that clock. `tests/picture/crowd.mjs` watches this.
+  Long ways are worked out bit by bit: `Site.y`, `bank` and `way` throw `LATER` after the time `site.until`, and get further at the next try.
 - `ctx.crew.where(personId, out)` -> unit vector of a named person now, or null.
 - **What I use of others**: `plan.walk`/`route` and `Cleared` (town), `region.town(uid).counts` (who may live in a house that stands), `surface.metres(p)` (globe: what is drawn, close up), `land.water` and `along` (land),
   `ctx.roads.crossings` for decks if `route` does not already give their heights.

@@ -11,6 +11,7 @@
 //
 // For people.js, ctx.workshop (null when no yard is up):
 //   epoch                  changes whenever a machine came or went
+//   busy                   are there more to come?
 //   uid group yard site    town, the metre frame (x east, y up, z south), its light (machine/shade.js), its ground (machine/site.js)
 //   machines [{design, m, x, y, z, yaw, r, fast, row, kind, dock}]
 //   height(x, z)           metres of the ground in this frame, terraces under machines included
@@ -102,7 +103,7 @@ export function create(ctx) {
       if (await rest()) return;
     }
     dye(hue, dyeRgb); yard.u.uDye.value.setRGB(...dyeRgb.map(x => Math.pow(x, 2.2) * .8)); weather(true);
-    W = ctx.workshop = { epoch: ++epoch, uid, group, yard, site, machines, height, local, eye: W?.eye || [0, 0, 0], focus: W?.focus || [0, 0, 0], dist: W?.dist || 100, px: W?.px || 1 }; group.visible = masked === null || masked === 'machine' || masked === 'person';
+    W = ctx.workshop = { epoch: ++epoch, uid, group, yard, site, machines, height, local, get busy() { return busy; }, eye: W?.eye || [0, 0, 0], focus: W?.focus || [0, 0, 0], dist: W?.dist || 100, px: W?.px || 1 }; group.visible = masked === null || masked === 'machine' || masked === 'person';
     const list = wanted(r), name = w => `${w.design.id}:${w.kind}${w.n}`, want = new Map(list.map(w => [name(w), w]));
     for (const m of machines) if (m.stale || !want.has(m.name)) { if (!m.leaving) { m.leaving = true; W.epoch = ++epoch; } } else { m.leaving = false; want.delete(m.name); }
     if (still()) sweep(true);
@@ -119,7 +120,7 @@ export function create(ctx) {
       }
       if (await rest()) return; while (!free.length) { await new Promise(requestAnimationFrame); if (stop()) return; sweep(); }
       const it = frame(L, part, s, k); if (it.dock) { const here = site, g = await digging(it.dock, (x, z) => here.exact(it.x + it.c * x + it.s * z, it.z + it.c * z - it.s * x) - it.y, T.detail, rest); if (stop()) return; it.pit = yard.mesh(group, g, 1); edge(it, here); }
-      it.row = free.pop(); it.T = L.n * 7.7 + L.design.id * .37; machines.push(it); part.all.push(it); refill(part); smoke(); dress(it);
+      it.row = free.pop();  machines.push(it); part.all.push(it); refill(part); smoke(); dress(it);
       W.epoch = ++epoch; if (await rest()) return;
     }
     if (mine === job) busy = false;
@@ -127,7 +128,7 @@ export function create(ctx) {
   const dyeRgb = [0, 0, 0];
   /** Place L's machine at s: a stretch of bank from site.dock, or a yard. */
   function frame(L, part, s, name) {
-    const m = part.m, it = { name, design: L.design, m, kind: L.kind, part, there: 0, come: still() ? 1 : 0, leaving: false, stale: false, fast: -1, fire: 0, frost: 0, goal: 0, rows: null, dock: null, top: m.core.hi[1] };
+    const m = part.m, it = { name, nr: L.design.id * 8 + L.copy, design: L.design, m, kind: L.kind, part, there: 0, come: still() ? 1 : 0, leaving: false, stale: false, fast: -1, fire: 0, frost: 0, goal: 0, rows: null, dock: null, top: m.core.hi[1] };
     if (m.water && L.wet) {
       const yaw = it.yaw = Math.atan2(-s.fz, s.fx), side = Math.sin(yaw) * s.nx + Math.cos(yaw) * s.nz > 0 ? 1 : -1, d = it.dock = docked(m, side, s.half, s.grade), mid = (d.xs + d.xe) / 2;
       it.x = s.x - s.nx * d.edge - s.fx * mid; it.z = s.z - s.nz * d.edge - s.fz * mid; it.y = site.rise(s.level, s.x, s.z) - m.water.level; it.cx = it.x + s.fx * mid; it.cz = it.z + s.fz * mid;
@@ -158,7 +159,7 @@ export function create(ctx) {
   function smoke() { let wish = 0; for (const it of machines) for (const e of it.m.emitters) wish += Puffs.wish(e); puffs.share = Math.min(T.puffs > 400 ? 1 : .7, T.puffs / Math.max(1, wish)); puffs.clear(); for (const it of machines) { const { x, y, z, c, s } = it; it.rows = it.m.emitters.map(e => puffs.add(e, x + c * e.at[0] + s * e.at[2], y + e.at[1], z + c * e.at[2] - s * e.at[0], c * e.dir[0] + s * e.dir[2], e.dir[1], c * e.dir[2] - s * e.dir[0])); } }
   /** The trodden earth under a dry machine. */
   function dress(it) {
-    ground.count(ROWS); if (it.dock) { ground.begin(it.row); ground.end(); } else { const { x, z, c, s } = it; ground.begin(it.row); soil(ground, it.m, (a, b) => [x - it.cx + c * a + s * b, z - it.cz + c * b - s * a], it.yaw, it.row + uid * .1); ground.end(); }
+    ground.count(ROWS); if (it.dock) { ground.begin(it.row); ground.end(); } else { const { x, z, c, s } = it; ground.begin(it.row); soil(ground, it.m, (a, b) => [x - it.cx + c * a + s * b, z - it.cz + c * b - s * a], it.yaw, it.nr % 97 + uid * .1); ground.end(); }
     for (const m of machines) if (!m.dock && (m === it || !it.dock && Math.hypot(m.cx - it.cx, m.cz - it.cz) < 26)) ground.shape(height, m.row, m.cx, m.cz);
     seat(it);
   }
@@ -182,7 +183,7 @@ export function create(ctx) {
     const c = conditions(it.design, it.dock ? env.water : 0, env.wind, env.temp), D = it.m.drive, crewOnly = D.crew && !D.water && !D.wind && !D.fire, awake = view.hour > 6.2 && view.hour < 19.2;
     it.goal = !it.m.moving || c.share < .02 ? 0 : Math.pow(cl(c.share, 0, 1), .6) * (crewOnly && !awake ? 0 : 1);
     it.goalFire = D.fire ? 1 : 0; it.goalFrost = env.temp <= -4 || env.ice > .6 ? 1 : 0;
-    if (it.fast < 0) { it.fast = it.goal; it.fire = it.goalFire; it.frost = it.goalFrost; }
+    if (it.fast < 0) { it.fast = it.goal; it.fire = it.goalFire; it.frost = it.goalFrost; it.T = view.time * it.fast; }            // turned as far as if it had been watched all along
   }
 
   // ---- being asked what is drawn ---------------------------------------------------------------------------------------------
@@ -213,8 +214,9 @@ export function create(ctx) {
         else if (next === uid) { if ((!busy || still()) && view.exact && slotKey(r) + moved !== key && source.settled) lay(r); }
         // nor is a yard set up for a town that is gone again in a moment
         else if ((veil <= 0 || still() || uid < 0) && !(ctx.app.headSpeed > 2 && !ctx.clock.playing) && !(busy && uid < 0 && !still())) lay(r);
-        if (site && uid >= 0) { weather(); for (const m of machines) seat(m); }
+        if (site && uid >= 0 && !still()) { weather(); for (const m of machines) seat(m); }
       }
+      if (still() && site && uid >= 0) { weather(); for (const m of machines) seat(m); }                    // the wind of this very second, not of some pictures ago
       if (!W) return;
       veil = still() ? 1 : cl(veil + (next === uid ? dt : -dt) * 2.5, 0, 1); if (veil <= 0 && next !== uid) { clear(); return; }
       const u = yard.u, time = view.time % 3600;
@@ -228,7 +230,7 @@ export function create(ctx) {
         m.fast += (m.goal - m.fast) * e; m.fire += (m.goalFire - m.fire) * e; m.frost += (m.goalFrost - m.frost) * e; m.T += dt * m.fast; if (still()) { m.fast = m.goal; m.fire = m.goalFire; m.frost = m.goalFrost; m.T = time * m.fast; }          // one picture alone: by the clock, not by how many came before
        
         B.state(m.row, m.T, m.fast, .15 + .85 * m.fire, m.frost); m.m.pose(m.T, B.data, B.at(m.row));
-        drive(puffs, m.rows, m.m, m.T, time + m.row * 3.1, m.fast * t, m.fire * t, m.frost, dark);
+        drive(puffs, m.rows, m.m, m.T, time + m.nr % 97 * 3.1, m.fast * t, m.fire * t, m.frost, dark);
         for (const l of m.lights) { if (l.torch && dark < .02) continue; l.near = Math.hypot(m.x - W.focus[0], m.z - W.focus[2]); order.push(l); }
       }
       if (gone) sweep(); B.send(); holes(); if (still()) { for (const m of machines) m.pit?.fit?.(); } else if (machines.length) machines[tick % machines.length].pit?.fit?.();
