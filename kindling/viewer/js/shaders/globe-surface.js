@@ -136,7 +136,7 @@ void main() {
   // ---- grass, bushes and tree tops, crisp from the ground up to some thirty kilometres: pictures of a true size laid over each other, each gone where it is finer than a pixel
   vec2 n1 = vNet.xy, n2 = vAB * ${f(2 ** 18)}; vec4 gA = vec4(0.), gB = gA, gC = gA, gD = gA, gE = gA;
   gRim = (1. - max(abs(vAB.x), abs(vAB.y))) * ${f(2 ** 18)};
-  { float x = length(dFdx(n1)), y = length(dFdy(n1)); gLevel = log2(max(sqrt(x * y), max(x, y) * .5)); }          // seen aslant a little sharper than safe
+  { float x = length(dFdx(n1)), y = length(dFdy(n1)); gLevel = log2(max(sqrt(x * y), max(x, y) * .5)) - .25; }          // seen aslant a little sharper than safe
   if (ground > 0.) {
     float lies = smoothstep(.75, .30, steep);                                                        // laid on a wall from above they would run down it like combed hair
     if (mpp < .22) gA = fine(uTurf, n1, 1., 0., 8., vMean.x) * lies * smoothstep(.22, .10, mpp);
@@ -192,7 +192,7 @@ void main() {
   // ---- standing on it: grass, bare earth, stones, the odd flower ----
   if (mpp < 64. && ground > 0.) {
     // blades, tufts, tussocks and swards. How much each stands out goes by how well it can be seen, and all vary round the very colour the land has from afar: where you arrive is what you aimed at
-    float lush = sat(smoothstep(.10, .55, damp + w5.w * .10) * smoothstep(-3., 7., temp)), sward = gA.r * .95 + gB.r * .85 + gC.r * .55 + gD.r * .42 + gE.r * .34, tint = clamp(w5.w * .5 + w4.w * .45 + gE.r * 1.2, -1., 1.);
+    float lush = sat(smoothstep(.10, .55, damp + w5.w * .10) * smoothstep(-3., 7., temp)), sward = gA.r * .95 + gB.r * .95 + gC.r * .60 + gD.r * .42 + gE.r * .34, tint = clamp(w5.w * .5 + w4.w * .45 + gE.r * 1.2, -1., 1.);
     vec3 grass = col * mix(vec3(1.), mix(vec3(1.04,.99,.90), vec3(.93,1.01,.86), lush), .5 * smoothstep(24., 1., mpp));
     grass *= 1. + sward * mix(.75, 1.15, lush); grass *= 1. + tint * vec3(.050,.012,-.035);
     grass = mix(grass, vec3(.655,.560,.440), smoothstep(.12, .02, gB.a + gC.a * .4 + lush * .10) * smoothstep(.75, .35, mpp) * mix(.42, .10, lush));          // bare earth between the tufts
@@ -234,7 +234,7 @@ void main() {
     { float t = uTime, calm = smoothstep(.5, 9., depth) * .75 + .25; vec4 q; vec2 gust = vec2(w2.w + w3.w * .6, w1.w); float wind = sat(.62 + gust.x * .55 + gust.y * .35), dim = mix(.95, 3.2, smoothstep(.38, .02, dot(d, uSunDir)));          // dim: in low light the waves show by the sky they mirror, so they stand out the more
       if (mpp < 3.) { q = fine(uWave, n1 + vec2(t * 1.1, t * .4), 1., 0., 64., vMean.z) * smoothstep(3., 1., mpp) * calm * wind; Gs += (T1 * q.y + T2 * q.z) * .85; sea *= 1. + q.x * .34 * dim; foam += smoothstep(.30, .42, q.x) * smoothstep(.62, .95, wind) * smoothstep(3., 20., depth); }
       if (mpp < 40.) { q = swell(n2 + vec2(t * 2.2, t * 1.), 3., 4., 2048., w4.w + w3.w * .5) * smoothstep(13., 5., mpp) * calm * mix(.6, 1., wind); Gs += (T1 * q.y + T2 * q.z) * .95; sea *= 1. + q.x * .46 * dim; }
-      if (mpp < 500.) { q = swell(n2 + vec2(t * 3., t), 12., 5., 36000., w2.w + w3.w * .6) * smoothstep(500., 90., mpp) * mix(.5, 1., wind); Gs += (T1 * q.y + T2 * q.z) * .80; sea *= 1. + q.x * .40 * min(dim, 2.2); }
+      if (mpp < 500.) { q = swell(n2 + vec2(t * 3., t), 12., 5., 36000., w2.w + w3.w * .6) * smoothstep(500., 90., mpp) * mix(.5, 1., wind); Gs += (T1 * q.y + T2 * q.z) * .98; sea *= 1. + q.x * .50 * min(dim, 2.0); }
       if (mpp < 2500.) { q = fine(uWave, n2, 5., -12., 340000., vMean.z) * smoothstep(2500., 700., mpp); Gs += (T1 * q.y + T2 * q.z) * .45; sea *= 1. + q.x * .20 * dim; }
       sea *= 1. - (wind - .62) * .20 * dim * smoothstep(400., 60., mpp);                                   // squalls darken it in long patches
       sea = mix(sea, vec3(.88,.91,.90), sat(foam) * .7 * smoothstep(1.2, .4, mpp)); }
