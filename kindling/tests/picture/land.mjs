@@ -108,7 +108,7 @@ const LAWS = {
   valleys: { 'the green is wide at the spring': o => o.spring > .2, 'it is as wide everywhere': o => o.even < .36, 'a crease runs along the end of the valley': o => o.crease > .005 },
   wiggle: { 'big rivers swing like a sine wave': o => o.alike > .5 || o.spread < .33 },
   mountains: { 'steep': o => o.high < 3.5 * o.low, 'mountains rise too little': o => o.rise < 370, 'the colours of the heights are not for the heights of this planet': o => !(o.above && o.above[0] > .2 && o.above[0] < .5 && o.above[1] > .01 && o.above[1] < .1) },
-  roads: { 'two roads side by side': o => o.metres > o.km * 5 || o.longest > 400, 'hard corners': o => o.over60 || o.over40 > 4, 'fords like steps': o => o.stepped > o.fords * .25, 'roads like stairs': o => o.steep > o.km * 2.5 || o.worst > .75 }
+  roads: { 'two roads side by side (where roads part in a round bend some metres of it are fair)': o => o.metres > o.km * 7 || o.longest > 400, 'hard corners': o => o.over60 || o.over40 > 4, 'fords like steps': o => o.stepped > o.fords * .25, 'roads like stairs': o => o.steep > o.km * 2.5 || o.worst > .75 }
 };
 const wrong = Object.entries(out).flatMap(([n, o]) => Object.entries(o).flatMap(([p, v]) => Object.entries(LAWS[p] || {}).filter(([, f]) => f(v)).map(([say]) => `FAIL ${n}, ${p}: ${say}`)));
 console.log(JSON.stringify(out)); if (wrong.length) console.log(wrong.join('\n')); process.exit(wrong.length ? 1 : 0);

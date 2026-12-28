@@ -31,9 +31,9 @@ function ground(L) {
       const w = (a + rnd()) * Math.PI / 3, d = [0, 1, 2].map(i => e[i] * Math.cos(w) + n[i] * Math.sin(w)); let before = null;
       for (let m = 40; m < 950; m += 6) { const p = step(s.dir, d, m), h = L.height(...p); if (before !== null && Math.abs(h - before) > 3) { L.water(...p, W); if (W.bank > 12) { cliff = Math.max(cliff, Math.abs(h - before) / 6); let q = before, worst = 0; for (let k = 1; k <= 6; k++) { const g = L.height(...step(s.dir, d, m - 6 + k)); worst = Math.max(worst, Math.abs(g - q)); q = g; } cut = Math.max(cut, worst); } } before = h; }
     }
-if (cut > 1.2) o.cuts++; if (cliff > 1) o.cliffs++;
+if (cut > 1.2 && cut > cliff * 1.3 /* a tear, not just a steep mountainside: those are cliffs, counted next */) o.cuts++; if (cliff > 1) o.cliffs++;
     // a round crater: the ground rises at the same distance all round
-    const h0 = L.height(...s.dir), at = []; for (let a = 0; a < 16; a++) for (let m = 250; m < 1100; m += 15) { const w = a * Math.PI / 8, d = [0, 1, 2].map(i => e[i] * Math.cos(w) + n[i] * Math.sin(w)), h = L.height(...step(s.dir, d, m)), q = L.height(...step(s.dir, d, m + 60)); if (q - h > 60 * .16) { at.push(m); break; } } if (at.length > 11) { at.sort((x, y) => x - y); const mid = at[at.length >> 1]; if (at.filter(m => Math.abs(m - mid) < mid * .12).length > 11) o.rims++; }
+    const h0 = L.height(...s.dir), at = []; for (let a = 0; a < 16; a++) for (let m = 250; m < 1100; m += 15) { const w = a * Math.PI / 8, d = [0, 1, 2].map(i => e[i] * Math.cos(w) + n[i] * Math.sin(w)), h = L.height(...step(s.dir, d, m)), q = L.height(...step(s.dir, d, m + 60)); if (q - h > 60 * .16) { at.push(m); break; } } if (at.length > 11) { at.sort((x, y) => x - y); const mid = at[at.length >> 1]; if (at.filter(m => Math.abs(m - mid) < mid * .12).length > 11 && mid > 250 /* (250: no rim, the side of a valley that begins nearer) */) o.rims++; }
   }
   return o;
 }
@@ -95,7 +95,7 @@ function edit(G) {
   for (let s = 0; s < G.C * 3; s++) { const p = L.seat(s), q = K.seat(s); if (!dry(p) || !dry(q) || len(p.dir, mid) < cell * 7) continue; o.places++; if (len(p.dir, q.dir) > .5) o.moved++; }
   const ch = K.changed(L); o.changed = r2(ch.reduce((x, y) => x + y) / ch.length * 100);
   // a road's piece has a new name when, and only when, it looks different
-  const near = []; for (let s = 0; s < G.C * 3; s += 3) if (dry(L.seat(s)) && dry(K.seat(s)) && len(L.seat(s).dir, mid) < cell * 5.5 && len(L.seat(s).dir, mid) > cell * 2) near.push(s); const P = new Roads(L), Q = new Roads(K, P, ch), F = new Roads(K), look = (w, p) => { const at = { dir: new Float64Array(3), ahead: new Float64Array(3) }, l = []; for (let i = 0; i <= 8; i++) { const s = p.s + p.len * (p.turn ? 1 - i / 8 : i / 8); wayAt(w, s, at); l.push(...at.dir, at.up / KM); } return l; }, seen = new Map(); o.differs = 0;
+  const near = []; for (let s = 0; s < G.C * 3; s += 3) if (dry(L.seat(s)) && dry(K.seat(s)) && len(L.seat(s).dir, mid) < cell * 7 && len(L.seat(s).dir, mid) > cell * 2) near.push(s); const P = new Roads(L), Q = new Roads(K, P, ch), F = new Roads(K), look = (w, p) => { const at = { dir: new Float64Array(3), ahead: new Float64Array(3) }, l = []; for (let i = 0; i <= 8; i++) { const s = p.s + p.len * (p.turn ? 1 - i / 8 : i / 8); wayAt(w, s, at); l.push(...at.dir, at.up / KM); } return l; }, seen = new Map(); o.differs = 0;
   for (let i = 1; i < Math.min(near.length, 9); i++) { const x = P.way(near[i - 1], near[i]), y = Q.way(near[i - 1], near[i]), f = F.way(near[i - 1], near[i]); if (!x || !y) continue; if (!f || f.length !== y.length || f.dir.some((e, k) => e !== y.dir[k])) o.differs++; for (const p of x.pieces) seen.set(p.key, look(x, p)); for (const p of y.pieces) { o.keys++; const s = seen.get(p.key); if (s) { o.sameKeys++; if (look(y, p).some((e, k) => Math.abs(e - s[k]) * KM > .2)) o.staleKeys++; } } }
   const under = a.height.slice(); under.fill(-500, 0, G.C >> 1); const D = new Land(G, { key: 'under', height: under }); const s = D.seat(30); o.drowned = s && s.drowned && Math.abs(hyp(s.dir) - 1) < 1e-9 ? 1 : 0; o.nobody = L.seat(undefined) === null && L.seat(-4) === null ? 1 : 0; return o;
 }

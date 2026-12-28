@@ -15,3 +15,11 @@ def test_land(part):
     p = subprocess.run(["node", ROOT / "tests/picture/land.mjs", "--only", part, RUN], capture_output=True, text=True, timeout=600)
     print(p.stdout)
     assert p.returncode == 0, p.stdout + p.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None or not (RUN / "manifest.json").exists(), reason="needs Node and the recording runs/tot")
+def test_lines_of_the_land():
+    """Rivers, ridges, lakes and roads look like land, not like the net of cells it was worked out on: tests/picture/land-lines.mjs."""
+    p = subprocess.run(["node", ROOT / "tests/picture/land-lines.mjs", RUN], capture_output=True, text=True, timeout=600)
+    print(p.stdout)
+    assert p.returncode == 0, p.stdout + p.stderr

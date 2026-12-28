@@ -87,6 +87,13 @@ export function hills(S, scale, amp) {
   }
   return s;
 }
+/** How much of its height the land has this far in from the shore (L: 0 there, 1 a cell inland): high land takes longer to rise, or its coast would be one wall. */
+export const climbIn = (L, up) => { const w = .22 + .8 * smooth(0, 500, up); return L / (L + w) * (1 + w); };
+/** The dry ground where `lie` has just been asked, [coast, hills, , roughness] = l, before rivers and gullies: a function of the rise of the slopes there (relief.js). */
+export function bare(S, l, scale) {
+  const L = l[0], am = (l[3] * .05 + 7) * smooth(0, .4, L), up = (l[1] + 2.5) * climbIn(L, l[1]) + hills(S, scale, am) * am, floor = 14 * L, E = smooth(0, .4, L);
+  return rise => { const e = up + rise * E - floor; return floor + (e + Math.sqrt(e * e + 16 * L)) * .5; };
+}
 const ROUND = [.002, .004, .010, .025, .06];
 /** Small unevenness of ordinary ground, metres; at most about half a metre. */
 export function grain(S, x, y, z, scale) {

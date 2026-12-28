@@ -88,7 +88,8 @@ export function bridged(W, L) {
   const crossings = W.crossings.map(c => {
     if (c.kind !== 'ford') return c; const span = c.half + bankWide(c.half) + 1.5, a = Math.max(.5, c.s - span), b = Math.min(W.length - .5, c.s + span);
     // the height comes from the crossing alone, so that it is the very same for every way that goes over it, there or back
-    const bank = e => { const [x, y, z] = [0, 1, 2].map(d => c.place[d] + c.dir[d] * e * span * M), l = 1 / Math.sqrt(x * x + y * y + z * z); return L.height(x * l, y * l, z * l); }, deck = Math.max(bank(-1) + .15, bank(1) + .15, c.level + 1.5 + c.half * .04);
+    const [px, py, pz] = c.place, [dx, dy, dz] = c.dir, side = [py * dz - pz * dy, pz * dx - px * dz, px * dy - py * dx], high = (e, w) => { const [x, y, z] = [0, 1, 2].map(d => c.place[d] + (c.dir[d] * e * span + side[d] * w) * M), l = 1 / Math.sqrt(x * x + y * y + z * z); return L.height(x * l, y * l, z * l); };
+    const bank = e => { const mid = high(e, 0); return Math.min(mid + 1.5, Math.max(mid, high(e, 4), high(e, -4))); }, deck = Math.max(bank(-1) + .15, bank(1) + .15, c.level + 1.5 + c.half * .04);
     const at = s => { let i = 1; while (i < P.length - 1 && P[i].s < s) i++; const p = P[i - 1], q = P[i], t = (s - p.s) / (q.s - p.s || 1), x = p.x + (q.x - p.x) * t, y = p.y + (q.y - p.y) * t, z = p.z + (q.z - p.z) * t, l = 1 / Math.hypot(x, y, z); return { s, x: x * l, y: y * l, z: z * l, up: 0, kind: 1 }; };
     const n = Math.max(2, Math.ceil((b - a) / 5)), over = Array.from({ length: n + 1 }, (_, i) => at(a + (b - a) * i / n)); for (const p of over) p.up = deck;
     P = [...P.filter(p => p.s < a - .05), ...over, ...P.filter(p => p.s > b + .05)]; for (const p of P) { const off = Math.max(a - p.s, p.s - b); if (!p.kind && off < 60) p.up = Math.max(p.up, deck - off * .10); } return { ...c, kind: 'bridge', length: span * 2, deck };

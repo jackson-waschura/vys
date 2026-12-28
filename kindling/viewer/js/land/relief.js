@@ -10,19 +10,20 @@ import { noise, clamp, smooth, hash } from './noise.js';
 const FINE = 6, RIM = 3, WIDE = .8, R_M = RADIUS_KM * 1000;        // points along a cell; points kept beyond a face's edge; how far a river is felt, in cells
 const v = new Float64Array(3), o4 = new Float64Array(4);
 
-/** pts, n, M, PER: the courses, as in rivers.js. Fills S.relief: `up` the rise of slopes and crests (m), `all` that and the recorded heights, for the way it falls. */
-export function buildRelief(grid, S, { pts, n, M, PER }) {
+/** pts, n, M, PER: the courses, as in rivers.js; above: how high each reach runs over the bottom of the great valleys at its two ends, in cells of distance from them. Between
+ *  small streams there are only spurs, therefore, and the crests stand between the great rivers. Fills S.relief: `up` the rise of slopes and crests (m), `all` that and the recorded heights, for the way it falls. */
+export function buildRelief(grid, S, { pts, n, M, PER, above }) {
   const K = grid.n * FINE, W = K + 1 + 2 * RIM, step = 2 / K, tan = new Float64Array(W), near = new Float32Array(6 * W * W).fill(9), up = new Float32Array(6 * W * W), all = new Float32Array(6 * W * W); for (let i = 0; i < W; i++) tan[i] = Math.tan((-1 + (i - RIM) * step) * Math.PI / 4);
   // how far, in cells, every point of the net is from a river
   const far = WIDE * S.cell, q = 1 / S.cell, room = Math.ceil(WIDE * FINE * 1.45);
   for (let r = 0; r < n; r++) for (let k = 0; k < M; k++) {
-    const p = (r * PER + k + 1) * 3, x = pts[p], y = pts[p + 1], z = pts[p + 2], ex = pts[p + 3] - x, ey = pts[p + 4] - y, ez = pts[p + 5] - z, l2 = 1 / (ex * ex + ey * ey + ez * ez);
+    const p = (r * PER + k + 1) * 3, h0 = above[r * 2] + (above[r * 2 + 1] - above[r * 2]) * k / M, climb = clamp(1.1 - 2 * h0, .42, 1), x = pts[p], y = pts[p + 1], z = pts[p + 2], ex = pts[p + 3] - x, ey = pts[p + 4] - y, ez = pts[p + 5] - z, l2 = 1 / (ex * ex + ey * ey + ez * ez);
     for (let f = 0; f < 6; f++) {
       const F = FACES, o = f * 9, w = x * F[o] + y * F[o + 1] + z * F[o + 2]; if (w < .45) continue; const a = (Math.atan((x * F[o + 3] + y * F[o + 4] + z * F[o + 5]) / w) * 4 / Math.PI + 1) / step + RIM, b = (Math.atan((x * F[o + 6] + y * F[o + 7] + z * F[o + 8]) / w) * 4 / Math.PI + 1) / step + RIM;
       if (a < -room || b < -room || a > W + room || b > W + room) continue; const i0 = Math.max(0, Math.ceil(a - room)), i1 = Math.min(W - 1, Math.floor(a + room)), j0 = Math.max(0, Math.ceil(b - room)), j1 = Math.min(W - 1, Math.floor(b + room));
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const A = tan[i], B = tan[j], X = F[o] + F[o + 3] * A + F[o + 6] * B, Y = F[o + 1] + F[o + 4] * A + F[o + 7] * B, Z = F[o + 2] + F[o + 5] * A + F[o + 8] * B, l = 1 / Math.sqrt(X * X + Y * Y + Z * Z), px = X * l - x, py = Y * l - y, pz = Z * l - z;
-        let t = (px * ex + py * ey + pz * ez) * l2; t = t < 0 ? 0 : t > 1 ? 1 : t; const dx = px - ex * t, dy = py - ey * t, dz = pz - ez * t, d = Math.sqrt(dx * dx + dy * dy + dz * dz), at = (f * W + j) * W + i; if (d < far && d * q < near[at]) near[at] = d * q;
+        let t = (px * ex + py * ey + pz * ez) * l2; t = t < 0 ? 0 : t > 1 ? 1 : t; const dx = px - ex * t, dy = py - ey * t, dz = pz - ez * t, d = Math.sqrt(dx * dx + dy * dy + dz * dz), at = (f * W + j) * W + i; if (d < far && d * q * climb + h0 < near[at]) near[at] = d * q * climb + h0;
       }
     }
   }
@@ -32,10 +33,12 @@ export function buildRelief(grid, S, { pts, n, M, PER }) {
   }
   S.relief = { K, W, up, all };
 }
+const BROOK = .62;
 /** Metres that a place d cells from the nearest river stands above (or below) what was recorded. */
 function rise(d, x, y, z, [, up, , rough]) {
   const t = Math.min(1.5, d * 2.1), high = (rough * .7 + 8) * clamp(1 + 1.1 * noise(x * .17, y * .17, z * .17 + 4), .35, 1.7), crest = 1 + .75 * noise(x * .37 + 9, y * .37, z * .37) + .4 * noise(x * 1.7, y * 1.7 + 9, z * 1.7);
-  return high * (t * (1.12 - .12 * t) * Math.max(.35, crest)) - Math.min(high * .45, up * .5 + 5);
+  // the height that was recorded for a cell is that of its brooks: from there down to the great rivers, and up to the crests, no two of them alike
+  const by = t * (1.12 - .12 * t) - BROOK; return by > 0 ? high * by * 1.6 * Math.max(.35, crest) : Math.max(high * by, -up * .5 - 5);
 }
 
 /** out: [the rise of the slopes in metres; the way the whole ground climbs there, as metres in a metre: x y z; by how much that changes from one point of the net to the next]. The same on both sides of a face's edge. */
