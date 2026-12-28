@@ -270,7 +270,8 @@ void main() {
   float dist = length(rel), mpp = dist * uPx * ${f(1 / M)} * uDpr, half_ = a.w; vec3 V = -rel / dist, flat_ = V - d * dot(V, d); float ndv = max(dot(V, d), .06), l = length(flat_), along = l > 1e-4 ? abs(dot(b.xyz, flat_ / l)) : 0.;
   float ink = smoothstep(0., 1., clamp(log2(e.x / mpp / .014) * .52, 0., 1.));
   mpp *= mix(1., 1. / ndv, along * along);                                                    // seen from the side a river across the view is squeezed: keep its line
-  float seen = max(half_, mix(.62, .90, ink) * mpp), strength = max(ink * .94, smoothstep(.45, 1., half_ / mpp)), bank = min(half_ * .30 + .8, 5.) * smoothstep(1.2, .3, mpp), wide = seen + .7 * mpp + bank;
+  float seen = max(half_, mix(.62, .90, ink) * mpp), strength = max(ink * .94, smoothstep(.45, 1., half_ / mpp)) * mix(1., smoothstep(.03, .16, dot(V, d)), smoothstep(150000., 400000., dist * ${f(1 / M)})), bank = min(half_ * .30 + .8, 5.) * smoothstep(1.2, .3, mpp), wide = seen + .7 * mpp + bank;
+  // a river at the very rim of the planet goes: drawn a little nearer than the ground, one behind the horizon would show over it
   rel += b.xyz * (position.y * wide * ${f(M)}); rel -= rel / dist * min(dist * .0015 + ${f(.04 * M)}, dist * .02);
   vRel = rel; vRun = vec4(b.w, position.y * wide, half_, c.y); vWide = vec4(seen, mpp, strength * info(row, 5).w, bank); vMeet = vec2(e.y + e.z * position.y * wide, c.z); vId = mod(c.w, 97.);
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);

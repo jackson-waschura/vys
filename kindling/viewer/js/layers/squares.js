@@ -177,6 +177,9 @@ export class Squares {
    *  below which a level is split. still: everything at once, for pictures of tests. */
   choose(eye, see, near, dt, still) {
     this.tick++; this.still = still; this.eye = eye; this.see = see; this.near = near; this.dt = dt; this.count = 0; this.held = 0; this.missing = 0; this.fading = 0; this.L = 1 / Math.sqrt(eye.x * eye.x + eye.y * eye.y + eye.z * eye.z);
+    // From which share of its distance a square goes over to the coarser one. Its finer neighbour ends on this square's own shape, so along their edge, at most the finer
+    // distance (half of this one) and a square's breadth away, it must still have that shape: earlier, and the ground tears open there
+    this.from = clamp(.51 + .53 * 2 * HALF / 2 ** 6 / (near[6] * this.tight), .52, .95);
     for (const t of this.map.values()) { if (t.level !== BASE) continue; t.used = this.tick; if (this.seen(t.face, BASE, t.i, t.j, t.c, t.lo, t.hi, t)) this.visit(t); }
     // room for all of them, always: with too many wanted the far ones are drawn coarser
     const full = (this.held + 96) / this.slots; if (full > .94) this.tight *= .94; else if (full < .8 && this.tight < 1) this.tight = Math.min(1, this.tight * 1.004);
@@ -203,7 +206,7 @@ export class Squares {
   row(t, q, c, i, j) {
     if (this.count >= this.rows) return; const o = this.count * INFO * 4, I = this.info, E = this.eye, level = q < 0 ? t.level : t.level + 1, up = q < 0 ? t.up : t, L = 2 ** level, near = this.near[level - 1] * this.tight;
     I[o] = c[0] - E.x; I[o + 1] = c[1] - E.y; I[o + 2] = c[2] - E.z; I[o + 3] = t.slot;
-    if (up) { I[o + 4] = up.c[0] - E.x; I[o + 5] = up.c[1] - E.y; I[o + 6] = up.c[2] - E.z; I[o + 7] = up.slot; I[o + 8] = near * .52; I[o + 9] = near * .985; I[o + 10] = q < 0 ? t.born * t.born * (3 - 2 * t.born) : -1; I[o + 11] = q < 0 ? t.q : q; }
+    if (up) { I[o + 4] = up.c[0] - E.x; I[o + 5] = up.c[1] - E.y; I[o + 6] = up.c[2] - E.z; I[o + 7] = up.slot; I[o + 8] = near * this.from; I[o + 9] = near * .985; I[o + 10] = q < 0 ? t.born * t.born * (3 - 2 * t.born) : -1; I[o + 11] = q < 0 ? t.q : q; }
     else { I[o + 4] = I[o]; I[o + 5] = I[o + 1]; I[o + 6] = I[o + 2]; I[o + 7] = t.slot; I[o + 8] = 1e6; I[o + 9] = 2e6; I[o + 10] = 1; I[o + 11] = -1; }
     if (q < 0 && t.wetAt < 1) t.wetAt = this.still ? 1 : Math.min(1, t.wetAt + this.dt / .9);
     I[o + 12] = -1 + i * 2 / L; I[o + 13] = -1 + j * 2 / L; I[o + 14] = 2 / L; I[o + 15] = t.face; for (let k = 0; k < 3; k++) I[o + 16 + k] = (c[k] / M) % 1024; I[o + 19] = Math.PI / 2 / L / N * .8; I[o + 20] = c[0]; I[o + 21] = c[1]; I[o + 22] = c[2]; I[o + 23] = t.wetAt;
@@ -224,7 +227,7 @@ export class Squares {
     for (;;) { const L = 2 ** (t.level + 1), q = (clamp(Math.floor(u * L), 0, L - 1) & 1) + 2 * (clamp(Math.floor(v * L), 0, L - 1) & 1), k = t.kids[q]; if (!k || k.drawn < this.tick - 1) break; t = k; }
     const L = 2 ** t.level, U = (u * L - t.i) * N, V = (v * L - t.j) * N, R = this.source.now?.rivers; let h = this.on(t, U, V);
     if (t.up && t.lent !== this.tick && this.near) {                          // half way over to the coarser square, as VERT in shaders/globe-surface.js has it (`turning`)
-      const E = this.eye, r = 1 + h * RELIEF * M, n = this.near[t.level - 1] * this.tight, k = Math.max(clamp((Math.hypot(x * r - E.x, y * r - E.y, z * r - E.z) / n - .52) / .465, 0, 1), 1 - t.born * t.born * (3 - 2 * t.born));
+      const E = this.eye, r = 1 + h * RELIEF * M, n = this.near[t.level - 1] * this.tight, k = Math.max(clamp((Math.hypot(x * r - E.x, y * r - E.y, z * r - E.z) / n - this.from) / (.985 - this.from), 0, 1), 1 - t.born * t.born * (3 - 2 * t.born));
       if (k > 0) h += (this.on(t.up, (U + (t.i & 1) * N) / 2, (V + (t.j & 1) * N) / 2) - h) * k;
     }
     for (const i of t.lakes) if (R && shoreOf(R.lakes, i, x, y, z, t.scale) < 0 && R.lakes[i + 4] > h) return R.lakes[i + 4]; return Math.max(0, h);
