@@ -402,9 +402,10 @@ export function create(ctx) {
   }
   /** Before a level of the cloth is painted: which squares lie in it, and how much of each. */
   function layWoods(l, texel) {
-    middle.copy(l.y); const on = treesOn && texel < 5; woodCloth.visible = on; if (!on) return; const r = groundRadius(l.up); for (const m of woodCloth.children) m.visible = false;
+    middle.copy(l.y); const on = treesOn && texel < 40, fine = texel < 5;          // the widest picture has them too, each a fair share of a spot: or the woods would end at the edge of the middle one, and jump with it
+     woodCloth.visible = on; if (!on) return; const r = groundRadius(l.up); for (const m of woodCloth.children) m.visible = false;
     for (const s of wood.list) { if (!s.buf || !s.n) continue; const [x, y, z] = s.dir, w = x * l.y.x + y * l.y.y + z * l.y.z, reach = l.half + 760 * M; if (Math.abs(x * l.x.x + y * l.x.y + z * l.x.z) / w > reach || Math.abs(x * l.z.x + y * l.z.y + z * l.z.z) / w > reach) continue;
-      const near = Math.max(0, span3(x * r - E.x, y * r - E.y, z * r - E.z) / M - 760), n = near > G.YOUNG_FAR ? s.main : s.n; if (near > G.WOOD_FAR || !n) continue; s.mesh.forEach((m, crown) => { m.visible = true; m.geometry.instanceCount = crown || near < G.SHADE_FAR ? n : s.main; }); }
+      const near = Math.max(0, span3(x * r - E.x, y * r - E.y, z * r - E.z) / M - 760), n = near > G.YOUNG_FAR ? s.main : s.n; if (near > G.WOOD_FAR || !n) continue; s.mesh.forEach((m, crown) => { if (!crown && !fine) return; m.visible = true; m.geometry.instanceCount = crown || near < G.SHADE_FAR ? n : s.main; }); }
   }
 
   // ---- grass and stones by the wayside, within some 100 m ----------------------------------------------------------------------------------------

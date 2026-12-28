@@ -406,7 +406,7 @@ export const STAMP_FRAG = `precision highp float; ${LAY}
 in vec2 vQ; flat in vec4 vC; flat in vec3 vL; flat in float vPx;
 void main() {
 #ifdef CROWN
-  float r = length(vQ), a = smoothstep(1. + vPx * .5, 1. - max(vPx * .5, .12), r); lay(vC.rgb * (.90 + .30 * dot(vQ, vL.xy) - .22 * r * r), a * vC.a);
+  float r = length(vQ), a = smoothstep(1. + vPx * .5, 1. - max(vPx * .5, .12), r); lay(vC.rgb * (.90 + .30 * dot(vQ, vL.xy) - .22 * r * r), a * vC.a / (1. + vPx * vPx * .05));                    // smeared over some spots it must not cover more
 #else
   float x = vQ.x - clamp(vQ.x, 0., vL.x), a = smoothstep(1.3, .5, length(vec2(x, vQ.y))) * (1. - .4 * smoothstep(0., vL.x + 1., vQ.x)); lay(vC.rgb, a * vC.a);
 #endif
