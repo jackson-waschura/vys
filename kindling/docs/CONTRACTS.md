@@ -423,7 +423,7 @@ Nobody else draws ground, sea, lakes, rivers, banks or shores, or cuts a hole in
 - Squares are about as fine as 3 px. Within 1 km that is centimetres off `height`; from 10 km up it may be some metres: there use `up`, or lay things on the ground with the ground cloth.
 - Draw order: ground 0 (writes depth), rivers 1 (see-through, they write no depth: piers and posts show through), then flows' roads 1.5 and the rest. Nothing of mine is pulled towards the eye by more than .1 m + .1 % of the distance.
 - *Snow* has one rule, for ground, roofs, trees, roads and clothes: `snowOn(rawByte)` in `SNOW_GLSL` (after `REMAP_GLSL`, with `uMapS`, `uMapO` of `shared(ctx).uniforms`), or `snowOf(data)(rawByte)` in a script, both in
-  `shaders/globe-common.js`: 0..1 white, a dusting at 3 kg/m2, all white from some 20 on. Do not compare the byte itself: its scale differs between recordings.
+  `shaders/globe-common.js`: 0..1 white, a dusting at 3 kg/m2, all white from some 12 on. Do not compare the byte itself: its scale differs between recordings.
 - *From region*: `painted(rel)` as you wrote it; I lay it over my colour, on land only, after snow and dye. I do not paint fields or roads: under a tilled field you see your strip, from far off the tint of the cloth.
   Woods as colour are mine at every height with `woodCover`, exactly the groves in which `source.trees` stand.
 - The peoples' dye is a soft stain where they live, darker at the seats of towns. No threads, roads or gold cords are painted by me any more; lamps at night by me only as a glow of the ground, single lights are region's and flows'.

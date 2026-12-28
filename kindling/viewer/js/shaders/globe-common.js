@@ -79,11 +79,11 @@ float tuned(float b, float s, float o) { return clamp(b * s + o * step(.002, b),
 vec4 tuned0(vec4 f) { f.g = tuned(f.g, uMapS.x, uMapO.x); return f; }
 vec4 tuned2(vec4 f) { return vec4(f.r, tuned(f.g, uMapS.y, uMapO.y), tuned(f.b, uMapS.z, uMapO.z), tuned(f.a, uMapS.w, uMapO.w)); }`;
 
-/** Snow on open ground: 0..1 of it white, from the recorded byte (0..1) of `snow`. A dusting under 3 kg/m2, all white from some 20 on. The one rule for ground, roofs, trees and roads. */
-export const SNOW_GLSL = /* glsl */`float snowShare(float logged) { return smoothstep(.13, .37, logged); }          // of a byte that went through tuned0
+/** Snow on open ground: 0..1 of it white, from the recorded byte (0..1) of `snow`. A dusting under 3 kg/m2, all white from some 12 on. The one rule for ground, roofs, trees and roads. */
+export const SNOW_GLSL = /* glsl */`float snowShare(float logged) { return smoothstep(.10, .32, logged); }          // of a byte that went through tuned0
 float snowOn(float raw) { return snowShare(tuned(raw, uMapS.x, uMapO.x)); }`;                            // of the byte itself; needs REMAP_GLSL
 /** The same for scripts: f = snowOf(data), f(byte 0..1) -> 0..1. */
-export const snowOf = data => { const [s, o] = remap(data, 'snow'); return b => { const x = Math.min(1, Math.max(0, ((b < .002 ? 0 : b * s + o) - .13) / .24)); return x * x * (3 - 2 * x); }; };
+export const snowOf = data => { const [s, o] = remap(data, 'snow'); return b => { const x = Math.min(1, Math.max(0, ((b < .002 ? 0 : b * s + o) - .10) / .22)); return x * x * (3 - 2 * x); }; };
 
 /** Things drawn by one module and read by another. Whoever asks first makes it. */
 export function shared(ctx) {
