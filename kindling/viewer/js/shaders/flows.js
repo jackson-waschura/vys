@@ -38,9 +38,9 @@ const COVER = 'float strip(vec2 q) { return sat(q.y - abs(q.x)); }';
 export const EDGE = { none: 127, pack: (half, l, r) => half + 8 * (l + 128 * r), of: e => Math.max(0, Math.min(126, Math.round((e + 4) * 16))) };
 export const ROAD_VERT = lineVert('out vec4 vR, vE; out vec2 vW, vJ; out float vHalf, vHome, vM;', `float code = floor(Q.x / 8.); vHalf = Q.x - code * 8.; vec2 e = vec2(mod(code, 128.), floor(code / 128.)); vJ = step(e, vec2(126.5)); vec2 hs = max(vHalf + (e / 16. - 4.) * vJ, .2);
   half_ = side < 0. ? hs.x : hs.y; vE = vec4(hs, 0., 0.); vW = max(hs * M, .75 * px) / px + .5; vHome = R.w; lean = (side < 0. ? R.x : R.y) * half_ / vHalf; vR = vec4(Q.yzw, R.z);
-  float thin = vHalf * M / (.75 * px); vR.x *= pow(min(1., thin), .42) * vFace * mix(1., 1. - Q.w, smoothstep(.8, 1.8, thin)); vM = side * max(half_, .75 * px / M) + side * .5 * px / M;      // too thin to see: paler, not wider. A bridge is built by region.js as soon as it can be seen`);
+  float thin = vHalf * M / (.75 * px); vR.x *= pow(min(1., thin), .42) * vFace; vM = side * max(half_, .75 * px / M) + side * .5 * px / M;      // too thin to see: paler, not wider. Over a bridge it goes on at the height of the deck, and the bridge (region.js) is drawn over it: so there is a road over the water also where the ground, drawn coarsely, hides the bridge`);
 export const ROAD_FRAG = white(`precision highp float; ${NOISE_GLSL}${SMALL}${LIGHT_GLSL}${COVER}${FLAT}
-in vec2 vQ, vW, vJ; in vec3 vRel, vD; uniform float uOpen; in vec4 vR, vE; in float vS, vFace, vHalf, vHome, vM;       // vR: strength, how trodden, deck, snow | metres to the town it begins at | metres from the middle; how far it goes there, and whether another road goes on
+in vec2 vQ, vW, vJ; in vec3 vRel, vD; uniform float uOpen; in vec4 vR, vE; in float vS, vFace, vHalf, vHome, vM;       // vR: strength, how trodden, 0, snow | metres to the town it begins at | metres from the middle; how far it goes there, and whether another road goes on
 void main() {
   bool left = vQ.x < 0.; float w = (vW.x + vW.y) * .5, h = left ? vE.x : vE.y, joined = left ? vJ.x : vJ.y, near = smoothstep(2.5, 9., w), m = vM, fm = fwidth(m), fine = near * smoothstep(1.3, .4, fwidth(vS)), n = noise(vec3(vS * .11, m * .45, 3.)).w, n2 = noise(vec3(vS * .73, m * 1.3, 9.)).w, y = abs(m + n * .35 * fine);
   float edge = mix(strip(vec2(vQ.x, left ? vW.x : vW.y)), smoothstep(h + .1 + fm * .5, h - .75 - fm * .5, y + n2 * .35 * fine), near);
@@ -60,10 +60,10 @@ export const TRADE_VERT = lineVert('out vec2 vT; out vec3 vC; out float vDay, vI
 export const TRADE_FRAG = white(`precision highp float; ${SMALL}${COVER}${FLAT} uniform float uTrade, uTime; uniform vec3 uStitch; in vec2 vQ, vT; in vec3 vC, vRel, vD; in float vS, vFace, vDay, vInk; flat in vec3 vL;       // vL: share of places taken there, back, seed
 float stitches(float period, float way, float share, float mpp) { float x = vS / period - way * (uTime / 6. + vL.z * 7.), i = floor(x), there = step(hash1(mod(i, 4096.) * 1.7 + vL.z * 57. + way * 3.), share), u = abs(x - i - .5) * period / mpp; return there * sat(5. - u) * sat(1.25 + .5 - abs(vQ.x)); }
 void main() {
-  float a = sat(vInk + .5 - abs(vQ.x)) * vT.x * uTrade * mix(.42, .85, vT.y), mpp = max(fwidth(vS), 1e-3); vec3 day = mix(vC * .42, vec3(.17,.12,.13), .35), night = mix(vC, vec3(1.,.72,.40), .5) * .55;
+  float a = sat(vInk + .5 - abs(vQ.x)) * vT.x * uTrade * mix(.42, .85, vT.y), mpp = max(fwidth(vS), 1e-3); vec3 day = mix(vC * .42, vec3(.17,.12,.13), .35), night = mix(vC, vec3(1.,.72,.40), .5) * .45;
   vec4 ink = vec4(mix(night, day, vDay), mix(.35, 1., vDay)) * a;
   float go = max(stitches(uStitch.x, 1., vL.x, mpp), stitches(uStitch.x, -1., vL.y, mpp)), on = max(stitches(uStitch.x * 2., 1., vL.x, mpp), stitches(uStitch.x * 2., -1., vL.y, mpp)), b = mix(go, on, uStitch.y) * uStitch.z * vT.x;
-  vec4 pale = vec4(mix(vec3(1.,.80,.48), mix(vC, vec3(.99,.94,.82), .8), vDay), mix(.6, 1., vDay)); gl_FragColor = ink * (1. - b) + pale * b;
+  vec4 pale = vec4(mix(vec3(.74,.55,.32), mix(vC, vec3(.99,.94,.82), .8), vDay), mix(.6, 1., vDay)); gl_FragColor = ink * (1. - b) + pale * b;
 }`);
 
 /** Carts and boats, in true metres, seen through whatever stands before them. */
@@ -118,23 +118,23 @@ void main() {
 }`;
 
 // ---- towns, from afar ------------------------------------------------------------------------------------------------------
-/** A town on the map: a ring of ink round a spot of its people's dye, a second ring round a great one. After dark a small light, so that
- *  it can be found from high up. It says that somebody is there and a little about how many. */
+/** A town on the map: a ring of ink round a spot of its people's dye, a second ring round a great one. After dark it is a light instead: from high
+ *  up a point, and as one comes down a pool of lamplight as wide as the town itself, until its windows are seen one by one. */
 export const TOWN_VERT = `${SMALL}${LIGHT_GLSL}
-in vec4 aAt, aUp, aC; uniform float uPx, uLamps; out vec2 vQ; flat out vec4 vC; flat out vec3 vR; flat out float vDay;       // place relative to the eye, radius px | up, how great 0..1 | dye, strength of the mark
+in vec4 aAt, aUp, aC, aL; uniform float uPx; out vec2 vQ; flat out vec4 vC, vR; flat out float vDay;       // place relative to the eye, radius px | up, how great 0..1 | dye, strength of the mark | strength of its lamps, the town's true radius px
 void main() {
-  float dist = length(aAt.xyz), face = smoothstep(.05, .16, dot(aUp.xyz, -aAt.xyz / dist)), R = aAt.w + 9.; vDay = dayAt(aUp.xyz); vC = aC; vC.a *= face; vR = vec3(aAt.w, aUp.w, uLamps * face);
-  if (face <= .01 || max(vC.a, vR.z * (1. - vDay)) <= .01) { gl_Position = vec4(2., 2., 2., 1.); return; }
+  float dist = length(aAt.xyz), face = smoothstep(.05, .16, dot(aUp.xyz, -aAt.xyz / dist)); vDay = dayAt(aUp.xyz); vC = aC; vC.a *= face; vR = vec4(aAt.w, aUp.w, aL.x * face * smoothstep(.95, .75, vDay), max(aAt.w + 8., aL.y * 1.25));
+  float R = max(aAt.w + 9., vR.z > .01 ? vR.w : 0.); if (face <= .01 || max(vC.a, vR.z) <= .01) { gl_Position = vec4(2., 2., 2., 1.); return; }
   vQ = position.xy * 2. * R; vec3 rel = (aAt.xyz + (uRight * position.x + uUp * position.y) * 2. * R * uPx * dist) * .98; gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
-export const TOWN_FRAG = white(`precision highp float; ${SMALL}${FLAT} in vec2 vQ; flat in vec4 vC; flat in vec3 vR; flat in float vDay;
+export const TOWN_FRAG = white(`precision highp float; ${SMALL}${FLAT} in vec2 vQ; flat in vec4 vC, vR; flat in float vDay;
 void main() {
   float r = length(vQ), R = vR.x, dark = 1. - vDay, ink = sat(R + .5 - r), pit = sat(R - .75 - r), ring = vR.y > .5 ? sat(1.05 - abs(r - R - 2.4)) : 0., paper = sat(1. - (r - R - vR.y * 2.6) / 2.6) * .42;
   vec3 INK = vec3(.16,.11,.13), dye = mix(vC.rgb, vec3(1.,.95,.86), .18); vec3 c = mix(INK, dye, pit); float a = max(ink, ring);
   vec4 mark = vec4(mix(vec3(.95,.90,.80) * paper, mix(c, INK, ring * (1. - ink)), a), mix(paper, 1., a)) * vC.a;
-  float lamp = vR.z * dark * smoothstep(0., .1, dark), glow = max(0., 1. - r / (R + 8.)); vec3 night = vec3(1.,.82,.52) * exp(-r * r * .28) + vec3(1.,.52,.20) * glow * glow * .42;
+  float lamp = vR.z * smoothstep(0., .5, dark), core = max(1.34, vR.w * .28 - 1.3), glow = sat(1. - r / vR.w); vec3 night = vec3(1.,.82,.52) * exp(-r * r * .5 / (core * core)) / (1. + (core - 1.34) * .20) + vec3(1.,.50,.19) * glow * glow * .45 / (1. + (core - 1.34) * .025);        // the wider the pool, the softer
   if (uFlat > .5) lamp = 0.;
-  gl_FragColor = mix(mark, vec4(mark.rgb * .28, mark.a * .55), dark) + vec4(night * lamp, 0.);
+  gl_FragColor = mix(mark, mark * .16, dark) + vec4(night * lamp, 0.);
 }`);
 
 // ---- marks of events --------------------------------------------------------------------------------------------------
@@ -173,9 +173,9 @@ void main() {
   } else if (k == 5) {                          // frost: needles
     float R = .30 + .55 * open, e = r + n * .32, in0 = smoothstep(R, R - .30, e), v1 = abs(noise(vec3(vQ * 3.1 + n2 * .35, seed * 5.)).w), v2 = abs(noise(vec3(vQ * 7.3, seed * 9.)).w), fern = max(smoothstep(.055, .0, v1), smoothstep(.06, .0, v2) * .7);
     a = in0 * (.34 + .66 * fern + .2 * n3) * (1. - age * age); c = mix(vec3(.66,.79,.88), vec3(.98,.99,1.), sat(fern + in0 * .3)); glow = .25;
-  } else if (k == 6) {                          // loss: a blot that spreads and dries
-    float R = .16 + .50 * open, fing = noise(vec3(cos(th), sin(th), seed * 4.) * 2.6).w * .30 + noise(vec3(cos(th), sin(th), seed * 7.) * 6.).w * .12, e = r - fing, in0 = smoothstep(R, R - .05 - aa, e); float dry = ring(e, R - .03, .03 + aa);
-    a = (in0 * (.62 - .25 * age) + dry * .3) * pow(1. - age, .6); c = mix(c, c * .55, dry);
+  } else if (k == 6) {                          // loss: a ring that has broken, whose pieces drift apart and fade
+    float N = 7., q = th / 6.28318 * N + seed * N, i = floor(q), h = hash1(mod(i, N) * 3.7 + seed * 50.), u = q - i - .5, R = .56 + .06 * h + open * (.10 + .16 * h), tilt = (h - .5) * .30 * open, y = r - R - u * tilt, gap = .5 - (.05 + .13 * open * (.5 + h)), ends = smoothstep(0., aa * 1.2, (gap - abs(u)) * r * 6.28318 / N);
+    float line = smoothstep(fine * 1.15 + aa * .5, fine * 1.15 - aa * .5, abs(y)) * ends, pale = smoothstep(fine * 3.6 + aa, fine * 1.2, abs(y)) * ends * .34; a = max(line, pale) * pow(1. - age, .6); c = mix(vec3(.95,.90,.80), c * .62, line / max(max(line, pale), .01));
   } else if (k == 7) {                          // where a stone fell
     float flash = exp(-age * 26.), R = .12 + .80 * open; a = ring(r * (1. + n * .04), R, fine + aa * .5) * (1. - age) + smoothstep(.30, .05, r + n * .10) * .85 * (1. - age * .4) + flash; c = mix(mix(vec3(.17,.10,.09), vec3(1.,.55,.18), smoothstep(.22, .0, r) * (1. - age)), vec3(1.,.96,.85), sat(flash * 1.4)); glow = flash + smoothstep(.22, 0., r) * (1. - age);
   } else if (k == 8) {                          // blows struck
@@ -186,7 +186,8 @@ void main() {
   } else {                                         // two become one, a way opens: a knot is tied
     float w = .30, d1 = abs(length(vQ - vec2(w * (1. - open * .5), 0.)) - .34), d2 = abs(length(vQ + vec2(w * (1. - open * .5), 0.)) - .34); a = max(smoothstep(.04 + aa, .015, d1), smoothstep(.04 + aa, .015, d2)) * (1. - age); c = mix(c, vec3(1.,.93,.75), .3); glow = .5;
   }
-  a = sat(a) * s; vec3 lit = c * mix(1., .22 + glow * 1.1, dark); gl_FragColor = vec4(lit, mix(1., mix(.75, .15, sat(glow)), dark)) * a;
+  if (k == 1 || k == 6 || k == 8) c = mix(c, vec3(.60,.57,.55), dark * .8);                    // drawn lines are ink by day; on the dark cloth of the night they are chalk
+  a = sat(a) * s; vec3 lit = c * mix(1., k == 1 || k == 6 || k == 8 ? .7 : .22 + glow * 1.1, dark); gl_FragColor = vec4(lit, mix(1., mix(.75, .15, sat(glow)), dark)) * a;
 }`;
 
 /** What stands above the ground: plumes, flames, a falling star, a finger of light. */

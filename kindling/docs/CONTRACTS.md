@@ -383,19 +383,23 @@ A square of level 0 with n 128 about 30 ms, others 3 to 5 with n 32, the trees o
 ## Who gives what, fifth round (each of globe, town, region, flows, near writes one paragraph; read the others')
 
 **flows** (`layers/flows.js`, `shaders/flows.js`, `ui/marks.js`). I draw, and answer the probe for: `road` (every road between two towns, from seat
-to seat, fords included, at every height from orbit to the ground: its true width, never under 1.5 px, in the colour of trodden earth), `cart`, `boat` (under way
+to seat, on over every bridge, at every height from orbit to the ground: its true width, never under 1.5 px, in the colour of trodden earth), `cart`, `boat` (under way
 between places; boats lying at a jetty are the town's), `trade`, `townmark`; also lamps seen from afar, event marks, lines of authority and the names of towns.
 - *You get* `ctx.roads` as soon as my layer is there (null before, and null again if it is switched off): the one list of the roads that exist now.
   ```js
   ctx.roads.version                          // grows when a road came, went or changed
   ctx.roads.each(r => {})                    // {way, from: uid, to: uid, key, use: 0..1 (how trodden), show: 0..1 (fades in and out)}: way as source.way gives it
   ctx.roads.of(uid)                          // those of one town, [{way, back: true where the town is at the way's far end, to: uid, use, show}], the busiest first
-  ctx.roads.crossings                        // Map id -> crossing (bridge | ford | ferry, as in way.crossings) with .use and .show added: build each once
+  ctx.roads.crossings                        // Map id -> crossing (bridge | ferry, as in way.crossings) with .use and .show added: build each once
   ctx.roads.half(use)                        // half the width of the road in metres, 2.1 .. 3
   ```
   Whoever wants roads takes them from here and asks `source.way` for no others, or there will be roads that nobody uses.
 - *Which roads there are* is a matter of the moment shown alone: `ways.js` reads what went between towns in every recorded moment of the twelve years before it (chunks that
   are not in memory are fetched when nothing else is loading), so none appears or vanishes from one moment to the next. Carts stand where `view.time` puts them, at 1.4 m/s, and never by the height of the eye.
+- *Nobody wades.* Where the land gives a `ford`, `ways.js` (`bridged`) makes a small bridge of it, from bank to bank, 1.5 m above the water and more: a road seen through water looked like one that lay under
+  the river, and one that dipped into a cut bank vanished under ground drawn coarsely. `ctx.roads` therefore knows only `bridge` and `ferry`, and its ways lie at the height of the deck. My road runs on over the deck and the bridge is
+  drawn over it, so that there is a road over the water at every distance. (If the land itself says `bridge` one day, `bridged` does nothing.)
+- *What is much trade* is the same on every planet and in every year: 6 kg a week (`LOAD` in `ways.js`) make an ordinary road. Never measure against the most in a recording: in a history that is still growing, past years changed.
 - *Two roads side by side* (nearer than some 9 m) are drawn as one broad road until they fork; the lines themselves stay the land's.
 - *Goods on the map* are pale dashes moving along the line, never dots; every sign of an event is small (in pixels) and has its word beside it (`ctx.flows.signs`, `ui/marks.js`).
 - *I need* from **region**: the bridges, with their ramps, and the ferry landings, from `ctx.roads.crossings` (settled with region; so neither town nor I draw them); no country roads of its own; its
@@ -405,6 +409,8 @@ between places; boats lying at a jetty are the town's), `trade`, `townmark`; als
   middle; carts keep to the right hand, 1.3 m off the middle.
 - *Handing over a town.* `townmark` is a flat round spot of ink, 5 to 13 px across by people. It is at full strength while the town (some 300 m) is smaller than about 14 px, and gone when it is 34 px
   across: with a phone's lens from some 40 km down to 16 km. So the town's tint, squares and roofs must already be there, as faint as their size makes them, at 40 km.
+  After dark the same spot is the town's lamps: a point from afar, then a pool of light as wide as the town, gone (between 70 and 300 px of radius) when its windows are seen one by one.
+- *Signs of events* are lines of ink, never blots, always as small, one at each place (the others are words); those of towns fade between 11 and 4 km, before houses are seen.
 - `ctx.flows.towns` tells where every town is on the screen; `face` there is how steeply one looks down on it (0 edge-on, 1 from above). Below about .1 there is no spot and no name.
 - Draw order: roads 1.5, carts 3, trade and marks above 6. Country roads lie a hair nearer to the eye than the ground (0.1 m + 0.2 % of the distance, more from orbit).
 

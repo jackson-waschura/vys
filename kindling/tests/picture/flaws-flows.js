@@ -12,7 +12,40 @@ function strips(s, T) {
   for (let y = 0; y < H; y++) run(y * W, 1, W); for (let x = 0; x < W; x++) run(x, W, H); return Math.max(0, ...T.I.regions({ W, H, a: grass }, v => v > 0).list.map(reach)) * px;
 }
 
-module.exports = { strips, jobs: [
+/** How much of a road can be seen on either side of a crossing and over it, whatever lies on it or hides it: the picture with roads and bridges less the one
+ *  without. Trees are taken away. [the longest stretch in metres on which nothing is seen, metres looked at, river seen through the road there 0..1] */
+const crossing = B => B.page.evaluate(() => {
+  const { ctx, app } = window.__kindling, X = window.__exam, C = X.cam(), T = ctx.THREE, M = 1 / 300000, L = ctx.land.now, f = ctx.view.focus; let way = null, at = null, near = 1e9; const v = new T.Vector3(), text = m => m.material?.vertexShader || '';
+  ctx.roads.each(r => { if (r.show > .5) for (const c of r.way.crossings) { const d = Math.hypot(c.place[0] - f.x, c.place[1] - f.y, c.place[2] - f.z) / M; if (!c.sea && d < near) { near = d; way = r.way; at = c; } } });
+  if (!way || near > 60) return null; const roads = [], trees = []; ctx.scene.traverse(o => { if (!o.visible) return; const t = text(o); if (o.renderOrder === 1.5 || /uX, uY, uZ/.test(t)) roads.push(o); else if (/tallOf|uWild/.test(t) || o.renderOrder >= 2.9) trees.push(o); });
+  for (const o of trees) o.visible = false; const A = X.colour(); for (const o of roads) o.visible = false; const Z = X.colour(); for (const o of [...roads, ...trees]) o.visible = true;
+  let gap = 0, most = 0, seen = 0, last = null; const half = at.half + 14; for (let s = Math.max(0, at.s - half); s < Math.min(way.length, at.s + half); s += .5) {
+    let i = 1; while (i < way.n - 1 && way.s[i] < s) i++; const t = (s - way.s[i - 1]) / (way.s[i] - way.s[i - 1] || 1), r = 1 + 2 * M * (way.up[i - 1] + (way.up[i] - way.up[i - 1]) * t); v.set(0, 0, 0); for (let e = 0; e < 3; e++) v.setComponent(e, (way.dir[i * 3 - 3 + e] + (way.dir[i * 3 + e] - way.dir[i * 3 - 3 + e]) * t) * r);
+    v.project(ctx.camera); const x = Math.round((v.x + 1) / 2 * C.W), y = Math.round((1 - v.y) / 2 * C.H); if (x < 2 || y < 2 || x > C.W - 3 || y > C.H - 3) continue; seen += .5; let d = 0; for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const o = ((y + b) * C.W + x + a) * 3; d = Math.max(d, Math.abs(A[o] - Z[o]) + Math.abs(A[o + 1] - Z[o + 1]) + Math.abs(A[o + 2] - Z[o + 2])); }
+    if (d < 8) most = Math.max(most, gap += .5); else gap = 0; }
+  return { gap: most, seen, kind: at.kind, over: at.deck - at.level };
+});
+/** The light of lamps round a point of the picture: how much redder than blue the brightest spot is, 0..255, and how bright. */
+const lamplight = (s, x, y, r, T) => { let warm = 0, bright = 0; const R = T.I.blur(s.colour, 1, 3, 0).a, G = T.I.blur(s.colour, 1, 3, 1).a, Z = T.I.blur(s.colour, 1, 3, 2).a, { W, H } = s.colour; for (let j = Math.max(0, y - r); j < Math.min(H, y + r); j++) for (let i = Math.max(0, x - r); i < Math.min(W, x + r); i++) { const o = j * W + i; warm = Math.max(warm, R[o] - Z[o]); bright = Math.max(bright, R[o] * .3 + G[o] * .55 + Z[o] * .15); } return [warm, bright]; };
+
+module.exports = { strips, crossing, jobs: [
+  ...[['tot', 'a brook', { lat: 29.4865, lon: 63.1247, frame: 370 }, [0, 180]], ['fake', 'Thishand', { lat: -2.79028, lon: -115.03442, frame: 380 }, [60, 240]]].map(([rec, name, at, ways]) => ({ name: `a road goes over ${name} from every height`, rec, run: async (B, R, T) => {
+    for (const heading of ways) for (const [km, tilt] of [[.06, 55], [.113, 55], [.16, 50], [.22, 50], [.3, 50], [.45, 40], [.9, 0], [1.5, 0], [3, 0]]) {
+      await B.call('go', { ...at, km, tilt, heading, hour: 13 }, 250000);                    // the many roads of a crowded planet take their time
+      const c = await crossing(B), where = `${name}, ${km} km, tilt ${tilt}, heading ${heading}`; if (!c) { R.add(T.C.F('a road crosses here', 5, 1, 0, 'crossings', 'none found'), where); continue; }
+      R.add(T.C.F('no gap in a road at the water', 5, c.gap, 1.5, 'm', `${c.kind}, ${c.seen} m looked at`), where); R.add(T.C.F('the road lies above the water', 5, -c.over, -.5, 'm', c.kind), where);
+    } } })),
+  { name: 'a town keeps its lamps on the way down', rec: 'tot', run: async (B, R, T) => {
+    const at = await over(B, 2, 370, { km: 120, hour: 23 }), D = Math.PI / 180, dir = [Math.cos(at.lat * D) * Math.cos(at.lon * D), Math.cos(at.lat * D) * Math.sin(at.lon * D), Math.sin(at.lat * D)]; let was = null; for (const km of [120, 85, 60, 42, 30, 21, 15, 10, 7, 5, 3.5, 2.5, 1.8, 1.3]) {
+      await B.go({ ...at, frame: 370, km, tilt: 0, hour: 23 }); await B.page.evaluate(() => { const o = window.__kindling.ctx.opts; o.was = o.trade; o.trade = false; }); await B.call('beat', 0); const s = await B.take({}), [p] = await B.call('pixels', [dir]), q = p.x === undefined ? p : [p.x, p.y], [w, b] = lamplight(s, Math.round(q[0]), Math.round(q[1]), 26, T); await B.page.evaluate(() => { const o = window.__kindling.ctx.opts; o.trade = o.was; });
+      if (process.env.TELL) console.log('lamp', km, w.toFixed(0), b.toFixed(0)); if (was) R.add(T.C.F('a town does not go dark as one comes down', 3, 1 - w / was[0], .35, 'of its light', `${was[0].toFixed(0)} then ${w.toFixed(0)}`), `Brashiog at night, ${km} km`, () => [s.colour]); R.add(T.C.F('a town shines at night', 3, 70 - w, 0, 'short of warm light', ''), `Brashiog at night, ${km} km`, () => [s.colour]); was = [w, b]; }
+    await B.go({ ...at, frame: 370, km: 120, tilt: 0, hour: 11 });
+  } },
+  { name: 'signs stay small on the way down, and none is a blot', rec: 'tot', run: async (B, R, T) => {
+    const at = await over(B, 2, 370, { km: 9 }), big = () => B.page.evaluate(() => { const l = window.__kindling.ctx.flows.signs.filter(x => x.word > .1); return [Math.max(0, ...l.map(x => x.r)), l.length]; }); for (const km of [20, 9, 6, 4.3, 2.6, 2]) { await B.go({ ...at, frame: 370, km, tilt: 0 }); const [r, n] = await big(); R.add(T.C.F('a ring does not grow with the town', 2, 2 * r, 80, 'px', `${n} signs`), `Brashiog, ${km} km`); if (km < 5) R.add(T.C.F('no ring among the houses', 3, n, 0, 'signs', ''), `Brashiog, ${km} km`); }
+    for (const [frame, km] of [[376, 90], [376, 35]]) { const at = await over(B, 90, frame, { km }), D = Math.PI / 180, [p] = await B.call('pixels', [[Math.cos(at.lat * D) * Math.cos(at.lon * D), Math.cos(at.lat * D) * Math.sin(at.lon * D), Math.sin(at.lat * D)]]), q = p.x === undefined ? p : [p.x, p.y], shot = async m => { await B.page.evaluate(m => { window.__kindling.ctx.opts.marks = m; }, m); await B.call('beat', 0); return (await B.take({})).colour; }, a = await shot(true), b = await shot(false); let n = 0; for (let i = 0; i < a.W * a.H; i++) if (Math.abs(a.a[i * 3] - b.a[i * 3]) + Math.abs(a.a[i * 3 + 1] - b.a[i * 3 + 1]) + Math.abs(a.a[i * 3 + 2] - b.a[i * 3 + 2]) > 60 && Math.hypot(i % a.W - q[0], Math.floor(i / a.W) - q[1]) < 60) n++;
+      await B.page.evaluate(() => { window.__kindling.ctx.opts.marks = true; }); R.add(T.C.F('a sign is drawn in lines, not as a blot', 2, n, 650, 'px covered', 'town mark included'), `Cysiog, moment ${frame}, ${km} km`, () => [a, b]); }
+  } },
   { name: 'carts keep their hour', rec: 'tot', run: async (B, R, T) => {
     const at = await over(B, 7, 370, { km: .9 }), a = await carts(B); await B.go({ ...at, frame: 370, km: 40 }); for (let i = 0; i < 40; i++) await B.call('idle', 100); await B.go({ ...at, frame: 370, km: .9 }); const [far, n] = farthest(a, await carts(B));
     R.add(T.C.F('a cart stands where its hour puts it', 1, n ? far : 999, 3, 'm', `${n} of ${a.size} carts found again after a look from 40 km`), 'town 7, 0.9 km');

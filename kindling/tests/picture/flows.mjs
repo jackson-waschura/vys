@@ -2,6 +2,7 @@
 // One line for every check, "ok" or "FAIL"; exit code 1 if something fails.
 //   a road is trodden and grows over by and by      from one recorded moment to the next none gains or loses more than .3 of its strength
 //   the year alone says which roads there are      reached at once, or after looking at every year before it: the same
+//   a past year keeps its roads                   whether the history ends there (a planet that is still growing) or goes on
 //   what goes on a road does not blink            the share of loads on it changes as gently
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 import { Data } from '../../viewer/js/data.js'; import { Bus } from '../../viewer/js/bus.js'; import { Ways } from '../../viewer/js/ways.js';
@@ -22,6 +23,11 @@ for (const dir of recs) {
   }
   say(most <= .3 && !falls, `${name}: no road gains or loses more than .3 of its strength from one moment to the next: ${most.toFixed(2)} (${which}); ${falls} vanish at one blow`);
   say(blink <= .5, `${name}: what goes on a road does not blink: ${blink.toFixed(2)} (${where})`);
+  { // the history cut off at the moment shown, as a page that watches a planet grow has it
+    const D = all.data, cut = async (at, frames) => { const d = { S: D.S, C: D.C, sites: D.sites, manifest: D.manifest, keys: new Map([...D.keys].filter(([, f]) => f.i < frames)), chunks: null, perChunk: D.perChunk, frames, epoch: 0, busiest: { trade: 0 }, stepsPerFrame: D.stepsPerFrame, jobs: null }, w = new Ways(d, land, { now: true }), from = Math.max(0, at - Math.ceil(13 * 52 * (D.manifest.causes?.year_scale || 1) / D.stepsPerFrame)); for (let i = from; i <= at; i++) w.past.add(i, (await all.get(i)).sites, w.numbered); const a = await all.get(at); w.tell({ t: at, a, b: a, mix: 0 }, .1); return new Map(w.list.map(p => [p.key, p.show])); };
+    let most = 0, which = '', n = 0; for (const q of [.3, .45, .6, .75, .84, .9]) { const t = Math.round(T * q), a = await cut(t, t + 1), b = await cut(t, T + 1); n += a.size; for (const k of new Set([...a.keys(), ...b.keys()])) { const d = Math.abs((a.get(k) || 0) - (b.get(k) || 0)); if (d > most) { most = d; which = `${k} at ${t}`; } } }
+    say(most < .02 && n > 0, `${name}: a past year keeps its roads as later history is added: they change by ${most.toFixed(2)} at most ${which}`);
+  }
   const one = await open(dir, 200), x = new Ways(one.data, land, { now: true }), a = await one.get(at); await one.keys(); const t0 = Date.now(); do { one.data.focus(at, 1, 0); x.tell({ t: at, a, b: a, mix: 0 }, .1); await new Promise(r => setTimeout(r, 5)); } while ((x.lacking ?? false) && Date.now() - t0 < 120000);
   const here = x.list.map(p => `${p.key} ${p.show.toFixed(5)} ${p.use.toFixed(5)}`).sort().join('\n'); say(here === there && x.list.length > 0, `${name}: the same ${x.list.length} roads at moment ${at}, whether reached at once or after every year before it`);
 }

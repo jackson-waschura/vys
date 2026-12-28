@@ -9,8 +9,7 @@
 // water it is a boat; where it stands depends on the hour alone, never on what one looked at before. Trade is a fine line of ink on the roads
 // it takes, with pale stitches running along it for the loads; both fade as the road itself comes to be seen.
 //
-// What counts as much is measured against the busiest of the recording: where the greatest trade is a hundred kilograms a
-// week, that is drawn as a great route, and a cart stands for a small load.
+// What counts as much is the same on every planet and in every year (LOAD in ways.js): some kilograms a week make a road, and a cart stands for a small load.
 //
 // ctx.opts.authority   falsy | true | uid of a person or of a tree's root: arcs from towns to their leader's town
 // ctx.opts.trade === false hides the threads of trade and what travels, never the roads;  ctx.opts.marks === false hides event marks and town marks
@@ -40,11 +39,11 @@ const TOWN = 300;                                          // metres across: a t
 // mark, px: least radius on screen, f: how many recorded frames it lasts, up: plume style, from: afar even when unimportant
 const GOLD = [.90, .66, .24], INK = [.20, .13, .17], MARKS = {
   1: { s: 0, c: 'folk', px: 26, f: 5 }, 2: { s: 0, c: 'folk', px: 15, f: 3 }, 3: { s: 6, c: [.42, .37, .36], px: 16, f: 5 }, 4: { s: 0, c: GOLD, px: 20, f: 3 }, 5: { s: 0, c: [1, .80, .34], px: 32, f: 5 },
-  6: { s: 0, c: [.72, .52, .28], px: 9, f: 2 }, 7: { s: 2, c: INK, px: 16, f: 3, up: 1 }, 8: { s: 6, c: [.50, .40, .32], px: 9, f: 2 }, 9: { s: 6, c: [.32, .28, .42], px: 18, f: 5 }, 10: { s: 6, c: [.55, .42, .18], px: 24, f: 6 },
-  11: { s: 5, c: INK, px: 22, f: 4 }, 12: { s: 6, c: [.36, .46, .20], px: 24, f: 6 }, 13: { s: 1, c: INK, px: 30, f: 3 }, 14: { s: 2, c: INK, km: 15, px: 26, f: 10, up: 0 }, 15: { s: 3, c: INK, km: 13, px: 24, f: 4 }, 16: { s: 4, c: INK, km: 34, px: 28, f: 7 },
+  6: { s: 0, c: [.72, .52, .28], px: 9, f: 2 }, 7: { s: 2, c: INK, px: 16, f: 3, up: 1 }, 8: { s: 6, c: [.50, .40, .32], px: 9, f: 2 }, 9: { s: 6, c: [.32, .28, .42], px: 18, f: 5 }, 10: { s: 6, c: [.55, .42, .18], px: 20, f: 6 },
+  11: { s: 5, c: INK, px: 22, f: 4 }, 12: { s: 6, c: [.36, .46, .20], px: 20, f: 6 }, 13: { s: 1, c: INK, px: 30, f: 3 }, 14: { s: 2, c: INK, km: 15, px: 26, f: 10, up: 0 }, 15: { s: 3, c: INK, km: 13, px: 24, f: 4 }, 16: { s: 4, c: INK, km: 34, px: 28, f: 7 },
   17: { s: 5, c: INK, km: 34, px: 28, f: 6 }, 18: { s: 2, c: INK, km: 8, px: 18, f: 4, up: 1 }, 19: { s: 0, c: 'folk', px: 18, f: 3 }, 20: { s: 6, c: [.30, .20, .36], px: 16, f: 4 }, 21: { s: 9, c: 'folk', px: 30, f: 6 }, 22: { s: 10, c: 'folk', px: 26, f: 5 },
   23: { s: 8, c: INK, px: 26, f: 4 }, 24: { s: 8, c: INK, px: 34, f: 6 }, 25: { s: 6, c: [.40, .34, .30], px: 15, f: 4 }, 26: { s: 10, c: GOLD, px: 14, f: 3 }, 27: { s: 0, c: [.36, .66, .62], px: 20, f: 4 }, 28: { s: 0, c: 'folk', px: 11, f: 2 },
-  29: { s: 0, c: [1, .95, .82], px: 30, f: 4, up: 3 }, 30: { s: 7, c: INK, km: 26, px: 34, f: 9, up: 2 }, 31: { s: 6, c: [.17, .10, .12], px: 38, f: 9 }
+  29: { s: 0, c: [1, .95, .82], px: 30, f: 4, up: 3 }, 30: { s: 7, c: INK, km: 26, px: 34, f: 9, up: 2 }, 31: { s: 6, c: [.17, .10, .12], px: 24, f: 9 }
 };
 const MARCH = { 2: 0, 23: 1, 24: 2 }, MAXM = 48, MAXP = 40, MAXA = 400;
 
@@ -61,7 +60,7 @@ export function create(ctx) {
   const group = new THREE.Group(); group.name = 'flows'; scene.add(group);
   const U = {
     ...sh.uniforms, uRight: { value: rig.right }, uUp: { value: rig.up }, uBack: { value: rig.back }, uEye: { value: new THREE.Vector3() }, uRef: { value: new THREE.Vector3() }, uPx: { value: .001 }, uPxM: { value: 1 }, uTime: { value: 0 }, uEyeH: { value: 900 },
-    uNear: { value: .1 }, uFarther: { value: .002 }, uTrade: { value: 1 }, uLamps: { value: 0 }, uDark: { value: 0 }, uFlat: { value: 0 }, uOpen: { value: 0 }, uStitch: { value: new THREE.Vector3(1000, 0, 0) }
+    uNear: { value: .1 }, uFarther: { value: .002 }, uTrade: { value: 1 }, uDark: { value: 0 }, uFlat: { value: 0 }, uOpen: { value: 0 }, uStitch: { value: new THREE.Vector3(1000, 0, 0) }
   };
   const stats = { pairs: 0, ways: 0, queue: 0, roads: 0, points: 0, carts: 0, marks: 0, arcs: 0, linesMs: 0 };
   const over = { transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor }, ink = { ...over, depthTest: false };
@@ -89,7 +88,7 @@ export function create(ctx) {
   const shades = mesh(plane.clone(), G.SHADE_VERT, G.SHADE_FRAG, 2.9, 'shade'); { const g = new THREE.InstancedBufferGeometry(), from = carts.mesh.geometry; g.setAttribute('position', plane.attributes.position); g.setIndex(plane.index); for (const n of ['aAt', 'aGo', 'aUp']) g.setAttribute(n, from.attributes[n]); g.instanceCount = 0; shades.geometry = g; }
   const arcs = instanced(strip(28), ['aA', 'aB', 'aP'], MAXA, G.ARC_VERT, G.ARC_FRAG, 9, 'arc');
   const disc = new THREE.PlaneGeometry(1, 1, 20, 20), marks = instanced(disc, ['aAt', 'aUp', 'aM', 'aC'], MAXM, G.MARK_VERT, G.MARK_FRAG, 7, 'event', ink);
-  const spots = instanced(plane, ['aAt', 'aUp', 'aC'], 512, G.TOWN_VERT, G.TOWN_FRAG, 7.5, 'townmark', ink);
+  const spots = instanced(plane, ['aAt', 'aUp', 'aC', 'aL'], 512, G.TOWN_VERT, G.TOWN_FRAG, 7.5, 'townmark', ink);
   const plumes = instanced(new THREE.PlaneGeometry(1, 1).translate(0, .42, 0), ['aAt', 'aUp', 'aM', 'aC'], MAXP, G.PLUME_VERT, G.PLUME_FRAG, 10, 'event');
 
   // ---- where things are ------------------------------------------------------------------------------------------------------------
@@ -148,17 +147,16 @@ export function create(ctx) {
     if (run) buf.stop(near && last === l.n - 1 ? l.post : null); return buf.n - from;
   }
   /** Of all the places for a load along a road, how many are taken: more where more is carried. */
-  const share = (p, w) => w ? clamp(.10 + .13 * Math.log2(1 + w / ways.scale), 0, .8) * p.busy * smooth(0, .12, w / (p.go + p.back)) : 0; let round5 = 0;
+  const share = (p, w) => w ? (.05 + .8 * ways.use(w)) * p.busy * smooth(0, .12, w / (p.go + p.back)) : 0; let round5 = 0;
   function lay(dist) {
     const t0 = performance.now(); ref[0] = E.x; ref[1] = E.y; ref[2] = E.z; laidDist = rig.dist; laidT = view.t; laidMix = view.mix; growing = false; spare = shot ? 1e9 : 60; roads.n = trade.n = 0; sidesLeft = 1e5; let nr = 0, nw = 0; const snow = view.a.field('snow');
     const every = ctx.opts.trade !== false;
     siblings.length = 0; round5 = Math.round(view.t * 2); if (dist < 4) for (const q of ways.pieces.values()) { const m = q.line.mid; if (q.alive * q.show >= .02 && !q.line.ferry && span3(m[0] - E.x, m[1] - E.y, m[2] - E.z) - q.line.r < 4500 * M) siblings.push(q); }
     for (const q of ways.pieces.values()) {
-      const l = q.line, deck = l.bridge ? 1 : 0,          // a bridge is built by region.js; a ford is a road like any other, only paler where the water runs over it
-        half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true; const s = snow && dist < 60 ? snow[grid.locate(l.mid[0], l.mid[1], l.mid[2])] / 255 : 0;
+      const l = q.line, half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true; const s = snow && dist < 60 ? snow[grid.locate(l.mid[0], l.mid[1], l.mid[2])] / 255 : 0;
       const h = q.home;                                  // 0 at the start, 1 at the end, -1 nowhere: at which end there is a town. Metres along run evenly between points, so any few of them will do
       const side = siblings.length > 1 && siblings.includes(q) ? beside(q) : null;
-      if (put(roads, l, (a, o, i) => { a[o + 4] = G.EDGE.pack(half, side ? side[i * 2] : G.EDGE.none, side ? side[i * 2 + 1] : G.EDGE.none); a[o + 5] = l.kind[i] === SEA || l.ferry && l.kind[i] ? 0 : (l.kind[i] && !deck ? strength * .5 : strength); a[o + 6] = q.use; a[o + 7] = l.kind[i] ? deck : 0; a[o + 10] = s; a[o + 11] = h < 0 ? 1e5 : h ? q.len - l.s[i] : l.s[i]; }, dist < 1.5, side)) nr++;
+      if (put(roads, l, (a, o, i) => { a[o + 4] = G.EDGE.pack(half, side ? side[i * 2] : G.EDGE.none, side ? side[i * 2 + 1] : G.EDGE.none); a[o + 5] = l.kind[i] === SEA || l.ferry && l.kind[i] ? 0 : strength; a[o + 6] = q.use; a[o + 7] = 0; a[o + 10] = s; a[o + 11] = h < 0 ? 1e5 : h ? q.len - l.s[i] : l.s[i]; }, dist < 1.5, side)) nr++;
     }
     if (every && U.uStitch.value.z > .01) for (const p of ways.list) {
       const l = p.line, w = p.go + p.back; if (!l || !w) continue; const strength = p.busy * p.alive; if (strength < .01) continue; const use = ways.use(w), ha = hueOf(p.from), hb = hueOf(p.to), L = p.way.length, go = share(p, p.go) * .6, back = share(p, p.back) * .6, seed = hash(p.a, p.b);
@@ -223,8 +221,10 @@ export function create(ctx) {
       const r = groundRadius(q.up), d = q.dir, x = d.x * r - E.x, y = d.y * r - E.y, z = d.z * r - E.z, far = span3(x, y, z), deep = -(x * rig.back.x + y * rig.back.y + z * rig.back.z); q.seen = deep > 0 && d.x * E.x + d.y * E.y + d.z * E.z > 1.0003; if (!q.seen || n >= spots.max) { q.show = 0; continue; }
       q.x = (x * rig.right.x + y * rig.right.y + z * rig.right.z) / (deep * tan) * H + W + rig.shift.x; q.y = H - (x * rig.up.x + y * rig.up.y + z * rig.up.z) / (deep * tan) * H + rig.shift.y; q.px = M / (far * view.px / rig.dist);        // pixels to a metre there
       q.face = -(d.x * x + d.y * y + d.z * z) / far;                    // seen edge-on, along the ground, there is no spot and no name
-      q.r = markOf(q.pop) * small; q.show = on ? smooth(.5, 6, q.pop) * smooth(62, 26, TOWN * q.px) : 0; const lamp = U.uLamps.value; if (q.show < .01 && lamp < .01) continue;
-      const o = n++ * 12; a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = q.r; a[o + 4] = d.x; a[o + 5] = d.y; a[o + 6] = d.z; a[o + 7] = smooth(180, 420, q.pop); sh.folkColor(q.hue, rgb); a[o + 8] = rgb[0]; a[o + 9] = rgb[1]; a[o + 10] = rgb[2]; a[o + 11] = q.show;
+      q.r = markOf(q.pop) * small; q.show = on ? smooth(.5, 6, q.pop) * smooth(62, 26, TOWN * q.px) : 0;
+      // its lamps after dark: a point from afar, a pool of light as wide as the town as one comes down, and gone only when every window can be seen for itself
+      const wide = Math.min(700, 40 + 8 * Math.sqrt(q.pop)) * q.px, lamp = smooth(.5, 12, q.pop) * smooth(300, 70, wide); if (q.show < .01 && lamp < .01) continue;
+      const o = n++ * 16; a[o + 12] = lamp; a[o + 13] = wide; a[o + 14] = a[o + 15] = 0; a[o] = x; a[o + 1] = y; a[o + 2] = z; a[o + 3] = q.r; a[o + 4] = d.x; a[o + 5] = d.y; a[o + 6] = d.z; a[o + 7] = smooth(180, 420, q.pop); sh.folkColor(q.hue, rgb); a[o + 8] = rgb[0]; a[o + 9] = rgb[1]; a[o + 10] = rgb[2]; a[o + 11] = q.show;
     }
     spots.show(n);
   }
@@ -242,7 +242,7 @@ export function create(ctx) {
       if (!m || !(e.cell >= 0)) continue; ev.push({ e, k, uid: townOf(e), t: Math.floor((e.step - data.step0) / data.stepsPerFrame + 1e-6), m, hue: null, seed: hash(e.id, 11), march: null, px: 0, py: 0, seen: 0 }); }
     ev.sort((a, b) => a.t - b.t);
   }
-  const LONGEST = 12, live = [];
+  const LONGEST = 12, live = [], first = new Map();
   function origin(x) {                          // where the people of a march set out: the head town of the attackers, or for settlers the nearest older town of their dye
     const e = x.e, f = data.nearest(x.t) || view.a, t = f.sites, X = grid.xyz; let best = -1, bd = 1e9, bh = 0, bu = -1;
     const d2 = c => (X[c * 3] - X[e.cell * 3]) ** 2 + (X[c * 3 + 1] - X[e.cell * 3 + 1]) ** 2 + (X[c * 3 + 2] - X[e.cell * 3 + 2]) ** 2;
@@ -254,6 +254,8 @@ export function create(ctx) {
     let nm = 0, np = 0; live.length = 0; marches.n = 0; const t = view.t, playing = clock.playing, rate = playing ? clock.rate : 0, slow = .55 + rate * 2.4, km = dist, pxw = view.px;
     if (ctx.opts.marks !== false && ev.length) {
       const span = Math.max(LONGEST, slow * 1.2); let lo = 0, hi = ev.length; while (lo < hi) { const m = (lo + hi) >> 1; if (ev[m].t < t - span) lo = m + 1; else hi = m; }
+      // where several signs would lie on each other the weightiest is drawn, the others are words alone
+      first.clear(); for (let i = lo; i < ev.length && ev[i].t <= t; i++) { const x = ev[i]; if (x.m.km || t - x.t > Math.max(x.m.f, slow) * .9) continue; const k = x.uid >= 0 ? x.uid : -1 - x.e.cell, o = first.get(k); if (!o || (x.e.score ?? .5) > (o.e.score ?? .5)) first.set(k, x); }
       for (let i = lo; i < ev.length && ev[i].t < t + span; i++) {
         const x = ev[i], e = x.e, m = x.m, last = Math.max(m.f, slow), lead = Math.max(1.2, rate * 1.8), dtE = t - x.t; if (dtE > last || dtE < -lead) continue;
         const at = placeOf(x.uid, e.cell), ux = at.x, uy = at.y, uz = at.z; if (ux * E.x + uy * E.y + uz * E.z < 1.0004) continue;                             // beyond the horizon
@@ -261,11 +263,11 @@ export function create(ctx) {
         if (!playing && dtE >= 0 && dtE < 1.2) age = Math.max(age, (view.time * .16 + x.seed) % 1 * .85);             // standing still at the moment it happens: let it play over and over
         s *= clamp(smooth(.05, .3, (e.score ?? .5) + smooth(260, 60, km) * .4), 0, 1); if (age >= 1) continue;
         const r = groundRadius(at.up), rx = ux * r - E.x, ry = uy * r - E.y, rz = uz * r - E.z, away = span3(rx, ry, rz), P1 = pxw * away / rig.dist;
-        const real = (m.km ? m.km * (.55 + .45 * (e.mag ?? .5)) : .20 * (.7 + .5 * (e.mag ?? .5))) / RADIUS_KM, R = Math.max(real, m.px * P1 * (.7 + .6 * (e.mag ?? .5))), Rpx = R / P1;
-        const calm = m.km ? smooth(.46, .24, Rpx / Math.min(view.w, view.h)) : smooth(.30, .12, Rpx / view.h) * (m.s === 6 ? smooth(6, 30, km) : m.s === 8 || m.s === 9 ? smooth(2, 12, km) : smooth(.8, 3, km));   // signs for a map; on the grass a blot reads as dirt and a slash as paint
+        const real = m.km ? m.km * (.55 + .45 * (e.mag ?? .5)) / RADIUS_KM : 0, R = Math.max(real, m.px * P1 * (.7 + .6 * (e.mag ?? .5))), Rpx = R / P1;
+        const calm = m.km ? smooth(.46, .24, Rpx / Math.min(view.w, view.h)) : smooth(4, 11, km);   // a sign on a map, always as small: it goes when the houses come, among which a ring would lie like a thing
         if (m.c === 'folk') { if (x.hue === null) { const q = view.a.sites.find(x.uid), q2 = q < 0 ? view.b.sites.find(x.uid) : -1; if (q >= 0) x.hue = view.a.sites.at(q, S.folk); else if (q2 >= 0) x.hue = view.b.sites.at(q2, S.folk); } sh.folkColor(x.hue ?? .12, rgb); } else { rgb[0] = m.c[0]; rgb[1] = m.c[1]; rgb[2] = m.c[2]; }
         if (s * calm > .01 && nm < MAXM && dtE >= 0) {
-          const o = nm++ * 16, a = marks.a; a[o] = rx; a[o + 1] = ry; a[o + 2] = rz; a[o + 3] = Math.min(R, .6); a[o + 4] = ux; a[o + 5] = uy; a[o + 6] = uz; a[o + 7] = 0; a[o + 8] = m.s; a[o + 9] = age; a[o + 10] = s * calm; a[o + 11] = x.seed; a[o + 12] = rgb[0]; a[o + 13] = rgb[1]; a[o + 14] = rgb[2]; a[o + 15] = Rpx;
+          const alone = m.km || first.get(x.uid >= 0 ? x.uid : -1 - e.cell) === x ? 1 : 0, o = (alone ? nm++ : nm) * 16, a = marks.a; a[o] = rx; a[o + 1] = ry; a[o + 2] = rz; a[o + 3] = Math.min(R, .6); a[o + 4] = ux; a[o + 5] = uy; a[o + 6] = uz; a[o + 7] = 0; a[o + 8] = m.s; a[o + 9] = age; a[o + 10] = s * calm; a[o + 11] = x.seed; a[o + 12] = rgb[0]; a[o + 13] = rgb[1]; a[o + 14] = rgb[2]; a[o + 15] = Rpx;
           // where it is on screen, for picking
           const z = -(rx * rig.back.x + ry * rig.back.y + rz * rig.back.z), tan = Math.tan(rig.fov * Math.PI / 360); x.px = (rx * rig.right.x + ry * rig.right.y + rz * rig.right.z) / (z * tan) * view.h / 2 + view.w / 2 + rig.shift.x; x.py = view.h / 2 - (rx * rig.up.x + ry * rig.up.y + rz * rig.up.z) / (z * tan) * view.h / 2 + rig.shift.y; x.r = Rpx; x.word = s * calm * (playing ? 1 - age : 1); if (s > .15 && z > 0) live.push(x);
         }
@@ -340,7 +342,7 @@ export function create(ctx) {
     update(vw, dt) {
       group.visible = !!(view.a && view.land); if (!group.visible) return; if (only !== null) mask(null);
       const dist = rig.dist * RADIUS_KM; U.uEye.value.copy(E); U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km; U.uPx.value = view.px / rig.dist; U.uPxM.value = view.px / rig.dist / view.dpr / M; U.uDark.value = 1 - view.day;
-      U.uTrade.value = smooth(9, 30, dist); { const lv = Math.log2(Math.max(SLOT, view.px / M * GAP) / SLOT), l0 = Math.floor(lv); U.uStitch.value.set(SLOT * 2 ** l0, smooth(.25, .9, lv - l0), smooth(7, 14, dist)); } U.uFarther.value = .002 + .006 * smooth(6, 60, dist); snowNow = dist < 14 ? view.a.field('snow')[grid.locate(rig.focus.x, rig.focus.y, rig.focus.z)] / 255 : 0; U.uLamps.value = smooth(45, 160, dist); U.uOpen.value = smooth(1.3, .6, dist);
+      U.uTrade.value = smooth(9, 30, dist); { const lv = Math.log2(Math.max(SLOT, view.px / M * GAP) / SLOT), l0 = Math.floor(lv); U.uStitch.value.set(SLOT * 2 ** l0, smooth(.25, .9, lv - l0), smooth(7, 14, dist)); } U.uFarther.value = .002 + .006 * smooth(6, 60, dist); snowNow = dist < 14 ? view.a.field('snow')[grid.locate(rig.focus.x, rig.focus.y, rig.focus.z)] / 255 : 0; U.uOpen.value = smooth(1.3, .6, dist);
       const wasLand = ways.land; ways.tell(view, dt);
       if (shot || view.time - asked > .3 || view.time < asked) { asked = view.time; look.x = rig.focus.x; look.y = rig.focus.y; look.z = rig.focus.z; look.dist = Math.max(rig.dist, 4 / RADIUS_KM); look.eye = E; ways.ask(look); }
       for (const p of ways.list) if (p.way && p.alive < 1) { p.alive = Math.min(1, p.alive + dt / .8); growing = true; }

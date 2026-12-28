@@ -6,10 +6,14 @@
 // The lines are the land's (land/roads.js); nothing here invents one.
 // No three.js, so that Node can test it (tests/viewer_flows.mjs).
 import { seats, SEA } from './land/index.js';
+import { bankWide } from './land/rivers.js';
 import { RELIEF, M } from './grid.js';
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), smooth = (a, b, x) => { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
 const BIG = 1 << 21, STAYS = 5, GONE = 12;            // years after a load when what it trod begins to grow over, and when that is gone
+/** Tonnes a week that make an ordinary road: about the middle one of all loads between two towns in every recording there is. The same for all planets and all
+ *  years: measured against the busiest trade of a history, the roads of a past year changed whenever the history went on to a busier one. */
+const LOAD = .006;
 const TREAD = 1.5, FLOW = 1.5;                          // years of loads that make a road; years over which what goes on it is taken together
 
 /** What went from town to town in the recorded moments, and what that makes of the roads. Moments not read yet count as the nearest one
@@ -20,21 +24,21 @@ class Past {
   add(i, sites, pair) {
     if (this.recs.has(i)) return; const S = this.data.S, R = sites.rows, id = [], w = [], at = new Map();
     for (let r = 0; r < sites.n; r++) { const o = r * sites.stride, a = R[o]; for (let k = 0; k < 6; k++) { const b = R[o + S.l0 + k * 2], t = R[o + S.t0 + k * 2]; if (!(b >= 0 && t > 0) || b === a) continue; const n = pair(a, b).n; let j = at.get(n); if (j === undefined) { at.set(n, j = id.length); id.push(n); w.push(0, 0); } w[j * 2 + (a > b ? 1 : 0)] += t; } }
-    this.recs.set(i, { id: Int32Array.from(id), w: Float32Array.from(w), tread: null, use: null, scale: 0 });
+    this.recs.set(i, { id: Int32Array.from(id), w: Float32Array.from(w), tread: null, use: null });
     let k = this.known.length; while (k && this.known[k - 1] > i) k--; this.known.splice(k, 0, i); this.learnt++;
   }
   nearest(i) { const K = this.known; let a = 0, b = K.length - 1; if (b < 0) return null; while (b - a > 1) { const m = a + b >> 1; if (K[m] <= i) a = m; else b = m; } return this.recs.get(Math.abs(K[a] - i) <= Math.abs(K[b] - i) ? K[a] : K[b]); }
   /** For the recorded moment f: five numbers for each pair, how far there is a road 0..1, how trodden, t/week there and back, and how steadily 0..1. */
   state(f, ways, count) {
-    const key = this.states.get(f); if (key && key.learnt === this.learnt && key.scale === ways.scale) return key.v; if (this.states.size > 3) this.states.clear();
+    const key = this.states.get(f); if (key && key.learnt === this.learnt) return key.v; if (this.states.size > 3) this.states.clear();
     const Y = ways.year, stays = STAYS * Y, gone = Math.ceil(GONE * Y), flow = Math.max(6, FLOW * Y), whole = Math.max(6, TREAD * Y), v = new Float32Array(count * 5), sum = new Float32Array(count); let all = 0;
     for (let ago = 0; ago < gone; ago++) {
       const q = this.nearest(Math.max(0, f - ago)); if (!q) break; const k = 1 - smooth(stays, gone, ago), h = Math.max(0, 1 - ago / flow), { id, w } = q; all += h;
-      if (q.scale !== ways.scale) { q.scale = ways.scale; q.tread = Float32Array.from(id, (_, j) => ways.tread(w[j * 2] + w[j * 2 + 1])); q.use = Float32Array.from(id, (_, j) => ways.use(w[j * 2] + w[j * 2 + 1])); }
+      if (!q.tread) { q.tread = Float32Array.from(id, (_, j) => ways.tread(w[j * 2] + w[j * 2 + 1])); q.use = Float32Array.from(id, (_, j) => ways.use(w[j * 2] + w[j * 2 + 1])); }
       for (let j = 0; j < id.length; j++) { const n = id[j], o = n * 5, t = q.tread[j] * k; v[o] += t; v[o + 1] += q.use[j] * t; sum[n] += t; if (h) { v[o + 2] += w[j * 2] * h; v[o + 3] += w[j * 2 + 1] * h; v[o + 4] += q.tread[j] * h; } }
     }
     for (let n = 0; n < count; n++) { const o = n * 5; v[o + 1] /= sum[n] || 1; v[o] = smooth(.05, 1, v[o] / whole); v[o + 2] /= all || 1; v[o + 3] /= all || 1; v[o + 4] /= all || 1; }
-    this.states.set(f, { v, learnt: this.learnt, scale: ways.scale }); return v;
+    this.states.set(f, { v, learnt: this.learnt }); return v;
   }
   /** Read what is in memory. */
   look(view, pair) {
@@ -76,10 +80,27 @@ export class Line {
   points(least) { let k = 0; while (k + 1 < this.levels.length && 4 ** k <= least) k++; return this.levels[k]; }
 }
 
+/** Nobody wades here: where the land has a ford, a small bridge is built from bank to bank. A road seen through water looks like one that was drowned, and
+ *  one that dips into a cut bank is hidden by the ground as soon as that is drawn coarser. The line stays the land's; only its height changes near the brook. */
+export function bridged(W, L) {
+  if (!W || !L || !W.crossings.some(c => c.kind === 'ford')) return W;
+  let P = Array.from({ length: W.n }, (_, i) => ({ s: W.s[i], x: W.dir[i * 3], y: W.dir[i * 3 + 1], z: W.dir[i * 3 + 2], up: W.up[i], kind: W.kind[i] }));
+  const crossings = W.crossings.map(c => {
+    if (c.kind !== 'ford') return c; const span = c.half + bankWide(c.half) + 1.5, a = Math.max(.5, c.s - span), b = Math.min(W.length - .5, c.s + span);
+    // the height comes from the crossing alone, so that it is the very same for every way that goes over it, there or back
+    const bank = e => { const [x, y, z] = [0, 1, 2].map(d => c.place[d] + c.dir[d] * e * span * M), l = 1 / Math.sqrt(x * x + y * y + z * z); return L.height(x * l, y * l, z * l); }, deck = Math.max(bank(-1) + .15, bank(1) + .15, c.level + 1.5 + c.half * .04);
+    const at = s => { let i = 1; while (i < P.length - 1 && P[i].s < s) i++; const p = P[i - 1], q = P[i], t = (s - p.s) / (q.s - p.s || 1), x = p.x + (q.x - p.x) * t, y = p.y + (q.y - p.y) * t, z = p.z + (q.z - p.z) * t, l = 1 / Math.hypot(x, y, z); return { s, x: x * l, y: y * l, z: z * l, up: 0, kind: 1 }; };
+    const n = Math.max(2, Math.ceil((b - a) / 5)), over = Array.from({ length: n + 1 }, (_, i) => at(a + (b - a) * i / n)); for (const p of over) p.up = deck;
+    P = [...P.filter(p => p.s < a - .05), ...over, ...P.filter(p => p.s > b + .05)]; for (const p of P) { const off = Math.max(a - p.s, p.s - b); if (!p.kind && off < 60) p.up = Math.max(p.up, deck - off * .10); } return { ...c, kind: 'bridge', length: span * 2, deck };
+  });
+  const n = P.length, dir = new Float64Array(n * 3); P.forEach((p, i) => { dir[i * 3] = p.x; dir[i * 3 + 1] = p.y; dir[i * 3 + 2] = p.z; });
+  return { ...W, n, dir, up: Float32Array.from(P, p => p.up), s: Float64Array.from(P, p => p.s), kind: Uint8Array.from(P, p => p.kind), crossings };
+}
+
 export class Ways {
-  /** least(): t/week that count as one where little is traded. now: do not ease anything in (for pictures that are waited for). */
+  /** now: do not ease anything in (for pictures that are waited for). */
   constructor(data, source, { now = false } = {}) {
-    this.data = data; this.source = source; this.hurry = now; this.version = 0; this.pairs = new Map(); this.list = []; this.pieces = new Map(); this.crossings = new Map(); this.byNumber = []; this.past = new Past(data); this.numbered = (a, b) => this.pair(a, b); this.asking = 0; this.land = 0; this.scale = .01;
+    this.data = data; this.source = source; this.hurry = now; this.version = 0; this.pairs = new Map(); this.list = []; this.pieces = new Map(); this.crossings = new Map(); this.byNumber = []; this.past = new Past(data); this.numbered = (a, b) => this.pair(a, b); this.asking = 0; this.land = 0;
     this.off = source.on(() => { this.land++; this.stirred = true; }); this.sites();
   }
   /** New towns have been founded, or the list of them has arrived. */
@@ -88,15 +109,14 @@ export class Ways {
     const lo = Math.min(a, b), hi = Math.max(a, b), k = lo * BIG + hi; let p = this.pairs.get(k); if (p) return p;
     this.pairs.set(k, p = { key: lo + '-' + hi, a: lo, b: hi, n: this.byNumber.length, show: 0, use: 0, busy: 0, way: null, line: null, land: -1, wait: null, from: lo, to: hi, go: 0, back: 0, there: 0, here: 0, alive: 0 }); this.byNumber.push(p); return p;
   }
-  /** 0..1: is this enough to tread a path? A few hundred grams a week are a gift, not a road. */
-  tread(w) { return smooth(.15, .6, w / this.scale); }
-  use(w) { return clamp(.18 * Math.log2(1 + w / this.scale), 0, 1); }
+  /** 0..1: is this enough to tread a path? A kilogram a week is a gift, not a road. */
+  tread(w) { return smooth(.15, .6, w / LOAD); }
+  /** 0..1, how much goes here: .25 for LOAD, .6 for twelve times as much, .85 where thousands of people trade in earnest. */
+  use(w) { const l = Math.log2(1 + w / LOAD); return Math.min(1, 1.25 * l / (l + 3.8)); }
 
   /** What the moment t shows. a, b: recorded frames either side, mix between them. */
   tell(view, dt) {
     const { data, past } = this; this.year = 52 * (data.manifest.causes?.year_scale || 1) / data.stepsPerFrame; past.look(view, this.numbered);
-    // the greatest load of the moments spread over all time: the same whatever has been looked at
-    if (this.counted !== data.keys.size) { this.counted = data.keys.size; let top = 0; const S = data.S; for (const f of data.keys.values()) { if (f.i % data.perChunk) continue; const t = f.sites; for (let r = 0; r < t.n; r++) for (let i = 0; i < 6; i++) if (t.at(r, S.l0 + i * 2) >= 0) top = Math.max(top, t.at(r, S.t0 + i * 2)); } this.scale = clamp((top || data.busiest.trade || .1) / 12, 1e-3, 1); }
     if (this.at !== view.t || this.mix !== view.mix || this.learnt !== past.learnt) {
       this.at = view.t; this.mix = view.mix; this.learnt = past.learnt; const N = this.byNumber.length, a = past.state(view.a.i, this, N), b = view.b === view.a || !view.mix ? a : past.state(view.b.i, this, N), m = view.mix; this.list.length = 0;
       for (const p of this.byNumber) { const o = p.n * 5; p.show = a[o] + (b[o] - a[o]) * m; p.use = !a[o] ? b[o + 1] : !b[o] ? a[o + 1] : a[o + 1] + (b[o + 1] - a[o + 1]) * m; p.there = a[o + 2] + (b[o + 2] - a[o + 2]) * m; p.here = a[o + 3] + (b[o + 3] - a[o + 3]) * m; p.busy = a[o + 4] + (b[o + 4] - a[o + 4]) * m; if (p.show > .004) this.list.push(p); }
@@ -107,21 +127,12 @@ export class Ways {
     const step = this.hurry ? 1 : dt / .8; let changed = false;
     for (const [key, q] of this.pieces) { q.alive = clamp(q.alive + (q.stamp === this.round ? step : -step), 0, 1); if (!q.alive && q.stamp !== this.round) { this.pieces.delete(key); changed = true; } } if (changed) this.version++;
   }
-  /** The line of one piece. A way goes straight from the last point on dry land to the water of a ford; the road there follows the bank. */
+  /** The line of one piece. */
   stretch(W, a, b) {
-    const from = W.s[a], L = this.source.now, ford = L && W.crossings.find(c => c.kind === 'ford' && c.s > from && c.s < W.s[b]), bridge = W.crossings.some(c => c.kind === 'bridge' && c.s > from && c.s < W.s[b]); let line;
-    if (!ford) line = new Line(W.dir.subarray(a * 3, b * 3 + 3), W.up.subarray(a, b + 1), W.s.slice(a, b + 1).map(x => x - from), W.kind.subarray(a, b + 1), b - a + 1);
-    else {
-      const D = [], up = [], s = [], kind = [], put = (x, y, z, at, wet) => { const l = Math.hypot(x, y, z), h = L.height(x /= l, y /= l, z /= l); D.push(x, y, z); up.push(Math.max(h, ford.deck)); s.push(at - from); kind.push(wet); };
-      for (let i = a; i <= b; i++) {
-        const d = W.dir, o = i * 3; put(d[o], d[o + 1], d[o + 2], W.s[i], Math.abs(W.s[i] - ford.s) <= ford.half ? 1 : 0);
-        if (i < b && (W.kind[i] || W.kind[i + 1])) { const far = W.s[i + 1] - W.s[i], n = Math.ceil(far / .8); for (let k = 1; k < n; k++) { const t = k / n, at = W.s[i] + far * t; put(d[o] + (d[o + 3] - d[o]) * t, d[o + 1] + (d[o + 4] - d[o + 1]) * t, d[o + 2] + (d[o + 5] - d[o + 2]) * t, at, Math.abs(at - ford.s) <= ford.half ? 1 : 0); } }
-      }
-      line = new Line(new Float64Array(D), new Float32Array(up), new Float64Array(s), new Uint8Array(kind), s.length);
-    }
+    const from = W.s[a], line = new Line(W.dir.subarray(a * 3, b * 3 + 3), W.up.subarray(a, b + 1), W.s.slice(a, b + 1).map(x => x - from), W.kind.subarray(a, b + 1), b - a + 1);
     // the way's own points next to its ends, so that where two pieces meet both turn the same way and no line is seen across the road
     const next = i => { if (i < 0 || i >= W.n) return null; const r = 1 + Math.max(W.up[i], 0) * RELIEF * M; return [W.dir[i * 3] * r, W.dir[i * 3 + 1] * r, W.dir[i * 3 + 2] * r]; };
-    line.bridge = bridge; line.ferry = W.crossings.some(c => c.kind === 'ferry' && !c.sea && c.s > from && c.s < W.s[b]); line.pre = next(a - 1); line.post = next(b + 1); return line;
+    line.ferry = W.crossings.some(c => c.kind === 'ferry' && !c.sea && c.s > from && c.s < W.s[b]); line.pre = next(a - 1); line.post = next(b + 1); return line;
   }
   /** Which pieces are part of a road now. Ways share them, and each is there once. */
   sort() {
@@ -154,7 +165,7 @@ export class Ways {
     }
   }
   none(p) { p.land = this.land; if (p.way) this.lay(p, null, true); }
-  lay(p, way, straight) { p.way = way; p.seas = null; p.line = way ? new Line(way.dir, way.up, way.s, way.kind, way.n) : null; p.from = straight ? p.a : p.b; p.to = straight ? p.b : p.a; this.version++; p.alive = this.hurry ? 1 : 0; this.stirred = true; }
+  lay(p, way, straight) { way = bridged(way, this.source.now); p.way = way; p.seas = null; p.line = way ? new Line(way.dir, way.up, way.s, way.kind, way.n) : null; p.from = straight ? p.a : p.b; p.to = straight ? p.b : p.a; this.version++; p.alive = this.hurry ? 1 : 0; this.stirred = true; }
 
   // ---- for everybody: ctx.roads -------------------------------------------------------------------------------------------
   /** visit({way, from, to, key, use, show, go, back (t/week from `from` to `to`, and back)}) */
