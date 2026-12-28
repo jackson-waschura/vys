@@ -45,5 +45,16 @@ async function line(B, R, { C }) {
   const n = at.length, mx = at.reduce((p, q) => p + q[0], 0) / n, my = at.reduce((p, q) => p + q[1], 0) / n, k = at.reduce((p, q) => p + (q[0] - mx) * (q[1] - my), 0) / at.reduce((p, q) => p + (q[0] - mx) ** 2, 0), sd = Math.sqrt(at.reduce((p, q) => p + (q[1] - my - k * (q[0] - mx)) ** 2, 0) / n);
   R.add(C.F('snow does not end along a ruler', 1, 28 / sd, 1, 'x too straight', `the snow line strays from a straight one by ${sd.toFixed(0)} px`), 'Khumavel, 763 km', () => [s.colour]); await B.call('weather', true);
 }
+/** Light on the land from far off shows its shapes and not the rows of the recorded cells: no step runs dead straight along a whole row of pixels. */
+async function rows(B, R, { C }) {
+  const s = await clear(B, { frame: 370, lat: 20, lon: 20, km: 735, hour: 11 }), { W, a } = s.colour, m = []; for (let y = 655; y < 706; y++) { let v = 0; for (let x = 140; x < 218; x++) v += lum(a, (y * W + x) * 3) / 78; m.push(v); }
+  const d = m.slice(2).map((v, i) => v - m[i]); let most = 0; for (let i = 3; i < d.length - 3; i++) most = Math.max(most, Math.abs(d[i] - (d[i - 3] + d[i + 3]) / 2));
+  R.add(C.F('no row of cells in the light', 0, most, 8, 'of 255', `the sharpest step along 78 px of one row is ${most.toFixed(1)}`), '20 20, 735 km', () => [s.colour]);
+}
+/** Where two faces of the cube meet nothing shows: on open sea no column of pixels parts its neighbours more than the others do. */
+async function join(B, R, { C }) {
+  const s = await clear(B, { frame: 370, lat: 0, lon: 45, km: 30, hour: 11 }), { W, a } = s.colour, e = []; for (let x = 150; x < 262; x++) { let v = 0; for (let y = 150; y < 740; y++) v += Math.abs(lum(a, (y * W + x + 1) * 3) - lum(a, (y * W + x) * 3)); e.push(v / 590); }
+  const k = Math.max(...e) / [...e].sort((p, q) => p - q)[56]; R.add(C.F('no join between the faces', 1, k, 1.3, 'x the others', `the sharpest column of 112 is ${k.toFixed(2)} times as sharp as the usual one`), '0 45, 30 km', () => [s.colour]);
+}
 const job = (name, rec, run) => ({ name, rec, run });
-module.exports = { jobs: [job('white snow', 'tot', whiteTot), job('white snow near', 'inv7', whiteInv), job('snow line', 'khumavel', line), job('ice', 'tot', ice), job('north pole', 'tot', pole), job('carpet', 'tot', carpet), job('meadow', 'tot', meadow), job('dye', 'tot', dye(2, 370, 106, 11.5)), job('dye lilac', 'inv7', dye(132, 480, 214, 13)), job('seat', 'tot', seat), job('shore', 'tot', shore(370, [[{ lat: -2.65, lon: 19.69 }, 466], [{ lat: .82, lon: 29.06 }, 300]])), job('shore of Khumavel', 'khumavel', shore(480, [[{ site: 124 }, 763], [{ site: 124 }, 466]])), job('lamps', 'tot', lamps), job('glint', 'tot', glint)] };
+module.exports = { jobs: [job('white snow', 'tot', whiteTot), job('white snow near', 'inv7', whiteInv), job('snow line', 'khumavel', line), job('ice', 'tot', ice), job('north pole', 'tot', pole), job('carpet', 'tot', carpet), job('meadow', 'tot', meadow), job('rows', 'tot', rows), job('join', 'tot', join), job('dye', 'tot', dye(2, 370, 106, 11.5)), job('dye lilac', 'inv7', dye(132, 480, 214, 13)), job('seat', 'tot', seat), job('shore', 'tot', shore(370, [[{ lat: -2.65, lon: 19.69 }, 466], [{ lat: .82, lon: 29.06 }, 300]])), job('shore of Khumavel', 'khumavel', shore(480, [[{ site: 124 }, 763], [{ site: 124 }, 466]])), job('lamps', 'tot', lamps), job('glint', 'tot', glint)] };

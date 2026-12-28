@@ -231,7 +231,7 @@ const SLOPE_FRAG = /* glsl */`in vec2 vUV; uniform sampler2D uFrom; uniform floa
 export function bakeFine(baker, renderer) {
   const from = baker.flat(512), out = {}, u = { uFrom: { value: from.texture }, uSteep: { value: 1 } }; from.texture.wrapS = from.texture.wrapT = THREE.RepeatWrapping; const slope = baker.material(u, SLOPE_FRAG);
   for (const [name, frag, steep] of [['turf', TURF_FRAG, 1], ['wave', WAVE_FRAG, 1.6]]) {
-    const m = baker.material(u, frag), t = out[name] = new THREE.WebGLRenderTarget(512, 512, { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, anisotropy: Math.min(6, renderer.capabilities.getMaxAnisotropy()) });
+    const m = baker.material(u, frag), t = out[name] = new THREE.WebGLRenderTarget(512, 512, { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping });
     t.texture.colorSpace = THREE.NoColorSpace; baker.draw(from, 0, m); u.uSteep.value = steep; baker.draw(t, 0, slope); m.dispose();
   }
   slope.dispose(); from.dispose(); return out;
