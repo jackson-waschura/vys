@@ -6,7 +6,6 @@
 // The lines are the land's (land/roads.js); nothing here invents one.
 // No three.js, so that Node can test it (tests/viewer_flows.mjs).
 import { seats, SEA } from './land/index.js';
-import { bankWide } from './land/rivers.js';
 import { RELIEF, M } from './grid.js';
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), smooth = (a, b, x) => { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
@@ -64,13 +63,14 @@ export class Line {
   constructor(dir, up, s, kind, n) {
     this.n = n; this.dir = dir; this.up = up; this.s = s; this.kind = kind; const p = this.p = new Float64Array(n * 3), w = this.worth = new Float32Array(n);
     for (let i = 0; i < n; i++) { const r = 1 + Math.max(up[i], 0) * RELIEF * M; p[i * 3] = dir[i * 3] * r; p[i * 3 + 1] = dir[i * 3 + 1] * r; p[i * 3 + 2] = dir[i * 3 + 2] * r; }
-    // the farthest point from the chord is worth its distance in metres, and never more than the one that split the line before it
-    w[0] = w[n - 1] = Infinity; const todo = [0, n - 1, Infinity];
+    // the farthest point from the chord is worth its distance in metres, and never less than those that split what it leaves
+    w[0] = w[n - 1] = Infinity; const todo = [0, n - 1, -1], cut = [], of = [];
     while (todo.length) {
-      const most = todo.pop(), b = todo.pop(), a = todo.pop(); if (b - a < 2) continue; const ax = p[a * 3], ay = p[a * 3 + 1], az = p[a * 3 + 2], ux = p[b * 3] - ax, uy = p[b * 3 + 1] - ay, uz = p[b * 3 + 2] - az, uu = ux * ux + uy * uy + uz * uz || 1e-30; let far = -1, at = a + 1;
+      const from = todo.pop(), b = todo.pop(), a = todo.pop(); if (b - a < 2) continue; const ax = p[a * 3], ay = p[a * 3 + 1], az = p[a * 3 + 2], ux = p[b * 3] - ax, uy = p[b * 3 + 1] - ay, uz = p[b * 3 + 2] - az, uu = ux * ux + uy * uy + uz * uz || 1e-30; let far = -1, at = a + 1;
       for (let i = a + 1; i < b; i++) { const x = p[i * 3] - ax, y = p[i * 3 + 1] - ay, z = p[i * 3 + 2] - az, t = clamp((x * ux + y * uy + z * uz) / uu, 0, 1), d = (x - ux * t) ** 2 + (y - uy * t) ** 2 + (z - uz * t) ** 2; if (d > far) { far = d; at = i; } }
-      const d = w[at] = Math.min(most, Math.sqrt(far) / M); todo.push(a, at, d, at, b, d);
+      w[at] = Math.sqrt(far) / M; cut.push(at); of.push(from); todo.push(a, at, at, at, b, at);
     }
+    for (let k = cut.length - 1; k > 0; k--) if (w[cut[k]] > w[of[k]]) w[of[k]] = w[cut[k]];
     // where a road goes over to a deck or the sea, the point stays: something changes there
     for (let i = 1; i < n; i++) if (!kind[i] !== !kind[i - 1]) { w[i] = Math.max(w[i], 40); w[i - 1] = Math.max(w[i - 1], 40); }
     this.levels = [Uint32Array.from({ length: n }, (_, i) => i)]; for (let least = 1; ; least *= 4) { const l = this.levels[this.levels.length - 1].filter(i => w[i] > least); this.levels.push(l); if (l.length < 4 || least > 4096) break; }
@@ -78,24 +78,6 @@ export class Line {
   }
   /** Numbers of points among which are all that are worth more than `least` metres. */
   points(least) { let k = 0; while (k + 1 < this.levels.length && 4 ** k <= least) k++; return this.levels[k]; }
-}
-
-/** Nobody wades here: where the land has a ford, a small bridge is built from bank to bank. A road seen through water looks like one that was drowned, and
- *  one that dips into a cut bank is hidden by the ground as soon as that is drawn coarser. The line stays the land's; only its height changes near the brook. */
-export function bridged(W, L) {
-  if (!W || !L || !W.crossings.some(c => c.kind === 'ford')) return W;
-  let P = Array.from({ length: W.n }, (_, i) => ({ s: W.s[i], x: W.dir[i * 3], y: W.dir[i * 3 + 1], z: W.dir[i * 3 + 2], up: W.up[i], kind: W.kind[i] }));
-  const crossings = W.crossings.map(c => {
-    if (c.kind !== 'ford') return c; const span = c.half + bankWide(c.half) + 1.5, a = Math.max(.5, c.s - span), b = Math.min(W.length - .5, c.s + span);
-    // the height comes from the crossing alone, so that it is the very same for every way that goes over it, there or back
-    const [px, py, pz] = c.place, [dx, dy, dz] = c.dir, side = [py * dz - pz * dy, pz * dx - px * dz, px * dy - py * dx], high = (e, w) => { const [x, y, z] = [0, 1, 2].map(d => c.place[d] + (c.dir[d] * e * span + side[d] * w) * M), l = 1 / Math.sqrt(x * x + y * y + z * z); return L.height(x * l, y * l, z * l); };
-    const bank = e => { const mid = high(e, 0); return Math.min(mid + 1.5, Math.max(mid, high(e, 4), high(e, -4))); }, deck = Math.max(bank(-1) + .15, bank(1) + .15, c.level + 1.5 + c.half * .04);
-    const at = s => { let i = 1; while (i < P.length - 1 && P[i].s < s) i++; const p = P[i - 1], q = P[i], t = (s - p.s) / (q.s - p.s || 1), x = p.x + (q.x - p.x) * t, y = p.y + (q.y - p.y) * t, z = p.z + (q.z - p.z) * t, l = 1 / Math.hypot(x, y, z); return { s, x: x * l, y: y * l, z: z * l, up: 0, kind: 1 }; };
-    const n = Math.max(2, Math.ceil((b - a) / 5)), over = Array.from({ length: n + 1 }, (_, i) => at(a + (b - a) * i / n)); for (const p of over) p.up = deck;
-    P = [...P.filter(p => p.s < a - .05), ...over, ...P.filter(p => p.s > b + .05)]; for (const p of P) { const off = Math.max(a - p.s, p.s - b); if (!p.kind && off < 60) p.up = Math.max(p.up, deck - off * .10); } return { ...c, kind: 'bridge', length: span * 2, deck };
-  });
-  const n = P.length, dir = new Float64Array(n * 3); P.forEach((p, i) => { dir[i * 3] = p.x; dir[i * 3 + 1] = p.y; dir[i * 3 + 2] = p.z; });
-  return { ...W, n, dir, up: Float32Array.from(P, p => p.up), s: Float64Array.from(P, p => p.s), kind: Uint8Array.from(P, p => p.kind), crossings };
 }
 
 export class Ways {
@@ -166,7 +148,7 @@ export class Ways {
     }
   }
   none(p) { p.land = this.land; if (p.way) this.lay(p, null, true); }
-  lay(p, way, straight) { way = bridged(way, this.source.now); p.way = way; p.seas = null; p.line = way ? new Line(way.dir, way.up, way.s, way.kind, way.n) : null; p.from = straight ? p.a : p.b; p.to = straight ? p.b : p.a; this.version++; p.alive = this.hurry ? 1 : 0; this.stirred = true; }
+  lay(p, way, straight) { p.way = way; p.seas = null; p.line = way ? new Line(way.dir, way.up, way.s, way.kind, way.n) : null; p.from = straight ? p.a : p.b; p.to = straight ? p.b : p.a; this.version++; p.alive = this.hurry ? 1 : 0; this.stirred = true; }
 
   // ---- for everybody: ctx.roads -------------------------------------------------------------------------------------------
   /** visit({way, from, to, key, use, show, go, back (t/week from `from` to `to`, and back)}) */

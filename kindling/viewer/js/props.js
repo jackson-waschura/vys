@@ -237,4 +237,22 @@ const LAST = {
 };
 /** far: true or 1: the plain version, for things a few pixels tall; 2: the plainest, where there is one; 3: that without its trunk, for trees so far off that it is less than a point wide. */
 export function shape(name, far = false) { const s = new Shape(), make = far > 1 && LAST[name] || far && LOW[name] || MAKE[name]; make(s, far); return s.build(); }
+/** Lets a finer crown grow out of the coarser one, so that it is never exchanged at once: aTo is where each corner of its leaves lies on the coarser crown, seen from
+ *  the middle; the fourth number tells the shader which of the shapes this is (2 is the finest; 1, or none, stays as it is). */
+export function growFrom(fine, coarse, level) {
+  const leaves = g => { const p = g.attributes.position.array, a = g.attributes.aPart.array, out = []; for (let i = 0; i < p.length / 3; i += 3) if (a[i * 4] > 8.5 && a[i * 4] < 9.5) out.push(Array.from(p.subarray(i * 3, i * 3 + 9))); return out; };
+  const T = coarse ? leaves(coarse) : [], p = fine.attributes.position.array, a = fine.attributes.aPart.array, n = p.length / 3, to = new Float32Array(n * 4), mid = 3.9, seen = new Map();
+  for (let i = 0; i < n; i++) {
+    const o = i * 3, x = p[o], y = p[o + 1], z = p[o + 2], leaf = a[i * 4] > 8.5 && a[i * 4] < 9.5; to.set([x, y, z, coarse && leaf ? level + 2 : 1], i * 4); if (!coarse || !leaf) continue;
+    const key = `${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)}`, l = Math.hypot(x, y - mid, z) || 1, d = [x / l, (y - mid) / l, z / l]; let far = seen.get(key) || 0;
+    if (!far) for (const t of T) {                          // the farthest side of the coarse crown in this direction
+      const e = [t[3] - t[0], t[4] - t[1], t[5] - t[2]], f = [t[6] - t[0], t[7] - t[1], t[8] - t[2]], h = [d[1] * f[2] - d[2] * f[1], d[2] * f[0] - d[0] * f[2], d[0] * f[1] - d[1] * f[0]], det = e[0] * h[0] + e[1] * h[1] + e[2] * h[2]; if (Math.abs(det) < 1e-9) continue;
+      const s = [-t[0], mid - t[1], -t[2]], u = (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]) / det; if (u < -1e-4 || u > 1.0001) continue; const q = [s[1] * e[2] - s[2] * e[1], s[2] * e[0] - s[0] * e[2], s[0] * e[1] - s[1] * e[0]], v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) / det; if (v < -1e-4 || u + v > 1.0001) continue; far = Math.max(far, (f[0] * q[0] + f[1] * q[1] + f[2] * q[2]) / det);
+    }
+    if (far <= 0) {                                        // under its open rim: straight in to the rim
+      let best = 1e9, at = null; for (const t of T) for (let k = 0; k < 9; k += 3) { const r = Math.hypot(t[k] - x, t[k + 1] - y, t[k + 2] - z); if (r < best) { best = r; at = t.slice(k, k + 3); } } if (at) { const r = Math.hypot(at[0], at[2]), w = Math.hypot(x, z) || 1, m = Math.min(1, r * .9 / w); to[i * 4] = x * m; to[i * 4 + 1] = at[1]; to[i * 4 + 2] = z * m; } continue; }
+    seen.set(key, far); to[i * 4] = d[0] * far; to[i * 4 + 1] = mid + d[1] * far; to[i * 4 + 2] = d[2] * far;
+  }
+  fine.setAttribute('aTo', new THREE.BufferAttribute(to, 4)); return fine;
+}
 export const SHAPES = Object.keys(MAKE);

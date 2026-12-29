@@ -41,7 +41,7 @@ async function tape(B, R, { C }) {
     P.moveTo = function (x, y) { if (on(this)) p = [x, y]; return was.m.apply(this, arguments); }; P.lineTo = function (x, y) { if (on(this)) L.line.push([Math.min(p[0], x) - 1, Math.min(p[1], y) - 1, Math.max(p[0], x) + 1, Math.max(p[1], y) + 1]); return was.l.apply(this, arguments); };
   });
   for (const [W, H] of [[412, 915], [360, 640], [1280, 800]]) {
-    await B.page.setViewportSize({ width: W, height: H }); await wait(B, 150); await idle(B, 3); let bad = 0, few = 0, n = 0, worst = null;
+    await B.page.setViewportSize({ width: W, height: H }); await screen(B); await wait(B, 150); await idle(B, 3); let bad = 0, few = 0, n = 0, worst = null;
     for (let t = 2; t < 520; t += 3.37) {
       const r = await B.page.evaluate(t => { const { ctx } = window.__kindling; ctx.clock.pause(); ctx.clock.seek(t); window.__exam.idle(20); const { text, line } = window.__tape, w = document.querySelector('.tape').clientWidth, hit = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1], out = []; text.forEach(([s, ...b], i) => { if (b[0] < -.5 || b[2] > w + .5) out.push(`${s} is cut by the edge`); if (line.some(l => hit(b, l))) out.push(`${s} is crossed by a stitch`); if (hit(b, [w / 2 - 2, parseFloat(getComputedStyle(document.querySelector('.tape'), '::after').top) || 0, w / 2 + 2, 99])) out.push(`${s} lies under the red line of now`); if (text.some((o, j) => j > i && hit(b, o.slice(1)))) out.push(`${s} touches another`); }); return { out, n: text.length }; }, t);
       n++; bad += r.out.length; if (!r.n) few++; if (r.out.length && !worst) worst = { t, note: r.out[0], pic: await screen(B) };

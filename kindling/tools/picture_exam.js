@@ -3,6 +3,7 @@
 //
 //   tools/look.sh node tools/picture_exam.js [--set fast|full] [--out dir] [--shard 1/2] [--minutes 8] [--only text] [--shim file]
 //        makes the pictures and judges them; run it again to go on where it stopped (what is done is kept in --out; --again forgets it)
+//        --books dir: roads found beforehand (dir/<recording>.bin, made NOW by tools/bake_roads.mjs --out): a crowded planet takes minutes to find its own, longer than a job waits
 //   node tools/picture_exam.js --table [--set ...] [--out dir] [--save file.json]    one table of everything done so far, worst cases with pictures
 //   node tools/picture_exam.js --sheet [--out dir]                          contact sheets: each zoom ladder in one picture, for eyes
 //   node tools/picture_exam.js --list [--set ...]                           the jobs
@@ -21,7 +22,7 @@ const http = require('http'), fs = require('fs'), path = require('path'), zlib =
 const root = path.resolve(__dirname, '..'), HERE = path.join(root, 'tests/picture');
 const C = require('../tests/picture/checks'), I = require('../tests/picture/image'), P = require('../tests/picture/places');
 const args = {}; for (let i = 2; i < process.argv.length; i++) { const a = process.argv[i]; if (a.startsWith('--')) { const n = process.argv[i + 1]; args[a.slice(2)] = n === undefined || n.startsWith('--') ? true : process.argv[++i]; } }
-const SET = args.set || 'fast', OUT = path.resolve(args.out || path.join(require('os').tmpdir(), 'kindling-exam')), RUNS = path.resolve(args.runs || path.join(root, 'runs'));
+const SET = args.set || 'fast', OUT = path.resolve(args.out || path.join(require('os').tmpdir(), 'kindling-exam')), RUNS = path.resolve(args.runs || path.join(root, 'runs')), BOOKS = args.books && path.resolve(args.books);
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm' };
 const slug = s => s.replace(/[^a-z0-9.]+/gi, '-'), file = (d, id, e) => path.join(OUT, d, slug(id) + e), say = (...a) => console.log(...a);
 const NEED = ['sea', 'river', 'road', 'bridge', 'cart', 'person', 'house', 'works', 'tree', 'wood', 'field', 'machine'];      // kinds that some layer must answer for
@@ -39,7 +40,9 @@ async function browse(rec, view = PHONE, query = {}) {
   const dirs = { viewer: path.join(root, 'viewer'), rec: rec === 'sim:' ? '' : rec };
   const server = await new Promise(ok => { const s = http.createServer((q, r) => {
     if (q.method === 'POST') { const b = []; q.on('data', x => b.push(x)); q.on('end', () => { r.end('ok'); const d = Buffer.concat(b); wait.length ? wait.shift()(d) : got.push(d); }); return; }
-    const p = decodeURIComponent(new URL(q.url, 'http://x').pathname), top = p.split('/')[1], base = dirs[top], f = base && path.join(base, p.slice(top.length + 2)); if (!f || !f.startsWith(base) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { r.writeHead(404); return r.end(); }
+    const p = decodeURIComponent(new URL(q.url, 'http://x').pathname), top = p.split('/')[1], base = dirs[top], f = base && path.join(base, p.slice(top.length + 2)); const book = top === 'rec' && BOOKS && path.join(BOOKS, path.basename(rec) + '.bin'), has = book && fs.existsSync(book);
+    if (has && /\/roads\.bin$/.test(p)) { r.writeHead(200, { 'content-type': 'application/octet-stream' }); return fs.createReadStream(book).pipe(r); } if (has && /\/manifest\.json$/.test(p)) { r.writeHead(200, { 'content-type': 'application/json' }); return r.end(JSON.stringify({ ...JSON.parse(fs.readFileSync(f)), roads: 'roads.bin' })); }
+    if (!f || !f.startsWith(base) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { r.writeHead(404); return r.end(); }
     r.writeHead(200, { 'content-type': TYPES[path.extname(f)] || 'application/octet-stream', 'cache-control': 'no-store' }); fs.createReadStream(f).pipe(r); }).listen(0, '127.0.0.1', () => ok(s)); });
   const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] }), errors = [];
   try {

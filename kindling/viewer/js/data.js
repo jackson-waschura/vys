@@ -24,7 +24,7 @@
 // tells. send({new: {seed, causes}}) while watching a plain recording asks the page to switch to a simulated planet
 // (bus 'open' {url: 'sim:', seed, causes}); bus 'open' {url: null} goes back to the recording the page began with.
 // While files arrive: bus 'progress' {got, need, what}: bytes so far, bytes the first picture needs (0 when not known).
-import { load } from './worker.js';
+import { load, inflate } from './worker.js';
 import { Grid } from './grid.js';
 
 const MB = 1 << 20;
@@ -129,6 +129,11 @@ export class Data {
     const v = await r.json();
     this.count(name, this.sizes[name] || 0);
     return v;
+  }
+  /** The bytes of a file beside the manifest, unpacked. */
+  async file(name) {
+    const r = await fetch(new URL(name, new URL(this.base, globalThis.location?.href))); if (!r.ok) throw new Error(`${name}: ${r.status}`);
+    const b = await inflate(r.body); this.count(name, this.sizes[name] || 0); return b;
   }
   /** Bytes of `name` that have arrived. `sizes` (from tools/build_artifact.py) says how many there will be. */
   count(name, got) {

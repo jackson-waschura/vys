@@ -29,7 +29,7 @@ const crossing = B => B.page.evaluate(() => {
 const lamplight = (s, x, y, r, T) => { let warm = 0, bright = 0; const R = T.I.blur(s.colour, 1, 3, 0).a, G = T.I.blur(s.colour, 1, 3, 1).a, Z = T.I.blur(s.colour, 1, 3, 2).a, { W, H } = s.colour; for (let j = Math.max(0, y - r); j < Math.min(H, y + r); j++) for (let i = Math.max(0, x - r); i < Math.min(W, x + r); i++) { const o = j * W + i; warm = Math.max(warm, R[o] - Z[o]); bright = Math.max(bright, R[o] * .3 + G[o] * .55 + Z[o] * .15); } return [warm, bright]; };
 
 module.exports = { strips, crossing, jobs: [
-  ...[['tot', 'a brook', { lat: 29.4865, lon: 63.1247, frame: 370 }, [0, 180]], ['fake', 'Thishand', { lat: -2.79028, lon: -115.03442, frame: 380 }, [60, 240]]].map(([rec, name, at, ways]) => ({ name: `a road goes over ${name} from every height`, rec, run: async (B, R, T) => {
+  ...[['tot', 'a brook', { lat: 27.2027, lon: 59.3619, frame: 370 }, [0, 180]], ['fake', 'a river', { lat: -2.05144, lon: -117.11281, frame: 380 }, [60, 240]]].map(([rec, name, at, ways]) => ({ name: `a road goes over ${name} from every height`, rec, run: async (B, R, T) => {
     for (const heading of ways) for (const [km, tilt] of [[.06, 55], [.113, 55], [.16, 50], [.22, 50], [.3, 50], [.45, 40], [.9, 0], [1.5, 0], [3, 0]]) {
       await B.call('go', { ...at, km, tilt, heading, hour: 13 }, 250000);                    // the many roads of a crowded planet take their time
       const c = await crossing(B), where = `${name}, ${km} km, tilt ${tilt}, heading ${heading}`; if (!c) { R.add(T.C.F('a road crosses here', 5, 1, 0, 'crossings', 'none found'), where); continue; }

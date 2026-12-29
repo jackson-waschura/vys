@@ -14,6 +14,8 @@ import { RELIEF, M } from '../grid.js';
 import { shared } from '../shaders/globe-common.js';
 import { Baker, DyeBake, bakeFine, coverOf } from '../shaders/globe-bake.js';
 import { VERT, FRAG, WATER_VERT, WATER_FRAG } from '../shaders/globe-surface.js';
+import { WET, heatCss } from '../shaders/heat.js';
+import { seasonOf } from '../shaders/season.js';
 import { paintOf } from '../paint.js';
 import { Probe } from '../probe.js';
 import { Squares, N, DEEPEST, PT, spacing } from './squares.js';
@@ -31,7 +33,7 @@ export async function create(ctx) {
   const source = ctx.land;
   const squares = new Squares(source, { slots: Math.min(layers, ctx.opts.quality < 2 ? 768 : 1200), points: Math.min(layers, 160), towns: () => seats(data.sites).values() });
   const U = {
-    ...tex.uniforms, ...sh.uniforms, ...paint.uniforms,
+    ...tex.uniforms, ...sh.uniforms, ...paint.uniforms, ...seasonOf(ctx),
     uPos: { value: squares.pos }, uAtt: { value: squares.att }, uInfo: { value: squares.table }, uRiver: { value: squares.river },
     uDyeA: { value: null }, uDyeB: { value: null }, uNetA: { value: null }, uNetB: { value: null }, uDyeRes: { value: 1 }, uDyeMix: { value: 0 }, uHaveDye: { value: 0 },
     uPx: { value: .001 }, uDpr: { value: 1 }, uTime: { value: 0 }, uEyeH: { value: 900 }, uNightGlow: { value: 1.25 }, uEyeHi: { value: V3() }, uEyeLo: { value: V3() }, uRight: { value: rig.right }, uUp: { value: rig.up },
@@ -44,7 +46,7 @@ export async function create(ctx) {
     const pos = [], idx = [], g = N + 1; for (let v = 0; v <= N; v++) for (let u = 0; u <= N; u++) pos.push(u, v, 0);
     for (let v = 0; v < N; v++) for (let u = 0; u < N; u++) { const a = v * g + u; idx.push(a, a + 1, a + g, a + 1, a + g + 1, a + g); }                      // cut from (u+1, v) to (u, v+1), as the rivers expect
     const rim = []; for (let i = 0; i < N; i++) rim.push([i, 0]); for (let i = 0; i < N; i++) rim.push([N, i]); for (let i = N; i > 0; i--) rim.push([i, N]); for (let i = N; i > 0; i--) rim.push([0, i]);
-    const first = pos.length / 3; for (const [u, v] of rim) pos.push(u, v, 1); for (let i = 0; i < rim.length; i++) { const j = (i + 1) % rim.length, a = rim[i][1] * g + rim[i][0], b = rim[j][1] * g + rim[j][0], c = first + i, d = first + j; idx.push(a, c, b, b, c, d); }
+    const first = pos.length / 3; for (const z of [1, 2]) for (const [u, v] of rim) pos.push(u, v, z); for (let i = 0; i < rim.length; i++) { const j = (i + 1) % rim.length, a = first + i, b = first + j, c = a + rim.length, d = b + rim.length; idx.push(a, c, b, b, c, d); }
     net.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); net.setIndex(idx); net.instanceCount = 0;
   }
   const mat = new THREE.ShaderMaterial({ uniforms: U, vertexShader: VERT, fragmentShader: FRAG.replace('/*PAINT*/', () => paint.GLSL), side: THREE.DoubleSide });
@@ -120,8 +122,8 @@ export async function create(ctx) {
       when = 12; lit.length = 0; for (let r = 0; r < T.n; r++) { if (!ctx.home(Math.round(T.at(r, S.uid)), seat)) continue; const a = seat.distanceTo(f) * 300; if (a > 60 + h * 2) continue; lit.push({ a, d: seat.clone(), pop: T.at(r, S.pop), pw: T.at(r, S.power) }); }
       lit.sort((a, b) => a.a - b.a); lit.length = Math.min(8, lit.length); for (const l of lit) { const g = squares.up(l.d.x, l.d.y, l.d.z); l.r = 1 + Math.max(0, g === g ? g : 0) * RELIEF * M; }
     }
-    U.uTowns.value = lit.length; const deep = Math.log(Math.max(h, .3)), up = THREE.MathUtils.smoothstep(6.2 - deep, 0, 3) * (.5 + .5 * THREE.MathUtils.smoothstep(deep, -1.2, 1));          // nothing at 400 km, all of it from some twenty on; less again where the windows light the streets themselves
-    lit.forEach((l, i) => { U8[i].set(l.d.x * l.r - E.x, l.d.y * l.r - E.y, l.d.z * l.r - E.z, up * Math.min(1.1, .35 + .22 * Math.log10(1 + l.pop))); U.uTownR.value[i].set(150 + 24 * Math.sqrt(l.pop), Math.min(1, Math.max(0, Math.log10(1 + l.pw / Math.max(1, l.pop) * 10) / 2))); });
+    U.uTowns.value = lit.length; const deep = Math.log(Math.max(h, .3)), up = THREE.MathUtils.smoothstep(6.2 - deep, 0, 3);          // nothing at 400 km, all of it from some twenty on; less again where the town fills the picture and its windows light the streets themselves: a great town sooner and by more
+    lit.forEach((l, i) => { const wide = 210 + 14 * Math.sqrt(l.pop), over = Math.max(0, Math.log(wide / 380)), least = Math.min(.5, .5 * (380 / wide) ** 1.1), yields = least + (1 - least) * THREE.MathUtils.smoothstep(Math.log(Math.max(h, .3) * 1000 / wide), -.2 + over * 1.4, 2 + over * 1.5); U8[i].set(l.d.x * l.r - E.x, l.d.y * l.r - E.y, l.d.z * l.r - E.z, up * yields * Math.min(.88, .35 + .22 * Math.log10(1 + l.pop))); U.uTownR.value[i].set(wide, Math.min(1, Math.max(0, Math.log10(1 + l.pw / Math.max(1, l.pop) * 10) / 2))); });
   }
 
   // ---- overlays -----------------------------------------------------------------------------------------------------
@@ -178,9 +180,8 @@ export async function create(ctx) {
   };
 
   function legend(name) {
-    const css = (r, g, b) => `rgb(${Math.round(r * 255)} ${Math.round(g * 255)} ${Math.round(b * 255)})`;
     switch (name) {
-      case 'water': return { title: 'Water in the soil', unit: '', stops: [['dry', css(.76, .55, .33)], ['fair', css(.9, .84, .68)], ['soaked', css(.12, .39, .5)]] };
+      case 'water': return { title: 'Water in the soil', unit: '%', even: WET.map(([v, c]) => [v * 100, heatCss(c)]), marks: [0, 25, 50, 75, 100] };
       case 'folk': return { title: 'Who lives where', unit: '', stops: [] };
     }
     return null;

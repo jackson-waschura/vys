@@ -32,6 +32,8 @@ export class LandSource {
     } catch { this.crew.forEach(c => c.w.terminate()); this.crew = []; }
     if (!this.crew.length) this.own = new Work();
   }
+  /** A promise of the bytes of a book of roads (book.js), as recordings may have one. Roads wait for it, but not for ever. */
+  book(coming) { this.reading = true; const go = () => { if (this.reading) { this.reading = false; this.pump(); } }; setTimeout(go, 20000); coming.then(bytes => { if (this.closed) return; this.pages = bytes; this.send({ do: 'book', bytes }, 0, n => { this.booked = n; go(); }); }).catch(e => { console.warn('no book of roads: ' + e.message); go(); }); }
   on(f) { this.listeners.add(f); if (this.now) f(this.now, null); return () => this.listeners.delete(f); }
   /** Is the land that `set` was last told about the one shown? If not, it is on its way. */
   get settled() { return !!this.now && !this.building && !this.wanted; }
@@ -85,7 +87,7 @@ export class LandSource {
       if (!best) return; this.line.splice(this.line.indexOf(best), 1); this.give(best, who);
     }
   }
-  room(h, road) { const c = this.crew[h]; if (!c) return !this.mine; return road ? !this.roads : c.busy < 2; }
+  room(h, road) { if (road && this.reading) return false; const c = this.crew[h]; if (!c) return !this.mine; return road ? !this.roads : c.busy < 2; }
   give(t, h) {
     const version = this.shown, road = ROADS.has(t.q.do); if (road) this.roads = true; const from = this.now;
     this.send({ ...t.q, version }, h, (r, error) => {
@@ -104,7 +106,7 @@ export class LandSource {
   }
   answer({ id, r, error }) { const j = this.jobs.get(id); if (!j) return; this.jobs.delete(id); const c = this.crew[j.h]; if (c) c.busy--; else if (this.mine === id) this.mine = 0; if (error) console.error('land:', error); if (j.q.do === 'build' && r) this.lastChanged = r.changed; j.done(error ? null : r, error); }
   /** No worker to be had, or one broke down: from now on here. */
-  alone() { if (!this.crew.length || this.closed) return; for (const c of this.crew) c.w.terminate(); this.crew = []; this.own = new Work(); this.roads = false; this.mine = 0; const record = this.wanted || this.building || this.record; this.jobs.clear(); this.building = this.wanted = null; for (const t of this.asked.values()) if (!t.done && !this.line.includes(t)) this.line.push(t); if (record) this.build(record); }
+  alone() { if (!this.crew.length || this.closed) return; for (const c of this.crew) c.w.terminate(); this.crew = []; this.own = new Work(); if (this.pages) this.own.book({ bytes: this.pages }); this.roads = false; this.mine = 0; const record = this.wanted || this.building || this.record; this.jobs.clear(); this.building = this.wanted = null; for (const t of this.asked.values()) if (!t.done && !this.line.includes(t)) this.line.push(t); if (record) this.build(record); }
   dispose() { this.closed = true; for (const c of this.crew) c.w.terminate(); this.crew = []; for (const t of this.asked.values()) if (!t.done) t.give(null); this.asked.clear(); this.line.length = 0; this.jobs.clear(); this.listeners.clear(); this.gaveEarly(null); }
 }
 /** The rivers of a square that stayed the same over a change of the land: the same lines, but the list of reaches they are named by may have been counted anew. */

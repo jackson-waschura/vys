@@ -103,14 +103,16 @@ export class Land {
   height(x, y, z, scale = 0) { return this.look(x, y, z, scale, null); }
   /** Which water is here or nearest (rivers: within some hundred metres). Fills and returns `out`. */
   water(x, y, z, out = this.waterNear) { this.look(x, y, z, 0, out); return out; }
+  /** The same without `height`, in a fraction of the time: for asking whether it is dry somewhere. */
+  wet(x, y, z, out = this.waterNear) { this.look(x, y, z, 0, out, null, true); return out; }
 
-  look(x, y, z, scale, wat, extra = null) {
+  look(x, y, z, scale, wat, extra = null, only = false) {
     const { grid, shape: S, rivers: R } = this, n = grid.n, fc = faceCoords(x, y, z), f = fc.f, fa = (fc.a + 1) * n / 2, fb = (fc.b + 1) * n / 2, ci = clamp(Math.floor(fa), 0, n - 1), cj = clamp(Math.floor(fb), 0, n - 1), N = n * PATCH, patch = f * N * N + clamp(Math.floor(fb * PATCH), 0, N - 1) * N + clamp(Math.floor(fa * PATCH), 0, N - 1);
     lie(S, f * n * n + cj * n + ci, x, y, z, scale, lie4); let L = lie4[0]; const rough = lie4[3];
     // The valleys. Beside a river the ground is just above its water, on a floor of some width; from there the hills may rise,
     // or fall away, only so steeply. So every river lies in a valley as deep as it needs, and never on a dam. Seen from afar the floor
     // is at least as wide as two points of the net, so that it neither flickers nor hides the river.
-    const { pts, half, amp, data: D } = R, some = this.window && this.trimmed(patch), list = some || R.list, s0 = some ? 0 : R.start[patch], s1 = some ? some.length : R.start[patch + 1], M1 = M + 1, Q = R.near, p0 = Q.start[patch], p1 = Q.start[patch + 1], K = R.lakeNear, k0 = K.start[patch], k1 = K.start[patch + 1], shaped = scale < FAR && (s1 > s0 || p1 > p0); let hi = 0, lo = 0, ws = 0, solid = 0, flat = 0, tame = 0 /* the same for gullies, which begin only further up the side */, valley = 0, lvs = 0, green = 0, uneven = 1, broken = 0, open = 0;
+    const { pts, half, amp, data: D } = R, some = this.window && this.trimmed(patch), list = some || R.list, s0 = some ? 0 : R.start[patch], s1 = some ? some.length : R.start[patch + 1], M1 = M + 1, Q = R.near, p0 = Q.start[patch], p1 = Q.start[patch + 1], K = R.lakeNear, k0 = K.start[patch], k1 = K.start[patch + 1], shaped = scale < FAR && (s1 > s0 || p1 > p0) && !(only && L >= .5); let hi = 0, lo = 0, ws = 0, solid = 0, flat = 0, tame = 0 /* the same for gullies, which begin only further up the side */, valley = 0, lvs = 0, green = 0, uneven = 1, broken = 0, open = 0;
     const broad = scale * smooth(9, 26, scale);                      // close up nothing is added: it would move the whole hillside sideways, off the ground that things stand on
     const away = scale > 250 ? smooth(250, FAR, scale) : 0, T = 6000 * away * away;
     if (shaped) {
@@ -148,7 +150,8 @@ export class Land {
     }
     if (ws > 0) { open /= ws; hi = hi / ws + T; lo = lo / ws - T; } else { hi = 1e9; lo = -1e9; }
     let h;
-    if (L > 0) {
+    if (only) { h = 0; if (L > 0 && deep < 0 && lakeBank < 1e8) kind = 'lake'; }
+    else if (L > 0) {
       const ramp = climbIn(L, lie4[1]), am = (rough * .05 + 7) * smooth(0, .4, L), floor = 14 * L, H = hills(S, scale, am);
       let E = 0, G = 0; if (S.relief && scale < 5000) { slopes(S, x, y, z, s4); E = s4[0] * (scale > 0 ? smooth(3, 6.5, 8000 / scale) : 1) * smooth(0, .4, L); G = gullies(x, y, z, s4[1], s4[2], s4[3], s4[4], scale) * smooth(0, .8, L) * (1 - Math.max(flat, tame)); }
       const up = (lie4[1] + 2.5) * ramp + H * am + E, whole = up, e = up - floor, dry = floor + (e + Math.sqrt(e * e + 16 * L)) * .5; h = dry;

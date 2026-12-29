@@ -131,7 +131,7 @@ export class Site {
     for (;;) { let k = -1; for (let i = 0; i < n; i++) if (!done[i] && g[i] < 1e9 && (k < 0 || g[i] + left(i) < g[k] + left(k))) k = i; if (k < 0 || g[k] > d * 3 + 40) return null; if (k === 1) break; done[k] = 1; for (let i = 1; i < n; i++) if (!done[i]) { const q = g[k] + len(at[i][0] - at[k][0], at[i][1] - at[k][1]); if (q < g[i] && this.free(at[k][0], at[k][1], at[i][0], at[i][1], by)) { g[i] = q; from[i] = k; } } }
     const o = []; for (let i = 1; i > 0; i = from[i]) o.push([at[i][0], at[i][1], null]); return o.reverse();
   }
-  /** Does a bridge or a ford stand here? The plan knows every way there might ever be; built are only those of ctx.roads.crossings that are in use. */
+  /** Does a bridge stand here? The plan knows every way there might ever be; built are only those of ctx.roads.crossings that are in use. */
   spanned(x, z) {
     const all = Site.crossings?.(); if (!all) return false; const p = this.at(x, z);
     for (const c of all.values()) if (c.kind !== 'ferry' && (c.show ?? 1) > .5 && len(c.place[0] - p[0], c.place[1] - p[1], c.place[2] - p[2]) / M < c.length / 2 + 6) return true; return false;

@@ -51,7 +51,6 @@ async function water(B, R, { C, save }) {
   let S = null;                                                  // the sea, from where there is enough of it; near by there may be none in the picture
   for (const km of [150, 900, 30]) {
     await B.go({ site: 2, frame: 370, km, tilt: 0, hour: 10 }); await beats(B, 4); const s = await screen(B), m = await B.take({ masks: ['sea', 'river', 'road', 'townmark'], colour: false }), L = await B.page.evaluate(LEGEND), where = `${km} km over Brashiog`; pics.push(s);
-    for (const k of ['river', 'road', 'townmark']) { const a = m.masks[k].a; if (a.filter(x => x > 9).length > .6 * a.length) a.fill(0); }          // near by, the probe paints these kinds all over the picture: then they say nothing
     const sea = [], land = [], river = []; for (let y = 250; y < 740; y += 2) for (let x = 6; x < 406; x += 2) { const i = y * 412 + x, q = [...s.a.subarray(i * 3, i * 3 + 3)]; if (m.masks.road.a[i] > 9 || m.masks.townmark.a[i] > 9) continue; if (m.masks.sea.a[i] > 250) sea.push(q); else if (m.masks.river.a[i] > 200) river.push(q); else if (m.masks.sea.a[i] < 5 && m.masks.river.a[i] < 5) land.push(q); }
     if (land.length < 100) { R.add(C.F('no land looks like the sea', 0, 1, .03, 'of the land', `no land found: sea ${sea.length} river ${river.length} land ${land.length}; ${Object.entries(m.masks).map(([k, v]) => k + ' ' + v.a.filter(x => x > 9).length)}`), where, () => [s]); continue; }
     const mid = l => [0, 1, 2].map(k => C.median(l.map(q => q[k]))); if (sea.length > 60 || !S) S = mid(sea);

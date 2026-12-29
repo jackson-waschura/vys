@@ -173,7 +173,7 @@ export function create(ctx) {
   function weather() {
     const s = data.sites[uid], row = view.a.sites.find(uid), cell = row >= 0 ? view.a.sites.at(row, S.cell) : s?.cell, land = view.land; if (cell === undefined || !land) return;
     const get = n => { const a = view.a.field(n), b = view.b.field(n), l = data.lut[n]; return a && l ? l[a[cell]] * (1 - view.mix) + l[(b || a)[cell]] * view.mix : 0; };
-    env.temp = get('temp'); env.ice = get('ice'); env.wind = 6.5 + 2.5 * Math.sin(view.time * .11 + uid) + 1.2 * Math.sin(view.time * .31); env.snow = smooth(3, 60, get('snow'));
+    env.temp = get('temp'); env.ice = get('ice'); env.wind = 6.5 + 2.5 * Math.sin(view.time * .11 + uid) + 1.2 * Math.sin(view.time * .31); env.snow = smooth(2, 11.4, get('snow'));
     // the simulation's own rule for the speed of a river (nature/water.py, river_speed)
     const b = land.river?.[cell] || 0, flow = b ? FLOW[0] * (FLOW[1] / FLOW[0]) ** ((b - 1) / 254) : 0, d = land.down?.[cell] ?? -1, X = grid.xyz, h = land.height; let slope = .002;
     if (d >= 0) { const a = Math.acos(cl(X[cell * 3] * X[d * 3] + X[cell * 3 + 1] * X[d * 3 + 1] + X[cell * 3 + 2] * X[d * 3 + 2], -1, 1)) * RADIUS_KM; slope = cl((h[cell] - Math.max(h[d], 0)) / a / 1000, 2e-4, .08); }

@@ -59,7 +59,7 @@
   X.colour = () => { draw(); return pack(read(), 3); };
   const P = () => ctx.probe, maskOn = k => P().mask(k);
   X.kinds = () => { const p = P(); if (!p) return null; const k = p.kinds; return typeof k === 'function' ? [...k.call(p)] : [...(k || [])]; };
-  X.mask = kind => { maskOn(kind); try { draw(); return pack(read(), 1); } finally { maskOn(null); } };
+  X.mask = kind => { const back = ctx.scene.background; ctx.scene.background = new T.Color(0); maskOn(kind); try { draw(); return pack(read(), 1); } finally { maskOn(null); ctx.scene.background = back; } };          // on black: the page's own grey behind the planet is no mask
   let dt = null, quad = null;
   /** Metres from the eye along the viewing axis to what was drawn, or 0 for nothing. kind: only that; null: the whole scene. */
   X.depth = kind => {

@@ -14,13 +14,14 @@ function standsOut({ W, H, a }, pts) {
   }
   v.sort((x, y) => x - y); return v.length ? v[v.length >> 2] : NaN;
 }
-/** The river that a town stands on, down to the sea, in pixels. Where the town stands by the spring, without the upper part: it is meant to begin as a trickle. */
-const river = (B, uid) => B.page.evaluate(async uid => { const { ctx } = window.__kindling, { seats } = await import('./js/land/seats.js'), L = ctx.land.now, R = L.rivers, s = L.seat(seats(ctx.data.sites).get(uid)), q = new Float64Array(8), out = []; let r = s.reach, u = s.u; for (let n = 0; r >= 0 && n < 8; n++) { for (; u <= (R.end[r] >= 2 ? R.mouth[r] - 1 : 24); u += .1) { L.along(r, u, q); out.push([q[0], q[1], q[2]]); } if (R.end[r] >= 2) break; u = R.join[r]; r = R.next[r]; } const P = window.__exam.pixels(out).filter(Boolean), l = [P[0]]; for (const p of P) { const z = l[l.length - 1]; if (Math.hypot(p[0] - z[0], p[1] - z[1]) >= 2) l.push(p); } return R.main[s.reach] < 0 && l.length > 30 ? l.slice(l.length * .4 | 0) : l; }, uid);
+/** The river that a town stands on, down to the sea, in pixels, without what the town's own mark covers. A town near the spring is no excuse: the owner saw this very river end before the town. */
+const river = (B, uid) => B.page.evaluate(async uid => { const { ctx } = window.__kindling, { seats } = await import('./js/land/seats.js'), L = ctx.land.now, R = L.rivers, s = L.seat(seats(ctx.data.sites).get(uid)), q = new Float64Array(8), out = []; let r = s.reach, u = s.u; for (let n = 0; r >= 0 && n < 8; n++) { for (; u <= (R.end[r] >= 2 ? R.mouth[r] - 1 : 24); u += .1) { L.along(r, u, q); out.push([q[0], q[1], q[2]]); } if (R.end[r] >= 2) break; u = R.join[r]; r = R.next[r]; } const P = window.__exam.pixels(out).filter(Boolean), l = [P[0]]; for (const p of P) { const z = l[l.length - 1]; if (Math.hypot(p[0] - z[0], p[1] - z[1]) >= 2) l.push(p); } const e = l[l.length - 1], off = Math.hypot(e[0] - l[0][0], e[1] - l[0][1]) > 110 ? 26 : 0; return l.filter(p => Math.hypot(p[0] - l[0][0], p[1] - l[0][1]) > off); }, uid);
 
 async function brashiog(B, R, { C }) {
-  for (const overlay of [null, 'power']) for (const km of [200, 100, 50, 20, 8]) {
-    await B.go({ frame: 372, site: 2, km, heading: 0, tilt: 0, hour: 14, overlay }); const s = await B.take({ masks: ['river'] }), got = standsOut(s.colour, await river(B, 2));
-    R.add(C.F(`river on the map${overlay ? ' under a measure' : ''}`, 3, 24 / got, 1, 'x too faint', `Brashiog's river differs from the land beside it by ${got.toFixed(0)} of 255 from ${km} km; 24 is plain`), `${km} km`, () => [s.colour]);
+  for (const overlay of [null, 'power']) for (const km of [150, 100, 50, 33, 15, 8]) {
+    await B.go({ frame: 372, site: 2, km, heading: 0, tilt: 0, hour: 14, overlay }); const s = await B.take({ masks: ['river'] }), line = await river(B, 2), got = standsOut(s.colour, line);
+    R.add(C.F(`river on the map${overlay ? ' under a measure' : ''} from ${km} km`, 3, 24 / got, 1, 'x too faint', `Brashiog's river differs from the land beside it by ${got.toFixed(0)} of 255 from ${km} km (${line.length} points); 24 is plain`), `${km} km`, () => [s.colour]);
+    if (km > 60) continue; const near = standsOut(s.colour, line.slice(0, 42)); R.add(C.F(`river goes as far as its town${overlay ? ' under a measure' : ''} from ${km} km`, 3, 16 / near, 1, 'x too faint', `the last stretch before Brashiog differs from the land by ${near.toFixed(0)} of 255 from ${km} km; 16 is seen without looking for it`), `${km} km`, () => [s.colour]);
   }
   await B.go({ overlay: null });
 }
@@ -37,6 +38,19 @@ async function poles(B, R, { C }) {
 async function night(B, R, { C }) {
   for (const km of [700, 60]) { await B.go({ frame: 370, site: 2, km, tilt: 0, heading: 0, hour: 22, overlay: null }); await B.call('weather', false); await B.go({ km }); const s = await B.take({ masks: ['sea'] }), { a, W, H } = s.colour, sea = s.masks.sea.a, m = [[], []]; for (let y = 200; y < H - 200; y++) for (let x = 60; x < W - 60; x++) { const i = y * W + x; if (sea[i] > 250) m[0].push(lum(a, i * 3)); else if (sea[i] < 5) m[1].push(lum(a, i * 3)); } const mean = l => l.reduce((p, q) => p + q, 0) / Math.max(1, l.length), land = mean(m[1]), water = mean(m[0]); await B.call('weather', true);
     R.add(C.F('land by night', 3, 46 / land, 1, 'x too dark', `land has a mean brightness of ${land.toFixed(0)}, the sea ${water.toFixed(0)}`), `${km} km`, () => [s.colour]); R.add(C.F('coast by night', 3, 10 / Math.abs(land - water), 1, 'x too faint', `land and sea differ by ${Math.abs(land - water).toFixed(0)}`), `${km} km`, () => [s.colour]); }
+}
+/** The edge of a square of ground must not shine through a river: a line of one pixel dead straight down or across the water. */
+async function edges(B, R, { C }) {
+  const P = await B.page.evaluate(() => { const { ctx } = window.__kindling, L = ctx.land.now, R = L.rivers, q = new Float64Array(8), l = []; for (let r = 0; r < R.n; r++) l.push([R.half[r * 25 + 12], r]); l.sort((a, b) => b[0] - a[0]); return l.slice(0, 60).filter((_, i) => i % 15 === 0).map(([, r]) => { L.along(r, 12, q); return { lat: Math.asin(q[2]) * 57.29578, lon: Math.atan2(q[1], q[0]) * 57.29578 }; }); });
+  for (const p of P) for (const [km, tilt] of [[.7, 0], [.45, 0], [.296, 45]]) { await B.go({ ...p, frame: 370, km, tilt, heading: 0, hour: 11, overlay: null }); const s = await B.take({ masks: ['river'] }), { a, W, H } = s.colour, m = s.masks.river.a; let most = 0;
+    for (const [w, h, e, f] of [[W, H, 1, W], [H, W, W, 1]]) for (let x = 5; x < w - 5; x++) { let sum = 0, n = 0; for (let y = 5; y < h - 5; y++) { const i = x * e + y * f; if (m[i - 4 * e] < 250 || m[i + 4 * e] < 250) { if (n > 24) most = Math.max(most, Math.abs(sum / n)); sum = n = 0; continue; } sum += lum(a, i * 3) - (lum(a, (i - 2 * e) * 3) + lum(a, (i + 2 * e) * 3)) / 2; n++; } if (n > 24) most = Math.max(most, Math.abs(sum / n)); }
+    R.add(C.F('no straight line in a river', 2, most, 3, 'of 255', `a line of one pixel stands out of the water by ${most.toFixed(1)}`), `${p.lat.toFixed(2)}, ${p.lon.toFixed(2)}, ${km} km, tilt ${tilt}`, () => [s.colour]); }
+}
+/** A great town by night is lamps in the dark, not a day of its own. */
+async function city(B, R, { C }) {
+  const S = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '../../runs/fake/sites.json'))), site = +Object.keys(S).find(k => S[k].name === 'Thishand');
+  for (const km of [120, 15, 4, 1.2]) { await B.go({ frame: 380, site, km, tilt: 0, heading: 0, hour: 23, overlay: null }); const s = await B.take({ masks: [] }), { a } = s.colour, t = tone(s.colour); let burnt = 0; for (let i = 0; i < a.length; i += 3) if (a[i] >= 250 && a[i + 1] > 170) burnt++; burnt /= a.length / 3;
+    if (km < 10) R.add(C.F('night in a great town stays night', 3, t.mean, 95, 'of 255', `mean brightness round Thishand ${t.mean.toFixed(0)}, by day some 150`), `${km} km`, () => [s.colour]); R.add(C.F('lamps are points, no blaze', 3, burnt, .04, 'of the picture', `${(burnt * 100).toFixed(1)} % burnt out`), `${km} km`, () => [s.colour]); R.add(C.F('a great town shines', 3, 215 / Math.max(1, [...a].reduce((p, q, i) => i % 3 ? p : Math.max(p, q), 0)), 1, 'x too dim', ''), `${km} km`, () => [s.colour]); }
 }
 async function snow(B, R, { C }) { await B.go({ frame: 370, site: 27, km: .42, tilt: 45, heading: 0, hour: 11, overlay: null }); const s = await B.take({ masks: [] }), t = tone(s.colour), g = tone(s.colour, [20, 520, 392, 880]); R.add(C.F('snow is not burnt out', 0, t.white, .01, 'share pure white', `${(t.white * 100).toFixed(1)} % is pure white; brightness of the ground in front spreads by ${g.sd.toFixed(1)}`), 'Conpolis', () => [s.colour]); }
 async function valleys(B, R, { C, I }) {
@@ -60,4 +74,4 @@ async function mouth(B, R, { C }) {
   R.add(C.F('river and sea are one water', 0, c.length > 30 ? worst : 999, 34, 'of 255 in 10 m', `down the middle of the river out to sea the colour changes by at most ${worst.toFixed(0)} in 10 m, ${c.length} points`), 'mouth by the ferry', () => [s.colour]);
 }
 const job = (name, rec, run, more) => ({ name, rec, run, ...more });
-module.exports = { jobs: [job('rivers', 'tot', brashiog), job('great rivers', 'tot', great), job('poles', 'tot', poles), job('night', 'tot', night), job('snow', 'tot', snow), job('valleys', 'tot', valleys), job('clouds', 'tot', clouds), job('mouth', 'tot', mouth), job('arrival', 'fake', arrive)] };
+module.exports = { jobs: [job('rivers', 'tot', brashiog), job('great rivers', 'tot', great), job('poles', 'tot', poles), job('edges', 'tot', edges), job('night', 'tot', night), job('night in a great town', 'fake', city), job('snow', 'tot', snow), job('valleys', 'tot', valleys), job('clouds', 'tot', clouds), job('mouth', 'tot', mouth), job('arrival', 'fake', arrive)] };

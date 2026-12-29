@@ -18,6 +18,7 @@ import json
 import posixpath
 import re
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -187,6 +188,21 @@ def recording(src, out, room, limit=None):
     return m, {p.name: p.stat().st_size for p in sorted(out.iterdir())}, k
 
 
+def roads(out, minutes):
+    """Find the roads of the packed recording once, so that no phone has to (viewer/js/land/book.js). Without node, or when it
+    goes wrong, the viewer seeks them itself, only slowly. Returns what to say about it."""
+    node = shutil.which("node")
+    if not node:
+        return "no node here, so the roads are not written down: a phone will need minutes to find them"
+    r = subprocess.run([node, str(ROOT / "tools/bake_roads.mjs"), str(out), "--minutes", str(minutes)], capture_output=True, text=True)
+    if r.returncode or not (out / "roads.bin").is_file():
+        return f"the roads could not be written down: {(r.stderr or r.stdout).strip()[-300:]}"
+    m = json.loads((out / "manifest.json").read_text())
+    m["roads"] = "roads.bin"
+    (out / "manifest.json").write_text(json.dumps(m, separators=(",", ":"), ensure_ascii=False))
+    return "roads: " + r.stdout.strip().splitlines()[-1].split(": ", 1)[1]
+
+
 # ---- the program -----------------------------------------------------------------------------------------------------------
 
 def bare(code):
@@ -332,7 +348,8 @@ def index(out, title, sizes):
     return [n for n in want if n not in have]
 
 
-def build(src, out, title="Kindling", frames=None, allow=False):
+def build(src, out, title="Kindling", frames=None, allow=False, bake=0):
+    """bake: minutes at most for finding the roads; 0 leaves that to the viewer."""
     src, out = Path(src).resolve(), Path(out).resolve()
     if out.exists():
         if any(out.iterdir()) and not (out / "index.html").is_file():
@@ -346,6 +363,8 @@ def build(src, out, title="Kindling", frames=None, allow=False):
         program(fresh)
         n = sum(p.is_file() for p in fresh.rglob("*"))
         m, sizes, merged = recording(src, fresh / "recording", MAX_FILES - n - 1, frames)
+        said = roads(fresh / "recording", bake) if bake else "the roads are not written down"
+        sizes = {p.name: p.stat().st_size for p in sorted((fresh / "recording").iterdir())}
         absent = index(fresh, title, sizes)
         files, size, notes = check(fresh, allow)
     except BaseException:
@@ -357,6 +376,7 @@ def build(src, out, title="Kindling", frames=None, allow=False):
     out.with_name(out.name + ".files.json").write_text(json.dumps(listing, indent=1))
     if absent:
         notes.append(f"not written yet, so left out: {', '.join(absent)}")
+    notes.append(said)
     if merged > 1:
         notes.append(f"{merged} chunks were merged into each file to keep the count down")
     return dict(files=len(files), bytes=size, notes=notes, manifest=m)
@@ -369,9 +389,10 @@ def main():
     ap.add_argument("--title", default="Kindling")
     ap.add_argument("--frames", type=int, help="keep only the first N frames")
     ap.add_argument("--allow-missing", action="store_true", help="missing files are notes, not errors (while parts are still being written)")
+    ap.add_argument("--bake", type=float, default=90, metavar="MINUTES", help="time allowed for finding the roads beforehand (0: do not)")
     a = ap.parse_args()
     try:
-        r = build(a.recording, a.out, a.title, a.frames, a.allow_missing)
+        r = build(a.recording, a.out, a.title, a.frames, a.allow_missing, a.bake)
     except Wrong as e:
         sys.exit(f"not built: {e}")
     print(f"{a.out}: {r['files']} files, {r['bytes'] / 1e6:.1f} MB; {r['manifest']['title']}, {r['manifest']['n_frames']} frames")

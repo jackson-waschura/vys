@@ -17,7 +17,7 @@
 // ctx.flows            {stats, authority(uid|true|null), routeOf(uidA, uidB) -> way | null, towns: [{uid, dir, pop, x, y, px, r, face, show, seen}]}
 import * as THREE from 'three';
 import { M, RADIUS_KM, RELIEF, groundRadius } from '../grid.js';
-import { shared } from '../shaders/globe-common.js';
+import { shared, snowLog } from '../shaders/globe-common.js';
 import { LandSource, wayAt, newWater } from '../land/index.js';
 import { shape } from '../props.js';
 import { Ways, Line, SEA } from '../ways.js';
@@ -55,7 +55,7 @@ function floored(g) {
 }
 
 export function create(ctx) {
-  const { scene, data, grid, view, rig, bus, clock } = ctx, sh = shared(ctx), S = data.S, E = rig.eye, shot = !!ctx.app.opts.shot;
+  const { scene, data, grid, view, rig, bus, clock } = ctx, sh = shared(ctx), snowy = snowLog(data), S = data.S, E = rig.eye, shot = !!ctx.app.opts.shot;
   const source = ctx.land ||= new LandSource(grid), ways = new Ways(data, source, { now: shot }); let T = TIER[ctx.opts.quality];
   const group = new THREE.Group(); group.name = 'flows'; scene.add(group);
   const U = {
@@ -153,7 +153,7 @@ export function create(ctx) {
     const every = ctx.opts.trade !== false;
     siblings.length = 0; round5 = Math.round(view.t * 2); if (dist < 4) for (const q of ways.pieces.values()) { const m = q.line.mid; if (q.alive * q.show >= .02 && !q.line.ferry && span3(m[0] - E.x, m[1] - E.y, m[2] - E.z) - q.line.r < 4500 * M) siblings.push(q); }
     for (const q of ways.pieces.values()) {
-      const l = q.line, half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true; const s = snow && dist < 60 ? snow[grid.locate(l.mid[0], l.mid[1], l.mid[2])] / 255 : 0;
+      const l = q.line, half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true; const s = snow && dist < 60 ? snowy(snow[grid.locate(l.mid[0], l.mid[1], l.mid[2])] / 255) : 0;
       const h = q.home;                                  // 0 at the start, 1 at the end, -1 nowhere: at which end there is a town. Metres along run evenly between points, so any few of them will do
       const side = siblings.length > 1 && siblings.includes(q) ? beside(q) : null;
       if (put(roads, l, (a, o, i) => { a[o + 4] = G.EDGE.pack(half, side ? side[i * 2] : G.EDGE.none, side ? side[i * 2 + 1] : G.EDGE.none); a[o + 5] = l.kind[i] === SEA || l.ferry && l.kind[i] ? 0 : strength; a[o + 6] = q.use; a[o + 7] = l.kind[i] === 1 && !l.ferry ? 1 : 0; a[o + 10] = s; a[o + 11] = h < 0 ? 1e5 : h ? q.len - l.s[i] : l.s[i]; }, dist < 1.5, side)) nr++;
@@ -342,7 +342,7 @@ export function create(ctx) {
     update(vw, dt) {
       group.visible = !!(view.a && view.land); if (!group.visible) return; if (only !== null) mask(null);
       const dist = rig.dist * RADIUS_KM; U.uEye.value.copy(E); U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km; U.uPx.value = view.px / rig.dist; U.uPxM.value = view.px / rig.dist / view.dpr / M; U.uDark.value = 1 - view.day;
-      U.uTrade.value = smooth(9, 30, dist); { const lv = Math.log2(Math.max(SLOT, view.px / M * GAP) / SLOT), l0 = Math.floor(lv); U.uStitch.value.set(SLOT * 2 ** l0, smooth(.25, .9, lv - l0), smooth(7, 14, dist)); } U.uFarther.value = .002 + .006 * smooth(6, 60, dist); snowNow = dist < 14 ? view.a.field('snow')[grid.locate(rig.focus.x, rig.focus.y, rig.focus.z)] / 255 : 0; U.uOpen.value = smooth(1.3, .6, dist);
+      U.uTrade.value = smooth(9, 30, dist); { const lv = Math.log2(Math.max(SLOT, view.px / M * GAP) / SLOT), l0 = Math.floor(lv); U.uStitch.value.set(SLOT * 2 ** l0, smooth(.25, .9, lv - l0), smooth(7, 14, dist)); } U.uFarther.value = .002 + .006 * smooth(6, 60, dist); snowNow = dist < 14 ? snowy(view.a.field('snow')[grid.locate(rig.focus.x, rig.focus.y, rig.focus.z)] / 255) : 0; U.uOpen.value = smooth(1.3, .6, dist);
       const wasLand = ways.land; ways.tell(view, dt);
       if (shot || view.time - asked > .3 || view.time < asked) { asked = view.time; look.x = rig.focus.x; look.y = rig.focus.y; look.z = rig.focus.z; look.dist = Math.max(rig.dist, 4 / RADIUS_KM); look.eye = E; ways.ask(look); }
       for (const p of ways.list) if (p.way && p.alive < 1) { p.alive = Math.min(1, p.alive + dt / .8); growing = true; }

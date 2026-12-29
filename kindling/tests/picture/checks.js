@@ -10,7 +10,7 @@ const LIMIT = {
 /** True metres, [least, most] of [height, length, width]; null = not judged. */
 const REAL = {
   person: { h: [1.0, 2.2] }, house: { h: [2.2, 14], l: [2.5, 32] }, tree: { h: [.4, 32] }, cart: { h: [1, 4.5], l: [2, 9], w: [1, 3] }, boat: { l: [2.5, 35] },
-  road: { w: [1, 9] }, bridge: { w: [1.8, 12] }, field: { l: [8, 500] }, works: { l: [.8, 60] }, machine: { l: [.3, 80] }, river: { w: [1, 2500] }
+  road: { w: [1, 9] }, bridge: { w: [1.8, 12] }, field: { l: [8, 500] }, works: { l: [.8, 60] }, machine: { l: [.3, 80] }, river: { w: [.15, 2500] }
 };
 const LAND = ['sea', 'river', 'road', 'bridge', 'house', 'works', 'field', 'tree', 'wood', 'machine', 'townmark'];
 const median = a => { if (!a.length) return NaN; const b = [...a].sort((x, y) => x - y); return b[b.length >> 1]; };

@@ -217,7 +217,7 @@ where water was; `camera.js` steered relative to north and clamped latitude. The
 4. **One land.** One module (`viewer/js/land/`) owns heights, coasts, river lines and widths, water levels, where each
    town stands, roads, crossings, fields and trees. All layers and shaders read it; none derives its own. What is drawn
    as ground is what things stand on (0.3 m close up). Rivers run downhill in a bed, below their banks, into a sea or lake.
-5. **Water is respected.** A road meets water only at a bridge or ford (or ends at a ferry landing), the deck in line with the road and
+5. **Water is respected.** A road meets water only at a bridge (or ends at a ferry landing), the deck in line with the road and
    clear of the water, its ends on dry banks. Travellers follow the deck. Nothing but boats, bridges, weirs, jetties and mill
    wheels is in water. Solid things do not stand in roads or in each other.
 6. **No special place on a sphere.** The camera works the same everywhere, poles included.
@@ -239,7 +239,8 @@ A flaw found by eye gets a check in a file of its own, which the exam picks up b
 Node script `tests/picture/<whose>.mjs` that ends with a code other than 0 when something is wrong. `X.holes` takes the sky away first; before, it could not see any hole.
 
 **Measures** (`ui/measures.js`, legend in `ui/view.js`). Goods are lines along the ways, power a disc on each town, in the five colours and widths of the legend, on a scale that ends just above
-the most in the recording. The ground under them only turns pale and has no colours of its own for them. The colours of temperature are in `shaders/heat.js`, once, for the globe and the legend.
+the most in the recording. The ground under them only turns pale and has no colours of its own for them. Seen from near by the disc of a town parts into pins, one on each machine with its kW,
+and the discs of towns shrink to them; the legend's last line says what the place in the middle has. Under Water rivers are the strongest thing on the map and the sea is flat and dark. The colours of temperature are in `shaders/heat.js`, once, for the globe and the legend.
 
 ## The land module (`viewer/js/land/`): law 4
 
@@ -247,6 +248,10 @@ One land, worked out from the recorded heights and `down` alone. No three.js; th
 Tests: `tests/test_viewer_land.py` says what must hold, `tests/viewer_land.mjs` and `tests/viewer_land_flaws.mjs` measure it.
 `tests/picture/land.mjs` asks what eyes found wrong with the picture; the exam and `tests/test_picture_land.py` run it, and so for `tests/picture/land-lines.mjs`, which asks whether the lines of the land look grown: rivers off the map's grid,
 springs that begin small, one shore to a lake, roads a cart could climb. Where the hills lie between the rivers: `relief.js`. Where the rivers lie between the cells: `net.js`.
+
+**The book of roads** (`land/book.js`, written by `tools/bake_roads.mjs`, which `tools/build_artifact.py` calls; `roads` in the manifest). To find the roads of a crowded planet takes a phone many minutes; a recorded history has the same
+ones every time, so they are found once, when the page is put together: 1 to 2 MB. `Roads` looks into the book first and seeks only what is not in it. Its lands are known by what they are made of, and some heights are compared: a book
+of another land or of an older program is not used, with a warning. Recordings in `runs/` have none, so tests and the exam always see what the code does now. `node tests/viewer_book.mjs <packed recording> <roads.bin>` compares both ways.
 
 **The rule that makes zoom levels agree:** there is one function `height(dir, scale)`. `scale` is the distance in metres between the
 points you ask for; detail finer than that fades out, nothing else changes. It runs only on the CPU. The GPU is given its results as
@@ -337,7 +342,7 @@ one town of ten by 60 to 80 m: that is the wall of its valley, and the valley ru
 directions, whatever was asked before, and for as long as the land there stays: traffic may change its wear, not its line.
 ```js
 wayAt(w, s, at);                             // at = {dir: Float64Array(3), ahead: Float64Array(3), up, kind}: a cart after s metres. It follows the decks by itself; going back: w.length - s, and turn `ahead`
-for (const c of w.crossings) bridge(c);      // {kind: 'bridge' | 'ford' | 'ferry', place, dir (across), length, deck (m), level, half, s, id, sea}: build each id once
+for (const c of w.crossings) bridge(c);      // {kind: 'bridge' | 'ferry', place, dir (across), length, deck (m), level, half, s, id, sea}: build each id once
 for (const p of w.pieces) if (!drawn.has(p.key)) drawn.set(p.key, ribbon(w, p.s, p.s + p.len));            // ways share pieces: draw each once
 ```
 A piece's `key` changes when its line or height changes, and only then: after a new land keep what still has its key and throw the rest away. Lay the ribbon through the way's own points (`dir`, `up`):
@@ -398,9 +403,8 @@ between places; boats lying at a jetty are the town's), `trade`, `townmark`; als
   Whoever wants roads takes them from here and asks `source.way` for no others, or there will be roads that nobody uses.
 - *Which roads there are* is a matter of the moment shown alone: `ways.js` reads what went between towns in every recorded moment of the twelve years before it (chunks that
   are not in memory are fetched when nothing else is loading), so none appears or vanishes from one moment to the next. Carts stand where `view.time` puts them, at 1.4 m/s, and never by the height of the eye.
-- *Nobody wades.* Where the land gives a `ford`, `ways.js` (`bridged`) makes a small bridge of it, from bank to bank, 1.5 m above the water and more: a road seen through water looked like one that lay under
-  the river, and one that dipped into a cut bank vanished under ground drawn coarsely. `ctx.roads` therefore knows only `bridge` and `ferry`, and its ways lie at the height of the deck. Within 350 m the
-  bridge shows its own deck; from 650 m on my road runs over it as well, so that there is a road over the water at every distance. (If the land itself says `bridge` one day, `bridged` does nothing.)
+- *Nobody wades.* Every way meets a river on a bridge from bank to bank, 1.5 m above the water and more, and `up` of its points is the deck: the land has no fords. Within 350 m the bridge shows its own deck;
+  from 650 m on my road runs over it as well, so that there is a road over the water at every distance.
 - *What is much trade* is the same on every planet and in every year: 6 kg a week (`LOAD` in `ways.js`) make an ordinary road. Never measure against the most in a recording: in a history that is still growing, past years changed.
 - *Two roads side by side* (nearer than some 9 m) are drawn as one broad road until they fork; the lines themselves stay the land's.
 - *Goods on the map* are pale dashes moving along the line, never dots; every sign of an event is small (in pixels) and has its word beside it (`ctx.flows.signs`, `ui/marks.js`).
@@ -418,7 +422,7 @@ between places; boats lying at a jetty are the town's), `trade`, `townmark`; als
 
 **globe** (`layers/globe.js`, `layers/squares.js`, `layers/sky.js`, `shaders/globe-*.js`, `textures.js`). I draw *all ground and all water, at every height* from orbit to your feet, and answer the probe for `sea` (lakes too), `river` and `wood` (the colour of woods; the trees are region's).
 The ground is the land module's own squares (`source.tile`, n 32), nothing else; rivers are the lines that come with those squares: true width, never under about 1.5 px, with moving water, beds and wet banks close up.
-From afar a river is ink on the map, as strong as its rank: the greatest show from orbit, a river with a town on it counts as a wide one from there down to the sea, the others come in one after the other as there is room.
+From its spring a river's ink grows over 40 pixels, never over a stretch of land: a town near a spring has its river at every height. From afar a river is ink on the map, as strong as its rank: the greatest show from orbit, a river with a town on it counts as a wide one from there down to the sea, the others come in one after the other as there is room.
 Clouds are thinner over land than over sea by a soft map (`CoverBake`), never by the shore itself, and lie over the peaks.
 Nobody else draws ground, sea, lakes, rivers, banks or shores, or cuts a hole in mine (`ctx.globe.cut` and `ctx.globe.land` go away, and so does the ground patch and river of region).
 - *You get* (as soon as my layer is there):
@@ -433,6 +437,7 @@ Nobody else draws ground, sea, lakes, rivers, banks or shores, or cuts a hole in
 - *What lies on the ground* is read at a true size and never by the height of the eye. Grass, scrub, waves and closed woods are two small pictures that repeat (`bakeFine`), laid turned over each other from 7 m to 300 km; between 0.9 and 8 m
   a pixel the globe draws the very trees of `land/wood.js` from above (`crowns`), so the region finds them where they were. `winter(d)` gives snow, sea ice, mean height and warmth smoothed over some ten kilometres: snow goes by it and by height
   and slope, not by the cell. The colours of the peoples begin at the towns' true seats; they are ink on the map (a line, a thin wash along it), laid on after the light and gone below some 15 km. Near a shore slopes are told by the land alone.
+- *Who has the byte of the snow already* takes its amount by `snowLog(data)` (globe-common.js) and lays it on with smoothstep(.10, .32): roads, carts, machines, trees, roofs. No other thresholds anywhere.
 - *Snow* has one rule, for ground, roofs, trees, roads and clothes: `snowOn(rawByte)` in `SNOW_GLSL` (after `REMAP_GLSL`, with `uMapS`, `uMapO` of `shared(ctx).uniforms`), or `snowOf(data)(rawByte)` in a script, both in
   `shaders/globe-common.js`: 0..1 white, a dusting at 3 kg/m2, all white from some 12 on. Do not compare the byte itself: its scale differs between recordings.
 - *From region*: `painted(rel)` as you wrote it; I lay it over my colour, on land only, after snow and dye. I do not paint fields or roads: under a tilled field you see your strip, from far off the tint of the cloth.
@@ -497,7 +502,7 @@ sea of the ground right there: draw at `groundRadius(up)`. No `K`. `at(plan, x, 
 - `new Cleared(plan).at(x, z, counts)` -> '' | 'house' | 'street' | 'field' | 'garden' | 'works': what trees and grass must keep off. `plan.wide`: metres from the seat to the farthest thing.
 - Also: `doors` `[x, z, street point, cat, index]`, `pit` `{x, z, r}` or null, `shore` (where the path meets the water, or null), `far[homes]` (how far the houses reach), `homes`, `fields` (how many have room).
 - Nothing is built beyond the river, even where a road crosses it. A road that only passes near the town is kept clear, not drawn.
-I need: from *region* the ribbons, and that nothing is placed by any other rule; from *flows* the ways' ribbons at true width right up to the seat, and all bridges, fords and ferries; from *near* that machines use `works`
+I need: from *region* the ribbons, and that nothing is placed by any other rule; from *flows* the ways' ribbons at true width right up to the seat, and all bridges and ferries; from *near* that machines use `works`
 and people `route`. I add one small job `town` to `land/worker.js` and `land/index.js`.
 
 ## Near: machines, their crews and the people in the streets (`layers/machines.js`, `layers/people.js`, `machine/`)

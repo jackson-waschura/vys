@@ -7,7 +7,8 @@ import { COVER_GLSL } from '../land/wood.js';
 import { NOISE_GLSL, CLOUD_GLSL, DYE_GLSL, REMAP_GLSL, SNOW_GLSL } from './globe-common.js';
 import { BAKED_GLSL, TANGENT_GLSL, RIM } from './globe-bake.js';
 import { TREES } from '../land/wood.js';
-import { HEAT } from './heat.js';
+import { HEAT, WET } from './heat.js';
+import { SEASON_GLSL } from './season.js';
 
 const f = x => x.toExponential(8);
 
@@ -19,7 +20,7 @@ vec4 info(int row, int k) { return texelFetch(uInfo, ivec2(k, row), 0); }
 float turning(vec4 when, float far) { return when.z < 0. ? 1. : max(clamp((far - when.x) / (when.y - when.x), 0., 1.), 1. - when.z); }`;
 
 export const VERT = `${ROW}
-// position: u, v: 0..32 along the square; z: 1 on the skirt that hangs from its edge
+// position: u, v: 0..32 along the square; z: 1 at the top of the skirt that hangs from its edge, 2 at its foot
 out vec3 vRel, vHere; out vec2 vAB, vSlope; out vec4 vLand, vWood, vNet; flat out float vFace; flat out vec2 vTree0; flat out vec4 vMean;
 uniform sampler2D uTurf, uWave;
 float metres(vec3 c, vec3 o) { float x = 2. * dot(c, o) + dot(o, o); return x / (1. + sqrt(1. + x)) * ${f(1 / (RELIEF * M))}; }        // above the sea, from a place beside the middle c of a square
@@ -43,7 +44,9 @@ void main() {
   // a flat net on the face of the cube, some 0.9 m a step, that starts anew every 1024 steps, for what is finer than a float can say of the whole face; and the net of places on which trees stand
   vec2 from = (S.xy + 1.) * ${f(2 ** 18)}, tree = (S.xy + 1.) * ${f(TREES / 2)}, one = position.xy / 32. * S.z; vTree0 = floor(tree); vNet = vec4(mod(from, 1024.) + one * ${f(2 ** 18)}, tree - vTree0 + one * ${f(TREES / 2)});
   vec4 mt = textureLod(uTurf, vec2(.5), 9.), mw = textureLod(uWave, vec2(.5), 9.); vMean = vec4(mt.r, mt.a, mw.r, mw.a);
-  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * (rel + (p.xyz / max(length(p.xyz), 1e-9) * .4 - D.xyz) * (position.z * L.w)), 1.);          // the skirt leans outwards, under the neighbour: one that is seen edge-on has no depth to speak of, and shone through rivers
+  // the skirt leans outwards, under the neighbour, and all of it is moved straight away from the eye by more than its length: that does not show, but one seen edge-on has no depth to speak of and shone through rivers
+  vec3 at = rel + (p.xyz / max(length(p.xyz), 1e-9) * .4 - D.xyz) * (max(position.z - 1., 0.) * L.w); at *= 1. + step(.5, position.z) * 2. * L.w / max(length(at), 1e-9);
+  gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * at, 1.);
 }`;
 
 /** Shared by ground and rivers: the light of the cloth, the air, the end of the picture. */
@@ -64,7 +67,7 @@ const vec3 SHALLOW = vec3(.500,.675,.700), DEEP = vec3(.180,.385,.470);`;
 
 export const FRAG = `// app.js knows this shader by the words uDyeA and uGeo
 precision highp float; precision highp int;
-${FIELD_GLSL}${REMAP_GLSL}${SNOW_GLSL}${NOISE_GLSL}${BAKED_GLSL}${TANGENT_GLSL}${DYE_GLSL}${CLOUD_GLSL}${COVER_GLSL}${LIGHT}
+${FIELD_GLSL}${REMAP_GLSL}${SNOW_GLSL}${NOISE_GLSL}${BAKED_GLSL}${TANGENT_GLSL}${DYE_GLSL}${CLOUD_GLSL}${COVER_GLSL}${SEASON_GLSL}${LIGHT}
 /*PAINT*/
 in vec3 vRel, vHere; in vec2 vAB, vSlope; in vec4 vLand, vWood, vNet; flat in float vFace; flat in vec2 vTree0; flat in vec4 vMean;          // vMean: means of grass, scrub, waves, tree tops
 uniform sampler2D uTurf, uWave; uniform vec4 uTown[8]; uniform vec2 uTownR[8]; uniform int uTowns;          // towns near by, for the light they give at night: relative to the eye, how bright; how wide (m), how rich
@@ -75,7 +78,7 @@ uniform vec2 uHigh;                             // metres: where heights begin o
 
 vec3 ramp(int id, float v) {
   if (id == 1) { float t = v * 70. - 35.; ${HEAT.slice(1).map(([b, q], i) => { const [a, p] = HEAT[i], c = x => `vec3(${x.map(f).join(',')})`; return a === b ? '' : `if (t < ${f(b)}) return mix(${c(p)}, ${c(q)}, (t - ${f(a)}) / ${f(b - a)});`; }).join(' ')} return vec3(${HEAT[HEAT.length - 1][1].map(f).join(',')}); }          // the legend's own colours
-  return v < .5 ? mix(vec3(.76,.55,.33), vec3(.90,.84,.68), v * 2.) : mix(vec3(.90,.84,.68), vec3(.12,.39,.50), v * 2. - 1.);
+  ${WET.slice(1).map(([b, q], i) => { const [a, p] = WET[i], c = x => `vec3(${x.map(f).join(',')})`; return `if (v < ${f(b)}) return mix(${c(p)}, ${c(q)}, (v - ${f(a)}) / ${f(b - a)});`; }).join(' ')} return vec3(${WET[WET.length - 1][1].map(f).join(',')});
 }
 const mat3 TURN = mat3(.36,.48,-.8, -.8,.6,0., .48,.64,.6);                                          // askew, or the lattice of the noise shows in straight edges
 float mpp;                                // metres on the ground under one pixel
@@ -166,8 +169,8 @@ void main() {
   // the colour is the mean of the trees one finds there (leafOf and needles in shaders/region.js), with the shade between them: broad ones, and needle trees where it is cold all the year
   float spruce = smoothstep(.2, .8, abs(d.z) * 1.25 + h / 3800. - .36 + w2.w * .35 + w3.w * .25), lush_ = smoothstep(16., 26., temp) * smoothstep(.45, .8, damp);
   vec3 broad = mix(vec3(.345,.420,.262), vec3(.395,.440,.270), sat(.45 + big * .7 + mid * .5)); broad = mix(broad, vec3(.245,.375,.245), lush_ * .6); broad = mix(broad, vec3(.440,.450,.285), smoothstep(.42, .12, damp) * .5);
-  broad = mix(broad, vec3(.600,.375,.205), smoothstep(11., 5., temp) * smoothstep(-6., 2., temp) * .80); broad = mix(broad, vec3(.385,.355,.325), smoothstep(1., -8., temp) * .8);
-  vec3 needle = mix(vec3(.245,.335,.250), vec3(.560,.440,.220), .24 * smoothstep(9., 4., temp) * smoothstep(-8., 0., temp)); needle = mix(needle, vec3(.300,.320,.300), smoothstep(-8., -25., temp) * .6);
+  broad = mix(broad, vec3(.600,.375,.205), smoothstep(11., 5., temp) * smoothstep(-6., 2., temp) * falling(d.z) * .80); broad = mix(broad, vec3(.385,.355,.325), smoothstep(1., -8., temp) * .8);
+  vec3 needle = mix(vec3(.245,.335,.250), vec3(.560,.440,.220), .24 * smoothstep(9., 4., temp) * smoothstep(-8., 0., temp) * falling(d.z)); needle = mix(needle, vec3(.300,.320,.300), smoothstep(-8., -25., temp) * .6);
   vec3 leaf = mix(broad, needle, spruce);
   // a wood does not end at a line: bushes stand before it, along the brooks and singly on good ground
   float leafy = smoothstep(.10, .45, damp) * smoothstep(-6., 4., temp), hem = sat(woodCover(forest, vWood.x - .62, vWood.y) - wood) * ground, bushy = sat(hem * .75 + smoothstep(.75, 1.1, valley) * .16 * smoothstep(120., 20., mpp) + .05 + .10 * smoothstep(.1, .6, w3.w + w4.w * .5)) * leafy * (1. - rock * .6) * ground;
@@ -269,7 +272,7 @@ void main() {
     float contour = smoothstep(1.2, .3, abs(fract(st) - .5) / sw) * smoothstep(1., .4, sw);
     float relief = dot(col, vec3(.32, .50, .18)) / .72;
     if (id == 1) { c = mix(land, ramp(1, mix(stepped, v, .6)) * mix(1., relief, .40 * ground), mix(.96, .80, ground)); c *= 1. - contour * .16; }          // on the sea nothing shines through: blue under orange is mud
-    else if (id == 2) { c = mix(land, ramp(2, mix(stepped, v, .5)) * mix(1., relief, .4), .72 * ground); c *= 1. - contour * .12 * ground; }
+    else if (id == 2) { c = mix(mix(vec3(.075,.130,.205), vec3(dot(land, vec3(.33))), ice * .5), ramp(2, mix(stepped, v, .5)) * mix(1., relief, .18), ground * .9); c *= 1. - contour * .12 * ground; }          // the sea lies flat and dark: this map is about the land
     // whose land is whose is laid on at the end, as ink
                                                                                              // goods and power are marks on the pale land: ui/measures.js
     col = mix(col, mix(c, col, .72 * cloth), over);                                               // towns and fields keep their colours: they say where one is
@@ -299,6 +302,7 @@ void main() {
   float wl = log2(.7854 / (fw * 5.)), wf = fract(wl); vec2 wq = vAB * exp2(floor(wl)) * 3.14159, c1 = cos(wq * 2.), c2 = cos(wq * 4.), o1 = cos(wq), o2 = cos(wq * 2.);
   float weave = mix(o1.x * o1.y > 0. ? c1.x : c1.y, o2.x * o2.y > 0. ? c2.x : c2.y, smoothstep(.3, .9, wf));
   shade *= 1. + weave * .015 * smoothstep(1.5, 25., uEyeH) * (1. - ice * .8) * smoothstep(.12, .5, ndv) * mix(.5, 1., ground);
+  if (id == 2) shade = mix(shade, max(shade, .82), .7 * over * ground);          // a slope in shadow is not a wetter one
   shade = mix(shade, .24 + .80 * shade, snow * ground); float cold_ = max(snow, ice * (1. - ground)); 
   // yellow light on blue water would be emerald: water shows the sky more than the sun's colour
   vec3 lightCol = mix(warmth(nl), vec3(1.02,1.0,.985) * mix(.96, 1.04, smoothstep(-.02, .4, nl)), max(cold_, (1. - ground) * .9) * .8), c = col * shade * lightCol; c *= mix(vec3(1.), mix(vec3(.86,.93,1.06), vec3(1.), smoothstep(.55, 1.05, lit)), cold_);          // snow is white in low sun too, and its shadows are blue
@@ -318,7 +322,8 @@ void main() {
   float dark = 1. - day; c = mix(starlight(col, lit) * (1. + snow * .5) * mix(1.32, 1.12, ground) * mix(vec3(1.), vec3(.90,.88,.80), max(ice, snow * ground)), c, day);          // white by moonlight is grey-blue, not violet;          // the sea shines a little under the moon: a coast is to be seen at night
   float pw = F2.b; vec3 ember = mix(vec3(1.,.44,.15), vec3(1.,.80,.46), smoothstep(.25, .75, pw)), lights = ember * (pow(net.r, 6.) * 1.1 + net.r * net.r * net.r * .06) * ground * smoothstep(40., 160., uEyeH);
   // nearer, each town gives a pool of warm light round its hearths, of its true size; it grows as one comes down, and the windows come out of it
-  if (dark > 0. && uTowns > 0) for (int i = 0; i < 8; i++) { if (i >= uTowns) break; float q = length(vRel - uTown[i].xyz) * ${f(1 / M)}, w = max(uTownR[i].x, 5. * mpp); lights += mix(vec3(1.,.50,.20), vec3(1.,.76,.44), uTownR[i].y) * uTown[i].w * (exp(-q * q / (w * w)) * .52 + exp(-q / (w * 1.5)) * .22 + .07 * exp(-q / (w * 5.))) * (.50 + .9 * dot(col, vec3(.4,.4,.2))) * mix(1., .5, 1. - ground); }
+  if (dark > 0. && uTowns > 0) for (int i = 0; i < 8; i++) { if (i >= uTowns) break; float q = length(vRel - uTown[i].xyz) * ${f(1 / M)}, w = max(uTownR[i].x, 5. * mpp); lights += mix(vec3(1.,.50,.20), vec3(1.,.76,.44), uTownR[i].y) * uTown[i].w * (exp(-q * q / (w * w)) * .52 + exp(-q / (w * 1.5)) * .22 + .07 * exp(-q / min(w * 5., w * 1.6 + 1300.))) * (.50 + .9 * dot(col, vec3(.4,.4,.2))) * mix(1., .5, 1. - ground); }
+  lights *= .62 / max(.62, max(lights.r, max(lights.g, lights.b)));          // many lamps near each other do not make a day
   c += lights * dark * (1. - over * .7) * uNightGlow;
 
   // ---- whose land it is: ink on the map, a pen line with a thin wash inside. It lies on the picture, not in the soil: hills and light do not touch it, and it is gone before one comes down to the ground
@@ -329,7 +334,7 @@ void main() {
   }
 
   // ---- air
-  if (uCloudOn > 0.) { vec3 sd = normalize(d + (uSunDir - d * nl) * .014); float cov = cloudCover(sd), am = cloudAmount(cloudTex(sd), cov); c *= 1. - am * .30 * day * uCloudOn; }
+  if (uCloudOn > 0.) { vec3 sd = normalize(d + (uSunDir - d * nl) * .014); float cov = cloudCover(sd), am = cloudAmount(cloudTex(sd), cov); c *= 1. - am * .30 * day * uCloudOn * (1. - over); }
   c = mix(c, mix(vec3(.40,.36,.34), c, .35) * mix(vec3(.25,.27,.34), vec3(1.), day), soot * .72 * (1. - over));      // smoke and ash aloft
   c = air(c, dist, ndv, nl);
   c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5) / 255.;       // no banding on dark cloth
@@ -348,7 +353,7 @@ void main() {
   vec4 when = info(row, 2); bool lent = when.z < 0.; vec3 rel = info(row, lent ? 1 : 0).xyz + a.xyz, d = normalize(uEyeHi + (uEyeLo + rel)); float k = lent || when.w < 0. ? 0. : turning(when, length(rel));
   rel += d * (c.x * k * ${f(RELIEF * M)});
   float dist = length(rel), mpp = dist * uPx * ${f(1 / M)} * uDpr, half_ = a.w; vec3 V = -rel / dist, flat_ = V - d * dot(V, d); float ndv = max(dot(V, d), .06), l = length(flat_), along = l > 1e-4 ? abs(dot(b.xyz, flat_ / l)) : 0.;
-  float ink = smoothstep(0., 1., clamp(log2(e.x / mpp / .014) * .52, 0., 1.)), grow = smoothstep(-200., 5200., e.w), born = smoothstep(0., 90., e.w);          // from its spring on it comes out of the ground, first as a trickle
+  float ink = smoothstep(0., 1., clamp(log2(e.x / mpp / .014) * .52, 0., 1.)), grow = smoothstep(-.06, 1., e.w / clamp(40. * mpp, 90., 5200.)), born = smoothstep(0., 90., e.w);          // from its spring on it comes out of the ground, first as a trickle: within 40 pixels, never over kilometres of the map, or a town near a spring would have no river
   mpp *= mix(1., 1. / ndv, along * along);                                                    // seen from the side a river across the view is squeezed: keep its line
   float seen = max(half_, mix(.62, .90, ink) * mix(.45, 1., grow) * mpp), strength = max(ink * .94 * grow, smoothstep(.45, 1., half_ / mpp) * born) * mix(1., smoothstep(.03, .16, dot(V, d)), smoothstep(150000., 400000., dist * ${f(1 / M)})), bank = min(half_ * .30 + .8, 5.) * smoothstep(1.2, .3, mpp), wide = seen + .7 * mpp + bank;
   // a river at the very rim of the planet goes: drawn a little nearer than the ground, one behind the horizon would show over it
@@ -379,7 +384,8 @@ void main() {
   col = mix(col, mix(SHALLOW, vec3(.830,.835,.700), .16), salt * .86);
   col = mix(col, vec3(.80,.85,.875), ice * mix(.55, 1., wide));
   cover *= 1. - ice * .35 * (1. - wide);                                                         // a frozen brook lies under the snow
-  if (uOver.y > 0.) col = mix(col, mix(vec3(.16,.33,.44), pale(col, 0.) * .86, wide), uOver.y);          // under a measure too the rivers are what one finds one's way by
+  bool wetMap = int(uOver.x + .5) == 2; if (wetMap) cover = mix(cover, max(cover, a * vRun.w * open * smoothstep(.02, .30, vWide.z)), uOver.y);          // on the map of water the rivers are drawn at their strongest
+  if (uOver.y > 0.) col = mix(col, wetMap ? vec3(.035,.150,.400) : mix(vec3(.16,.33,.44), pale(col, 0.) * .86, wide), uOver.y);          // under a measure too the rivers are what one finds one's way by
   vec3 lamp = lampDir(d), N = normalize(d + G); float lit = dot(N, lamp) / max(.25, dot(d, lamp)); vec3 c = col * (.46 + .56 * clamp(lit, 0., 1.75)) * warmth(nl);
   vec3 Hs = normalize(uSunDir + V); c += pow(sat(dot(normalize(d + G * 1.6), Hs)), 90.) * .30 * day * (1. - ice) * wide;
   c = mix(starlight(mix(col, vec3(.72,.92,1.), .70), lit), c, day); float alpha = cover * mix(1., mix(.62, .96, smoothstep(0., .5, q)), smoothstep(.5, .1, mpp));           // by night water is what shines

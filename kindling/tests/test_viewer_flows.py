@@ -29,7 +29,7 @@ def test_roads_and_loads(tmp_path):
 def test_no_code_behind_a_comment():
     """On long lines a comment easily swallows the statement after it: once it was the line that gives roads their colour."""
     import re
-    lost = re.compile(r"//[^`']*(\bgl_(FragColor|Position)\b|;\s*(const|let|if|for|return|float|vec\d)\b)|//.*[a-z] \w+(\.\w+)+\([^)]*\);\s*$")
+    lost = re.compile(r"//[^`']*(\bgl_(FragColor|Position)\b|;\s*(const|let|if|for|return|float|vec\d)\b)|//.*[a-z] \w+(\.\w+)+\([^)]*\);\s*$|//.*[a-z)] \w+(\.\w+)* [-+*/]?= [^=].*;\s*$")
     bad = [f"{f.name}:{n}: {m.group()[:90]}" for f in sorted((HERE.parent / "viewer/js").rglob("*.js")) for n, line in enumerate(f.read_text().splitlines(), 1)
            if not line.lstrip().startswith("//") and (m := lost.search(line))]
     assert not bad, "\n".join(bad)
