@@ -22,9 +22,10 @@ module.exports = { jobs: [
   } },
   // aslant, trees stand to where they are a few pixels tall: paint on the ground looks like cobbles there
   { name: 'far woods stand', rec: 'tot', run: async (B, R, { C }) => {
-    for (const [who, at] of [['east of Pazina', { lat: 29.40632, lon: 63.12671 }], ['forest', { lat: 30.44, lon: 61.773 }]]) for (const heading of [0, 180]) { await B.go({ ...at, frame: 370, km: .09, tilt: 68, heading, hour: 14 });
-      const got = await B.page.evaluate(() => { const { ctx } = window.__kindling, X = window.__exam, on = ctx.paint.uniforms.uPaintOn, all = X.mask('tree'); on.value = 0; const up = X.mask('tree'); on.value = 1; let n = 0, k = 0; const W = ctx.renderer.domElement.width, H = ctx.renderer.domElement.height; for (let i = W * Math.floor(H * .1); i < W * Math.floor(H * .5); i++) if (all[i] > 128) { n++; if (up[i] > 90) k++; } return [n, k]; });
-      if (got[0] > 500) R.add(C.F('trees far off are flat paint', 3, 1 - got[1] / got[0], .12, 'of their pixels', `${got[1]} of ${got[0]} pixels of trees in the upper half stand`), `${who}, tilted, heading ${heading}`); }
+    for (const [who, at, headings] of [['east of Pazina', { lat: 29.40632, lon: 63.12671 }, [0, 180]], ['forest', { lat: 30.44, lon: 61.773 }, [0, 180]], ['Dajashan', { site: 45, frame: 400, km: .07 }, [320]]]) for (const heading of headings) { await B.go({ frame: 370, km: .09, tilt: 68, heading, hour: 14, quality: 2, ...at });
+      const got = await B.page.evaluate(() => { const { ctx } = window.__kindling, X = window.__exam, on = ctx.paint.uniforms.uPaintOn, all = X.mask('tree'); on.value = 0; const up = X.mask('tree'); on.value = 1; const W = ctx.renderer.domElement.width, H = ctx.renderer.domElement.height, tall = 16; let worst = [0, 0, 1];          // the worst strip of the picture, not the mean of it: the flaw is a line across the wood
+        for (let y = Math.floor(H * .05); y + tall < H * .95; y += tall / 2) { let n = 0, k = 0; for (let i = W * y; i < W * (y + tall); i++) if (all[i] > 128) { n++; if (up[i] > 90) k++; } if (n > W * tall * .08 && k / n < worst[2]) worst = [n, k, k / n, y / H]; } return worst; });
+      R.add(C.F('trees far off are flat paint', 3, 1 - got[2], .25, 'of their pixels', `${got[1]} of ${got[0]} pixels of trees in the worst strip stand, ${((got[3] || 0) * 100).toFixed(0)}% from the top`), `${who}, tilted, heading ${heading}`); }
   } },
   // the bare earth of a town lies where its houses are: not across the river, and with no straight edge
   { name: 'trodden earth', rec: 'fake', run: async (B, R, { C }) => {
