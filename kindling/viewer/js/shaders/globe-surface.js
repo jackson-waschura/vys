@@ -22,7 +22,7 @@ float turning(vec4 when, float far) { return when.z < 0. ? 1. : max(clamp((far -
 export const VERT = `${ROW}
 // position: u, v: 0..32 along the square; z: 1 at the top of the skirt that hangs from its edge, 2 at its foot
 out vec3 vRel, vHere; out vec2 vAB, vSlope; out vec4 vLand, vWood, vNet; flat out float vFace; flat out vec2 vTree0; flat out vec4 vMean;
-uniform sampler2D uTurf, uWave;
+uniform sampler2D uTurf, uWave; uniform float uPx;
 float metres(vec3 c, vec3 o) { float x = 2. * dot(c, o) + dot(o, o); return x / (1. + sqrt(1. + x)) * ${f(1 / (RELIEF * M))}; }        // above the sea, from a place beside the middle c of a square
 vec2 shore(float w) { float d = floor(w / 4096.); return vec2((w - d * 4096.) / 292. - 7., d / 400.); }      // as wetPack in layers/squares.js: points off the shore, + in the water; logarithm of the depth
 vec2 parts(float w) { return vec2(floor(w) / 31., fract(w) * 2. - 1.); }                       // valley, bend
@@ -44,8 +44,8 @@ void main() {
   // a flat net on the face of the cube, some 0.9 m a step, that starts anew every 1024 steps, for what is finer than a float can say of the whole face; and the net of places on which trees stand
   vec2 from = (S.xy + 1.) * ${f(2 ** 18)}, tree = (S.xy + 1.) * ${f(TREES / 2)}, one = position.xy / 32. * S.z; vTree0 = floor(tree); vNet = vec4(mod(from, 1024.) + one * ${f(2 ** 18)}, tree - vTree0 + one * ${f(TREES / 2)});
   vec4 mt = textureLod(uTurf, vec2(.5), 9.), mw = textureLod(uWave, vec2(.5), 9.); vMean = vec4(mt.r, mt.a, mw.r, mw.a);
-  // the skirt leans outwards, under the neighbour, and all of it is moved straight away from the eye by more than its length: that does not show, but one seen edge-on has no depth to speak of and shone through rivers
-  vec3 at = rel + (p.xyz / max(length(p.xyz), 1e-9) * .4 - D.xyz) * (max(position.z - 1., 0.) * L.w); at *= 1. + step(.5, position.z) * 2. * L.w / max(length(at), 1e-9);
+  // the skirt leans outwards under the neighbour, by four pixels at least, and all of it is moved straight away from the eye, by more than its length and more than rivers are drawn before the ground: that does not show, but a sliver thinner than a pixel has no depth to speak of and shone through rivers
+  float hem = max(position.z - 1., 0.), away = length(rel); vec3 at = rel + p.xyz / max(length(p.xyz), 1e-9) * hem * max(L.w * .4, away * uPx * 4.) - D.xyz * hem * L.w; at *= 1. + step(.5, position.z) * (.02 + 2. * L.w / max(away, 1e-9));
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * at, 1.);
 }`;
 
