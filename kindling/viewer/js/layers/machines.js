@@ -31,6 +31,7 @@ import { makeLooks, dye } from '../machine/looks.js';
 import { soil, drive } from '../machine/show.js';
 import { Site, PLACE, MANY, wanted as listed, copies } from '../machine/site.js';
 import { plan as docked, lip } from '../machine/pit.js';
+import { Inlets, sheet } from '../machine/inlet.js';
 export { GIRTH } from '../machine/site.js';
 
 const TIER = [
@@ -46,19 +47,19 @@ export function create(ctx) {
   const { scene, data, bus, rig, view, grid } = ctx, S = data.S, P = data.P, still = () => ctx.app.opts.shot;
   const v = new THREE.Vector3(), ax = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], origin = new THREE.Vector3(), sun = new THREE.Vector3();
   const group = new THREE.Group(); group.name = 'yard'; group.visible = false; group.matrixAutoUpdate = false; scene.add(group);
-  let looks = null, T, yard, ground, puffs, cut, parts = [], machines = [], free = [], uid = -1, key = '', epoch = 0, job = 0, busy = false, tick = 0, W = null, site = null, failed = new Set(), masked = null, moved = 0, places = null, veil = 0, next = -1;
+  let looks = null, T, yard, ground, puffs, cut, parts = [], machines = [], free = [], uid = -1, key = '', epoch = 0, job = 0, busy = false, tick = 0, W = null, site = null, failed = new Map(), inlets = null, cloth = '', laid = [], masked = null, moved = 0, places = null, veil = 0, next = -1;
   const lamps = Array.from({ length: LAMPS }, () => ({ x: 0, y: 0, z: 0, power: 0 }));
   const source = ctx.land ||= new LandSource(grid); if (Town.route) { Site.route = Town.route; Site.foot = Town.FOOT; } Site.crossings = () => ctx.roads?.crossings;
 
   function kit() {
-    looks = looks || makeLooks(data.mats); T = TIER[ctx.opts.quality]; yard = new Yard(ctx.renderer, looks, { shadow: T.shadow, lamps: LAMPS, machineRows: ROWS }); free = spare();
-    ground = new Ground(yard, group, { size: 26, n: 14, px: T.px, tiles: ROWS }); cut = new Cut(scene); puffs = new Puffs(yard, group, { most: 1300 });
+    looks = looks || makeLooks(data.mats); cloth = JSON.stringify(data.mats); T = TIER[ctx.opts.quality]; yard = new Yard(ctx.renderer, looks, { shadow: T.shadow, lamps: LAMPS, machineRows: ROWS }); free = spare();
+    ground = new Ground(yard, group, { size: 26, n: 14, px: T.px, tiles: ROWS }); cut = new Cut(scene); inlets = new Inlets(scene, yard); puffs = new Puffs(yard, group, { most: 1300 });
   }
   const spare = () => Array.from({ length: ROWS }, (_, i) => ROWS - 1 - i);
   /** Finer or coarser, but nothing goes: what is modelled already stays as it is until its machine leaves. */
   function requality() { if (!yard) return; T = TIER[ctx.opts.quality]; yard.sharp(T.shadow); smoke(); }
   function clear() { parts.forEach(p => p.dispose()); machines.forEach(m => { m.pit?.dispose(); }); parts = []; machines = []; free = spare(); puffs?.clear(); ground?.count(0); cut?.begin(); cut?.end(); W = ctx.workshop = site = null; group.visible = false; job++; busy = false; key = ''; uid = -1; veil = 0; }
-  function scrap() { clear(); cut?.dispose(); cut = null; puffs?.dispose(); ground?.dispose(); yard?.dispose(); yard = null; }
+  function scrap() { clear(); cut?.dispose(); cut = null; inlets?.dispose(); inlets = null; puffs?.dispose(); ground?.dispose(); yard?.dispose(); yard = null; }
 
   // ---- frame ----------------------------------------------------------------------------------------------------
   const inYard = (p, out) => { v.copy(p).sub(origin); out[0] = v.dot(ax[0]) / M / site.R0; out[1] = v.dot(ax[1]) / M; out[2] = v.dot(ax[2]) / M / site.R0; return out; };
@@ -82,10 +83,17 @@ export function create(ctx) {
   /** What stands in the town of row r, in an order that hardly changes from year to year: by design, first ones before seconds. */
   function wanted(r) {
     const t = view.a.sites, kinds = [];
-    for (let i = 0; i < 6; i++) { const k = t.at(r, S['n' + i]), d = data.designById.get(t.at(r, S['d' + i])); if (k > 0 && d && !failed.has(d.id)) kinds.push({ d, k, sort: sortOf(d) }); }
+    for (let i = 0; i < 6; i++) { const k = t.at(r, S['n' + i]), d = data.designById.get(t.at(r, S['d' + i])); if (k > 0 && d && !same(failed.get(d.id), d)) kinds.push({ d, k, sort: sortOf(d) }); }
     return listed(kinds, site?.seat.reach >= 0);
   }
-  const slotKey = r => { let s = ''; for (let i = 0; i < 6; i++) { const n = view.a.sites.at(r, S['n' + i]); if (n > 0) s += `${view.a.sites.at(r, S['d' + i])}x${copies(n)} `; } return s; };
+  const slotKey = r => { let s = ''; for (let i = 0; i < 6; i++) { const n = view.a.sites.at(r, S['n' + i]); if (n > 0) { const d = view.a.sites.at(r, S['d' + i]); s += `${d}x${data.designById.has(d) ? copies(n) : '?'} `; } } return s; };          // ?: the frame was here before the drawing
+
+  /** The list of designs is read again whenever a live planet has grown, mostly with nothing new in it: then nothing here changes. Only a machine whose own drawing is another now is taken down and built again. */
+  const same = (a, b) => a === b || !!a && !!b && a.id === b.id && JSON.stringify(a) === JSON.stringify(b);
+  function redrawn() {
+    if (yard && JSON.stringify(data.mats) !== cloth) { looks = null; failed.clear(); scrap(); return; }
+    for (const p of parts) { const d = data.designById.get(p.design.id); if (same(p.design, d)) p.design = d; } if (laid.some(d => !same(d, data.designById.get(d.id)))) moved++;
+  }
 
   // ---- setting up the yard -----------------------------------------------------------------------------------------------
   /** Make what stands here agree with row r of the recording: what is right stays, the rest comes and goes. */
@@ -104,16 +112,17 @@ export function create(ctx) {
     }
     dye(hue, dyeRgb); yard.u.uDye.value.setRGB(...dyeRgb.map(x => Math.pow(x, 2.2) * .8)); weather(true);
     W = ctx.workshop = { epoch: ++epoch, uid, group, yard, site, machines, height, local, get busy() { return busy; }, eye: W?.eye || [0, 0, 0], focus: W?.focus || [0, 0, 0], dist: W?.dist || 100, px: W?.px || 1 }; group.visible = masked === null || masked === 'machine' || masked === 'person';
-    const list = wanted(r), name = w => `${w.design.id}:${w.kind}${w.n}`, want = new Map(list.map(w => [name(w), w]));
+    const list = wanted(r); laid = list.map(w => w.design); const name = w => `${w.design.id}:${w.kind}${w.n}`, want = new Map(list.map(w => [name(w), w]));
+    for (const p of parts) if (!same(p.design, data.designById.get(p.design.id))) for (const m of p.all) m.stale = true;
     for (const m of machines) if (m.stale || !want.has(m.name)) { if (!m.leaving) { m.leaving = true; W.epoch = ++epoch; } } else { m.leaving = false; want.delete(m.name); }
     if (still()) sweep(true);
     // shapes arrive one by one, nearest first
     const f = local(rig.focus, [0, 0]), todo = [];
     for (const [k, w] of want) { if (w.kind === 'water') for (const it of site.docking(w.n)) if (await rest()) return; let s = w.kind === 'water' ? site.dock(w.n) : null; const wet = !!s; s ||= site.yard(PLACE[w.kind], w.n); if (s) todo.push([{ ...w, wet }, s, k, Math.hypot(s.x - f[0], s.z - f[1])]); if (await rest()) return; }
     for (const [L, s, k] of todo.sort((a, b) => a[3] - b[3])) {
-      const { wet } = L, mode = wet ? 'river' : 'dry'; let part = parts.find(p => p.design === L.design && p.mode === mode);
+      const { wet } = L, mode = wet ? 'river' : 'dry'; let part = parts.find(p => p.mode === mode && same(p.design, L.design));
       if (!part) {
-        let m; try { m = await build(L.design, looks, T.detail, rest, mode); } catch (e) { if (stop()) return; console.warn('machine', L.design.id, e); failed.add(L.design.id); continue; }
+        let m; try { m = await build(L.design, looks, T.detail, rest, mode); } catch (e) { if (stop()) return; console.warn('machine', L.design.id, e); failed.set(L.design.id, L.design); continue; }
         if (stop()) return; const bytes = m.mesh.n * 38 + m.mesh.idx.byteLength;
         while (!ctx.upload.take(bytes)) { await new Promise(requestAnimationFrame); if (stop()) return; }
         if (await rest()) return; part = yard.mesh(group, m.mesh, ROWS); part.design = L.design; part.mode = mode; part.m = m; part.all = []; parts.push(part);
@@ -141,15 +150,21 @@ export function create(ctx) {
   /** The lip of a dock goes where the dock goes. */
   function edge(it, here) {
     const at = (x, z) => [it.x + it.c * x + it.s * z, it.z + it.c * z - it.s * x], p = it.pit, m = lip(it.dock, (x, z) => here.exact(...at(x, z)) - it.y), l = yard.mesh(p.mesh, m, 1), { count, dispose } = p;
-    l.geo.setAttribute('iPlace', p.place); l.geo.setAttribute('iMisc', p.misc); p.count = n => { count(n); l.count(n); }; p.dispose = () => { l.dispose(); dispose.call(p); };
+    l.geo.setAttribute('iPlace', p.place); l.geo.setAttribute('iMisc', p.misc); p.count = n => { count(n); l.count(n); }; const wet = it.wet = inlets.add(sheet(it.dock, (x, z) => here.water(...at(x, z)).bank)); p.dispose = () => { wet?.dispose(); l.dispose(); dispose.call(p); };
     const drawn = (x, z) => { const [a, b] = at(x, z), q = here.at(a, b); return here.rise(ctx.globe.up(q[0], q[1], q[2]), a, b) - it.y; }; p.fit = () => { if (ctx.globe?.up && m.fit(drawn)) l.geo.attributes.position.needsUpdate = true; };
   }
   /** What lies inside the docks is left out of the ground. */
   const rel = new THREE.Vector3(), along = new THREE.Vector3(), over = new THREE.Vector3();
   function holes() {
-    if (!cut?.mesh) cut = new Cut(scene); cut.begin(); const k = 1 / M / site.R0, on = masked === null && group.visible;
-    if (on) for (const m of machines) if (m.pit && m.there > 0) { rel.set(m.x, m.y, m.z).applyMatrix4(group.matrix).sub(rig.eye); along.copy(ax[0]).multiplyScalar(m.c).addScaledVector(ax[2], -m.s).multiplyScalar(k); over.copy(ax[0]).multiplyScalar(m.s).addScaledVector(ax[2], m.c).multiplyScalar(k * m.dock.s); cut.add(rel, along, over, m.dock, m.there); }
+    if (!cut?.mesh) cut = new Cut(scene); if (!inlets.river) inlets = new Inlets(scene, yard); cut.begin(); const k = 1 / M / site.R0, on = masked === null && group.visible;
+    for (const m of machines) if (m.wet) m.wet.mesh.visible = on && m.there > 0;
+    if (on) for (const m of machines) if (m.pit && m.there > 0) { rel.set(m.x, m.y, m.z).applyMatrix4(group.matrix).sub(rig.eye); along.copy(ax[0]).multiplyScalar(m.c).addScaledVector(ax[2], -m.s).multiplyScalar(k); over.copy(ax[0]).multiplyScalar(m.s).addScaledVector(ax[2], m.c).multiplyScalar(k * m.dock.s); cut.add(rel, along, over, m.dock, m.there); if (m.wet) pour(m); }
     cut.end();
+  }
+  /** The water of m's dock, from where the eye is now (`rel`). */
+  function pour(m) {
+    const u = m.wet.u, k = M * site.R0; u.uAt.value.copy(rel); u.uDown.value.copy(ax[0]).multiplyScalar(m.c * k).addScaledVector(ax[2], -m.s * k); u.uOut.value.copy(ax[0]).multiplyScalar(m.s * k).addScaledVector(ax[2], m.c * k);
+    u.uUpward.value.copy(ax[1]).multiplyScalar(M); u.uSpot.value.set(m.x, m.y, m.z, m.there); u.uTurn.value.set(m.c, m.s, .04 * M, m.nr % 97 * 13);
   }
   /** Write the instances of one shape again. */
   function refill(part) {
@@ -199,7 +214,7 @@ export function create(ctx) {
 
   // ---- every frame -------------------------------------------------------------------------------------------------------
   const foot = new THREE.Vector3(), byNear = (a, b) => a.near - b.near, order = [];
-  const offs = [bus.on('quality', requality), bus.on('data', e => { if (e.name === 'designs' || e.name === 'mats') { looks = null; failed.clear(); scrap(); } if (e.name === 'sites' || e.name === 'grow') places = null; }), source.on(() => { places = null; moved++; })];
+  const offs = [bus.on('quality', requality), bus.on('data', e => { if (e.name === 'mats') { looks = null; failed.clear(); scrap(); } if (e.name === 'designs') redrawn(); if (e.name === 'sites' || e.name === 'grow') places = null; }), source.on(() => { places = null; moved++; })];
   let known = 0;
   return {
     update(vw, dt) {
@@ -256,7 +271,7 @@ export function create(ctx) {
     warm() {
       if (!data.designs.length || !data.mats.length) return []; if (!yard) kit();
       const none = new THREE.BufferGeometry(), on = (mat, target = null) => [new THREE.Mesh(none, mat), target];
-      return [...(cut?.mesh ? [on(cut.mat)] : []), on(yard.machineMat), on(yard.material(yard.bones, { PEOPLE: 1 })), ...(yard.target ? [on(yard.machineDepth, yard.target), on(yard.depthMaterial(yard.bones, { PEOPLE: 1 }), yard.target)] : [])];
+      return [...(cut?.mesh ? [on(cut.mat)] : []), ...(inlets.mat ? [on(inlets.mat)] : []), on(yard.machineMat), on(yard.material(yard.bones, { PEOPLE: 1 })), ...(yard.target ? [on(yard.machineDepth, yard.target), on(yard.depthMaterial(yard.bones, { PEOPLE: 1 }), yard.target)] : [])];
     },
     ready() { return rig.dist / M / 1000 > FAR || !view.a || !data.designs.length || !data.mats.length || !!source.now && !busy && tick > 2 && (next < 0 || uid === next); },
     dispose() { offs.forEach(f => f()); unasked?.(); scrap(); scene.remove(group); }

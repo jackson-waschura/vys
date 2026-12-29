@@ -1,7 +1,7 @@
 // The dock of a water machine: a cutting in the bank, open to the river, with a boarded floor for the machine and its crew.
 //
 // The wheels of a design reach to the bottom of its frame, so the frame must stand lower than the river. The hole this
-// needs is not dug in the ground's own mesh: `Cut` in shade.js leaves out what of the ground lies inside it.
+// needs is not dug in the ground's own mesh: `Cut` in shade.js leaves out what of the ground lies inside it. Its water is in inlet.js.
 //
 // Metres in the machine's own frame: x downstream, y up from its floor, z across. `s` (1 or -1) tells on which side the river lies.
 import { Kit, hash } from './kit.js';
@@ -16,7 +16,7 @@ export function plan(m, s, half = 9, grade = 0) {
   const qa = s > 0 ? w.z0 : -w.z1, qb = s > 0 ? w.z1 : -w.z0, back = Math.max((s > 0 ? -lo : hi) + BACK, BACK - qa), front0 = (s > 0 ? hi : -lo) + BACK * .9;           // the ladder comes down on boards, not in the race
   const dry = front0 > qb + .75, front = dry ? front0 : qb + .1, edge = front + 1.1, out = edge + Math.min(.9, half * .5), flare = (out - qa) * .72;
   // qa, qb: the race. front: end of the boards. edge: where the bank meets the water. out: how far the cutting reaches into the river
-  return { s, xs: w.xs, xe: w.xe, back, qa, qb, dry, front, edge, out, flare, level: w.level, bed: w.bed, top: w.top, grade, m };
+  return { s, xs: w.xs, xe: w.xe, back, qa, qb, dry, front, edge, out, flare, level: w.level, bed: w.bed, top: w.top, grade, half, m };
 }
 /** Is (x, z) of the machine's frame inside the cutting, r metres to spare? */
 export function within(d, x, z, r = 0) { const q = z * d.s; if (q < -d.back - r || q > d.out + r) return false; const e = q > d.qa ? (q - d.qa) / (d.out - d.qa) * d.flare : 0; return x > d.xs - e - r && x < d.xe + e + r; }
@@ -55,11 +55,13 @@ export function dock(d, ground, detail = 1) {
   }
   wall([xe, -back], [xs, -back], 0, false); wall([xs, -back], [xs, qa], 0, false); wall([xe, qa], [xe, -back], 0, false);
   wall([xs, qa], [xs - flare, out], deep, true); wall([xe + flare, out], [xe, qa], deep, true);
-  { const n = 6, a = xe + flare, b = xs - flare; k.mat = X.earth; for (let i = 0; i < n; i++) { const x0 = a + (b - a) * i / n, x1 = a + (b - a) * (i + 1) / n, g0 = ground(x0, out * s), g1 = ground(x1, out * s); face([at(x0, deep, out), at(x1, deep, out), at(x1, g1, out), at(x0, g0, out)], [0, 0, -s], [[x0, deep], [x1, deep], [x1, g1], [x0, g0]]); } }
+  const lap = .1;                                                                                       // m by which floors reach under what is beside them, or between the two one sees through the planet
+  { const n = 6, a = xe + flare, b = xs - flare, out = d.out + lap; k.mat = X.earth; for (let i = 0; i < n; i++) { const x0 = a + (b - a) * i / n, x1 = a + (b - a) * (i + 1) / n, g0 = ground(x0, out * s), g1 = ground(x1, out * s); face([at(x0, deep, out), at(x1, deep, out), at(x1, g1, out), at(x0, g0, out)], [0, 0, -s], [[x0, deep], [x1, deep], [x1, g1], [x0, g0]]); } }
   // ---- floors: boards along the stream, on sills; mud and gravel under the water
   const deck = (q0, q1) => { const n = Math.max(1, Math.round((q1 - q0) / .32)), w = (q1 - q0) / n, m = Math.ceil((xe - xs) / 2.4), l = (xe - xs) / m; k.mat = X.plank; for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) { k.seed = hash(i, j) * 9; k.push().move(xs + (j + .5) * l, -.035, (q0 + (i + .5) * w) * s).box(l - .012, .05, w - .014, .006, 0).pop(); } };
-  deck(-back, qa); if (d.dry) deck(qb, front);
-  k.mat = X.earth; k.seed = 0; const bedAt = (x, q) => deep + .07 * Math.sin(x * 1.9 + q * 1.3); { const R = rows(d).slice(3), m = 10; for (let i = 0; i + 1 < R.length; i++) for (let j = 0; j < m; j++) { const p = (r, t) => { const x = r[0] + (r[1] - r[0]) * t; return [x, bedAt(x, r[2]), r[2]]; }, a = p(R[i], j / m), b = p(R[i], (j + 1) / m), c = p(R[i + 1], (j + 1) / m), e = p(R[i + 1], j / m); face([a, b, c, e].map(v => at(...v)), [0, 1, 0], [a, b, c, e].map(v => [v[0], v[2], 0])); } }
+  deck(-back, qa); if (d.dry) deck(qb, front); k.mat = X.coal; k.seed = 0;
+  for (const [q0, q1, y] of [[-back - lap, qa, -.075], [qb, front, -.075], [qa - .1, qb + .1, bed - .08]]) if (q1 > q0 + .2 && (q0 !== qb || d.dry)) face([at(xs - lap, y, q0), at(xe + lap, y, q0), at(xe + lap, y, q1), at(xs - lap, y, q1)], [0, 1, 0], [[xs, q0], [xe, q0], [xe, q1], [xs, q1]]);          // dark under the gaps between the boards
+  k.mat = X.earth; k.seed = 0; const bedAt = (x, q) => deep + .07 * Math.sin(x * 1.9 + q * 1.3); { const R = rows(d).slice(3), m = 10; R[R.length - 1][2] += lap; for (let i = 0; i + 1 < R.length; i++) for (let j = 0; j < m; j++) { const p = (r, t) => { const x = r[0] + (r[1] - r[0]) * t; return [x, bedAt(x, r[2]), r[2]]; }, a = p(R[i], j / m), b = p(R[i], (j + 1) / m), c = p(R[i + 1], (j + 1) / m), e = p(R[i + 1], j / m); face([a, b, c, e].map(v => at(...v)), [0, 1, 0], [a, b, c, e].map(v => [v[0], v[2], 0])); } }
   // ---- the planks that keep the river out of the dry part beyond the race, and close its ends
   const fence = (a, b) => { const L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < .1) return; const u = [(b[0] - a[0]) / L, 0, (b[1] - a[1]) / L * s], n = Math.max(1, Math.round(L / 1.7)); for (let j = 0; j < 3; j++) { k.mat = X.plank; k.seed = j * .77 + L; const h = (top - deep) / 3, y = deep + (j + .5) * h; k.push().at(at((a[0] + b[0]) / 2, y, (a[1] + b[1]) / 2), [0, 1, 0], u).box(L, h - .012, .06, .01, 0).pop(); } k.mat = X.log; for (let i = 0; i <= n; i++) { const t = i / n, x = a[0] + (b[0] - a[0]) * t, q = a[1] + (b[1] - a[1]) * t; k.seed = i; k.hose([at(x, deep, q), at(x, top + .2, q)], .07, 7); } };
   if (d.dry) { fence([xs, front], [xe, front]); fence([xs, qb], [xs, front]); fence([xe, qb], [xe, front]); }
@@ -67,13 +69,8 @@ export function dock(d, ground, detail = 1) {
   if (d.dry) { k.mat = X.plank; for (const i of [0, 1]) { k.seed = i + .4; k.push().move(xs + .22 + i * .27, top + .06, (qa + qb) / 2 * s).box(.255, .05, qb - qa + .5, .008, 2).pop(); } }
   // a ladder up the back wall
   { const x = xe - .8, g = ground(x, -back * s) + .75; k.mat = X.log; k.seed = 2; for (const o of [-.23, .23]) k.hose([at(x + o, 0, -back + .55), at(x + o, g, -back + .14)], .035, 6); k.mat = X.peg; const n = Math.max(2, Math.floor((g - .3) / .3)); for (let i = 1; i <= n; i++) { const t = i / (n + .8); k.hose([at(x - .25, g * t, -back + .55 - .41 * t), at(x + .25, g * t, -back + .55 - .41 * t)], .022, 5); } }
-  // ---- the river comes in, a hair under its own surface where the two overlap; a small step down into the race and out of it
-  k.mat = X.water; k.seed = 0; const y = x => level + d.grade * (x - (xs + xe) / 2) - .012, f = q => (q - qa) / (out - qa) * flare, lap = out + .4;
-  const wet = (l, r, q0, q1) => { const n = Math.max(1, Math.round(q1 - q0)); for (let i = 0; i < n; i++) { const a = q0 + (q1 - q0) * i / n, b = q0 + (q1 - q0) * (i + 1) / n, m = Math.max(1, Math.round((r(b) - l(b)) / 1.4)), p = (q, j) => { const x = l(q) + (r(q) - l(q)) * j / m; return [x, y(x), q]; }; for (let j = 0; j < m; j++) { const V = [p(a, j), p(a, j + 1), p(b, j + 1), p(b, j)]; face(V.map(v => at(...v)), [0, 1, 0], V.map(v => [v[2] * s, v[0], .5]), .5 / 6); } } };
-  wet(q => xs - f(q), () => xs, qa, lap); wet(() => xe, q => xe + f(q), qa, lap); if (lap > front) wet(() => xs, () => xe, front, lap);
-  for (const [x, n] of [[xs, 1], [xe, 1]]) { const a = Math.max(y(x), level), b = Math.min(y(x), level) - .02; face([at(x, b, qa), at(x, b, qb), at(x, a, qb), at(x, a, qa)], [n, 0, 0], [[qa, b, 1.6], [qb, b, 1.6], [qb, a, 1.6], [qa, a, 1.6]], 1.6 / 6); }
   // light: the deeper in a corner, the darker
-  k.bakeShade((x, y, z) => { const q = z * s, g = Math.min(ground(Math.min(xe, Math.max(xs, x)), z) - y, 3); if (g <= 0) return 0; const a = Math.min(q + back, Math.min(x - xs, xe - x) + (q > qa ? f(q) : 0)); return Math.min(1, Math.max(0, .42 * Math.exp(-Math.max(0, a) * 1.1) * Math.min(1, g) + .06 * g)); });
+  k.bakeShade((x, y, z) => { const q = z * s, g = Math.min(ground(Math.min(xe, Math.max(xs, x)), z) - y, 3); if (g <= 0) return 0; const a = Math.min(q + back, Math.min(x - xs, xe - x) + (q > qa ? (q - qa) / (out - qa) * flare : 0)); return Math.min(1, Math.max(0, .42 * Math.exp(-Math.max(0, a) * 1.1) * Math.min(1, g) + .06 * g)); });
   return k.done();
 }
 /** A lip of earth on the walls of a dock. From farther off the ground is drawn coarser and may lie above their tops: between the two one would see the sky under

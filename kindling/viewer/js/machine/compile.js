@@ -1021,8 +1021,8 @@ export function* compiling(design, looks, detail = 1, k = new Kit(), net = readT
       for (const z of [z0 - .1, z1 + .1]) k.push().move(px, (top + .09) / 2, z).box(.09, top + .09, .09, .015, 1).pop();
       if (!own) k.push().move(px, bed - .09, zc).box(.09, .08, W + .3, .015, 2).pop();
     }
-    k.mat = X.water;
-    flow([[xs - (own ? 0 : .1), level, zc], [xa, level, zc], [(xa + xb) / 2, level - .015, zc], [xb, level - .02, zc], [xe, own ? level : level - .06, zc]], W, [0, 0, 1], 1.6);
+    k.mat = X.water;                                                            // in a dock the river itself runs through (inlet.js)
+    if (!own) flow([[xs - .1, level, zc], [xa, level, zc], [(xa + xb) / 2, level - .015, zc], [xb, level - .02, zc], [xe, level - .06, zc]], W, [0, 0, 1], 1.6);
     if (!own) {                                                                // a gate at the head, and somewhere for the water to come from and go to
       k.mat = X.plank; for (const z of [z0 - .12, z1 + .12]) k.push().move(xs + .5, (level + 1) / 2, z).box(.12, level + 1, .12, .02, 1).pop(); k.push().move(xs + .5, level + .95, zc).box(.12, .12, W + .5, .02).pop(); k.push().move(xs + .5, level + .46, zc).box(.05, .7, W - .02, .012, 1).pop();
       k.mat = X.iron; k.push().move(xs + .5, level + .95, zc).box(.03, .5, .05, .008).pop();
