@@ -23,3 +23,11 @@ def test_lines_of_the_land():
     p = subprocess.run(["node", ROOT / "tests/picture/land-lines.mjs", RUN], capture_output=True, text=True, timeout=600)
     print(p.stdout)
     assert p.returncode == 0, p.stdout + p.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None or not (RUN / "manifest.json").exists(), reason="needs Node and the recording runs/tot")
+def test_rivers_grew_by_themselves():
+    """Great rivers do not run in square corners, nor out to sea on a finger of land: tests/picture/land-grown.mjs."""
+    p = subprocess.run(["node", ROOT / "tests/picture/land-grown.mjs", RUN], capture_output=True, text=True, timeout=600)
+    print(p.stdout)
+    assert p.returncode == 0, p.stdout + p.stderr

@@ -1,7 +1,7 @@
 // One land. How high the ground is, where the water is and where towns stand, from orbit down to a metre: every layer
 // asks here and none works it out for itself. See "The land module" in docs/CONTRACTS.md for how to use it.
 import { Grid, dirs, faceCoords, FACES, RADIUS_KM } from '../grid.js';
-import { buildShape, lie, hills, grain, climbIn } from './shape.js';
+import { buildShape, cellAt, lie, hills, grain, climbIn } from './shape.js';
 import { buildRivers, around, shoreOf, M, PER, PATCH, STRIDE, METRE, wall, depthOf, bankOf, bankWide, halfWidth } from './rivers.js';
 import { grove } from './wood.js';
 import { slopes, sameSlopes, gullies } from './relief.js';
@@ -41,7 +41,7 @@ export class Land {
     }
   }
   /** Where the sea begins, for every last reach: up to there its line is drawn. */
-  mouths() { const R = this.rivers, e = {}; for (let r = 0; r < R.n; r++) if (R.end[r] === 2) for (let k = R.mouth[r]; k <= M; k++) { this.along(r, k, Q8); this.look(Q8[0], Q8[1], Q8[2], 0, null, e); if (e.coast < 0 || k === M) { R.mouth[r] = k; break; } } this.fine.clear(); }
+  mouths() { const R = this.rivers, e = {}; for (let r = 0; r < R.n; r++) if (R.end[r] === 2) for (let k = 1; k <= M; k++) { const o = (r * PER + k + 1) * 3, x = R.pts[o], y = R.pts[o + 1], z = R.pts[o + 2]; if (k < M && (lie(this.shape, cellAt(this.grid, x, y, z), x, y, z, 0, L4), L4[0] > .25)) continue; /* well inland, no need to look closely */ this.along(r, k, Q8); this.look(Q8[0], Q8[1], Q8[2], 0, null, e); if (e.coast < 0 || k === M) { R.mouth[r] = k; break; } } this.fine.clear(); }
   /** The land without its rivers, lakes and places, in a quarter of the time: seen from orbit (points FAR metres apart or more) its heights are already the right ones. */
   static bare(grid, land) { const n = 6 * (grid.n * PATCH) ** 2 + 1, none = () => ({ start: new Int32Array(n), list: new Int32Array(0) }), o = new Float64Array(0); return new Land(grid, land, { shape: buildShape(grid, land.z || land.height), rivers: { n: 0, ...none(), near: none(), lakeNear: none(), lakes: o, spot: o, spotOn: o, half: o, mouth: o } }); }
   /** Everything worked out, to hand to another thread; Land.from(grid, pack) is quick. */
@@ -112,7 +112,7 @@ export class Land {
     // The valleys. Beside a river the ground is just above its water, on a floor of some width; from there the hills may rise,
     // or fall away, only so steeply. So every river lies in a valley as deep as it needs, and never on a dam. Seen from afar the floor
     // is at least as wide as two points of the net, so that it neither flickers nor hides the river.
-    const { pts, half, amp, data: D } = R, some = this.window && this.trimmed(patch), list = some || R.list, s0 = some ? 0 : R.start[patch], s1 = some ? some.length : R.start[patch + 1], M1 = M + 1, Q = R.near, p0 = Q.start[patch], p1 = Q.start[patch + 1], K = R.lakeNear, k0 = K.start[patch], k1 = K.start[patch + 1], shaped = scale < FAR && (s1 > s0 || p1 > p0) && !(only && L >= .5); let hi = 0, lo = 0, ws = 0, solid = 0, flat = 0, tame = 0 /* the same for gullies, which begin only further up the side */, valley = 0, lvs = 0, green = 0, uneven = 1, broken = 0, open = 0;
+    const { pts, half, amp, data: D } = R, some = this.window && this.trimmed(patch), list = some || R.list, s0 = some ? 0 : R.start[patch], s1 = some ? some.length : R.start[patch + 1], M1 = M + 1, Q = R.near, p0 = Q.start[patch], p1 = Q.start[patch + 1], K = R.lakeNear, k0 = K.start[patch], k1 = K.start[patch + 1], shaped = scale < FAR && (s1 > s0 || p1 > p0) && !(only && L >= .5); let hi = 0, lo = 0, ws = 0, solid = 0, flat = 0, clear = 1e9 /* metres from the floor of the nearest valley: gullies begin only further up its side, the greater the later */, valley = 0, lvs = 0, green = 0, uneven = 1, broken = 0, open = 0;
     const broad = scale * smooth(9, 26, scale);                      // close up nothing is added: it would move the whole hillside sideways, off the ground that things stand on
     const away = scale > 250 ? smooth(250, FAR, scale) : 0, T = 6000 * away * away;
     if (shaped) {
@@ -137,32 +137,32 @@ export class Land {
         const F = D[o + 6] + (D[o + STRIDE + 6] - D[o + 6]) * ts, e = d - (F - 12) / uneven - 12 - broad, r_ = 40 + F * .3; let g = d / reach; g = 1.0001 - g * g * g; const steep = (D[o + 7] + (D[o + STRIDE + 7] - D[o + 7]) * ts) * (1 + broken * (d > 500 ? 500 / d : 1)) / g; let up = 0, fall = 0; if (e > 0) { up = steep * (Math.sqrt(e * e + r_ * r_) - r_); fall = steep * (Math.sqrt(e * e + 250000) - 500); }
         const lv = fallTo(D[o + 4], D[o + STRIDE + 4], R.fall[j * 2 + 1], R.fall[j * 2 + 2], t) + over * R.fall[j * 2 + (over < 0 ? 1 : 2)] /* beyond its ends the stretch falls on, or the valley would go down in steps */, top = lv + bankOf(D[o + 5] + (D[o + STRIDE + 5] - D[o + 5]) * t) + .15, st = 1 - smooth(0, 60 + F * .4, e), q = d * d + 100; let w = g * g * g / (q * q); if (past > 0) { const f = 1 - past * Math.sqrt(bx * bx + by * by + bz * bz) * R_M / (6 + .8 * d); w *= f > .02 ? f * f : 4e-4; }
         ws += w; hi += w * (top + .45 + up); lo += w * (top - fall); lvs += w * lv; if (D[o + 9] > 0) open += w * (D[o + 9] + (D[o + STRIDE + 9] - D[o + 9]) * ts) * smooth(F + 15, F * 1.5 + 160, d);
-        if (st > flat) flat = st; { const s = 1 - smooth(0, 340, e); if (s > tame) tame = s; } { const wide = (R.half[j] + (R.half[j + 1] - R.half[j]) * t) * (R.main[r] < 0 ? smooth(0, 9, k + t) : 1), b = (300 + wide * 14) * Math.min(1, .15 + wide * .5) * (1 + 1.1 * (uneven - 1 + broken * .8)); if (d < b * 2) { const m = smooth(b * 2, b * .2, d) * (R.main[r] < 0 && k < 9 ? smooth(0, 9, k + t) : 1) * g; green = green + m - green * m; } }
+        if (st > flat) flat = st; if (e / g < clear) clear = e / g; /* and none is felt at the end of its reach */ { const wide = (R.half[j] + (R.half[j + 1] - R.half[j]) * t) * (R.main[r] < 0 ? smooth(0, 9, k + t) : 1), b = (300 + wide * 14) * Math.min(1, .15 + wide * .5) * (1 + 1.1 * (uneven - 1 + broken * .8)); if (d < b * 2) { const m = smooth(b * 2, b * .2, d) * (R.main[r] < 0 && k < 9 ? smooth(0, 9, k + t) : 1) * g; green = green + m - green * m; } }
       }
-      for (let i = p0; i < p1; i++) { const j = Q.list[i], dx = R.spot[j] - x, dy = R.spot[j + 1] - y, dz = R.spot[j + 2] - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz) * R_M; if (d < PAD) { const st = 1 - smooth(110, 300, d); if (st > flat) flat = st; } }
+      for (let i = p0; i < p1; i++) { const j = Q.list[i], dx = R.spot[j] - x, dy = R.spot[j + 1] - y, dz = R.spot[j + 2] - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz) * R_M; if (d < PAD) { const st = 1 - smooth(110, 300, d); if (st > flat) flat = st; } }          // (of the grain of the ground alone)
       if (L < .5 && solid > 0) L += (.5 - L) * solid * (1 - away);
     }
     // ---- lakes: their shores rise and fall as a river's do
     let kind = L > 0 ? '' : 'sea', lakeBank = 1e9, lakeLevel = 0, deep = 0;
     if (L > 0) for (let a = k0; a < k1; a++) {
       const i = K.list[a], r = R.lakes[i + 3] * R_M, e = shoreOf(R.lakes, i, x, y, z, scale); if (e > 1.6) continue; const lv = R.lakes[i + 4], d = e * r; if (d < lakeBank) { lakeBank = d; lakeLevel = lv; deep = e; }
-      if (e > 0) { const es = shoreOf(R.lakes, i, x, y, z, 1e9), ds = Math.max(0, es) * r; let g = e / 1.6; g *= g * g; g = 1.0001 - g * g; const steep = wall(rough) / g, top = lv + .3 + Math.min(.7, d * .02), c = ds - r * .1 - 40; let up = 0, fall = 0; if (c > 0) { up = steep * (Math.sqrt(c * c + 14400) - 120); fall = steep * (Math.sqrt(c * c + 250000) - 500); } const q = c * c * (c > 0 ? 1 : 0) + 100, w = g * g * g / (q * q); ws += w; hi += w * (top + .3 + up); lo += w * (top - fall); lvs += w * lv; flat = Math.max(flat, 1 - smooth(0, 150, c)); { const m = smooth(850, 85, d); green = green + m - green * m; } }
+      if (e > 0) { const es = shoreOf(R.lakes, i, x, y, z, 1e9), ds = Math.max(0, es) * r; let g = e / 1.6; g *= g * g; g = 1.0001 - g * g; const steep = wall(rough) / g, top = lv + .3 + Math.min(.7, d * .02), c = ds - r * .1 - 40; let up = 0, fall = 0; if (c > 0) { up = steep * (Math.sqrt(c * c + 14400) - 120); fall = steep * (Math.sqrt(c * c + 250000) - 500); } const q = c * c * (c > 0 ? 1 : 0) + 100, w = g * g * g / (q * q); ws += w; hi += w * (top + .3 + up); lo += w * (top - fall); lvs += w * lv; flat = Math.max(flat, 1 - smooth(0, 150, c)); if (c < clear) clear = c; { const m = smooth(850, 85, d); green = green + m - green * m; } }
     }
     if (ws > 0) { open /= ws; hi = hi / ws + T; lo = lo / ws - T; } else { hi = 1e9; lo = -1e9; }
     let h;
     if (only) { h = 0; if (L > 0 && deep < 0 && lakeBank < 1e8) kind = 'lake'; }
     else if (L > 0) {
       const ramp = climbIn(L, lie4[1]), am = (rough * .05 + 7) * smooth(0, .4, L), floor = 14 * L, H = hills(S, scale, am);
-      let E = 0, G = 0; if (S.relief && scale < 5000) { slopes(S, x, y, z, s4); E = s4[0] * (scale > 0 ? smooth(3, 6.5, 8000 / scale) : 1) * smooth(0, .4, L); G = gullies(x, y, z, s4[1], s4[2], s4[3], s4[4], scale) * smooth(0, .8, L) * (1 - Math.max(flat, tame)); }
+      let E = 0, G = 0; if (S.relief && scale < 5000) { slopes(S, x, y, z, s4); E = s4[0] * (scale > 0 ? smooth(3, 6.5, 8000 / scale) : 1) * smooth(0, .4, L); G = gullies(x, y, z, s4[1], s4[2], s4[3], s4[4], scale, clear + T) * smooth(0, .8, L); }
       const up = (lie4[1] + 2.5) * ramp + H * am + E, whole = up, e = up - floor, dry = floor + (e + Math.sqrt(e * e + 16 * L)) * .5; h = dry;
       // the valley's walls keep something of the ridges and gullies of the hills they are cut into
       if (hi < 1e8) { h = least(h, hi, (.3 + Math.min(260, Math.max(0, hi - lo) * .4)) * Math.min(1, L * 6)); }
       if (lo > -1e8) { const l = lo > 0 ? lo * smooth(0, .03, L) : lo; h = -least(-h, -l, (.3 + Math.min(260, Math.max(0, hi - lo) * .4)) * Math.min(1, L * 6)); }
       if (open > 0) h += (dry - h) * open;
-      // a place for a town without a river: a terrace, as high as the slope is there
-      if (shaped) for (let i = p0; i < p1; i++) { const j = Q.list[i], dx = R.spot[j] - x, dy = R.spot[j + 1] - y, dz = R.spot[j + 2] - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz) * R_M; if (d < PAD) { const n = 110 / uneven, t = d <= n ? 0 : d >= 600 ? 1 : (d - n) / (600 - n); h += (R.padUp[j / 3] - h) * (1 - t * (.6 * (2 - t) * smooth(0, .3, t) + .4 * t * (3 - 2 * t))) /* no ring of cliffs round it: gentle by the terrace, and least where the slope has risen far above it */ * (1 - away); } }
       // gullies and spurs come last, or the valley's walls would be bare of them; they never cut lower than the water they run to
       if (G) { G *= 1 - .4 * smooth(20, 400, whole - h); if (G < 0 && lo > -1e8) { const room = Math.max(0, h - lo) * .8 + open * 150; G = room * G / (room - G + 1e-9); } h += G; }
+      // a place for a town without a river: a terrace, as high as the slope is there
+      if (shaped) for (let i = p0; i < p1; i++) { const j = Q.list[i], dx = R.spot[j] - x, dy = R.spot[j + 1] - y, dz = R.spot[j + 2] - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz) * R_M; if (d < PAD) { const n = 110 / uneven, t = d <= n ? 0 : d >= 600 ? 1 : (d - n) / (600 - n); h += (R.padUp[j / 3] - h) * (1 - t * (.6 * (2 - t) * smooth(0, .3, t) + .4 * t * (3 - 2 * t))) /* no ring of cliffs round it: gentle by the terrace, and least where the slope has risen far above it */ * (1 - away); } }
       // meadows: what lies hardly higher than the water beside it
       if (green > 0) { const a = (3 + 5 * green) * (.8 + .6 * (uneven - 1 + broken * .8)); valley = a <= 0 ? 0 : green * smooth(a * 1.7, a * .1, h - lvs / ws - .8); }
       if (scale < 90) h += grain(S, x, y, z, scale) * smooth(0, .1, L) * (1 - .8 * flat) * .8;
@@ -267,5 +267,5 @@ export class Land {
   }
 }
 const LITTLE = [1e-9, 1e-9, 1e-9, 4, .02, .01, .5, .002, .01, .02];             // of R.data: x y z, reach, level, half, floor, steep, solid, open: what nobody sees
-const SIDE = new Float64Array(75), Q8 = new Float64Array(8), P2 = new Float64Array(8);
+const SIDE = new Float64Array(75), Q8 = new Float64Array(8), P2 = new Float64Array(8), L4 = new Float64Array(4);
 export { M, METRE, halfWidth, hash };

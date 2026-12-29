@@ -1,13 +1,10 @@
 // Which way the water goes between the cells, and where in its cell each piece of river lies, before any line is drawn.
 //
 // The recording lets a cell drain only to one of the four beside it. Drawn as it is, that gives rivers ruled like paper:
-// straight trunks along the net, side rivers like the rungs of a ladder, corners of a right angle. So here small streams may also go
-// over a corner, and rather into a neighbour than side by side with it, until they form a tree; and then all places are eased
-// together: along a river they pull straight, two rivers push each other apart, and none goes far from its own cell. Great
-// rivers keep to the cells that were recorded for them.
+// straight trunks along the net, side rivers like the rungs of a ladder, corners of a right angle. So here every basin
+// grows its rivers anew (`tree`), near the cells recorded for the great ones; and then all places are eased together: along a
+// river they pull straight, two rivers push each other apart, and none goes far from its own cell.
 import { hash, noise, clamp, smooth } from './noise.js';
-
-const SMALL = 7;                                        // cells of country up to which a stream may choose its way anew
 
 /** For every cell the four over its corners: [the cell, and the two that lie on the other diagonal], -1 where three cells meet. Once per net. */
 const seen = new WeakMap();
@@ -17,22 +14,33 @@ export function corners(grid) {
   seen.set(grid, D); return D;
 }
 
-/** Lets small streams find a better way. down: changed in place; cells: how many cells drain through each; order: every cell after those that drain into it. */
+const ROUNDS = 4;
+/** The way of the water drawn anew. What was recorded says which country drains where, and roughly along which cells the great rivers go; but it only knows four ways out of
+ *  a cell, and over a plain it takes them in straight files. So within each basin, from its mouth or its salt lake upwards, every cell here takes the easiest way there: over corners
+ *  too, by low ground, near where the greater rivers were recorded (some two cells to either side), and never quite straight, because no ground is the same everywhere. Water that has
+ *  come together stays together, so each round goes by where the one before gathered most.
+ *  down: changed in place; cells: how many cells drain through each; order: every cell after those that drain into it. */
 export function tree(grid, height, down, cells, order) {
-  const { C, nbr } = grid, D = corners(grid), main = new Int32Array(C).fill(-1), land = c => height[c] > 0;
-  for (const c of order) { const d = down[c]; if (d !== c && (main[d] < 0 || cells[c] > cells[main[d]] || cells[c] === cells[main[d]] && c < main[d])) main[d] = c; }
-  const leads = (m, c) => { for (let x = m, n = 0; n < 4000; n++) { if (x === c) return true; const d = down[x]; if (d === x || !land(x)) return false; x = d; } return true; };       // does the water of m come by c?
-  const crossed = (a, b) => down[a] === b || down[b] === a;
-  for (const c of order) {
-    const d = down[c]; if (d === c || !land(d) || down[d] === d) continue; const small = cells[c] <= SMALL, side = main[d] !== c && cells[c] < .5 * cells[d]; if (!small && !side) continue;
-    const drop = m => (height[c] - height[m]) / (40 + .25 * height[c]); let best = d, most = .55 + clamp(drop(d), -.5, .8) + .5 * hash(c, d, 91);
-    const look = (m, long, a, b) => {
-      if (m < 0 || m === d || !land(m) || down[m] === m || down[m] === c || height[m] > height[c] + 6 || a >= 0 && (crossed(a, b) || !land(a) || !land(b))) return; const next = down[d] === m;        // next: that is where the water goes anyway, only over the corner
-      if (!small && !next) return; const s = (next ? .95 : .25) + clamp(drop(m) * long, -.5, .8) + .5 * hash(c, m, 91) + .35 * smooth(0, 6, cells[m] - cells[c]); if (s > most && !leads(m, c)) { most = s; best = m; }
-    };
-    if (small) for (let q = 0; q < 4; q++) look(nbr[c * 4 + q], 1, -1, -1); for (let q = 0; q < 4; q++) { const o = c * 12 + q * 3; look(D[o], .71, D[o + 1], D[o + 2]); }
-    down[c] = best;
+  const { C, nbr, xyz } = grid, D = corners(grid), q = grid.n * 2 / Math.PI, land = c => height[c] > 0, runs = c => land(c) && down[c] !== c && land(down[c]), root = new Int32Array(C).fill(-1), D8 = (c, k) => k < 4 ? nbr[c * 4 + k] : D[c * 12 + (k - 4) * 3];
+  for (let i = order.length - 1; i >= 0; i--) { const c = order[i]; root[c] = runs(c) ? root[down[c]] : c; }
+  const blur = (a, rounds) => { for (let e = 0; e < rounds; e++) { const b = a; a = b.map((v, c) => (2 * v + b[nbr[c * 4]] + b[nbr[c * 4 + 1]] + b[nbr[c * 4 + 2]] + b[nbr[c * 4 + 3]]) / 6); } return a; };
+  let wide = Float64Array.from(cells, (n, c) => land(c) ? Math.sqrt(n) : 0); for (let e = 0; e < 3; e++) { const b = wide; wide = b.map((v, c) => { for (let k = 0; k < (e & 1 ? 8 : 4); k++) { const m = D8(c, k); if (m >= 0 && root[m] === root[c] && b[m] > v) v = b[m]; } return v; }); }          // as great as the greatest within some three cells: between those it may wander
+  const great = blur(wide, 2), uneven = new Float64Array(C), H = blur(Float64Array.from(height, h => Math.max(0, h)), 2);          // H: the lie of the land, without the narrow beds that the simulation's rivers have cut from cell to cell
+  // how hard a cell is to cross: high ground beside low, the edge of the sea, and chance in patches of one, two and five cells
+  for (let c = 0; c < C; c++) {
+    if (!land(c)) continue; let lo = H[c], hi = lo, sea = 0; for (let k = 0; k < 8; k++) { const m = D8(c, k); if (m < 0) continue; if (!land(m)) { sea = 1; continue; } if (H[m] < lo) lo = H[m]; if (H[m] > hi) hi = H[m]; }
+    const o = c * 3, x = xyz[o] * q, y = xyz[o + 1] * q, z = xyz[o + 2] * q; uneven[c] = Math.exp(.6 * noise(x * .13 + 3, y * .13, z * .13 + 8) + .9 * noise(x * .31, y * .31 + 7, z * .31) + .5 * (hash(c, 3, 91) - .5)) * (1 + 2.5 * (H[c] - lo) / (hi - lo + 25)) * (1 + sea);
   }
+  const E = [], less = (a, b) => a[0] < b[0] || a[0] === b[0] && (a[1] < b[1] || a[1] === b[1] && a[2] < b[2]);
+  const put = e => { let i = E.length; E.push(e); while (i > 0) { const p = i - 1 >> 1; if (!less(e, E[p])) break; E[i] = E[p]; i = p; } E[i] = e; }, take = () => { const top = E[0], e = E.pop(); if (E.length) { let i = 0; for (;;) { let j = i * 2 + 1; if (j >= E.length) break; if (j + 1 < E.length && less(E[j + 1], E[j])) j++; if (!less(E[j], e)) break; E[i] = E[j]; i = j; } E[i] = e; } return top; };
+  const near = Float64Array.from(great, v => 1 / (1 + .4 * v)); let pull = near; const to = Int32Array.from(down), cost = new Float64Array(C), done = new Uint8Array(C), roots = order.filter(c => !runs(c));
+  for (let round = 0; round < ROUNDS; round++) {
+    done.fill(0); const reach = (d, way) => { for (let k = 0; k < 8; k++) { const c = D8(d, k); if (c < 0 || done[c] || !land(c) || root[c] !== root[d] || c === root[c] || k > 3 && !(land(D[d * 12 + (k - 4) * 3 + 1]) && land(D[d * 12 + (k - 4) * 3 + 2])) /* not over the corner of a bay */) continue; put([way + (k < 4 ? 1 : 1.42) * ((uneven[c] * pull[c] + uneven[d] * pull[d]) / 2 + Math.max(0, H[d] - H[c]) / 25), c, d, k]); } };
+    for (const c of roots) { done[c] = 1; cost[c] = 0; reach(c, 0); }
+    while (E.length) { const [way, c, d, k] = take(); if (done[c]) continue; if (k > 3) { const o = d * 12 + (k - 4) * 3, a = D[o + 1], b = D[o + 2]; if (done[a] && done[b] && (to[a] === b || to[b] === a)) continue; } done[c] = 1; to[c] = d; cost[c] = way; reach(c, way); }          // no two go over the same corner
+    if (round === ROUNDS - 1) break; const n = new Float64Array(C).fill(1), up = order.filter(c => runs(c)).sort((a, b) => cost[b] - cost[a] || a - b); for (const c of up) n[to[c]] += n[c]; const got = blur(Float64Array.from(n, (v, c) => land(c) ? Math.sqrt(v) - 1 : 0), 0); pull = near.map((v, c) => v / (1 + 1.4 * got[c]));
+  }
+  for (const c of order) if (runs(c)) down[c] = to[c];
   return down;
 }
 

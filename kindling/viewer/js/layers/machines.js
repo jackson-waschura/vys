@@ -210,7 +210,7 @@ export function create(ctx) {
     },
     mask(kind) { masked = kind; if (yard) dressed(); } });
   function dressed() { const on = masked === null; yard.u.uWhite.value = on ? 0 : 1; group.visible = !!W && (on || masked === 'machine' || ctx.probe.masked === 'person');              // the people are in this group
-     ground.mesh.visible = puffs.mesh.visible = on; for (const p of parts) p.mesh.visible = p.all.length > 0 && (on || masked === 'machine'); for (const m of machines) if (m.pit) m.pit.mesh.visible = on && m.there > 0; }
+     ground.mesh.visible = puffs.mesh.visible = on; for (const p of parts) p.mesh.visible = p.all.length > 0 && (on || masked === 'machine'); for (const m of machines) if (m.pit) { m.pit.mesh.visible = on && m.there > 0; if (m.wet) m.wet.mesh.visible = m.pit.mesh.visible; } }
 
   // ---- every frame -------------------------------------------------------------------------------------------------------
   const foot = new THREE.Vector3(), byNear = (a, b) => a.near - b.near, order = [];

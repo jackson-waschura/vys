@@ -68,17 +68,16 @@ export function sameSlopes(S, T, f, i, j, per) {
 const A = new Float64Array(4), B = new Float64Array(4), dA = new Float64Array(4), dB = new Float64Array(4), cB = new Float64Array(4);
 
 const sine = t => { t -= Math.floor(t); if (t > .5) t -= 1; const y = 8 * t - 16 * t * Math.abs(t); return .225 * (y * Math.abs(y) - y) + y; };       // of t turns
-const WAVE = [3300, 1500, 700, 330, 155, 74], CELL = 1.25;              // metres from gully to gully; the size of the balls within which a gully runs straight, in such widths
-/** The gullies: metres to add to ground that climbs by g (x y z, metres in a metre) at a place, and by `curve` more or less a little further on: along a crest or a valley's bottom, where the slope turns round, there are none. scale: metres below which detail is left out. */
-export function gullies(x, y, z, g1, g2, g3, curve, scale) {
-  let sum = 0; const calm = smooth(7.5, 1.6, Math.abs(curve) / (Math.sqrt(g1 * g1 + g2 * g2 + g3 * g3) + .01)); if (calm <= 0) return 0;
+const WAVE = [7600, 3400, 1500, 680, 320, 155, 74], DEEP = [.14, .13, .09, .06, .055, .05, .05], CALM = [3.6, 0, 6, .8, 7.5, 1.6, 7.5, 1.6, 7.5, 1.6, 7.5, 1.6, 7.5, 1.6], CELL = 1.6;              // metres from gully to gully; the size of the balls within which a gully runs straight, in such widths
+/** The gullies: metres to add to ground that climbs by g (x y z, metres in a metre) at a place, and by `curve` more or less a little further on: along a crest or a valley's bottom, where the slope turns round, there are none. scale: metres below which detail is left out; clear: how far off the next valley's floor is: great spurs end well before it, or they would end in cliffs. */
+export function gullies(x, y, z, g1, g2, g3, curve, scale, clear = 1e9) {
+  if (clear <= 0) return 0; let sum = 0; const s0 = Math.sqrt(g1 * g1 + g2 * g2 + g3 * g3), round = Math.abs(curve) / (s0 + .01); if (round > 7.5) return 0;
   for (let i = 0; i < WAVE.length; i++) {
-    const L = WAVE[i], show = scale > 0 ? smooth(2, 4, L / scale) : 1; if (show <= 0) break; const s = Math.sqrt(g1 * g1 + g2 * g2 + g3 * g3); if (s < 1e-5) break;
+    const L = WAVE[i], show = scale > 0 ? smooth(2.2, 4.4, L / scale) : 1; if (show <= 0) break; const s = Math.sqrt(g1 * g1 + g2 * g2 + g3 * g3); if (s < 1e-5) break;
     const k = 1 / s, sx = (y * g3 - z * g2) * k, sy = (z * g1 - x * g3) * k, sz = (x * g2 - y * g1) * k, f = R_M / (L * CELL), X = x * f + 40 + i * 17, Y = y * f + 40, Z = z * f + 40, I = Math.floor(X - .5), J = Math.floor(Y - .5), H = Math.floor(Z - .5); let C = 0, S = 0, all = 0;
     for (let e = 0; e < 8; e++) { const a = I + (e & 1), b = J + (e >> 1 & 1), c = H + (e >> 2), dx = X - a - .5, dy = Y - b - .5, dz = Z - c - .5; let w = 1 - (dx * dx + dy * dy + dz * dz); if (w <= 0) continue; w *= w; const t = (dx * sx + dy * sy + dz * sz) * CELL + hash(a, b, c + i * 977); C += w * sine(t + .25); S += w * sine(t); all += w; }
     all = 1 / (all || 1); C *= all; S *= all; const m = Math.sqrt(C * C + S * S + .16) * .9; C /= m; S /= m;
-    const h = L * (i < 3 ? DEEP : DEEP * .5) * Math.min(s * s / (s + .007), .6) / (1 + s); sum += h * show * (C - .15); const turn = -h * 6.2832 / L * S * .8; g1 += sx * turn; g2 += sy * turn; g3 += sz * turn;
+    const h = L * DEEP[i] * Math.min(s * s / (s + .007), .6) / (1 + s) * smooth(.15, .75, s / s0) /* where the gullies above have made it level, all ways are down, and finer ones would run in rings */; sum += h * show * smooth(CALM[i * 2], CALM[i * 2 + 1], round) * (C - .15) * smooth(0, Math.min(1300, L * .5 + 100), clear); const turn = -h * 6.2832 / L * S * .8; g1 += sx * turn; g2 += sy * turn; g3 += sz * turn;
   }
-  return sum * calm;
+  return sum;
 }
-const DEEP = .16;

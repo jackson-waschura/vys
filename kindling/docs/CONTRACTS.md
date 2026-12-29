@@ -247,7 +247,8 @@ and the discs of towns shrink to them; the legend's last line says what the plac
 One land, worked out from the recorded heights and `down` alone. No three.js; the same code in the page, in its workers and in Node.
 Tests: `tests/test_viewer_land.py` says what must hold, `tests/viewer_land.mjs` and `tests/viewer_land_flaws.mjs` measure it.
 `tests/picture/land.mjs` asks what eyes found wrong with the picture; the exam and `tests/test_picture_land.py` run it, and so for `tests/picture/land-lines.mjs`, which asks whether the lines of the land look grown: rivers off the map's grid,
-springs that begin small, one shore to a lake, roads a cart could climb. Where the hills lie between the rivers: `relief.js`. Where the rivers lie between the cells: `net.js`.
+springs that begin small, one shore to a lake, roads a cart could climb. Where the hills lie between the rivers: `relief.js`. Where the rivers lie between the cells: `net.js`. It keeps which basin drains to which mouth, as recorded, but lets the streams inside a basin
+find their own way: `down` knows four directions, and great rivers ran in square corners. A recorded great river stays near its recorded valley. `tests/picture/land-grown.mjs` watches over that, and over mouths.
 
 **The book of roads** (`land/book.js`, written by `tools/bake_roads.mjs`, which `tools/build_artifact.py` calls; `roads` in the manifest). To find the roads of a crowded planet takes a phone many minutes; a recorded history has the same
 ones every time, so they are found once, when the page is put together: 1 to 2 MB. `Roads` looks into the book first and seeks only what is not in it. Its lands are known by what they are made of, and some heights are compared: a book
@@ -320,7 +321,7 @@ From afar a river is thinner than a pixel: draw 1.5 pixels and take some of the 
 const w = land.water(x, y, z, newWater());   // {kind: '' | 'sea' | 'lake' | 'river', bank, half, level, dir: flow, reach, u, height}
 ```
 `bank` is metres to the water's edge, below 0 in the water. Up to 45 m it is exact; beyond, the water is *at least* that far. `reach` is -1 where no river is near. Rivers are 3 to 90 m
-from middle to bank where they end, half of them under 5; none falls more than 25 in 100. Lakes: `land.rivers.lakes`, x y z, radius, level of each; their shore is where `water` says so, or `shoreOf` in `rivers.js`, whose `scale` leaves out bays too small to see.
+from middle to bank, half of them under 5, and great ones open to about twice that at the sea; none falls more than 25 in 100. Lakes: `land.rivers.lakes`, x y z, radius, level of each; their shore is where `water` says so, or `shoreOf` in `rivers.js`, whose `scale` leaves out bays too small to see.
 How *full* a river is may follow the recorded `river`; its bed and line may not.
 
 ### Where a town stands: labels, marks, trade lines, camera, picking, town plan

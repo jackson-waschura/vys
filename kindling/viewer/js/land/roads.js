@@ -153,7 +153,7 @@ export class Roads {
   }
   /** The cheapest winding way inside an ellipse round both ends. */
   wind(a, b, far, shore) {
-    const { land } = this, N = this.N * FINE, room = far * 1.35 + 500, pts = new Map(), heap = new Heap(), { f, a: fa, b: fb } = faceCoords(a.x, a.y, a.z), i0 = clamp(Math.floor((fa + 1) * N / 2), 0, N - 1), j0 = clamp(Math.floor((fb + 1) * N / 2), 0, N - 1), g = 2 / N;
+    const { land } = this, N = this.N * FINE * Math.max(1, Math.floor(36 / land.grid.n)) /* some 80 to 150 m apart on a coarser planet too */, room = far * 1.35 + 500, pts = new Map(), heap = new Heap(), { f, a: fa, b: fb } = faceCoords(a.x, a.y, a.z), i0 = clamp(Math.floor((fa + 1) * N / 2), 0, N - 1), j0 = clamp(Math.floor((fb + 1) * N / 2), 0, N - 1), g = 2 / N;
     // what is known of a point stays for the next trails, which mostly run over the same ground: `spots`, `ups`
     const known = this.spots; if (known.size > 90000) known.clear(); if (this.ups.size > 300000) this.ups.clear();
     const point = id => {
@@ -271,6 +271,12 @@ export class Roads {
       const out = q => { const t = this.trail(c, q, c.id, q.id); if (!t.p) return null; const l = String(c.id) > String(q.id) ? [...t.p].reverse() : t.p; let go = 0, i = 1; for (; i < l.length - 1 && go < 90; i++) go += dist(l[i - 1], l[i]); return { q: l[i], cost: t.cost }; }, x = out(a), y = out(b); if (!x || !y || onward(x.q, c, y.q) > .1) continue;
       const t = this.trail(a, b, a.id, b.id); if (t.p && t.cost < (x.cost + y.cost) * 1.05) C.splice(i--, 1), i = Math.max(0, i - 1);
     }
+    // a road from a town along its river goes by the head of the town's bridge, where the road of all who only come by runs: else two lie side by side
+    for (let i = 0; i < C.length; i++) for (const w of [-1, 1]) {
+      const T = C[i], X = C[i + w], Z = C[i - w]; if (!X || T.sea || X.sea || X.toward || X.gate || !(T.id >= this.S && T.id < sea && X.id < this.S)) continue; const R = this.land.rivers, o = (T.id - this.S) * 3, r = R.spotOn[o]; if (r < 0) continue;
+      const G = this.gate(T, X, r, Math.min(M - 1, Math.floor(R.spotOn[o + 1]))); if (!G) continue; const [e, side] = dist(G.p0, T) < dist(G.p1, T) ? [G.p0, 'a'] : [G.p1, 'b'], E = { ...e, id: G.id + side }; if (dist(E, T) > 130 || dist(E, X) < 260 || onward(T, E, X) < .55 || !this.dry(T, E, 3, 3)) continue;
+      const t = this.trail(E, X, E.id, X.id), was = this.trail(T, X, T.id, X.id); if (!t.p || !was.p || !this.trail(T, E, T.id, E.id).p || t.cost > was.cost * 1.1 + 400) continue; if (Z && Z.id === E.id) { C.splice(i, 1); i--; break; } C.splice(w > 0 ? i + 1 : i, 0, E); if (w < 0) i++;
+    }
     // on the open sea straight on where there is nothing in the way
     for (let i = 1; i < C.length - 1; i++) if (C[i].sea && !C[i].shore && (C[i].id < this.S || onward(C[i - 1], C[i], C[i + 1]) < .5) && C[i - 1].sea && C[i + 1].sea && this.open(C[i - 1].shore ? part(C[i - 1], C[i + 1], .02) : C[i - 1], C[i + 1].shore ? part(C[i - 1], C[i + 1], .98) : C[i + 1])) C.splice(i--, 1);
     const parts = [], n = C.length; for (let i = 0; i < n; i++) parts.push(this.piece(i ? C[i - 1] : null, C[i], i < n - 1 ? C[i + 1] : null));
@@ -302,15 +308,15 @@ export class Roads {
     }
     const out = l.slice(0, I + 1); if (J > I + 1) { const m = Math.max(1, Math.round(dist(l[I], l[J]) / 45)); for (let k = 1; k < m; k++) out.push(part(l[I], l[J], k / m)); } if (J > I) out.push(l[J]); out.push(...l.slice(J + 1)); return out.length > 4 ? [out[0], ...this.ease(out.slice(1, -1), false), out[out.length - 1]] : out;       // its ends stay, for the pieces before and after
   }
-  /** No cart turns on the spot: where the line turns by more than 25 degrees within 16 m, that corner is drawn round over some 40 m to each side, if it stays `off` metres from water. */
+  /** No cart turns on the spot: where the line turns by more than 25 degrees within 16 m, that corner is drawn round over some 40 m to each side, if it stays at least .6 of `off` metres from water. */
   soften(pts, off, shore = null) {
     const dry = ([e, k]) => k === LAND || e === shore;          // shore: where the sea line lands; up to there it is road
-    for (let round = 0; round < 3; round++) {
+    for (let round = 0; round < 5; round++) {
       const n = pts.length, s = [0]; for (let i = 1; i < n; i++) s.push(s[i - 1] + dist(pts[i - 1][0], pts[i][0])); const at = (m, i) => { while (i > 0 && s[i] > m) i--; while (i < n - 2 && s[i + 1] < m) i++; return part(pts[i][0], pts[i + 1][0], clamp((m - s[i]) / (s[i + 1] - s[i] || 1), 0, 1)); };
       const sharp = []; for (let i = 1; i < n - 1; i++) if (pts[i][1] === LAND && s[i] > 8 && s[i] < s[n - 1] - 8 && dry(pts[i - 1]) && dry(pts[i + 1]) && onward(at(s[i] - 8, i), pts[i][0], at(s[i] + 8, i)) < .906) sharp.push(s[i]); if (!sharp.length) return pts;
       const near = m => sharp.some(e => Math.abs(e - m) < 44), out = [pts[0]]; for (let i = 1; i < n; i++) { const m = dry(pts[i]) && dry(pts[i - 1]) && (near(s[i]) || near(s[i - 1])) ? Math.ceil((s[i] - s[i - 1]) / 6) : 1; for (let k = 1; k < m; k++) out.push([part(pts[i - 1][0], pts[i][0], k / m), LAND]); out.push(pts[i]); }
-      const N = out.length, t = [0]; for (let i = 1; i < N; i++) t.push(t[i - 1] + dist(out[i - 1][0], out[i][0])); const free = out.map(([, k], i) => i > 0 && i < N - 1 && k === LAND && dry(out[i - 1]) && dry(out[i + 1]) && near(t[i]));
-      for (let turn = 0; turn < 30; turn++) { const was = out.map(e => e[0]); for (let i = 1; i < N - 1; i++) if (free[i]) { const a = was[i - 1], b = was[i], c = was[i + 1], q = unit(a.x + 2 * b.x + c.x, a.y + 2 * b.y + c.y, a.z + 2 * b.z + c.z); this.land.water(q.x, q.y, q.z, wat); if (!wat.kind && wat.bank >= off) out[i] = [q, LAND]; } }
+      const N = out.length, t = [0]; for (let i = 1; i < N; i++) t.push(t[i - 1] + dist(out[i - 1][0], out[i][0])); const free = out.map(([, k], i) => t[i] > 12 && t[i] < t[N - 1] - 12 /* the way it goes on in the next piece */ && k === LAND && dry(out[i - 1]) && dry(out[i + 1]) && near(t[i]));
+      for (let turn = 0; turn < 60; turn++) { const was = out.map(e => e[0]); for (let i = 1; i < N - 1; i++) if (free[i]) { const a = was[i - 1], b = was[i], c = was[i + 1], q = unit(a.x + 2 * b.x + c.x, a.y + 2 * b.y + c.y, a.z + 2 * b.z + c.z); this.land.water(q.x, q.y, q.z, wat); if (!wat.kind && wat.bank >= off * .6) out[i] = [q, LAND]; } }
       pts = out;
     }
     return pts;
