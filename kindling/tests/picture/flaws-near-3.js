@@ -12,15 +12,17 @@ module.exports = { jobs: [{ name: 'one water', rec: 'tot', run: async (B, R, { C
   for (const p of docks) for (const hour of [11, 14, 22]) {
     const l = Math.hypot(...p); await B.go({ lat: Math.asin(p[2] / l) * 180 / Math.PI, lon: Math.atan2(p[1], p[0]) * 180 / Math.PI, frame: 370, km: .05, tilt: 0, heading: 0, hour });
     await B.page.evaluate(() => { const { yard: y, group: g } = window.__kindling.ctx.workshop; g.children.filter(o => o.renderOrder === 20).forEach(o => g.remove(o)); y.shadows = () => { y.u.uShadowOn.value = 0; }; y.shadows(); }); const s = await B.take({ masks: ['machine', 'person'] }), { W, H, a } = s.colour;
-    for (const { name, line } of await across(B)) {
+    const by = new Map(); for (const { name, line } of await across(B)) {
       const px = await B.call('pixels', line.filter(Boolean)), at = line.map(p => p && px.shift()), c = at.map(q => {
         if (!q || q[0] < 4 || q[1] < 60 || q[0] > W - 4 || q[1] > H - 60) return null; spots++; const m = [0, 0, 0], x = Math.round(q[0]), y = Math.round(q[1]);
         for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) for (const k of ['machine', 'person']) if (s.masks[k].a[(y + j) * W + x + i] > 40) return null; free++;
         for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) for (let k = 0; k < 3; k++) m[k] += a[((y + j) * W + x + i) * 3 + k] / 25; return m; });
       const river = c.slice(0, 4).filter(Boolean), dock = c.slice(-6).filter(Boolean); if (river.length < 2 || dock.length < 3) continue; seen++;
-      const mean = L => [0, 1, 2].map(k => L.reduce((s, v) => s + v[k], 0) / L.length), far = (p, q) => p && q ? Math.max(...p.map((v, k) => Math.abs(v - q[k]))) : 0, r = mean(river), d = mean(dock), step = Math.max(...c.slice(2).map((v, i) => far(v, c[i]))), where = `Brashiog, ${name}, ${hour} h`;
-      R.add(C.F('dock water has the colour of its river', 1, far(r, d), 34, 'of 255 apart', `river ${r.map(Math.round)}, dock ${d.map(Math.round)}`), where, () => [s.colour, s.masks.machine]); R.add(C.F('no line across the mouth of a dock', 1, step, 26, 'of 255 at once', 'the largest step within an eighth of the way'), where, () => [s.colour, s.masks.machine]);
+      const mean = L => [0, 1, 2].map(k => L.reduce((s, v) => s + v[k], 0) / L.length), far = (p, q) => p && q ? Math.max(...p.map((v, k) => Math.abs(v - q[k]))) : 0, r = mean(river), d = mean(dock), where = `Brashiog, ${name}, ${hour} h`;
+      R.add(C.F('dock water has the colour of its river', 1, far(r, d), 34, 'of 255 apart', `river ${r.map(Math.round)}, dock ${d.map(Math.round)}`), where, () => [s.colour, s.masks.machine]); (by.get(name) || by.set(name, []).get(name)).push(c.slice(2).map((v, i) => far(v, c[i])));
     }
+    // a line across the mouth is in every one of them at the same place; a streak of foam is not
+    for (const [name, L] of by) if (L.length > 2) R.add(C.F('no line across the mouth of a dock', 1, Math.max(...L[0].map((_, i) => L.map(l => l[i]).sort((a, b) => a - b)[L.length >> 1])), 26, 'of 255 at once', `the largest step within an eighth of the way, in the middle one of ${L.length} lines`), `Brashiog, ${name}, ${hour} h`, () => [s.colour, s.masks.machine]);
   }
   R.add(C.F('docks were there to look at', 1, 10 - seen, 0, 'too few', `${seen} lines across the mouths of docks seen, ${free} of ${spots} spots free`), 'Brashiog');
 } }, { name: 'no hole at a dock', rec: 'tot', run: async (B, R, { marks }) => {

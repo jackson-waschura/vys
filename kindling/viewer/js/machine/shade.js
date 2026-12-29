@@ -179,9 +179,9 @@ void main() {
     float near = clamp(1.4 - length(fwidth(q)) * 7., 0., 1.), quick = smoothstep(.3, 1.6, sp), fall = smoothstep(1.7, 3.2, sp);
     float foam = smoothstep(.70, .98, a * .6 + b * .45 + .06 * sp - .08) * quick * .8;
     foam = max(foam, fall * smoothstep(.45, .9, noise(vec3(q.x * 13., q.y * 1.1, 3.))) * .8); foam = mix(.05 * quick + .2 * fall, foam, near);   // from afar its streaks run together
-    c *= mix(vec3(1.), vec3(.30, .52, .60), smoothstep(.48, .7, sp));                                  // running, it is the river's own water: as dark as that
+    c *= mix(vec3(.44, .60, .66), vec3(.30, .52, .60), smoothstep(.48, .7, sp));                       // it is the river's own water: nearly as dark, or a trough is a swimming pool beside it
     c = mix(c * .8, c * 1.5, mix(.5, b, near) * .5); c = mix(c, c2, foam * .85);
-    N = normalize(N + vec3(a - .5, 0., b - .5) * .35); rough = .06; spec = mix(.5, .05, foam) * (1. - .6 * smoothstep(.48, .7, sp)); wrap = .6;
+    N = normalize(N + vec3(a - .5, 0., b - .5) * .35); rough = .06; spec = mix(.5, .05, foam) * (1. - .6 * smoothstep(.0, .7, sp + .4)); wrap = .6;
     vec3 ice = mix(vec3(.62, .73, .78), vec3(.86, .92, .94), noise(p * 5.)); ice *= .82 + .18 * smoothstep(.0, .05, abs(noise(p * 3.) - .5));
     c = mix(c, ice, frost); alphaIce = frost; heat = 0.; ao = 1.;
   }
