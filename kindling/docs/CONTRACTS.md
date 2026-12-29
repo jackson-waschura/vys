@@ -408,6 +408,10 @@ between places; boats lying at a jetty are the town's), `trade`, `townmark`; als
   from 650 m on my road runs over it as well, so that there is a road over the water at every distance.
 - *What is much trade* is the same on every planet and in every year: 6 kg a week (`LOAD` in `ways.js`) make an ordinary road. Never measure against the most in a recording: in a history that is still growing, past years changed.
 - *Two roads side by side* (nearer than some 9 m) are drawn as one broad road until they fork; the lines themselves stay the land's.
+- *One line for all who go the same way* (`land/roads.js`): the way between two places of the net is found and worn smooth once (`arm`), a road that would creep along within 60 m of one that comes before it goes on that one until
+  they part (`stem`, `before`: decided by the net alone, never by who walks there), and only near a corner is the line bent for those who turn there. `tests/picture/roads-lines.mjs` counts sharp corners and twins.
+- *By night a road is ground* and has the ground's light: starlight and the pools round the towns, read from the globe's own uniforms (`uTown`, `uTownR`, `uTowns`, `uNightGlow`), not `light()`.
+- *A town not told of yet* (on a living planet its frame comes before `sites.json`) has no seat, and is not drawn until it has one: never in the middle of its cell.
 - *Goods on the map* are pale dashes moving along the line, never dots; every sign of an event is small (in pixels) and has its word beside it (`ctx.flows.signs`, `ui/marks.js`).
 - *I need* from **region**: the bridges, with their ramps, and the ferry landings, from `ctx.roads.crossings` (settled with region; so neither town nor I draw them); no country roads of its own; its
   streets begin at my roads, its square may lie over their ends. I go on importing `LIGHT_GLSL`, `BUILD_FRAG` (shaders/region.js) and `shape('cart' | 'boat')` (props.js): please keep these names

@@ -26,6 +26,13 @@ def test_roads_and_loads(tmp_path):
     assert p.returncode == 0, p.stdout + p.stderr[-2000:]
 
 
+@pytest.mark.skipif(shutil.which("node") is None or not (HERE.parent / "runs/tot/manifest.json").exists(), reason="needs Node and the recording runs/tot")
+def test_lines_of_roads():
+    """No sharp corner in an open meadow, no two roads that creep along beside each other: tests/picture/roads-lines.mjs."""
+    p = subprocess.run(["node", HERE / "picture/roads-lines.mjs"], capture_output=True, text=True, timeout=900)
+    assert p.returncode == 0, p.stdout + p.stderr[-2000:]
+
+
 def test_no_code_behind_a_comment():
     """On long lines a comment easily swallows the statement after it: once it was the line that gives roads their colour."""
     import re
