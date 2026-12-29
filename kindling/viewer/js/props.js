@@ -22,7 +22,7 @@ class Shape {
     const X = w / 2, Z = d / 2, x2 = X * taper, z2 = Z * taper, P = (sx, sz, up) => [x + sx * (up ? x2 : X), y + (up ? h : 0), z + sz * (up ? z2 : Z)];
     this.quad(P(-1, 1), P(1, 1), P(1, 1, 1), P(-1, 1, 1), part); this.quad(P(1, -1), P(-1, -1), P(-1, -1, 1), P(1, -1, 1), part);
     this.quad(P(1, 1), P(1, -1), P(1, -1, 1), P(1, 1, 1), part); this.quad(P(-1, -1), P(-1, 1), P(-1, 1, 1), P(-1, -1, 1), part);
-    this.quad(P(-1, 1, 1), P(1, 1, 1), P(1, -1, 1), P(-1, -1, 1), top);
+    if (top !== null) this.quad(P(-1, 1, 1), P(1, 1, 1), P(1, -1, 1), P(-1, -1, 1), top);          // null: under a roof, where it would only glint through the joint
   }
   /** Turned body: rings of [radius, y], `sides` around. */
   turned(rings, sides, part, x = 0, z = 0, phase = 0) {
@@ -40,8 +40,8 @@ class Shape {
     const X = w / 2, Z = d / 2, O = over, drop = O * h / X, L = X + O, F = Z + O;
     this.quad([x + L, y - drop, z + F], [x + L, y - drop, z - F], [x, y + h, z - F], [x, y + h, z + F], part);
     this.quad([x - L, y - drop, z - F], [x - L, y - drop, z + F], [x, y + h, z + F], [x, y + h, z - F], part);
-    this.tri([x - X, y, z + Z], [x + X, y, z + Z], [x, y + h, z + Z], wall, [[-X, 9], [X, 9], [0, 9 + h]]);
-    this.tri([x + X, y, z - Z], [x - X, y, z - Z], [x, y + h, z - Z], wall, [[-X, 9], [X, 9], [0, 9 + h]]);
+    const w0 = y - .04; this.tri([x - X, w0, z + Z], [x + X, w0, z + Z], [x, y + h, z + Z], wall, [[-X, 9], [X, 9], [0, 9 + h]]);
+    this.tri([x + X, w0, z - Z], [x - X, w0, z - Z], [x, y + h, z - Z], wall, [[-X, 9], [X, 9], [0, 9 + h]]);
     // the thickness of the eaves, so a roof has an edge
     const e = .22;
     this.quad([x - L, y - drop - e, z + F], [x, y + h - e, z + F], [x, y + h, z + F], [x - L, y - drop, z + F], PART.wood);
@@ -81,20 +81,30 @@ class Shape {
 const W = PART.wall, R = PART.roof, T = PART.wood, S = PART.stone;
 /** One storey of a needle tree, with normals that go round it, so that it is soft to look at. */
 const fir = (s, rings, sides, phase) => { const from = s.p.length; s.turned(rings, sides, PART.leaf, 0, 0, phase); for (let i = from; i < s.p.length; i += 3) { const l = Math.hypot(s.p[i], s.p[i + 2]), up = l < .05 ? .9 : .42, k = Math.sqrt(1 - up * up) / (l || 1); s.n[i] = l < .05 ? 0 : s.p[i] * k; s.n[i + 1] = l < .05 ? 1 : up; s.n[i + 2] = l < .05 ? 0 : s.p[i + 2] * k; } };
+const chance = seed => () => { seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x6d2b79f5 | 0; const x = Math.imul(seed ^ (seed >>> 12), 0x297a2d39); return ((x ^ (x >>> 15)) >>> 0) / 4294967296; };
+/** What is left of a broad tree when its leaves have fallen: the stem goes on up into the crown and forks three times. Each branch is one long triangle on its middle line, which the
+ *  shader (TREE_VERT) turns to the eye: aPart = trunk, 100, side -1 or 1 (0 at the tip), half its width. A thing of its own, drawn only where it freezes. */
+export function boughs() {
+  const s = new Shape(), rnd = chance(77), branch = (a, b, w) => { const l = Math.hypot(b[0], b[2], .8), n = [b[0] / l, .55, b[2] / l]; s.tri(a, a, b, PART.trunk, [[100, -1], [100, 1], [100, 0]], [n, n, n]); for (let i = s.a.length - 12; i < s.a.length; i += 4) s.a[i + 3] = w; };
+  const on = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t), rim = (a, h, k) => { const q = Math.sqrt(Math.max(.05, 1 - ((h - 4.6) / 2.75) ** 2)) * 2.55 * k; return [Math.sin(a) * q, h, Math.cos(a) * q]; };
+  const main = [[[0, 1.5, 0], rim(.4, 7.2, .8), .5, .26]]; for (let i = 0; i < 6; i++) { const a = i / 6 * 6.2832 + rnd() * .6; main.push([[0, 1.7 + i * .32, 0], rim(a, 3.7 + (i * 5 % 6) * .55, .9), a, .15]); }
+  for (const [a, b, turn, w] of main) { branch(a, b, w); for (let k = 0; k < 4; k++) { const f = on(a, b, .34 + k * .17), way = turn + (k & 1 ? 1 : -1) * (.55 + .5 * rnd()), e = rim(way, Math.min(7.1, f[1] + .9 + rnd() * 1.3), .97), t = on(f, e, .62 + .2 * rnd()); branch(f, t, w * .45); for (let q = 0; q < 2; q++) { const g = on(f, t, .45 + q * .3), o = way + (q ? -.6 : .7), h = [g[0] + Math.sin(o) * .62, g[1] + .45 + rnd() * .5, g[2] + Math.cos(o) * .62]; branch(g, h, .032); } } }
+  return s.build();
+}
 const MAKE = {
   hut(s) { s.turned([[2.75, -1], [2.6, 1.75]], 9, W); s.turned([[3.5, 1.35], [2.35, 2.9], [.95, 4.35], [0, 4.95]], 9, R); s.box(0, 0, 2.62, 1.1, 1.75, .25, PART.dark); },
-  gable(s) { s.box(0, -1, 0, 6, 3.7, 8.4, W); s.gable(0, 2.7, 0, 6, 3.0, 8.4, .62, R, W); s.box(1.75, 3, -2.2, .9, 3.5, .9, S, PART.dark); s.box(-3.9, -1, 1.2, 2.2, 2.8, 4, W); s.quad([-5.4, 1.65, 3.4], [-3, 2.65, 3.4], [-3, 2.65, -1], [-5.4, 1.65, -1], R); },
+  gable(s) { s.box(0, -1, 0, 6, 3.7, 8.4, W, null); s.gable(0, 2.7, 0, 6, 3.0, 8.4, .62, R, W); s.box(1.75, 3, -2.2, .9, 3.5, .9, S, PART.dark); s.box(-3.9, -1, 1.2, 2.2, 2.8, 4, W); s.quad([-5.4, 1.65, 3.4], [-3, 2.65, 3.4], [-3, 2.65, -1], [-5.4, 1.65, -1], R); },
   hip(s) { s.box(0, -1, 0, 7.6, 4, 9.6, W); s.hip(0, 3, 0, 7.6, 3.1, 9.6, .7, 3.4, R); s.box(0, 3.4, -4.3, 1, 3.8, 1, S, PART.dark); s.box(4.6, -1, 2, 3.6, 3.1, 4.6, W); s.hip(4.9, 2.1, 2, 3.6, 1.6, 4.6, .5, 1.6, R); },
   store(s) { for (const x of [-2, 2]) for (const z of [-2.6, 2.6]) s.box(x, -1, z, .6, 2, .6, S); s.box(0, 1, 0, 5.4, 3.6, 6.8, T, T, 1.08); s.hip(0, 4.6, 0, 5.8, 3.4, 7.2, .9, 1.4, R); s.box(0, 1.3, 3.55, 1.5, 2.1, .3, PART.dark); s.beam([0, .1, 5.6], [0, 1.2, 3.6], .9, T); },
   hall(s) {
-    s.box(0, -1, 0, 12, 1.9, 18.5, S); s.box(0, .9, 0, 9.6, 4.2, 16, W); s.hip(0, 4.9, 0, 10, 2.6, 16.4, 1.5, 12, R); s.box(0, 6.4, 0, 5, 1.6, 10.6, W); s.gable(0, 8, 0, 5, 3.2, 10.6, 1, R, W);
+    s.box(0, -1, 0, 12, 1.9, 18.5, S); s.box(0, .9, 0, 9.6, 4.2, 16, W); s.hip(0, 4.9, 0, 10, 2.6, 16.4, 1.5, 12, R); s.box(0, 6.4, 0, 5, 1.6, 10.6, W, null); s.gable(0, 8, 0, 5, 3.2, 10.6, 1, R, W);
     s.beam([-1.3, 12.4, 6.3], [1.1, 10.2, 6.3], .24, T); s.beam([1.3, 12.4, 6.3], [-1.1, 10.2, 6.3], .24, T); s.beam([-1.3, 12.4, -6.3], [1.1, 10.2, -6.3], .24, T); s.beam([1.3, 12.4, -6.3], [-1.1, 10.2, -6.3], .24, T);
     for (const x of [-4, -1.4, 1.4, 4]) s.box(x, .9, 9, .5, 4, .5, T); s.box(0, .9, 8.1, 2, 3, .2, PART.dark);
     s.box(6.8, -1, 8, .3, 14.5, .3, T); for (let i = 0; i < 5; i++) s.quad([6.95 + i * .85, 10.1, 8], [7.8 + i * .85, 10.1, 8], [7.8 + i * .85, 13.2, 8], [6.95 + i * .85, 13.2, 8], PART.flag);
   },
   shed(s) { for (const x of [-3.2, 3.2]) for (const z of [-2.4, 2.4]) s.box(x, -1, z, .35, z > 0 ? 4.3 : 3.7, .35, T); s.quad([-4, 3.3, 3.2], [4, 3.3, 3.2], [4, 2.6, -3.2], [-4, 2.6, -3.2], R); s.quad([-4, 2.55, -3.2], [4, 2.55, -3.2], [4, 3.25, 3.2], [-4, 3.25, 3.2], T); s.box(-3.1, -1, 0, .2, 3, 4.8, T); s.box(1.2, -.2, -1.2, 2.2, 1.1, 1, T); s.box(-1.2, -.2, .6, 1, .9, 1, S); s.box(5.2, -.3, .4, 1.4, 1.1, 2.6, PART.load); },
   mill(s) {
-    s.box(-3, -1.5, 0, 7, 5.4, 8, W); s.gable(-3, 3.9, 0, 7, 3.3, 8, .6, R, W); s.box(1.2, -2.5, 0, 1.3, 3.6, 5.6, S);
+    s.box(-3, -1.5, 0, 7, 5.4, 8, W, null); s.gable(-3, 3.9, 0, 7, 3.3, 8, .6, R, W); s.box(1.2, -2.5, 0, 1.3, 3.6, 5.6, S);
     s.pivot = 1.35; const r = 2.9, x0 = 2.1, x1 = 3.5;                                                       // turns about x
     for (let i = 0; i < 12; i++) {
       const a = i / 12 * 2 * Math.PI, b = (i + 1) / 12 * 2 * Math.PI, P = (x, q, k) => [x, 1.35 + Math.sin(q) * k, Math.cos(q) * k];
@@ -122,7 +132,7 @@ const MAKE = {
     s.box(4.4, -.5, -1.6, 2.6, 1.9, 3, PART.dark, PART.dark, .5); s.box(-4.2, -.4, -1.4, 2, 1.4, 2.4, PART.spoil, PART.spoil, .55);
   },
   headframe(s) { for (const [x, z] of [[-1.7, -1.7], [1.7, -1.7], [-1.7, 1.7], [1.7, 1.7]]) s.beam([x * 1.35, -1, z * 1.35], [x * .3, 9, z * .3], .36, T); for (const y of [2.6, 5.6]) for (const u of [-1, 1]) { const k = 1.35 * 1.7 * (1 - (y + 1) / 10 * .78); s.beam([-k, y, u * k], [k, y, u * k], .25, T); s.beam([u * k, y, -k], [u * k, y, k], .25, T); } s.pivot = 9.1; for (let i = 0; i < 8; i++) { const a = i / 8 * 6.2832, b = (i + 1) / 8 * 6.2832; s.beam([Math.cos(a) * 1.1, 9.1 + Math.sin(a) * 1.1, 0], [Math.cos(b) * 1.1, 9.1 + Math.sin(b) * 1.1, 0], .22, PART.sails); } s.pivot = 0; s.box(5, -1, 0, 4.4, 3.4, 5, W); s.gable(5, 2.4, 0, 4.4, 1.9, 5, .5, R, W); },
-  well(s) { s.turned([[1.15, -.5], [1.15, .85], [.85, .85]], 8, S); s.box(-1, .8, 0, .16, 1.7, .16, T); s.box(1, .8, 0, .16, 1.7, .16, T); s.gable(0, 2.4, 0, 2.4, .9, 1.9, .2, R, T); },
+  well(s) { s.turned([[1.15, -.5], [1.15, .85], [.85, .85], [.85, .1]], 8, S); s.turned([[.86, .12], [0, .12]], 8, PART.dark); s.box(-1, .8, 0, .16, 1.7, .16, T); s.box(1, .8, 0, .16, 1.7, .16, T); s.gable(0, 2.4, 0, 2.4, .9, 1.9, .2, R, T); },
   stall(s) { for (const x of [-1.5, 1.5]) for (const z of [-1, 1]) s.box(x, 0, z, .12, z > 0 ? 2 : 2.5, .12, T); s.quad([-1.8, 1.9, 1.5], [1.8, 1.9, 1.5], [1.8, 2.6, -1.2], [-1.8, 2.6, -1.2], PART.cloth); s.quad([1.8, 1.87, 1.5], [-1.8, 1.87, 1.5], [-1.8, 2.57, -1.2], [1.8, 2.57, -1.2], PART.cloth); s.box(0, 0, .4, 2.8, .9, .9, T, PART.load); },
   stack(s) { s.turned([[1.5, -.3], [1.7, 1.2], [1.2, 2.3], [0, 3]], 7, PART.hay); },
   pile(s) { for (let i = 0; i < 3; i++) s.beam([-1.4, .3, -.55 + i * .55], [1.4, .3, -.55 + i * .55], .5, T); for (let i = 0; i < 2; i++) s.beam([-1.35, .78, -.27 + i * .55], [1.35, .78, -.27 + i * .55], .48, T); s.beam([-1.3, 1.22, 0], [1.3, 1.22, 0], .46, T); },
@@ -178,7 +188,7 @@ const LOW = {
     foot(s, .44, 3.6); const lobe = (x, y, z, rings, sides, phase) => { const from = s.p.length; s.turned(rings, sides, PART.leaf, x, z, phase); for (let i = from; i < s.p.length; i += 3) { const a = s.p[i] - x, b = s.p[i + 1] - y, c = s.p[i + 2] - z, l = Math.hypot(a, b, c) || 1; s.n[i] = a / l; s.n[i + 1] = b / l; s.n[i + 2] = c / l; } };      // lit as if it were round
     lobe(-.1, 3.3, 0, [[2.55, 2.6], [1.95, 5.9], [0, 7.2]], 8, 0); lobe(1.75, 2.2, .95, [[1.6, 2.4], [0, 4.8]], 5, .1);
   },
-  conifer(s) { foot(s, .34, 2.6); fir(s, [[2.6, 1.1], [1.15, 4.7]], 5, 0); fir(s, [[1.85, 4], [0, 8.6]], 5, .1); },
+  conifer(s) { foot(s, .34, 2.6); fir(s, [[2.6, 1.1], [1.15, 3.7]], 5, 0); fir(s, [[2.1, 3.1], [.75, 5.7]], 5, .07); fir(s, [[1.45, 5.1], [0, 8.6]], 5, .03); },
   cart(s) { s.box(0, .5, 0, 3.2, 1.3, 1.7, PART.load, PART.load, .8); s.box(3.7, .4, 0, 2.2, 1.2, .75, PART.trunk); }
 };
 /** A bridge with its ramps, or a landing for a ferry, as one mesh. Metres: x over the water, z along it, y up from the water's level.
@@ -230,20 +240,15 @@ export function span(o) {
   return plainOf(s);
 }
 const plainOf = s => { const g = s.build(), o = new THREE.BufferGeometry(); for (const k in g.attributes) o.setAttribute(k, g.attributes[k]); return o; };
-/** Trees some tens of pixels tall and less, of which there are thousands. */
-const LAST = {
-  broad(s, far) { if (far < 3) foot(s, .5, 3.6); const from = s.p.length; s.turned([[2.6, 2.3], [2.2, 5.6], [0, 7.3]], 5, PART.leaf); for (let i = from; i < s.p.length; i += 3) { const a = s.p[i], b = s.p[i + 1] - 3.6, c = s.p[i + 2], l = Math.hypot(a, b, c) || 1; s.n[i] = a / l; s.n[i + 1] = b / l; s.n[i + 2] = c / l; } },
-  conifer(s, far) { if (far < 3) foot(s, .4, 2.6); fir(s, [[2.45, 1.1], [0, 8.6]], 5, 0); }
-};
-/** far: true or 1: the plain version, for things a few pixels tall; 2: the plainest, where there is one; 3: that without its trunk, for trees so far off that it is less than a point wide. */
-export function shape(name, far = false) { const s = new Shape(), make = far > 1 && LAST[name] || far && LOW[name] || MAKE[name]; make(s, far); return s.build(); }
+/** far: true for the plain version, for things a few pixels tall. */
+export function shape(name, far = false) { const s = new Shape(), make = far && LOW[name] || MAKE[name]; make(s); return s.build(); }
 /** Lets a finer crown grow out of the coarser one, so that it is never exchanged at once: aTo is where each corner of its leaves lies on the coarser crown, seen from
- *  the middle; the fourth number tells the shader which of the shapes this is (2 is the finest; 1, or none, stays as it is). */
-export function growFrom(fine, coarse, level) {
+ *  the middle; the fourth number is 2 for those and 1 for what stays as it is. */
+export function growFrom(fine, coarse) {
   const leaves = g => { const p = g.attributes.position.array, a = g.attributes.aPart.array, out = []; for (let i = 0; i < p.length / 3; i += 3) if (a[i * 4] > 8.5 && a[i * 4] < 9.5) out.push(Array.from(p.subarray(i * 3, i * 3 + 9))); return out; };
   const T = coarse ? leaves(coarse) : [], p = fine.attributes.position.array, a = fine.attributes.aPart.array, n = p.length / 3, to = new Float32Array(n * 4), mid = 3.9, seen = new Map();
   for (let i = 0; i < n; i++) {
-    const o = i * 3, x = p[o], y = p[o + 1], z = p[o + 2], leaf = a[i * 4] > 8.5 && a[i * 4] < 9.5; to.set([x, y, z, coarse && leaf ? level + 2 : 1], i * 4); if (!coarse || !leaf) continue;
+    const o = i * 3, x = p[o], y = p[o + 1], z = p[o + 2], leaf = a[i * 4] > 8.5 && a[i * 4] < 9.5; to.set([x, y, z, coarse && leaf ? 2 : 1], i * 4); if (!coarse || !leaf) continue;
     const key = `${x.toFixed(3)},${y.toFixed(3)},${z.toFixed(3)}`, l = Math.hypot(x, y - mid, z) || 1, d = [x / l, (y - mid) / l, z / l]; let far = seen.get(key) || 0;
     if (!far) for (const t of T) {                          // the farthest side of the coarse crown in this direction
       const e = [t[3] - t[0], t[4] - t[1], t[5] - t[2]], f = [t[6] - t[0], t[7] - t[1], t[8] - t[2]], h = [d[1] * f[2] - d[2] * f[1], d[2] * f[0] - d[0] * f[2], d[0] * f[1] - d[1] * f[0]], det = e[0] * h[0] + e[1] * h[1] + e[2] * h[2]; if (Math.abs(det) < 1e-9) continue;
@@ -255,4 +260,44 @@ export function growFrom(fine, coarse, level) {
   }
   fine.setAttribute('aTo', new THREE.BufferAttribute(to, 4)); return fine;
 }
+/** What is left of a building that has come down: walls broken off at odd heights with the open sky between them, rubble in the middle, and the roof in pieces, lying where it slid.
+ *  Each stays on the ground its house had. Kinds that have none here are simply gone. */
+/** A length of broken wall from a to b (x, z), some .4 thick, its top a jagged line; low: how high it stands (0..1) at both ends. */
+function brokenWall(s, rnd, a, b, most, from, to, part, cap = part, thick = .4) {
+  const l = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(2, Math.round(l / .95)), nx = -(b[1] - a[1]) / l * thick / 2, nz = (b[0] - a[0]) / l * thick / 2, top = [];
+  for (let i = 0; i <= n; i++) { const t = i / n; top.push(Math.max(.18, most * (from + (to - from) * t) * (.55 + .62 * rnd()) * (1 - .35 * Math.sin(t * Math.PI)))); }
+  const P = (i, k, y) => [a[0] + (b[0] - a[0]) * i / n + nx * k, y, a[1] + (b[1] - a[1]) * i / n + nz * k], uv = (i, y) => [l * i / n, y + 20];          // + 20: no windows in it
+  for (let i = 0; i < n; i++) { const g = top[i], h = top[i + 1], A = i, B = i + 1;
+    s.tri(P(A, 1, -1), P(B, 1, -1), P(B, 1, h), part, [uv(A, -1), uv(B, -1), uv(B, h)]); s.tri(P(A, 1, -1), P(B, 1, h), P(A, 1, g), part, [uv(A, -1), uv(B, h), uv(A, g)]);
+    s.tri(P(B, -1, -1), P(A, -1, -1), P(A, -1, g), part, [uv(B, -1), uv(A, -1), uv(A, g)]); s.tri(P(B, -1, -1), P(A, -1, g), P(B, -1, h), part, [uv(B, -1), uv(A, g), uv(B, h)]);
+    s.quad(P(A, 1, g), P(B, 1, h), P(B, -1, h), P(A, -1, g), cap); }
+  s.quad(P(0, -1, -1), P(0, 1, -1), P(0, 1, top[0]), P(0, -1, top[0]), part); s.quad(P(n, 1, -1), P(n, -1, -1), P(n, -1, top[n]), P(n, 1, top[n]), part);
+}
+/** Stones and beams heaped up, higher in the middle. */
+const rubble = (s, rnd, x, z, rx, rz, h, part) => { const n = 9, rim = [], mid = []; for (let i = 0; i < n; i++) { const a = i / n * 6.2832, k = .8 + .35 * rnd(), q = .42 + .25 * rnd(); rim.push([x + Math.sin(a) * rx * k, -.12, z + Math.cos(a) * rz * k]); mid.push([x + Math.sin(a + .2) * rx * q, h * (.45 + .5 * rnd()), z + Math.cos(a + .2) * rz * q]); } const c = [x + rx * .1, h, z]; for (let i = 0; i < n; i++) { const j = (i + 1) % n; s.quad(rim[i], rim[j], mid[j], mid[i], part); s.tri(mid[i], mid[j], c, part, [[0, 0], [1, 0], [.5, 1]]); } };
+/** A piece of roof that lies aslant: its four corners, seen from both sides. */
+const slab = (s, a, b, c, d) => { s.quad(a, b, c, d, R); const low = p => [p[0], p[1] - .14, p[2]]; s.quad(low(b), low(a), low(d), low(c), T); for (const [p, q] of [[a, b], [b, c], [c, d], [d, a]]) s.quad(low(p), low(q), q, p, T); };
+const boards = (s, rnd, n, w, d, h) => { for (let i = 0; i < n; i++) { const a = rnd() * 6.28, x = (rnd() - .5) * w * .5, z = (rnd() - .5) * d * .5, l = 1.6 + rnd() * 1.6, up = .25 + rnd() * h; s.beam([x - Math.cos(a) * l * .5, .15, z - Math.sin(a) * l * .5], [x + Math.cos(a) * l * .5, up, z + Math.sin(a) * l * .5], .2, T); } };
+const square = (w, d, most, part = W, roof = 1) => (s, rnd) => {
+  const X = w / 2, Z = d / 2, c = [.95, .55, .28, .7]; brokenWall(s, rnd, [-X, Z], [X, Z], most, c[0], c[1], part); brokenWall(s, rnd, [X, Z], [X, -Z], most, c[1], c[2], part); brokenWall(s, rnd, [X, -Z], [-X, -Z], most, c[2], c[3], part); brokenWall(s, rnd, [-X, -Z], [-X, Z], most, c[3], c[0], part);
+  s.quad([-X, .04, Z], [X, .04, Z], [X, .04, -Z], [-X, .04, -Z], PART.earth); rubble(s, rnd, X * .15, -Z * .1, X * .8, Z * .8, .75, PART.stone); boards(s, rnd, 6, w, d, 1.5);
+  // one end stands higher than the rest, a gable with its top gone; rafters lean on it, and what is left of the roof lies on them in pieces
+  { const g = [[-X, 0], [-X * .55, most * .9], [-X * .12, most * 1.25], [X * .22, most * .7], [X * .5, 0]]; for (let i = 0; i < 4; i++) { const a = g[i], b = g[i + 1], y = .55 * most, z = -Z; for (const [k, u, v] of [[-.2, b, a], [.2, a, b]]) { s.tri([u[0], y - 1, z + k], [v[0], y - 1, z + k], [v[0], y + v[1] * .75, z + k], part, [[u[0], 20], [v[0], 20], [v[0], 22]]); s.tri([u[0], y - 1, z + k], [v[0], y + v[1] * .75, z + k], [u[0], y + u[1] * .75, z + k], part, [[u[0], 20], [v[0], 22], [u[0], 22]]); } s.quad([a[0], y + a[1] * .75, z + .2], [b[0], y + b[1] * .75, z + .2], [b[0], y + b[1] * .75, z - .2], [a[0], y + a[1] * .75, z - .2], part); } }
+  for (let i = 0; i < 4; i++) { const x = X * (-.7 + i * .38); s.beam([x + (rnd() - .5), .1, Z * (.1 + .5 * rnd())], [x, most * (1.15 - .2 * i) - .1, -Z * .96], .2, T); }
+  if (roof) { slab(s, [X * .72, .30, Z * .72], [X * .78, .42, -Z * .05], [X * .08, 1.05, -Z * .12], [X * .02, .95, Z * .60]); slab(s, [-X * .12, .75, Z * .25], [-X * .10, 1.30, -Z * .50], [-X * .72, 1.55, -Z * .56], [-X * .66, 1.0, Z * .12]); slab(s, [-X * .3, .16, Z * .82], [X * .06, .22, Z * .38], [-X * .46, .35, Z * .16], [-X * .78, .30, Z * .58]); }
+};
+const round = (r, most, part, roof) => (s, rnd) => { const n = 7, P = i => [Math.sin(i / n * 6.2832) * r, Math.cos(i / n * 6.2832) * r], h = i => .45 + .5 * Math.cos(i / n * 6.2832 + .8); for (let i = 0; i < n; i++) brokenWall(s, rnd, P(i), P(i + 1), most, h(i), h(i + 1), part); rubble(s, rnd, 0, 0, r * .8, r * .8, .7, PART.stone); boards(s, rnd, 4, r * 2, r * 2, 1.3); if (roof) slab(s, [r * .7, .3, r * .6], [r * .8, .3, -r * .5], [-r * .3, 1.4, -r * .4], [-r * .4, 1.2, r * .5]); };
+const FALLEN = {
+  hut: round(2.6, 1.7, W, 1), gable: square(6, 8.4, 2.7), hip: square(7.6, 9.6, 2.9), store: square(5.4, 6.8, 1.9, T), mill: (s, rnd) => { const from = s.p.length; square(7, 8, 3.4)(s, rnd); for (let i = from; i < s.p.length; i += 3) s.p[i] -= 3; },
+  hall(s, rnd) { s.box(0, -1, 0, 12, 1.5, 18.5, S); const from = s.p.length; square(9.6, 16, 3.8)(s, rnd); boards(s, rnd, 7, 9, 15, 2.6); for (let i = from + 1; i < s.p.length; i += 3) s.p[i] += .5; for (const [x, h] of [[-4, 2.2], [-1.4, .9], [4, 3]]) s.box(x, .5, 9, .5, h, .5, T); },
+  windmill: round(3, 3.6, S, 0), furnace: round(2.3, 2.4, S, 0),
+  shed(s) { for (const [x, z, h] of [[-3.2, -2.4, 3.3], [3.2, -2.4, 1.5], [-3.2, 2.4, 2.1]]) s.box(x, -.6, z, .35, h, .35, T); slab(s, [-3.6, .2, 2.9], [3.6, .15, 2.7], [3.2, .5, -2.2], [-3.1, 2.4, -2.5]); s.box(1.2, -.2, 3.4, 2.2, .7, .8, T); },
+  headframe(s, rnd) { for (const [x, z, h] of [[-2.2, -2.2, 4], [2.2, -2.2, 1.4], [-2.2, 2.2, 2.3], [2.2, 2.2, .9]]) s.beam([x, -1, z], [x * .8, h, z * .8], .36, T); rubble(s, rnd, 0, 0, 2.4, 2.2, .8, PART.spoil); boards(s, rnd, 6, 5, 5, 1.8); },
+  // the ring of a well outlasts its roof: a stone or two gone, one post left
+  well(s, rnd) { const n = 8, h = [.85, .85, .6, .3, .55, .85, .85, .85]; for (let i = 0; i < n; i++) { const P = (k, r) => [Math.sin(k / n * 6.2832) * r, Math.cos(k / n * 6.2832) * r], a = P(i, 1), b = P(i + 1, 1); s.tri([a[0] * 1.15, -.5, a[1] * 1.15], [b[0] * 1.15, -.5, b[1] * 1.15], [b[0] * 1.15, h[(i + 1) % n], b[1] * 1.15], S, [[i, 0], [i + 1, 0], [i + 1, 1]]); s.tri([a[0] * 1.15, -.5, a[1] * 1.15], [b[0] * 1.15, h[(i + 1) % n], b[1] * 1.15], [a[0] * 1.15, h[i], a[1] * 1.15], S, [[i, 0], [i + 1, 1], [i, 1]]);
+      s.quad([a[0] * 1.15, h[i], a[1] * 1.15], [b[0] * 1.15, h[(i + 1) % n], b[1] * 1.15], [b[0] * .85, h[(i + 1) % n], b[1] * .85], [a[0] * .85, h[i], a[1] * .85], S); s.quad([b[0] * .85, 0, b[1] * .85], [a[0] * .85, 0, a[1] * .85], [a[0] * .85, h[i], a[1] * .85], [b[0] * .85, h[(i + 1) % n], b[1] * .85], S); }
+    s.turned([[.9, .06], [0, .06]], 8, PART.dark); s.box(-1, .5, 0, .16, 1.7, .16, T); s.beam([.9, .1, 1.5], [2.1, .12, .4], .16, T); s.box(1.55, -.1, -.6, .45, .35, .4, S); s.box(1.2, -.12, -1.15, .35, .3, .3, S); }
+};
+export const hasRuin = name => !!FALLEN[name];
+export function fallen(name) { const s = new Shape(); FALLEN[name](s, chance(name.length * 7919 + name.charCodeAt(0))); return s.build(); }
 export const SHAPES = Object.keys(MAKE);

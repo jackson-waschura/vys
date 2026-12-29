@@ -203,6 +203,20 @@ def roads(out, minutes):
     return "roads: " + r.stdout.strip().splitlines()[-1].split(": ", 1)[1]
 
 
+def dyes(out):
+    """Which colour each people has on the map, chosen from who lived beside whom (tools/bake_dyes.mjs). Without node the viewer chooses, less well."""
+    node = shutil.which("node")
+    if not node or not (out / "peoples.json").is_file():
+        return "dyes: left to the viewer"
+    r = subprocess.run([node, str(ROOT / "tools/bake_dyes.mjs"), str(out)], capture_output=True, text=True)
+    if r.returncode:
+        return f"dyes: left to the viewer, {r.stderr.strip()[-300:]}"
+    m = json.loads((out / "manifest.json").read_text())
+    m["dyes"] = json.loads(r.stdout)
+    (out / "manifest.json").write_text(json.dumps(m, separators=(",", ":"), ensure_ascii=False))
+    return f"dyes: chosen for {len(m['dyes'])} peoples"
+
+
 # ---- the program -----------------------------------------------------------------------------------------------------------
 
 def bare(code):
@@ -364,6 +378,7 @@ def build(src, out, title="Kindling", frames=None, allow=False, bake=0):
         n = sum(p.is_file() for p in fresh.rglob("*"))
         m, sizes, merged = recording(src, fresh / "recording", MAX_FILES - n - 1, frames)
         said = roads(fresh / "recording", bake) if bake else "the roads are not written down"
+        dyed = dyes(fresh / "recording")
         sizes = {p.name: p.stat().st_size for p in sorted((fresh / "recording").iterdir())}
         absent = index(fresh, title, sizes)
         files, size, notes = check(fresh, allow)
@@ -376,7 +391,7 @@ def build(src, out, title="Kindling", frames=None, allow=False, bake=0):
     out.with_name(out.name + ".files.json").write_text(json.dumps(listing, indent=1))
     if absent:
         notes.append(f"not written yet, so left out: {', '.join(absent)}")
-    notes.append(said)
+    notes += [said, dyed]
     if merged > 1:
         notes.append(f"{merged} chunks were merged into each file to keep the count down")
     return dict(files=len(files), bytes=size, notes=notes, manifest=m)

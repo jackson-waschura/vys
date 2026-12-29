@@ -3,10 +3,10 @@
 // The band is the history as woven cloth: its height is the population (square root, so that small beginnings show),
 // its colours are the peoples in their own dye, measured from every frame in memory. Stitches under it are events, as
 // long as they mattered. The tape below shows the few years around now, season by season, for exact steps.
-import { h, icon, world, desk, clamp, count, drawMap, folkCss, pencil, isLive, calm } from './kit.js';
-import { RADIUS_KM } from '../grid.js';
+import { h, icon, world, desk, clamp, count, drawMap, folkCss, pencil, isLive, calm, townHere } from './kit.js';
+import { DYES } from '../dyes.js';
 
-const BINS = 16, PX = 12, TAPE = 28;                                  // hues told apart in the band; pixels per season on the tape
+const BINS = DYES, PX = 12, TAPE = 28;                                  // hues told apart in the band; pixels per season on the tape
 const TINT = ['#6f8a5c', '#c2a35a', '#a8643f', '#8fb0c6'];
 
 export function create(ctx) {
@@ -26,6 +26,8 @@ export function create(ctx) {
   right.append(live);
   ctx.ui.slot('top').append(when, right);
   ctx.topright = right;
+  // what stands on the right (a legend, a label) takes room from the date: then it says less, instead of breaking its lines
+  let tight = false; const rightIs = new ResizeObserver(() => { tight = right.offsetWidth > 0 && ctx.ui.root.clientWidth - right.offsetWidth < 330; }); rightIs.observe(right);
 
   // ---- panel buttons ----
   const ORDER = ['story', 'look', 'act', 'planet', 'view'], LABEL = { story: 'Story', look: 'Look', act: 'Act', planet: 'Planet', view: 'View' };
@@ -67,7 +69,7 @@ export function create(ctx) {
     s = new Float32Array(BINS); s.n = f.sites.n;
     let sum = 0;
     const T = f.sites, S = data.S;
-    for (let r = 0; r < T.n; r++) { const p = T.at(r, S.pop); s[Math.floor((T.at(r, S.folk) % 1 + 1) % 1 * BINS) % BINS] += p; sum += p; }
+    for (let r = 0; r < T.n; r++) { const p = T.at(r, S.pop); s[Math.round((T.at(r, S.folk) % 1 + 1) % 1 * BINS) % BINS] += p; sum += p; }
     if (sum) for (let k = 0; k < BINS; k++) s[k] /= sum;
     w.shares.set(f.i, s);
     return s;
@@ -90,7 +92,7 @@ export function create(ctx) {
       let u = base;
       for (let q = 0; q < BINS; q++) { at[q] = a ? a[1][q] + (b[1][q] - a[1][q]) * m : q ? 0 : 1; u -= at[q] * H; edge[q][i] = u; }
     }
-    const dyes = []; for (let q = 0; q < BINS; q++) { dyes.push(folkCss(ctx, (q + .5) / BINS)); if (q % 4 === 3) yield; }
+    const dyes = []; for (let q = 0; q < BINS; q++) { dyes.push(folkCss(ctx, q / BINS)); if (q % 4 === 3) yield; }
     const c = pencil(cloth, W, HH); let under = low;
     for (let q = 0; q < BINS; q++) {
       const e = edge[q];
@@ -208,13 +210,7 @@ export function create(ctx) {
   const lower = t => { let a = 0, b = order.length; while (a < b) { const m = a + b >> 1; clock.frameOfStep(order[m].step) <= t ? a = m + 1 : b = m; } return a; };
 
   /** From low down, the settlement in the picture and how many live there. The label of whoever is followed says it already. */
-  const heart = ctx.rig.focus.clone();
-  function here() {
-    const km = ctx.rig.height_km, f = km < 24 && !ctx.follow?.now ? w.frame() : null; if (!f) return null;
-    const S = data.S, p = ctx.rig.focus; let best = Math.cos((3 + km * .4) / RADIUS_KM), r0 = -1;
-    for (let r = 0; r < f.sites.n; r++) { if (!ctx.home(f.sites.at(r, S.uid), heart)) continue; const d = heart.dot(p); if (d > best) { best = d; r0 = r; } }
-    return r0 < 0 ? null : [w.site(f.sites.at(r0, S.uid)), f.sites.at(r0, S.pop)];
-  }
+  const here = () => { const km = ctx.rig.height_km, q = km < 24 && !ctx.follow?.now ? townHere(ctx, 3 + km * .4) : null; return q && [w.site(q.uid), q.pop]; };
 
   /** Next or previous event that mattered. */
   const jump = d => {
@@ -235,7 +231,7 @@ export function create(ctx) {
   };
   const redo = () => { order = data.events.slice().sort((a, b) => a.step - b.step); oi = lower(clock.t); sortEvents(); bandDirty = true; tapeT = -1; };
   const offs = [bus.on('clock', state), bus.on('desk', sync), bus.on('grow', () => { bandDirty = true; }), bus.on('loaded', () => { if (performance.now() - bandAt > 400) bandDirty = true; else late = true; }),
-    bus.on('data', ({ name }) => { if (name === 'events') redo(); }), bus.on('live', chip), bus.on('quality', () => { bandDirty = true; }),
+    bus.on('data', ({ name }) => { if (name === 'events') redo(); if (name === 'peoples') bandDirty = true; }), bus.on('live', chip), bus.on('quality', () => { bandDirty = true; }),
     bus.on('server', m => { if (m.status) { running = !m.status.paused; busy = m.status.busy; chip(); } })];
   let late = false, tick = 0, a = '', b = '', c0 = '', headX = -1;
   const ro = new ResizeObserver(measure); ro.observe(dock); ro.observe(weave);
@@ -255,8 +251,8 @@ export function create(ctx) {
         tick = now;
         captions(now, t);
         if ((bandDirty || (late && now - bandAt > 900)) && !drag) { late = bandDirty = false; bandAt = now; ctx.chore('band', drawBand); }
-        const step = clock.step, i = Math.round(t), pop = data.manifest.summary?.pop?.[i], q = w.season(step).text;
-        const A = `Year ${count(w.year(step))}`, B = q ? q[0].toUpperCase() + q.slice(1) : '', near = here(), C = near ? `${count(near[1])} at ${near[0]}, ${count(pop || 0)} in all` : pop === undefined ? '' : `${count(pop)} people`;
+        const step = clock.step, i = Math.round(t), pop = data.manifest.summary?.pop?.[i], sn = w.season(step), q = sn.text && (tight ? `northern ${sn.name}` : sn.text);
+        const A = `Year ${count(w.year(step))}`, B = q ? q[0].toUpperCase() + q.slice(1) : '', near = here(), C = near ? `${count(near[1])} at ${near[0]}${tight ? '' : `, ${count(pop || 0)} in all`}` : pop === undefined ? '' : `${count(pop)} people`;
         if (A !== a) y.textContent = a = A;
         if (B !== b) s1.textContent = b = B;
         if (C !== c0) s2.textContent = c0 = C;
@@ -265,6 +261,6 @@ export function create(ctx) {
       for (const p of extras) try { p.update(v, dt); } catch (e) { extras.splice(extras.indexOf(p), 1); console.error('a small panel stopped', e); }
     },
     resize: measure,
-    dispose() { offs.forEach(f => f()); ro.disconnect(); removeEventListener('keydown', keys); dock.remove(); when.remove(); right.remove(); extras.forEach(p => p.dispose?.()); D.dispose(); }
+    dispose() { offs.forEach(f => f()); ro.disconnect(); rightIs.disconnect(); removeEventListener('keydown', keys); dock.remove(); when.remove(); right.remove(); extras.forEach(p => p.dispose?.()); D.dispose(); }
   };
 }

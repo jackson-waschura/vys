@@ -63,13 +63,13 @@ export function create(ctx) {
     let title, text, hue = 0, to = -1;
     const step = clock.step;
     if (who.kind === 'person') {
-      const c = data.cast[who.id], r = w.personRow(who.id); title = w.person(who.id); hue = r ? r.get('folk') : c?.folk ?? 0;
+      const c = data.cast[who.id], r = w.personRow(who.id); title = w.person(who.id); at = r && w.siteRow(r.get('site_uid')); hue = at ? at.get('folk') : c?.folk ?? 0;
       if (c?.died_step != null && step >= c.died_step) { text = `Died in ${w.short(c.died_step).toLowerCase()}`; to = after(); }
       else if (c?.born_step != null && step < c.born_step) text = `Not yet born`;
       else if (r) { const job = JOB_WORDS[data.manifest.names.jobs[r.get('job')]]; text = `${job ? upper(job) : 'Lives'} at ${w.site(r.get('site_uid'))}`; }
       else text = seat >= 0 ? `Somewhere in ${w.site(seat)}` : 'Out of sight for now';
     } else {
-      const root = lead(); title = upper(who.p?.name || w.people(root, step)); hue = who.p?.folk ?? 0;
+      const root = lead(); title = upper(who.p?.name || w.people(root, step)); hue = data.dyes.of(root, step) ?? who.p?.folk ?? 0;
       text = who.p?.ended_step != null && step >= who.p.ended_step ? `Gone since ${w.short(who.p.ended_step).toLowerCase()}` : who.p && step < who.p.founded_step ? 'Not yet a people' : who.n ? `${plural(who.n, 'place')}, led by ${w.person(root)}` : 'Out of sight for now';
     }
     if (free) text = 'Tap to go back to them';

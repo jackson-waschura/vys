@@ -150,7 +150,8 @@ export class Site {
     const out = []; let px = ax, pz = az, left = false;               // left: a point that could not be reached was passed over
     for (let i = 1; i < r.length; i++) {
       const [x, z, up] = r[i], end = i === r.length - 1; if (!end && (len(x - px, z - pz) < .3 || walls.some(b => cuts(b, x, z, x, z, .32)))) continue; const y = up === undefined || up === null ? null : this.rise(up, x, z), deck = y !== null && (y - this.y(x, z) > .3 || this.bank(x, z) < .5);
-      const wet = deck || out.at(-1)?.[2] != null; if (!wet && !this.free(px, pz, x, z, walls)) { const o = this.round(px, pz, x, z, walls); if (o) out.push(...o); else if (end) return null; else { left = true; continue; } } else { if (wet && walls.some(b => cuts(b, px, pz, x, z, .1)) || wet && left && !this.dry(px, pz, x, z, 0)) return null; out.push([x, z, deck ? y : null]); } px = x; pz = z; left = false;
+      const wet = deck || out.at(-1)?.[2] != null; if (!wet && !this.free(px, pz, x, z, walls)) { let o = this.round(px, pz, x, z, walls); for (let k = out.length - 2; end && !o && k >= -1 && k > out.length - 9 && out[k + 1][2] === null; k--) { o = this.round(...(k < 0 ? [ax, az] : out[k]).slice(0, 2), x, z, walls); if (o) out.length = k + 1; }          // the last stretch of road led into a corner: leave it earlier
+        if (o) out.push(...o); else if (end) return null; else { left = true; continue; } } else { if (wet && walls.some(b => cuts(b, px, pz, x, z, .1)) || wet && left && !this.dry(px, pz, x, z, 0)) return null; out.push([x, z, deck ? y : null]); } px = x; pz = z; left = false;
     }
     return out;
   }

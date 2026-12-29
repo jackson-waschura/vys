@@ -51,7 +51,7 @@ export function drawTree(ctx, root, f, { width = 340, marked = -1, onpick } = {}
   }
   const order = [...t.seen].sort((p, q) => (t.rank.get(q) || 0) - (t.rank.get(p) || 0)), boxes = [];
   order.forEach((u, i) => {
-    const [a, b] = at(u), r = f.people.find(u), hue = r >= 0 ? f.people.at(r, P.folk) : 0, R = size(u), n = t.rank.get(u) || 0;
+    const [a, b] = at(u), r = f.people.find(u), seat = r >= 0 ? f.sites.find(f.people.at(r, P.site_uid)) : -1, hue = seat >= 0 ? f.sites.at(seat, ctx.data.S.folk) : r >= 0 ? f.people.at(r, P.folk) : 0, R = size(u), n = t.rank.get(u) || 0;
     const g = s('g', { role: 'button', tabindex: i < 24 ? 0 : -1, 'aria-label': `${w.person(u)}, ${plural(n, 'follower')}` },
       s('circle', { cx: a, cy: b, r: Math.max(R + 6, 14), fill: 'transparent' }), s('circle', { class: 'dot', cx: a, cy: b, r: R.toFixed(1), fill: r >= 0 ? folkCss(ctx, hue) : '#50677c', stroke: u === marked ? '#efe7d6' : '#182431', 'stroke-width': u === marked ? 3 : 1.5 }));
     const pick = () => onpick?.(u);

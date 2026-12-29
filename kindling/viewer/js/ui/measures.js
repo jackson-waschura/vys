@@ -1,6 +1,9 @@
 // The measures laid over the map as marks: how much machine power every town has, as a disc, and how much is carried on every road and sea way, as
 // a line. Coming near, the disc of a town opens into one for each of its machines: a pin that stands on the machine, beside it its power in figures. More is wider and in the next colour of the legend. The legend is made here too, of the same numbers, so it cannot say anything else.
 //
+// Colour and width go evenly from one step of the legend to the next: 55 kg looks like something between 30 and 100, not like 100. The figure for a place is what
+// the busiest way there carries, also what only passes through, for that is what the line shows. A line is never half transparent: it goes by growing thin.
+//
 // What counts as much depends on the planet: the scale ends at a round number just above the most there ever was in what has been read of the
 // recording, and goes down from there in five steps, each a third of the one before. The marks are ink on a map: pixels wide, on the true place.
 // A disc takes the place of the town's own spot. From far off all discs shrink together, and those in the legend with them, so that they do not hide the
@@ -15,41 +18,43 @@ import { M, RADIUS_KM, groundRadius } from '../grid.js';
 import { heatAt } from '../shaders/heat.js';
 import { conditions, sortOf } from '../machine/compile.js';
 import { Site, PLACE, wanted } from '../machine/site.js';
-import { h } from './kit.js';
+import { h, townHere } from './kit.js';
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), smooth = (a, b, x) => { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
 const hex = s => [1, 3, 5].map(i => parseInt(s.slice(i, i + 2), 16) / 255), STEPS = 5;
 export const MEASURES = {
   power: { title: 'Machine power', ink: ['#9a766a', '#bd6b30', '#e09a35', '#f3c754', '#fff0b8'], px: [6.6, 17.5], units: [[1000, 'MW', .1], [1, 'kW', 0]] },          // radius of the disc
-  goods: { title: 'Goods on the way', ink: ['#f4dba2', '#ecab58', '#d9713a', '#a93732', '#5c1430'], px: [2.2, 11], units: [[1, 't a week', .1], [.001, 'kg a week', 0]] }          // width of the line
+  goods: { title: 'Goods', ink: ['#f4dba2', '#ecab58', '#d9713a', '#a93732', '#5c1430'], px: [2.2, 11], units: [[1, 't a week', .1], [.001, 'kg a week', 0]] }          // width of the line
 };
 /** The top of the scale for the most there is: 1, 3, 10, 30 ... */
 export const topOf = most => { if (!(most > 0)) return 1; const e = Math.floor(Math.log10(most) + 1e-9), m = most / 10 ** e; return m <= 1.0001 ? 10 ** e : m <= 3 ? 3 * 10 ** e : 10 ** (e + 1); };
 /** The five values the legend shows, small to great. */
 export const stopsOf = top => { const e = Math.floor(Math.log10(top) + 1e-9), three = top / 10 ** e > 2; return Array.from({ length: STEPS }, (_, i) => { const k = STEPS - 1 - i, half = three ? k : k + 1; return three ? (k % 2 ? 10 ** (e - (k - 1) / 2) : 3 * 10 ** (e - k / 2)) : (k % 2 ? 3 * 10 ** (e - half / 2) : 10 ** (e - k / 2)); }); };
-/** Where a value stands on the scale, 0 at the least mark, 1 at the top; its colour is that of the nearest step. */
+/** Where a value stands on the scale, 0 at the least mark, 1 at the top; its colour lies as far between those of the steps. */
 export const placeOn = (v, top) => clamp(1 + Math.log10(Math.max(v, 1e-12) / top) / ((STEPS - 1) / 2), 0, 1);
-export const classOf = (v, top) => Math.round(placeOn(v, top) * (STEPS - 1));
+export const stepOf = (v, top) => placeOn(v, top) * (STEPS - 1);          // 0..4, where it stands between the steps
+export const inkOf = (kind, v, top) => { const k = stepOf(v, top), i = Math.min(STEPS - 2, Math.floor(k)), a = hex(MEASURES[kind].ink[i]), b = hex(MEASURES[kind].ink[i + 1]); return a.map((c, j) => c + (b[j] - c) * (k - i)); };
+const INKS = 'uniform vec3 uInk[5]; vec3 inkAt(float k) { int i = int(clamp(k, 0., 3.99)); return mix(uInk[i], uInk[i + 1], k - float(i)); }';
 const wide = (m, v, top) => m.px[0] + (m.px[1] - m.px[0]) * placeOn(v, top);
 /** A number for people: 3 kW, 300 W, 30 kg a week. all: the numbers that share one unit. */
 export function said(kind, v, all = [v]) { const U = MEASURES[kind].units, u = U.find(([k, , least]) => Math.min(...all) >= k * least * .9995), n = v / u[0]; return [n >= 100 ? Math.round(n).toLocaleString('en') : String(+n.toPrecision(2)), u[1]]; }
 
 const NEAR = .02 * M, INK = 'vec3(.145,.095,.11)', VIEW = `uniform vec2 uHalf; vec4 clip(vec3 rel) { return projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.); }`;
 /** A stretch of a line: a capsule, so that corners close by themselves. Drawn twice, first all the dark edges, then all the colour. */
-const LINE_VERT = `in vec4 aA, aB; in vec2 aC; uniform vec3 uRef, uEye; uniform float uEdge; ${VIEW} out vec2 vP; flat out vec3 vL; flat out vec4 vC; uniform vec3 uInk[5];
+const LINE_VERT = `in vec4 aA, aB; in vec2 aC; uniform vec3 uRef, uEye; uniform float uEdge, uShow; ${VIEW} ${INKS} out vec2 vP; flat out vec3 vL; flat out vec4 vC;
 void main() {
   vec3 a = aA.xyz + uRef, b = aB.xyz + uRef; vec4 p = clip(a), q = clip(b); float face = min(dot(normalize(uEye + a), -normalize(a)), dot(normalize(uEye + b), -normalize(b)));
   gl_Position = vec4(2., 2., 2., 1.); const float N = ${NEAR.toExponential(6)}; if (p.w < N && q.w < N || face <= .015) return;
   if (p.w < N) p = mix(p, q, (N - p.w) / (q.w - p.w)); if (q.w < N) q = mix(q, p, (N - q.w) / (p.w - q.w));                       // the part behind the eye
-  vec2 s = p.xy / p.w * uHalf, e = q.xy / q.w * uHalf, d = e - s; float l = length(d); vec2 t = l > 1e-4 ? d / l : vec2(1., 0.), n = vec2(-t.y, t.x); float h = aA.w * .5 + uEdge, w = h + 1.;
-  vec2 at = (position.x < .5 ? s - t * w : e + t * w) + n * position.y * w; vP = vec2(position.x < .5 ? -w : l + w, position.y * w); vL = vec3(l, h, 0.); vC = vec4(uEdge > 0. ? ${INK} : uInk[int(aC.x + .5)], aC.y * smoothstep(.015, .09, face)); gl_Position = vec4(at / uHalf, 0., 1.);
+  vec2 s = p.xy / p.w * uHalf, e = q.xy / q.w * uHalf, d = e - s; float l = length(d); vec2 t = l > 1e-4 ? d / l : vec2(1., 0.), n = vec2(-t.y, t.x); float k = uShow * aC.y * smoothstep(.015, .09, face), h = (aA.w * .5 + uEdge) * k, w = h + 1.;
+  vec2 at = (position.x < .5 ? s - t * w : e + t * w) + n * position.y * w; vP = vec2(position.x < .5 ? -w : l + w, position.y * w); vL = vec3(l, h, 0.); vC = vec4(uEdge > 0. ? ${INK} : inkAt(aC.x), min(1., 1.5 * h)); gl_Position = vec4(at / uHalf, 0., 1.);
 }`;
-const LINE_FRAG = `precision highp float; in vec2 vP; flat in vec3 vL; flat in vec4 vC; uniform float uShow;
-void main() { float r = length(vP - vec2(clamp(vP.x, 0., vL.x), 0.)), a = clamp(vL.y + .5 - r, 0., 1.) * vC.a * uShow; if (a < .004) discard; gl_FragColor = vec4(vC.rgb, a); }`;
+const LINE_FRAG = `precision highp float; in vec2 vP; flat in vec3 vL; flat in vec4 vC;
+void main() { float r = length(vP - vec2(clamp(vP.x, 0., vL.x), 0.)), a = clamp(vL.y + .5 - r, 0., 1.) * vC.a; if (a < .004) discard; gl_FragColor = vec4(vC.rgb, a); }`;
 /** A disc, standing on its place or lifted off it on a stem. aA: place from the eye, radius px; aC: step of the legend, strength, height of its middle over the place in px, how far it is open 0..1. */
-const DISC_VERT = `in vec4 aA, aC; uniform vec3 uEye; ${VIEW} out vec2 vP; flat out vec3 vR; flat out vec4 vC; uniform vec3 uInk[5];
+const DISC_VERT = `in vec4 aA, aC; uniform vec3 uEye; ${VIEW} ${INKS} out vec2 vP; flat out vec3 vR; flat out vec4 vC;
 void main() { vec4 p = clip(aA.xyz); float face = dot(normalize(uEye + aA.xyz), -normalize(aA.xyz)), pin = step(.5, aC.z); gl_Position = vec4(2., 2., 2., 1.); if (p.w < ${NEAR.toExponential(6)} || max(face, pin) <= .015) return; vR = vec3(aA.w, aC.z, aC.w); float R = aA.w + 2.5;
-  vP = vec2(position.x * R, position.y > 0. ? R : -max(R, aC.z + 3.)); vC = vec4(aC.x < -.5 ? vec3(.80,.76,.68) : uInk[int(aC.x + .5)], aC.y * max(smoothstep(.015, .09, face), pin)); gl_Position = vec4(p.xy / p.w + (vP + vec2(0., aC.z)) / uHalf, 0., 1.); }`;
+  vP = vec2(position.x * R, position.y > 0. ? R : -max(R, aC.z + 3.)); vC = vec4(aC.x < -.5 ? vec3(.80,.76,.68) : inkAt(aC.x), aC.y * max(smoothstep(.015, .09, face), pin)); gl_Position = vec4(p.xy / p.w + (vP + vec2(0., aC.z)) / uHalf, 0., 1.); }`;
 const DISC_FRAG = `precision highp float; in vec2 vP; flat in vec3 vR; flat in vec4 vC; uniform float uShow;
 void main() {
   float r = length(vP), R = vR.x, body = clamp(R + .5 - r, 0., 1.), rim = clamp(R + 1.8 - r, 0., 1.), hole = clamp(R - max(2.6, R * .28) + .5 - r, 0., 1.) * vR.z, line = clamp(R - max(2.6, R * .28) + 1.5 - r, 0., 1.) * vR.z - hole;
@@ -97,7 +102,7 @@ export function create(ctx) {
     for (const [key, w] of tons) { const q = R.pieces.get(key); if (q && w >= least('goods')) order.push([w, q]); } order.sort((a, b) => a[0] - b[0]);          // the greatest on top
     for (const [w, q] of order) {
       const l = q.line, c = l.mid, off = Math.hypot(c[0] - E.x, c[1] - E.y, c[2] - E.z); if ((c[0] * E.x + c[1] * E.y + c[2] * E.z) / eye < 1 / eye - .012 - l.r) continue;
-      const ix = l.points(Math.max(0, off - l.r) * pixel), p = l.p, W = wide(m, w, top.goods), k = classOf(w, top.goods), alive = Math.min(1, q.alive); lines.room(ix.length); let last = -1; const a = lines.a;
+      const ix = l.points(Math.max(0, off - l.r) * pixel), p = l.p, W = wide(m, w, top.goods), k = stepOf(w, top.goods), alive = Math.min(1, q.alive); lines.room(ix.length); let last = -1; const a = lines.a;
       for (let j = 0; j < ix.length; j++) {
         const i = ix[j]; if (l.worth[i] < Math.hypot(p[i * 3] - E.x, p[i * 3 + 1] - E.y, p[i * 3 + 2] - E.z) * pixel) continue;
         if (last >= 0) { const o = lines.n++ * 10; for (let d = 0; d < 3; d++) { a[o + d] = p[last * 3 + d] - ref[d]; a[o + 4 + d] = p[i * 3 + d] - ref[d]; } a[o + 3] = W; a[o + 7] = 0; a[o + 8] = k; a[o + 9] = alive; } last = i;
@@ -148,7 +153,7 @@ export function create(ctx) {
     }
     order.length = 0; for (let i = 0; i < nm; i++) { const p = marks[i]; order.push(p); for (let j = 0; j < i; j++) { const q = marks[j], in_ = p.R + q.R + 1 - Math.hypot(p.x - q.x, p.y - q.y); if (in_ > 0) { const o = smooth(0, .3, in_ / Math.min(p.R, q.R)) * Math.min(1, 1.4 * Math.min(p.a, q.a)); p.open = Math.max(p.open, o); q.open = Math.max(q.open, o); } } }
     order.sort((a, b) => b.R - a.R);                            // the small ones lie on the great ones
-    discs.n = 0; discs.room(nm); const a = discs.a; for (const m of order) { const o = discs.n++ * 8; a[o] = m.rel.x; a[o + 1] = m.rel.y; a[o + 2] = m.rel.z; a[o + 3] = m.R; a[o + 4] = m.tag && m.dim ? -1 : classOf(m.v, top.power); a[o + 5] = m.a; a[o + 6] = m.lift; a[o + 7] = m.open; } discs.done();
+    discs.n = 0; discs.room(nm); const a = discs.a; for (const m of order) { const o = discs.n++ * 8; a[o] = m.rel.x; a[o + 1] = m.rel.y; a[o + 2] = m.rel.z; a[o + 3] = m.R; a[o + 4] = m.tag && m.dim ? -1 : stepOf(m.v, top.power); a[o + 5] = m.a; a[o + 6] = m.lift; a[o + 7] = m.open; } discs.done();
     if (now - wroteAt > (still ? 0 : 160)) { wroteAt = now; write(); } for (const m of order) if (m.tag?.word) m.tag.word.style.transform = `translate(${(m.x + m.tag.dx).toFixed(1)}px, ${(m.y - 9).toFixed(1)}px)`;
     for (const [uid, y] of yards) if (!y.near) { for (const m of y.list) if (m.word) { m.word.remove(); m.word = null; } if (yards.size > 12) yards.delete(uid); }
   }
@@ -167,7 +172,7 @@ export function create(ctx) {
   // ---- for the legend and the exam ----------------------------------------------------------------------------------------------------
   const ax = new THREE.Vector3(), ay = new THREE.Vector3(), ROUND = [0, 1, 2, 3].map(i => Math.max(0, 1 - Math.abs(i * .4 - .42)) + Math.max(0, 1 - i * .4 - .42));
   const api = ctx.measure = {
-    heatAt: t => heatAt(t).map(v => v * 255), choose(o) { opts.overlay = o; ctx.bus.emit('measure', o); }, get tops() { return top; }, get size() { return scale; }, /** What the pins and their figures cover, for other words on the map: [left, top, right, bottom]. */ get covered() { return disc.visible ? taken.filter(q => q[4].tag) : none; },
+    heatAt: t => heatAt(t).map(v => v * 255), choose(o) { opts.overlay = o; ctx.bus.emit('measure', o); }, get tops() { return top; }, get size() { return edge.visible ? Math.max(.3, goods.uShow.value) : scale; }, ink: (k, v) => inkOf(k, v, top[k]).map(x => x * 255), /** What the pins and their figures cover, for other words on the map: [left, top, right, bottom]. */ get covered() { return disc.visible ? taken.filter(q => q[4].tag) : none; },
     /** The machines that have a mark of their own now: for the exam. */
     pins: () => marks.slice(0, nm).filter(m => m.tag).map(m => ({ name: m.tag.name, value: m.v, x: m.x, y: m.y, footY: m.y + m.lift, r: m.R, alpha: m.a * power.uShow.value, dir: m.tag.dir.toArray() })), discs: () => marks.slice(0, nm).filter(m => !m.tag).map(m => ({ value: m.v, x: m.x, y: m.y, r: m.R, open: m.open, alpha: m.a * power.uShow.value })),
     legend(k) { const m = MEASURES[k]; if (!m) return null; greatest(); const s = stopsOf(top[k]); return { title: m.title, unit: said(k, s[0], s)[1], marks: s.map((v, i) => ({ value: v, label: said(k, v, s)[0], css: m.ink[i], px: wide(m, v, top[k]) })) }; },
@@ -180,18 +185,20 @@ export function create(ctx) {
       for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) { const w = ROUND[Math.abs(i)] * ROUND[Math.abs(j)], q = foot.copy(f).addScaledVector(ax, i * .4 * c).addScaledVector(ay, j * .4 * c).normalize(), n = ctx.grid.locate(q.x, q.y, q.z); sum += w * (l[a[n]] * (1 - view.mix) + l[b[n]] * view.mix); all += w; }
       return { sea: ctx.surface.metres(f) < 0, value: sum / all };
     },
-    /** The town looked at, or the whole planet from far off: its power, or what goes through its gates. */
+    /** The town looked at, or the whole planet from far off: its power, or what the busiest way there carries. */
     here(k) {
-      if (!MEASURES[k] || !view.a) return null; const km = rig.dist * RADIUS_KM; census(); let near = Math.cos((2 + Math.min(km, 90) * .25) / RADIUS_KM), uid = -1; for (const q of ctx.flows?.towns || []) { const d = q.dir.dot(rig.focus); if (d > near) { near = d; uid = q.uid; } }
+      if (!MEASURES[k] || !view.a) return null; const km = rig.dist * RADIUS_KM; census(); const town = townHere(ctx, 2 + Math.min(km, 90) * .25), uid = town ? town.uid : -1;
       let sum = 0; if (uid < 0) { if (k === 'power') for (const v of kw.values()) sum += v; else ctx.roads?.each(p => { sum += p.go + p.back; }); return { uid: -1, value: sum }; }
-      if (k === 'power') sum = kw.get(uid) || 0; else ctx.roads?.each(p => { if (p.a === uid || p.b === uid) sum += p.go + p.back; }); return { uid, value: sum };
+      if (k === 'power') return { uid, value: kw.get(uid) || 0 }; const R = ctx.roads, d = town.dir, room = 400 * M;
+      for (const [key, w] of tons) { const l = R?.pieces.get(key)?.line; if (!l || w <= sum) continue; const m = l.mid, r = Math.hypot(...m), off = (a, b, c) => Math.hypot(a / r - d.x, b / r - d.y, c / r - d.z); if (off(m[0], m[1], m[2]) > l.r + room) continue; for (let i = 0; i < l.n; i++) if (off(l.p[i * 3], l.p[i * 3 + 1], l.p[i * 3 + 2]) < room) { sum = w; break; } }
+      return { uid, value: sum, road: true };
     }
   };
   let masked = false, off = null, gone = false, at = -1e9; import('../probe.js').then(({ Probe }) => { if (!gone) off = (ctx.probe ||= new Probe()).register('measures', { kinds: [], items() {}, mask(kind) { masked = kind !== null; group.visible = !masked; } }); });
   return {
     update(v, dt) {
       const o = Array.isArray(opts.overlay) ? opts.overlay : [opts.overlay], dist = rig.dist * RADIUS_KM, there = smooth(1.1, 2.6, dist), now = performance.now(); group.visible = !masked && !!view.a;
-      for (const k in show) show[k] = clamp(show[k] + (o.includes(k) ? 1 : -1) * (still ? 1 : dt * 4), 0, 1); power.uShow.value = show.power; goods.uShow.value = show.goods * there;
+      for (const k in show) show[k] = clamp(show[k] + (o.includes(k) ? 1 : -1) * (still ? 1 : dt * 4), 0, 1); power.uShow.value = show.power; goods.uShow.value = Math.sqrt(show.goods * there);          // how wide a line is of its full width
       edge.visible = core.visible = show.goods * there > .004 && !!ctx.roads; const dots = show.power > .004; if (!dots && disc.visible) { for (const q of ctx.flows?.towns || []) q.disc = 0; words.replaceChildren(); for (const y of yards.values()) for (const m of y.list) m.word = null; } disc.visible = dots; if (!view.a || !(show.power + show.goods)) return;
       if (now - at > 900) { at = now; greatest(); }
       common.uEye.value.copy(E); common.uHalf.value.set(view.w / 2, view.h / 2); if (disc.visible) dot(dt); else scale = 1;

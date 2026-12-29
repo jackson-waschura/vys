@@ -58,7 +58,7 @@ async function holes(B, R, { C }) {
   }
 }
 /** What a measure looks like: the colours in the picture must be those of its legend, more must look like more, and it must be there at all. */
-const LEGEND = `(() => { const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true }), l = [...document.querySelectorAll('.legend [data-c], .legend .scale span')]; return l.map(e => { c.fillStyle = getComputedStyle(e).getPropertyValue('--c').trim(); c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3); }); })()`;
+const LEGEND = `(() => { const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true }), l = [...document.querySelectorAll('.legend [data-c], .legend .scale span')]; const L = l.map(e => { c.fillStyle = getComputedStyle(e).getPropertyValue('--c').trim(); c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3); }); return document.querySelector('.legend .sizes') ? L.flatMap((a, i) => i ? [.25, .5, .75, 1].map(t => a.map((v, k) => L[i - 1][k] + (v - L[i - 1][k]) * t)) : [a]) : L; })()`;          // sizes and lines have every colour between two steps
 const choose = async (B, o) => { await B.page.evaluate(async o => { const { ctx } = window.__kindling; if (ctx.measure) return ctx.measure.choose(o); const by = (q, t) => [...document.querySelectorAll(q)].find(b => b.textContent === t), wait = () => new Promise(r => setTimeout(r, 60)); by('.dock nav button', 'View').click(); await wait(); by('.chip', { heat: 'Temperature', goods: 'Goods moving', power: 'Machines at work', null: 'Cloth only' }[o]).click(); await wait(); by('.dock nav button', 'View').click(); }, o); await beats(B, 6); await B.call('settle'); await beats(B, 2); };
 async function measures(B, R, { C, save }) {
   const pics = [];
@@ -87,6 +87,6 @@ async function heat(B, R, { C, save }) {
   const at = await B.page.evaluate(() => { window.__kindling.ctx.measure?.choose('heat'); const l = [...document.querySelectorAll('.legend [data-at]')].map(e => { const r = e.getBoundingClientRect(); return [+e.dataset.at, (r.left + r.right) / 2]; }); return l; });
   if (at.length > 2) { const k = (at[at.length - 1][1] - at[0][1]) / (at[at.length - 1][0] - at[0][0]); R.add(C.F('the scale is even', 0, Math.max(...at.map(([v, x]) => Math.abs(x - at[0][1] - (v - at[0][0]) * k))), 2, 'px', `${at.length} marks from ${at[0][0]} to ${at[at.length - 1][0]}`), 'temperature'); } else R.add(C.F('the scale is even', 0, 99, 2, 'px', 'the scale has blocks of any width'), 'temperature');
 }
-module.exports = { screen, beats, jobs: [
+module.exports = { LEGEND, screen, beats, jobs: [
   { name: 'cards', query: PANELS, run: phone(cards) }, { name: 'tape', query: PANELS, run: phone(tape) }, { name: 'holes', query: PANELS, run: phone(holes) }, { name: 'measures', query: PANELS, run: phone(measures) }, { name: 'heat', query: PANELS, run: phone(heat) }
 ] };

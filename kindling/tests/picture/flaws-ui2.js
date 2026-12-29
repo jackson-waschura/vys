@@ -1,7 +1,6 @@
 // Flaws found by eye in what is laid over the map: machines without a mark of their own, an event shown where nothing is, a map of water that
 // looks like the sea, a road that ends at nothing, a legend that cannot be seen. Picked up by tools/picture_exam.js.
-const { screen, beats } = require('./flaws-ui.js'), PANELS = { bare: null };
-const LEGEND = `(() => { const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true }); return [...document.querySelectorAll('.legend [data-c], .legend .scale span')].map(e => { c.fillStyle = getComputedStyle(e).getPropertyValue('--c').trim(); c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3); }); })()`;
+const { screen, beats, LEGEND } = require('./flaws-ui.js'), PANELS = { bare: null };
 const off = (a, o, c) => Math.hypot(a[o] - c[0], a[o + 1] - c[1], a[o + 2] - c[2]), wait = (B, ms) => B.page.waitForTimeout(ms);
 const lum = ([r, g, b]) => { const f = v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; return .2126 * f(r) + .7152 * f(g) + .0722 * f(b); }, contrast = (a, b) => (Math.max(lum(a), lum(b)) + .05) / (Math.min(lum(a), lum(b)) + .05);
 const phone = run => async (B, R, T) => { await B.page.setViewportSize({ width: 412, height: 915 }); await wait(B, 150); for (let i = 0; i < 3; i++) await B.page.evaluate(() => document.querySelector('.pane [aria-label^="Close"]')?.click()); await beats(B, 3); await run(B, R, T); };

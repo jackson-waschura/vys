@@ -145,6 +145,14 @@ const FALL = ['#b8452f', '#d98a3d', '#dcb14c', '#7f9a5a', '#3f8f86', '#3d6d9c', 
 /** Colour of a people, the same as on the cloth when the globe layer is there. */
 export const folkCss = (ctx, hue) => (ctx.app?.cloth?.folkCss || ctx.globe?.folkCss || (x => FALL[Math.floor((((x % 1) + 1) % 1) * 8)]))(hue);
 
+/** The town that the middle of the picture belongs to: near it (km), and itself in the free part of the screen, or right underfoot. Null when there is none, so
+ *  that nothing speaks of a place one cannot see. */
+export function townHere(ctx, reach) {
+  const { rig, view } = ctx, f = rig.focus, i = rig.inset, own = Math.cos(.35 / RADIUS_KM); let near = Math.cos(reach / RADIUS_KM), best = null;
+  for (const q of ctx.flows?.towns || []) { const d = q.dir.dot(f); if (d <= near || q.pop < .5) continue; if (d < own && !(q.seen && q.x > i.left + 4 && q.x < view.w - i.right - 4 && q.y > i.top + 4 && q.y < view.h - i.bottom - 4)) continue; near = d; best = q; }
+  return best;
+}
+
 // ---- the world in words ---------------------------------------------------------------------------------------------------
 
 const worlds = new WeakMap();
@@ -152,16 +160,10 @@ export const world = ctx => worlds.get(ctx) || worlds.set(ctx, new Words(ctx)).g
 
 class Words {
   constructor(ctx) {
-    this.ctx = ctx; this.d = ctx.data; this.peoples = {}; this.version = 0;
+    this.ctx = ctx; this.d = ctx.data; this.peoples = ctx.data.peoples || {}; this.version = 0;
     this.shares = new Map();
-    ctx.bus.on('data', ({ name }) => { this.version++; this.cache = null; if (name === 'events' || name === 'cast') this.readPeoples(); });
+    ctx.bus.on('data', ({ name }) => { this.version++; this.cache = null; if (name === 'peoples') { this.peoples = this.d.peoples; this.shares.clear(); } });
     ctx.bus.on('seek', () => { if (this.trip) this.trip.until = 0; });
-    this.readPeoples();
-  }
-  readPeoples() {
-    if (this.reading || this.d.manifest.peoples === null) return;
-    this.reading = true;
-    this.d.json('peoples.json').then(p => { this.peoples = p; this.version++; }, () => {}).finally(() => { this.reading = false; });
   }
   kind(e) { return typeof e.kind === 'number' ? this.d.manifest.names.events[e.kind] : e.kind; }
   theme(e) { return themeOf[this.kind(e)] || 'people'; }
@@ -293,7 +295,7 @@ export function spark(ctx, points, { label, format = amount, color = 'var(--ink)
 export const meter = (label, x, text, cls = '') => h('div.meter' + (cls ? '.' + cls : ''), h('span', label), h('span.v', text), h('i', { style: `--x:${clamp(x, 0, 1).toFixed(3)}` }));
 
 // The whole planet as a small flat map: relief as cloth, peoples as dye. Used by the time preview.
-const maps = new WeakMap();
+const maps = new WeakMap(), NODYE = [0, 0, 0];
 /** In small steps, for ctx.chore: a generator that has drawn the frame when it is done. */
 export function* drawMap(ctx, canvas, frame, W = 144, H = 72) {
   const { grid, data } = ctx;
@@ -317,11 +319,13 @@ export function* drawMap(ctx, canvas, frame, W = 144, H = 72) {
     }
     m.land = L.key;
   }
-  const o = m.img.data, ppl = frame.field('people'), folk = frame.field('folk'), snow = frame.field('snow'), cache = m.dye ||= {};
+  // whoever lives nearest has dyed the cell
+  const o = m.img.data, ppl = frame.field('people'), snow = frame.field('snow'), cache = {}, T = frame.sites, S = data.S, X = grid.xyz, whose = new Map();
+  const dyeAt = c => { let best = -2, r0 = -1; for (let r = 0; r < T.n; r++) { const k = T.at(r, S.cell) * 3, d = X[k] * X[c * 3] + X[k + 1] * X[c * 3 + 1] + X[k + 2] * X[c * 3 + 2]; if (d > best) { best = d; r0 = r; } } const hue = r0 < 0 ? 0 : T.at(r0, S.folk); return cache[hue] ||= rgb(folkCss(ctx, hue)); };
   for (let p = 0; p < W * H; p++) {
     if (p % 1500 === 1499) yield;
     const c = m.cell[p], q = p * 4, a = ppl ? Math.min(1, ppl[c] / 120) : 0, w = snow && snow[c] > 90 ? .55 : 0;
-    const hue = folk ? folk[c] >> 3 : 0, dye = cache[hue] ||= rgb(folkCss(ctx, hue / 32));
+    let dye = NODYE; if (a > .01 && !(dye = whose.get(c))) whose.set(c, dye = dyeAt(c));
     for (let i = 0; i < 3; i++) { const b = m.base[p * 3 + i]; o[q + i] = (b + (235 - b) * w) * (1 - a) + dye[i] * a; }
     o[q + 3] = 255;
   }

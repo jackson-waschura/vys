@@ -15,6 +15,8 @@
 //   data.busiest     {goods, road: greatest byte of these fields, trade: t/week from one town to another, version} in all frames
 //                    seen so far; the files that hold moments from all of time come first, so it settles in the first seconds
 //   data.epoch       grows when history was rewritten and frames known by their number are no longer the same
+//   data.peoples, data.dyes   the peoples of the history, and which dye each has: dyes.js. `folk` of a town in frame.sites is that dye; what was recorded is
+//                    in frame.sites.kin[row]. Told on the bus as 'data' {name: 'peoples'}
 //   data.events, data.designs, data.cast, data.sites, data.why, data.mats   (empty until loaded; bus 'data' {name})
 //   data.eventById / designById: Map
 //
@@ -26,6 +28,7 @@
 // While files arrive: bus 'progress' {got, need, what}: bytes so far, bytes the first picture needs (0 when not known).
 import { load, inflate } from './worker.js';
 import { Grid } from './grid.js';
+import { Dyes } from './dyes.js';
 
 const MB = 1 << 20;
 
@@ -64,6 +67,7 @@ export class Data {
     this.bus = bus;
     this.budget = (opts.memoryMB || defaultBudget()) * MB;
     this.events = []; this.designs = []; this.cast = {}; this.sites = {}; this.why = {}; this.mats = [];
+    this.peoples = {}; this.dyes = new Dyes();
     this.eventById = new Map(); this.designById = new Map();
     this.manifest = null;
     this.stats = { loaded: 0, evicted: 0, failed: 0, bytes: 0, lastMs: 0 };
@@ -94,12 +98,12 @@ export class Data {
     this.apply(m);
     this.live = live || m.live === true;
     frame = Math.min(m.n_frames - 1, Math.max(0, frame || 0));
-    const land = this.landIndex(frame), first = this.loadLand(land);
+    const land = this.landIndex(frame), first = this.loadLand(land), told = Promise.race([this.teach(), new Promise(ok => setTimeout(ok, 5000))]);          // a small file, wanted before the first town is painted
     this.firstNeeds = [m.land[land].path, m.chunks[Math.floor(frame / this.perChunk)]];
     // the first picture gets the line to itself: names and stories come right after it
     const later = () => { off?.(); clearTimeout(slow); if (!this.closed && !this.sided) { this.sided = true; this.coarse(); } };
     const off = this.bus?.on('loaded', later), slow = setTimeout(later, off ? 6000 : 0);
-    this.focus(frame, 1, 0);
+    await told; this.focus(frame, 1, 0);
     await first;
     if (this.live) this.connect();
     return m;
@@ -129,6 +133,11 @@ export class Data {
     const v = await r.json();
     this.count(name, this.sizes[name] || 0);
     return v;
+  }
+  /** Read which peoples there are, and give each its dye. */
+  async teach() {
+    if (this.manifest.peoples === null) return; let p; try { p = await this.json(this.manifest.peoples || 'peoples.json'); } catch { return; } if (this.closed) return;
+    this.peoples = p; if (this.dyes.learn(p, this.manifest.dyes)) { for (const f of this.keys.values()) this.dyes.dress(f); for (const c of this.chunks.values()) for (const f of c.frames) this.dyes.dress(f); } this.bus?.emit('data', { name: 'peoples' });
   }
   /** The bytes of a file beside the manifest, unpacked. */
   async file(name) {
@@ -174,8 +183,8 @@ export class Data {
     if (S.l0 !== undefined) for (let r = 0; r < d.sites.length; r += stride) for (let i = 0; i < 6; i++) if (d.sites[r + S.l0 + i * 2] >= 0) trade = Math.max(trade, d.sites[r + S.t0 + i * 2]);
     // small rises are let pass: every step means painting the roads anew
     if (goods > B.goods + 5 || road > B.road * 1.15 || trade > B.trade * 1.15) { B.goods = Math.max(B.goods, goods); B.road = Math.max(B.road, road); B.trade = Math.max(B.trade, trade); B.version++; }
-    return d.at.map((o, j) => new Frame(this, number(j), d.fields.subarray(o, o + FC), new Table(d.sites, m.site_fields.length, d.siteAt[j], d.siteAt[j + 1]),
-      new Table(d.people, m.person_fields.length, d.personAt[j], d.personAt[j + 1])));
+    return d.at.map((o, j) => this.dyes.dress(new Frame(this, number(j), d.fields.subarray(o, o + FC), new Table(d.sites, m.site_fields.length, d.siteAt[j], d.siteAt[j + 1]),
+      new Table(d.people, m.person_fields.length, d.personAt[j], d.personAt[j + 1]))));
   }
 
   /** The side files. Each lands on its own; a missing one is noted, not fatal. */
@@ -342,7 +351,7 @@ export class Data {
   keep(k, f) {
     if (!f || this.keys.has(k) || this.keyBytes >= this.budget / 4) return;
     const t = f.sites, p = f.people;
-    this.keys.set(k, new Frame(this, f.i, f.raw.slice(), new Table(t.rows.slice(), t.stride, 0, t.n), new Table(p.rows.slice(), p.stride, 0, p.n)));
+    const g = new Frame(this, f.i, f.raw.slice(), new Table(t.rows.slice(), t.stride, 0, t.n), new Table(p.rows.slice(), p.stride, 0, p.n)); g.sites.kin = t.kin?.slice(); this.keys.set(k, g);
     this.keyBytes += f.raw.byteLength;
   }
 
@@ -528,7 +537,7 @@ export class Data {
         if (c && c.frames.length < Math.min(this.perChunk, m.n_frames - k * this.perChunk)) c.stale = true;
         this.replan = true;
         this.bus.emit('grow', { n: m.n_frames });
-        await this.side(this.sim ? ['events', 'designs', 'cast', 'sites'] : ['events', 'designs', 'cast', 'sites', 'why']);
+        await this.teach(); await this.side(this.sim ? ['events', 'designs', 'cast', 'sites'] : ['events', 'designs', 'cast', 'sites', 'why']);
       } catch (e) { console.info('live refresh failed', e.message); }
       this.refreshing = null;
     }, this.sim ? 1600 : 1000);
@@ -560,7 +569,7 @@ export class Data {
     this.startWorkers();
     this.apply(m);
     this.connected = true;
-    const first = this.loadLand(0);
+    const first = this.loadLand(0); await this.teach();
     this.side(['events', 'designs', 'cast', 'sites']);
     this.focus(0, 1, 0);
     await first;

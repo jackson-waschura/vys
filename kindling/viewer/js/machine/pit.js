@@ -47,7 +47,7 @@ export function dock(d, ground, detail = 1) {
       for (let j = 0; j < rowsN; j++) { const f = j / rowsN, g = (j + 1) / rowsN, Y = (e, t) => foot + (e[2] - foot) * t; k.seed = hash(i >> 1, j) * 9; const o = .012 * ((j + (i >> 1)) & 1), X0 = p[0] + nx * o, Q0 = p[1] + nq * o, X1 = r[0] + nx * o, Q1 = r[1] + nq * o; face([at(X0, Y(p, f), Q0), at(X1, Y(r, f), Q1), at(X1, Y(r, g) - .012, Q1), at(X0, Y(p, g) - .012, Q0)], N, [[.1, p[3]], [.1, r[3]], [.1 + (g - f) * (hi - foot), r[3]], [.1 + (g - f) * (hi - foot), p[3]]]); }
     }
     if (stone) {                                                                                          // boulders along its foot and up to the grass
-      k.mat = X.ash; const N = Math.ceil(L / .55); for (let i = 0; i < N; i++) for (let j = 0; j < 4; j++) { const t = (i + hash(i, j, 5) * .8) / N, x = a[0] + (b[0] - a[0]) * t, q = a[1] + (b[1] - a[1]) * t, g = ground(x, q * s), y = level - .25 + (g + .05 - level + .25) * (j / 3) - .1 * hash(i, j), r = .2 + .2 * hash(i, j, 2); if (g < level + .12 && j) continue; k.seed = i * .41 + j; k.push().at(at(x + nx * .02, y, q + nq * .02), [0, 1, 0], [nq, 0, -nx * s]).lump(r * 1.25, r * .75, r * .7, .3, 7, 4).pop(); }
+      k.mat = X.ash; const N = Math.ceil(L / .55); for (let i = 0; i < N; i++) for (let j = 0; j < 4; j++) { const t = (i + hash(i, j, 5) * .8) / N, x = a[0] + (b[0] - a[0]) * t, q = a[1] + (b[1] - a[1]) * t, g = ground(x, q * s), y = level - .25 + (g + .05 - level + .25) * (j / 3) - .1 * hash(i, j), r = .2 + .2 * hash(i, j, 2); if (g < level + .12 && j || q > edge + .1) continue; k.seed = i * .41 + j; k.push().at(at(x + nx * .02, y, q + nq * .02), [0, 1, 0], [nq, 0, -nx * s]).lump(r * 1.25, r * .75, r * .7, .3, 7, 4).pop(); }
     } else for (let i = 0; i <= Math.round(L / 1.9); i++) {
       const t = Math.min(1, i * 1.9 / L), x = a[0] + (b[0] - a[0]) * t + nx * .06, q = a[1] + (b[1] - a[1]) * t + nq * .06, g = ground(x, q * s); k.mat = X.log; k.seed = i * .7; k.hose([at(x, foot, q), at(x, g + .16, q)], .085, 8);
     }
@@ -70,19 +70,19 @@ export function dock(d, ground, detail = 1) {
   // a ladder up the back wall
   { const x = xe - .8, g = ground(x, -back * s) + .75; k.mat = X.log; k.seed = 2; for (const o of [-.23, .23]) k.hose([at(x + o, 0, -back + .55), at(x + o, g, -back + .14)], .035, 6); k.mat = X.peg; const n = Math.max(2, Math.floor((g - .3) / .3)); for (let i = 1; i <= n; i++) { const t = i / (n + .8); k.hose([at(x - .25, g * t, -back + .55 - .41 * t), at(x + .25, g * t, -back + .55 - .41 * t)], .022, 5); } }
   // light: the deeper in a corner, the darker
-  k.bakeShade((x, y, z) => { const q = z * s, g = Math.min(ground(Math.min(xe, Math.max(xs, x)), z) - y, 3); if (g <= 0) return 0; const a = Math.min(q + back, Math.min(x - xs, xe - x) + (q > qa ? (q - qa) / (out - qa) * flare : 0)); return Math.min(1, Math.max(0, .42 * Math.exp(-Math.max(0, a) * 1.1) * Math.min(1, g) + .06 * g)); });
+  k.bakeShade((x, y, z) => { const q = z * s, under = q > qa && y < level - .1 ? .34 : 0, g = Math.min(ground(Math.min(xe, Math.max(xs, x)), z) - y, 3); if (g <= 0) return under; const a = Math.min(q + back, Math.min(x - xs, xe - x) + (q > qa ? (q - qa) / (out - qa) * flare : 0)); return Math.min(1, Math.max(0, .42 * Math.exp(-Math.max(0, a) * 1.1) * Math.min(1, g) + .06 * g + under)); });          // what lies under water is dark
   return k.done();
 }
 /** A lip of earth on the walls of a dock. From farther off the ground is drawn coarser and may lie above their tops: between the two one would see the sky under
  *  the planet. `fit` raises the lip to the ground as it is drawn, and returns whether anything changed. ground: as for `dock`. */
-export function lip(d, ground) {
+export function lip(d, ground) {          // in the mouth it stays under the water, or it is a brown bar across it
   const k = new Kit(1), { s, xs, xe, back, qa, out, flare } = d, C = [[xe + flare, out], [xe, qa], [xe, -back], [xs, -back], [xs, qa], [xs - flare, out], [xe + flare, out]]; k.mat = X.earth; k.seed = 0;
   for (let c = 1; c < C.length; c++) {
     const a = C[c - 1], b = C[c], L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.ceil(L / 1.2)), nx = (b[1] - a[1]) / L, nz = -(b[0] - a[0]) / L * s;
     for (let i = 0; i < n; i++) { const v = [[i, 0], [i + 1, 0], [i + 1, 1], [i, 1]].map(([j, up]) => { const x = a[0] + (b[0] - a[0]) * j / n, z = (a[1] + (b[1] - a[1]) * j / n) * s; return k.v(x, ground(x, z) + up, z, nx, 0, nz, j * L / n, up, 0, 0); }); k.quad(...v); }
   }
   const m = k.done(), low = new Float32Array(m.n); for (let i = 0; i < m.n; i++) low[i] = ground(m.pos[i * 3], m.pos[i * 3 + 2]);
-  m.fit = drawn => { let changed = false; for (let i = 0; i < m.n; i++) { const o = i * 3, y = i % 4 < 2 ? low[i] - .02 : low[i] + Math.min(6, Math.max(0, (drawn(m.pos[o], m.pos[o + 2]) || low[i]) - low[i] + .12)); if (Math.abs(m.pos[o + 1] - y) > .02) { m.pos[o + 1] = y; changed = true; } } return changed; };
+  m.fit = drawn => { let changed = false; for (let i = 0; i < m.n; i++) { const o = i * 3, h = i % 4 < 2 ? low[i] - .02 : low[i] + Math.min(6, Math.max(0, (drawn(m.pos[o], m.pos[o + 2]) || low[i]) - low[i] + .12)), top = d.level + d.grade * (m.pos[o] - (xs + xe) / 2) - .1, y = i % 4 > 1 && m.pos[o + 2] * s > d.edge + .05 ? Math.min(h, Math.max(top, low[i] - .02)) : h; if (Math.abs(m.pos[o + 1] - y) > .02) { m.pos[o + 1] = y; changed = true; } } return changed; };
   return m;
 }
 /** Heights between the points of such a grid. */
