@@ -439,7 +439,7 @@ Nobody else draws ground, sea, lakes, rivers, banks or shores, or cuts a hole in
   ```
 - Squares are about as fine as 3 px. Within 1 km that is centimetres off `height`; from 10 km up it may be some metres: there use `up`, or lay things on the ground with the ground cloth.
 - Draw order: ground 0 (writes depth), rivers 1 (see-through, they write no depth: piers and posts show through), then flows' roads 1.5 and the rest. Nothing of mine is pulled towards the eye by more than .1 m + .1 % of the distance.
-- *What lies on the ground* is read at a true size and never by the height of the eye. Grass, scrub, waves and closed woods are two small pictures that repeat (`bakeFine`), laid turned over each other from 7 m to 300 km; between 0.9 and 8 m
+- *What lies on the ground* is read at a true size and never by the height of the eye. Grass, scrub, waves and closed woods are two small pictures that repeat (`bakeFine`), laid turned over each other; woods are a plain cloth above some 9 m a pixel (nothing between a tree and a wood is lit like a crown); from 5.6 down to 0.9 m
   a pixel the globe draws the very trees of `land/wood.js` from above (`crowns`), so the region finds them where they were. `winter(d)` gives snow, sea ice, mean height and warmth smoothed over some ten kilometres: snow goes by it and by height
   and slope, not by the cell. The colours of the peoples begin at the towns' true seats; they are ink on the map (a line, a thin wash along it), laid on after the light and gone below some 15 km. Near a shore slopes are told by the land alone.
 - *Who has the byte of the snow already* takes its amount by `snowLog(data)` (globe-common.js) and lays it on with smoothstep(.10, .32): roads, carts, machines, trees, roofs. No other thresholds anywhere.

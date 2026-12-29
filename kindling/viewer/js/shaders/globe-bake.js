@@ -75,11 +75,10 @@ export const RIM = .30;                                            // where on t
 const DYE_FRAG = `${FIELD_GLSL}${NOISE_GLSL}${DYE_GLSL}${TEXEL}
 uniform sampler2D uNet;
 void main() {
-  vec3 d = faceDir(uFace, texelAB()); float cell = 1.5708 / uN, f = 1. / cell; vec3 t1 = normalize(cross(d, abs(d.z) < .8 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))), t2 = cross(d, t1);
-  vec3 w = noise(d * f * .8 + 5.).xyz * .5 + noise(d * f * 2.3).xyz * .3 + noise(d * f * 5.9 + 3.).xyz * .16;
-  vec2 uv = vUV + vec2(dot(w, t1), dot(w, t2)) * cell / 1.5708 * .28; vec4 own = textureLod(uNet, uv, 0.); float s = own.b * 2.;
-  float here = max(landUV(faceUV(d)).r, 0.), round0 = 0.; for (int i = 0; i < 4; i++) { float a = float(i) * 1.5708 + .4; round0 += max(landUV(faceUV(normalize(d + (t1 * cos(a) + t2 * sin(a)) * cell * .9))).r, 0.); }
-  s *= clamp(1. - (here - round0 * .25) * .0008, .6, 1.3) * (1. + noise(d * f * 9. + w * 2.).w * .16);
+  // The line is an even one: it swings a little over tens of kilometres, and nothing in it is as small as a cell of the recording or a point of this picture. Hooks, steps and saw teeth say nothing
+  vec3 d = faceDir(uFace, texelAB()), t1 = normalize(cross(d, abs(d.z) < .8 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))), t2 = cross(d, t1), w = noise(d * 9. + 5.).xyz * .022 + noise(d * 21.).xyz * .0075;
+  vec3 e = normalize(d + t1 * w.x + t2 * w.y), C = faceDir(uFace, vec2(0.)), t = faceDir(uFace, vec2(.2, 0.)), U = normalize(t - C * dot(t, C)); vec2 ab = atan(vec2(dot(e, U), dot(e, cross(C, U))) / dot(e, C)) * 1.2732395447;
+  vec4 own = textureLod(uNet, ((ab + 1.) * .5 * (uRes - ${2 * PAD}.) + ${PAD}.) / uRes, 0.); float s = own.b * 2. + max(0., own.a * 2. - .42) * .9;          // what lies between the towns of a people is theirs too: no holes there
   float h = atan(own.g / max(own.b, 1e-4) * 2. - 1., own.r / max(own.b, 1e-4) * 2. - 1.) / 6.2831853;
   gl_FragColor = vec4(folkDye(h), s / (.75 + s));
 }`;
@@ -127,7 +126,7 @@ export class DyeBake {
       float a = atan(vAcross.y, vAcross.x), r = length(vAcross) * (1.04 + .09 * sin(a * 2. + vW.z) + .06 * sin(a * 3. - vW.z * 3.) + .03 * sin(a * 7. + vW.z * 5.));
       float s = clamp(1. - r, 0., 1.); s = s * s * (3. - 2. * s);
       gl_FragColor = vec4(0., s * vW.y, s * vW.x, 0.); }`));
-    this.landScene = new THREE.Scene(); this.landScene.add(line(geo, BLOB_VERT, `in vec3 vW; in vec2 vAcross; void main() { float r = dot(vAcross, vAcross); if (r > 1.) discard; float w = exp(-r * 3.2) * (1. - r) * vW.z * .5, a = vW.x * 6.2831853; gl_FragColor = vec4((cos(a) * .5 + .5) * w, (sin(a) * .5 + .5) * w, w, 0.); }`, THREE.AddEquation));
+    this.landScene = new THREE.Scene(); this.landScene.add(line(geo, BLOB_VERT, `in vec3 vW; in vec2 vAcross; void main() { float r = dot(vAcross, vAcross); if (r > 1.) discard; float far = r * r, q = r * 2.56, w = q < 1. ? exp(-q * 3.2) * (1. - q) * vW.z * .5 : 0., a = vW.x * 6.2831853, z = exp(-r * 2.4) * (1. - r) * (1. - r) * vW.z * .25; gl_FragColor = vec4((cos(a) * .5 + .5) * w, (sin(a) * .5 + .5) * w, w, z); }`, THREE.AddEquation));
     this.lut = null; this.tick = 0; this.work = null;
   }
 
@@ -142,7 +141,7 @@ export class DyeBake {
       const s = land?.seat(places.get(Math.round(T.at(r, uid)))), d = s ? s.dir : xyz, e = s ? 0 : c * 3; b[o] = d[e]; b[o + 1] = d[e + 1]; b[o + 2] = d[e + 2];
       const big = Math.min(1, Math.log10(1 + pop) / 3.6);
       b[o + 6] = Math.max(.16 + .62 * big * big, (7.5 + 5 * big * big) / grid.cell_km);      // even the first camp must show from space
-      b[o + 3] = T.at(r, S.folk); b[o + 4] = (15 + 17 * big) / 300; b[o + 5] = .55 + .45 * big;
+      b[o + 3] = T.at(r, S.folk); b[o + 4] = (15 + 17 * big) / 300 * 1.6; b[o + 5] = .55 + .45 * big;
       b[o + 7] = .3 + .7 * big; b[o + 8] = pw > 0 ? Math.min(1, Math.max(0, Math.log(pw / POWER.lo) / Math.log(POWER.hi / POWER.lo))) : 0; b[o + 9] = c % 63;
     }
     this.towns.instanceCount = n; this.townBuf.clearUpdateRanges(); this.townBuf.addUpdateRange(0, Math.max(1, n) * 10); this.townBuf.needsUpdate = true;
@@ -243,19 +242,21 @@ export function bakeFine(baker, renderer) {
 const CLOUD_FRAG = `${GRID_GLSL.replace(/^/, 'uniform float uN;')}${TEXEL}
 vec3 grad(ivec3 i) { uint h = uint(i.x) * 0x27d4eb2du ^ (uint(i.y) + 0x165667b1u) * 0x9e3779b1u ^ (uint(i.z) + 0x3c6ef372u) * 0x85ebca6bu; h = (h ^ (h >> 15)) * 0x2c1b3c6du; h = (h ^ (h >> 12)) * 0x297a2d39u; h ^= h >> 15; float z = float(h & 65535u) / 32767.5 - 1., a = float(h >> 16) / 65535. * 6.2831853, r = sqrt(max(0., 1. - z * z)); return vec3(r * cos(a), r * sin(a), z); }
 /** xyz: slope, w: height, about -1..1 */
-vec4 gn(vec3 p) {
+vec4 gn1(vec3 p) {
   ivec3 i = ivec3(floor(p)); vec3 f = fract(p), u = f * f * f * (f * (f * 6. - 15.) + 10.), du = 30. * f * f * (f * (f - 2.) + 1.); vec4 o = vec4(0.);
   for (int c = 0; c < 8; c++) { ivec3 k = ivec3(c & 1, c >> 1 & 1, c >> 2); vec3 g = grad(i + k), e = vec3(k), s = mix(1. - u, u, e), ds = du * (e * 2. - 1.); float v = dot(g, f - e); o += vec4(g * (s.x * s.y * s.z) + v * ds * vec3(s.y * s.z, s.x * s.z, s.x * s.y), v * s.x * s.y * s.z); }
-  return o * vec4(vec3(.55), 1.55);
+  return o;
 }
-const mat3 ASKEW = mat3(.36,.48,-.8, -.8,.6,0., .48,.64,.6);
+const mat3 ASKEW = mat3(.36,.48,-.8, -.8,.6,0., .48,.64,.6), ASLANT = mat3(.6533,.2706,.7071, -.5,.8528,.1352, -.5665,-.4437,.6945);
+/** Two such nets laid through each other at a slant: in one alone every cloud as large as a mesh of it had the mesh's corners and straight sides. */
+vec4 gn(vec3 p) { vec4 a = gn1(p), b = gn1(ASLANT * p * 1.09 + 11.3); return (a + vec4(b.xyz * ASLANT, b.w)) * .72 * vec4(vec3(.55), 1.55); }
 void main() {
   vec3 d = faceDir(uFace, texelAB()), p = ASKEW * d * 2.7;
-  vec3 w = gn(p * .8 + 2.3).xyz + .5 * (gn(p * 1.9 + 5.1).xyz * ASKEW); p += cross(ASKEW * d, w) * .85;                      // curled round a few slow eddies
-  p += cross(ASKEW * d, gn(p * 2.7).xyz) * .22; float v = 0., a = .55; vec3 q = p;
-  for (int i = 0; i < 7; i++) { vec4 n = gn(q + float(i) * 3.7); v += n.w * a; q = ASKEW * (q * 2.03 + cross(d, n.xyz) * .12) + 1.7; a *= .54; }
+  vec3 w = gn(p * .8 + 2.3).xyz + .5 * (gn(p * 1.9 + 5.1).xyz * ASKEW); p += cross(ASKEW * d, w) * .45;                      // curled round a few slow eddies; not by more, or it is folded into sheets with straight hems
+  p += cross(ASKEW * d, gn(p * 2.7).xyz) * .20; float v = 0., a = .44; vec3 q = p;
+  for (int i = 0; i < 7; i++) { if (2.7 * pow(2.03, float(i)) * 1.57 > uRes * .4) break; vec4 n = gn(q + float(i) * 3.7); v += n.w * a; q = ASKEW * (q * 2.03 + cross(d, n.xyz) * .12) + 1.7; a *= .62; }
   vec3 along = normalize(cross(vec3(0., 0., 1.), d) + 1e-4); vec3 c = ASKEW * (d * 9. + w * 1.4); float comb = gn(vec3(dot(c, along) * .5, c.yz * 1.7)).w * .6 + gn(c * 3.1).w * .4;          // carded wool
-  gl_FragColor = vec4(clamp(.5 + v * .54 + comb * .09, 0., 1.), clamp(.5 + .5 * comb, 0., 1.), clamp(.5 + gn(d * 3. + 8.).w, 0., 1.), 1.);
+  gl_FragColor = vec4(clamp(.492 + v * .62 + comb * .09, 0., 1.), clamp(.5 + .5 * comb, 0., 1.), clamp(.5 + gn(d * 3. + 8.).w, 0., 1.), 1.);
 }`;
 
 export function bakeClouds(baker, noise, res, n) {

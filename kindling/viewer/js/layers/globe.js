@@ -55,11 +55,11 @@ export async function create(ctx) {
   const water = new THREE.Mesh(run, new THREE.ShaderMaterial({ uniforms: U, vertexShader: WATER_VERT, fragmentShader: WATER_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide })); water.frustumCulled = false; water.renderOrder = 1; water.name = 'rivers'; water.visible = false; scene.add(water);
 
   const pair = [null, null], stats = { patches: 0, triangles: 0, terrainMs: 0, dyeBakes: 0, dyeSize: 0, rivers: 0, waiting: 0, kept: 0 };                  // pair: the two dye sets on screen
-  let tier = null, dye = null;
+  let tier = null, dye = null, finer = null;                       // finer: a larger dye that is still being painted; the old one stays on the cloth until it is done, or all colours went out for half a second whenever the page took a step up
   function build(q) {
     const T = TIER[q]; if (T === tier) return; tier = T; U.uDetail.value = T.detail; const d = Math.min(limit, T.dye);
     // going down a step keeps the baked textures: a slow device must not pay for being slow
-    if (!dye || dye.res < d) { dye?.dispose(); dye = new DyeBake(baker, ctx, sh.uniforms.uNoise, d); pair[0] = pair[1] = null; U.uDyeRes.value = stats.dyeSize = d; U.uHaveDye.value = 0; }
+    if (dye && Math.max(dye.res, finer?.res || 0) >= d) return; const n = new DyeBake(baker, ctx, sh.uniforms.uNoise, d); finer?.dispose(); finer = null; if (pair[0]) finer = n; else { dye?.dispose(); dye = n; U.uDyeRes.value = stats.dyeSize = d; }
   }
 
   // ---- which squares ------------------------------------------------------------------------------------------------
@@ -93,6 +93,7 @@ export async function create(ctx) {
   function soak(dt) {
     // close to the ground, while years are pulled past by hand, the cloth keeps the dye it has until time stands still again
     const hold = ctx.app.headSpeed > 2 && !ctx.clock.playing && pair[0] && rig.dist < 25 / 300;
+    if (finer && !hold) { finer.step(view.a, view.b, ctx.opts.quality < 2 ? 2 : 6); if (view.a && view.b && finer.has(view.a) && finer.has(view.b)) { dye.dispose(); dye = finer; finer = null; pair[0] = dye.has(view.a); pair[1] = dye.has(view.b); mix = view.mix; U.uDyeRes.value = stats.dyeSize = dye.res; } }
     if (!hold) dye.step(view.a, view.b, ctx.opts.quality < 2 ? 3 : 6);
     if (!hold && view.next && dye.has(view.a) && dye.has(view.b)) dye.step(view.b, view.next, 1);          // the one after, a face a picture
     const a = dye.has(view.a), b = dye.has(view.b);
@@ -137,7 +138,7 @@ export async function create(ctx) {
     else w.w = ids[1] ? Math.min(1, w.w + step) : 0;
   }
 
-  const offs = [ctx.bus.on('quality', q => build(q)), ctx.bus.on('data', e => { if (e.name === 'sites') { dye?.anew(); squares.rerank(); } }), source.on(() => dye?.anew())];
+  const offs = [ctx.bus.on('quality', q => build(q)), ctx.bus.on('data', e => { if (e.name === 'sites') { dye?.anew(); finer?.anew(); squares.rerank(); } }), source.on(() => { dye?.anew(); finer?.anew(); })];
   ctx.globe = { legend, folkColor: sh.folkColor, folkCss: sh.folkCss, stats, up: (x, y, z) => squares.up(x, y, z), get version() { return squares.version; }, squares,
     /** Time, in recording frames, that the dye on screen shows. */
     debugDye: () => pair[0]?.frame && pair[1]?.frame ? pair[0].frame.i + (pair[1].frame.i - pair[0].frame.i) * U.uDyeMix.value : null };
@@ -172,9 +173,9 @@ export async function create(ctx) {
     },
     /** Screenshots wait for the ground and for the dye of the frame on show. */
     warm() { return dye.sets.flatMap(s => [s.dye, s.net].map(t => [() => renderer.initRenderTarget(t)])); },
-    ready() { return source.settled && squares.calm && !!view.a && !!dye.has(view.a) && !!dye.has(view.b) && dye.has(view.a).face >= 6 && dye.has(view.b).face >= 6 && pair[0] === dye.has(view.a); },
+    ready() { return !finer && source.settled && squares.calm && !!view.a && !!dye.has(view.a) && !!dye.has(view.b) && dye.has(view.a).face >= 6 && dye.has(view.b).face >= 6 && pair[0] === dye.has(view.a); },
     dispose() {
-      offs.forEach(f => f()); offProbe(); squares.dispose(); scene.remove(mesh, water); net.dispose(); run.dispose(); mat.dispose(); water.material.dispose(); dye.dispose(); cover.dispose(); for (const t of Object.values(fineCloth)) t.dispose(); baker.dispose();
+      offs.forEach(f => f()); offProbe(); squares.dispose(); scene.remove(mesh, water); net.dispose(); run.dispose(); mat.dispose(); water.material.dispose(); dye.dispose(); finer?.dispose(); cover.dispose(); for (const t of Object.values(fineCloth)) t.dispose(); baker.dispose();
       if (ctx.globe?.stats === stats) ctx.globe = null;
     }
   };

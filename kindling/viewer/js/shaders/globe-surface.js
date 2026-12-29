@@ -10,7 +10,7 @@ import { TREES } from '../land/wood.js';
 import { HEAT, WET } from './heat.js';
 import { SEASON_GLSL } from './season.js';
 
-const f = x => x.toExponential(8);
+const f = x => x.toExponential(8), METRE = Math.PI / 2 / 2 ** 19 / M;          // METRE: one step of the net on a face
 
 /** One row of the table for every square drawn; see `row` in layers/squares.js. All places are relative to the eye. */
 const ROW = `precision highp float; precision highp int; precision highp sampler2DArray;
@@ -58,7 +58,7 @@ vec3 warmth(float nl) { return mix(vec3(1.), mix(vec3(1.09,.90,.70), vec3(1.), s
 vec3 starlight(vec3 col, float lit) { return mix(vec3(dot(col, vec3(.3, .55, .15))), col, .50) * mix(vec3(.300,.365,.510), vec3(.320,.385,.540), smoothstep(2., 60., uEyeH)) * (.34 + .84 * clamp(lit, 0., 1.6)) + vec3(.008,.012,.024); }
 vec3 air(vec3 c, float dist, float ndv, float nl) {
   float day = smoothstep(-.10, .20, nl); vec3 skyC = mix(vec3(.93,.60,.42), mix(vec3(.63,.76,.83), vec3(.80,.79,.74), uAir.w * .5), smoothstep(-.02, .38, nl));
-  float rim = pow(1. - ndv, 3.4) * .62 * min(1.3, uAir.x), haze = 1. - exp(-dist * ${f(300)} / (430. / uAir.x) * smoothstep(400., 8., uEyeH) * (.35 + 1.7 * (1. - ndv)));
+  float rim = pow(1. - ndv, 3.4) * .62 * min(1.3, uAir.x), haze = 1. - exp(-dist * ${f(300)} / (430. / uAir.x) * smoothstep(400., 8., uEyeH) * (.10 + 1.95 * (1. - ndv)));
   return mix(c, skyC * day + vec3(.035,.050,.085) * (1. - day), sat(max(rim, haze)) * (1. - uOver.y * .45) * smoothstep(-.22, .12, nl + .05));
 }
 /** What a measuring overlay does to the land: it stays the same land, paler and nearly grey, so that a measure can be laid over it in colour. */
@@ -84,15 +84,36 @@ const mat3 TURN = mat3(.36,.48,-.8, -.8,.6,0., .48,.64,.6);                     
 float mpp;                                // metres on the ground under one pixel
 /** Noise in waves of L metres, gone where they are finer than some pixels. xyz slope, w height. */
 vec4 wave(vec3 at, float L) { float g = smoothstep(L * .55, L * .20, mpp); return g > 0. ? noise(at / L) * g : vec4(0.); }
+/** How the fine pictures lie on the ground. The net of a face of the cube is squeezed towards the edges of the face and runs otherwise on the next one, so that a seam could be seen there, and near a
+ *  corner all grass leaned. So there are three sorts of nets, flat ones all three: on the faces, across the edges and over the corners. Each picture passes from one to the other over half its own width, some 40 km from any edge. */
+struct Net { vec2 near_, wide; mat2 ways; };          // metres along two ways, from vHere (exact, starts anew every 1024 m) and from the middle of the planet (some centimetres out); those ways as seen from the tangents of the face
+Net gEdge, gCorner; float gOnEdge = -1e9, gOnCorner = -1e9;          // metres inside the land of the net across the edge, of the one over the corner
+void nets(vec3 d, vec3 at, vec3 T1, vec3 T2) {
+  vec3 a = abs(d), s = vec3(d.x < 0. ? -1. : 1., d.y < 0. ? -1. : 1., d.z < 0. ? -1. : 1.); float hi = max(a.x, max(a.y, a.z)), lo = min(a.x, min(a.y, a.z)), mid = a.x + a.y + a.z - hi - lo;
+  gOnEdge = (.13 - (hi - mid) * .7071) * ${f(1 / M)}; gOnCorner = (.20 - length(a - .57735)) * ${f(1 / M)};
+  if (gOnEdge > -6e3) { vec3 u = a.x == lo ? vec3(1., 0., 0.) : a.y == lo ? vec3(0., 1., 0.) : vec3(0., 0., 1.), v = a.x == lo ? vec3(0., -s.y, s.z) : a.y == lo ? vec3(-s.x, 0., s.z) : vec3(-s.x, s.y, 0.);
+    gEdge = Net(vec2(dot(vHere, u), dot(vHere, v) * 5. / 7.), vec2(dot(at, u), dot(at, v) * .7071), mat2(dot(u, T1), dot(u, T2), dot(v, T1) * .7071, dot(v, T2) * .7071)); }
+  if (gOnCorner > -6e3) { vec3 u = vec3(s.x, -s.y, 0.), v = vec3(s.x, s.y, -2. * s.z);
+    gCorner = Net(vec2(dot(vHere, u) * 5., dot(vHere, v) * 3.) / 7., vec2(dot(at, u) * .7071, dot(at, v) * .40825), mat2(dot(u, T1) * .7071, dot(u, T2) * .7071, dot(v, T1) * .40825, dot(v, T2) * .40825)); }
+}
+float gLevel = 0., gFlat = 0.;          // how coarse a pixel is on the net and in metres, on its logarithm: once for all of them, for reads that work it out by themselves cost a phone three times as much
+vec4 laid(sampler2D t, Net N, vec2 move, float a, float b, float n, float mean) {
+  float l = length(vec2(a, b)), size = n * ${f(METRE)} / l; bool wide = size > 130.;
+  if (!wide) { float S = ${f(1024 / 7)}; if (size > 60.) { a = b = 1.; size = S * .70711; } else size = l < 1.5 ? S / floor(S / size + .5) : S / l; }          // as whole numbers go into 1024 m / 7, or it would not fit where vHere starts anew
+  mat2 m = mat2(a, -b, b, a) / length(vec2(a, b)); vec4 c = textureLod(t, m * ((wide ? N.wide : N.near_) + move * ${f(METRE)} * N.ways) / size, gFlat - log2(size) + 9.);
+  return vec4(c.r - mean, N.ways * ((c.gb - .5) * m), c.a);
+}
 /** One of the two fine pictures, laid turned by the whole numbers a, b so that its repeats fall on none of the others'. n: its size in steps of the net (0.9 m) times the length of (a, b).
- *  rgba: height above the mean, slope along the net, the second picture above nothing. */
-float gRim = 0.;            // metres to the edge of the face of the cube: there each of these pictures fades out over a fiftieth of its size, for on the next face it lies otherwise
-float gLevel = 0.;          // how coarse a pixel is on the net, on its logarithm: once for all of them, for reads that work it out by themselves cost a phone three times as much
-vec4 fine(sampler2D t, vec2 g, float a, float b, float n, float mean) {
-  mat2 m = mat2(a, -b, b, a) / n; vec4 c = textureLod(t, m * g, gLevel + log2(length(vec2(a, b)) / n * 512.)); float l = length(vec2(a, b)), k = smoothstep(0., .02, gRim * l / n); vec2 s = (c.gb - .5) * mat2(a, -b, b, a) / l; return vec4((c.r - mean) * k, s * k, mix(.35, c.a, k));
+ *  rgba: height above the mean, slope along the tangents of the face, the second picture above nothing. */
+vec4 fine(sampler2D t, vec2 g, vec2 move, float a, float b, float n, float mean) {
+  float l = length(vec2(a, b)), soft_ = min(n * ${f(METRE / 2)} / l, 5e3), c = smoothstep(-soft_, soft_, gOnCorner), e = smoothstep(-soft_, soft_, gOnEdge) * (1. - c), k = 1. - c - e; vec4 o = vec4(0.);
+  if (k > .002) { mat2 m = mat2(a, -b, b, a) / n; vec4 q = textureLod(t, m * (g + move), gLevel + log2(l / n * 512.)); o += k * vec4(q.r - mean, (q.gb - .5) * mat2(a, -b, b, a) / l, q.a); }
+  if (e > .002) o += e * laid(t, gEdge, move, a, b, n, mean);
+  if (c > .002) o += c * laid(t, gCorner, move, a, b, n, mean);
+  return vec4(o.xyz / sqrt(k * k + e * e + c * c), o.w);
 }
 /** Waves: two such pictures, turned otherwise and of other sizes, in patches (by: a noise about as wide as they are), or one sees them repeat like a woven net. */
-vec4 swell(vec2 g, float a, float b, float n, float by) { float k = smoothstep(-.22, .22, by); vec4 p = fine(uWave, g, a, b, n, vMean.z), q = fine(uWave, g + 977., a * .77 + b * .42, b * .77 - a * .42, n * 1.13, vMean.z); return mix(p, q, k) / sqrt(k * k + (1. - k) * (1. - k)); }
+vec4 swell(vec2 g, vec2 move, float a, float b, float n, float by) { float k = smoothstep(-.22, .22, by); vec4 p = fine(uWave, g, move, a, b, n, vMean.z), q = fine(uWave, g, move + 977., a * .77 + b * .42, b * .77 - a * .42, n * 1.13, vMean.z); return mix(p, q, k) / sqrt(k * k + (1. - k) * (1. - k)); }
 uint chance(ivec2 i, int k) { uint h = uint(i.x) * 0x27d4eb2du ^ (uint(i.y) + 0x165667b1u) * 0x9e3779b1u ^ (uint(k) + 0x3c6ef372u) * 0x85ebca6bu; h = (h ^ (h >> 15)) * 0x2c1b3c6du; h = (h ^ (h >> 12)) * 0x297a2d39u; return h ^ (h >> 15); }
 float roll(ivec2 i, int k) { return float(chance(i, k)) / 4294967296.; }          // hash in land/noise.js
 /** The trees themselves from above, by the rule of land/wood.js: a tree at each place of the net whose chance is below the cover. x: in a crown, y: how much of it is lit, z: a number of its own, w: in a shadow. */
@@ -124,29 +145,30 @@ void main() {
 
   // ---- the recording. Read a little off to the side, or the net of cells would show
   float cell = 1.5708 / uN;
-  vec3 wob = noise(d / cell * .8 + 2.).xyz * .34 + noise(d / cell * 2.3).xyz * .17 + noise(d / cell * 6.1 + 7.).xyz * .07; vec3 fd = normalize(d + wob * cell), fuv = faceUV(fd);
+  vec3 wob = noise(d / cell * .8 + 2.).xyz * .34 + noise(d / cell * 2.3).xyz * .17 + noise(d / cell * 6.1 + 7.).xyz * .07; vec3 sway = noise(d / cell * .23 + 3.).xyz * 1.1 + noise(d / cell * .52 + 6.).xyz * .55;          // sway: over many cells, or the rows of them show from orbit wherever a climate changes along one
+  wob += sway * .6; vec3 fd = normalize(d + wob * cell), fuv = faceUV(fd);
   vec4 F0 = tuned0(fieldUV(0, fuv)), F1 = fieldUV(1, fuv), F2 = tuned2(fieldUV(2, fuv));
-  vec4 cold = winter(normalize(d + wob * cell * .9)); float temp = mix(uTemp.x, uTemp.y, F0.r), moist = F0.a, dirt = F1.b, ash = F1.a;
+  vec4 cold = winter(normalize(d + (wob + sway * .5) * cell * .9)); float temp = mix(uTemp.x, uTemp.y, F0.r), moist = F0.a, dirt = F1.b, ash = F1.a;
   float damp = moist + (valley - .25) * .22 * smoothstep(320., 20., mpp) - bend * .10 * far_ + (big + mid) * .10;                    // water gathers in the valleys, ridges dry out
   float cool = temp - max(h - 900., 0.) * .004, away = h - cold.b;                                 // away: higher or lower than the country round about, whose weather it is that was recorded
   vec3 lamp = lampDir(d); vec2 lampT = vec2(dot(lamp, T1), dot(lamp, T2)); lampT /= max(length(lampT), .2);
   // far out the lie of the land is told by its great shapes, with the ribs of the slopes only as a grain on them
-  float orbit = smoothstep(60., 280., mpp); vec3 great = vec3(0.);
-  if (orbit > 0.) {          // read a little aside, never along the rows of the cells, or their rows would show as bands
+  float orbit = smoothstep(60., 280., mpp), range_ = smoothstep(9., 70., mpp); vec3 great = vec3(0.);
+  if (range_ > 0.) {          // read a little aside, never along the rows of the cells, or their rows would show as bands
     float e = cell * .8; vec3 o = normalize(d + wob * cell * .8), at[4] = vec3[4](normalize(o + T1 * e), normalize(o - T1 * e), normalize(o + T2 * e), normalize(o - T2 * e)); vec4 a; for (int i = 0; i < 4; i++) a[i] = winter(at[i]).b;          // the smoothed height: in that of the cells themselves every row is a crease
-    great = (T1 * (a.x - a.y) + T2 * (a.z - a.w)) * ${f(1 / (2 / M))} / e; }
+    great = (T1 * (a.x - a.y) + T2 * (a.z - a.w)) * ${f(1 / (2 / M))} / e; great /= 1. + length(great) * 5. * orbit; }          // from afar no range so dark that it could be the shadow of a cloud
 
   // ---- grass, bushes and tree tops, crisp from the ground up to some thirty kilometres: pictures of a true size laid over each other, each gone where it is finer than a pixel
   vec2 n1 = vNet.xy, n2 = vAB * ${f(2 ** 18)}; vec4 gA = vec4(0.), gB = gA, gC = gA, gD = gA, gE = gA;
-  gRim = (1. - max(abs(vAB.x), abs(vAB.y))) * ${f(2 ** 18)};
-  { float x = length(dFdx(n1)), y = length(dFdy(n1)); gLevel = log2(max(sqrt(x * y), max(x, y) * .5)) - .25; }          // seen aslant a little sharper than safe
+  nets(d, at, T1, T2);
+  { float x = length(dFdx(n1)), y = length(dFdy(n1)); gLevel = log2(max(sqrt(x * y), max(x, y) * .5)) - .25; x = length(dFdx(vRel)); y = length(dFdy(vRel)); gFlat = log2(max(sqrt(x * y), max(x, y) * .5) * ${f(1 / M)}) - .25; }          // seen aslant a little sharper than safe
   if (ground > 0.) {
     float lies = smoothstep(.75, .30, steep);                                                        // laid on a wall from above they would run down it like combed hair
-    if (mpp < .22) gA = fine(uTurf, n1, 1., 0., 8., vMean.x) * lies * smoothstep(.22, .10, mpp);
-    if (mpp < .8) gB = fine(uTurf, n1, 3., 4., 128., vMean.x) * lies * smoothstep(.8, .4, mpp);
-    if (mpp < 3.2) gC = fine(uTurf, n1, 4., -3., 512., vMean.x) * lies * smoothstep(3.2, 1.6, mpp);
-    if (mpp > .2 && mpp < 16.) gD = fine(uTurf, n2, 12., 5., 6656., vMean.x) * lies * smoothstep(16., 8., mpp) * smoothstep(.2, .5, mpp);
-    if (mpp > .4 && mpp < 64.) gE = fine(uTurf, n2, 5., -12., 29900., vMean.x) * smoothstep(64., 32., mpp) * smoothstep(.4, 1., mpp);
+    if (mpp < .22) gA = fine(uTurf, n1, vec2(0.), 1., 0., 8., vMean.x) * lies * smoothstep(.22, .10, mpp);
+    if (mpp < .8) gB = fine(uTurf, n1, vec2(0.), 3., 4., 128., vMean.x) * lies * smoothstep(.8, .4, mpp);
+    if (mpp < 3.2) gC = fine(uTurf, n1, vec2(0.), 4., -3., 512., vMean.x) * lies * smoothstep(3.2, 1.6, mpp);
+    if (mpp > .2 && mpp < 16.) gD = fine(uTurf, n2, vec2(0.), 12., 5., 6656., vMean.x) * lies * smoothstep(16., 8., mpp) * smoothstep(.2, .5, mpp);
+    if (mpp > .4 && mpp < 64.) gE = fine(uTurf, n2, vec2(0.), 5., -12., 29900., vMean.x) * smoothstep(64., 32., mpp) * smoothstep(.4, 1., mpp);
   }
 
   // ---- silk
@@ -165,7 +187,7 @@ void main() {
   col *= 1. + (big * .05 + mid * .09 + small * .05) + bend * .06 * far_;
 
   // ---- woods: the very groves whose trees stand there (land/wood.js). The recorded share as it is, not frayed, because the trees ask for it so
-  float forest = fieldUV(1, faceUV(d)).r, wood = woodCover(forest, vWood.x, vWood.y) * ground;
+  float forest = fieldUV(1, faceUV(d)).r, wood = woodCover(forest, vWood.x, vWood.y) * ground, stand = wood;          // stand: the share exactly as the trees have it
   // the colour is the mean of the trees one finds there (leafOf and needles in shaders/region.js), with the shade between them: broad ones, and needle trees where it is cold all the year
   float spruce = smoothstep(.2, .8, abs(d.z) * 1.25 + h / 3800. - .36 + w2.w * .35 + w3.w * .25), lush_ = smoothstep(16., 26., temp) * smoothstep(.45, .8, damp);
   vec3 broad = mix(vec3(.345,.420,.262), vec3(.395,.440,.270), sat(.45 + big * .7 + mid * .5)); broad = mix(broad, vec3(.245,.375,.245), lush_ * .6); broad = mix(broad, vec3(.440,.450,.285), smoothstep(.42, .12, damp) * .5);
@@ -174,20 +196,19 @@ void main() {
   vec3 leaf = mix(broad, needle, spruce);
   // a wood does not end at a line: bushes stand before it, along the brooks and singly on good ground
   float leafy = smoothstep(.10, .45, damp) * smoothstep(-6., 4., temp), hem = sat(woodCover(forest, vWood.x - .62, vWood.y) - wood) * ground, bushy = sat(hem * .75 + smoothstep(.75, 1.1, valley) * .16 * smoothstep(120., 20., mpp) + .05 + .10 * smoothstep(.1, .6, w3.w + w4.w * .5)) * leafy * (1. - rock * .6) * ground;
-  float bush = 0., under = 0.; { float k = smoothstep(16., 8., mpp), lim = 1. - bushy * 1.15; if (k > 0. && bushy > .01 && mpp > .7) { vec4 q = fine(uTurf, n2 + lampT * 5., 12., 5., 6656., vMean.x); bush = smoothstep(lim * .62, lim * .62 + .16, gD.a / max(k, .01)); under = sat(smoothstep(lim * .62, lim * .62 + .16, q.a) - bush) * k; } bush = mix(bushy * .42, bush, k); float low = smoothstep(.7, 2.2, mpp); bush = mix(bushy * .30, bush, low); under *= low; }          // close up bushes are things that stand there, not spots on the ground
-  col = mix(col, leaf * (1.12 + .35 * (gD.a - .3) + w4.w * .12), bush * .82 * (1. - wood)); col *= 1. - under * .30 * (1. - wood);
-  // tops: tree by tree where one can be told from the next, and those are the trees one then finds there; before that as a closed cloth of crowns, and clumps of them
-  float single = uDetail > 0 ? smoothstep(8., 4.5, mpp) * smoothstep(.9, 1.6, mpp) : 0., tops = 0., lean = 0., clump = 0.;
-  if (wood > .01 && mpp < 90. && mpp > 1.) {
-    vec4 a = vec4(0.), b = a; if (mpp < 14.) { a = fine(uWave, n2, 5., 12., 6656., vMean.z); b = fine(uWave, n2 + lampT * 4., 5., 12., 6656., vMean.z); float k = smoothstep(14., 6., mpp); k *= smoothstep(1., 1.6, mpp); tops = (a.a - vMean.w) * k; lean = (a.a - b.a) * k; }
-    vec4 c = fine(uWave, n2, 12., -5., 39000., vMean.z), e = fine(uWave, n2 + lampT * 22., 12., -5., 39000., vMean.z); float k = smoothstep(90., 40., mpp) * smoothstep(1., 1.6, mpp); k *= mix(.35, 1., smoothstep(4., 18., mpp)); clump = (c.a - vMean.w) * k; lean += (c.a - e.a) * k * .8;
-    wood = mix(wood, smoothstep(.14, .86, wood + (tops * .8 + clump * .9) * .8), smoothstep(90., 30., mpp) * smoothstep(1.2, 3.5, mpp));                    // its edge is made of trees, and none is ruled with a knife
-  }
+  float bush = 0., under = 0., turned = 0.; { float k = smoothstep(7., 3.5, mpp), lim = 1. - bushy * 1.15; if (k > 0. && bushy > .01 && mpp > .7) { vec4 q = fine(uTurf, n2, lampT * 5., 12., 5., 6656., vMean.x); bush = smoothstep(lim * .62, lim * .62 + .16, gD.a / max(k, .01)); under = sat(smoothstep(lim * .62, lim * .62 + .16, q.a) - bush) * k; turned = (gD.a / max(k, .01) - q.a) * k; } bush = mix(bushy * .42, bush, k); float low = smoothstep(.7, 2.2, mpp); bush = mix(bushy * .30, bush, low); under *= low; }          // close up bushes are things that stand there, not spots on the ground
+  col = mix(col, leaf * (1.0 + clamp(turned, -.35, .35) * 1.1 + w4.w * .12), bush * .82 * (1. - wood)); col *= 1. - under * .30 * (1. - wood);
+  // tops: tree by tree where one can be told from the next, and those are the trees one then finds there; before that a closed cloth of crowns as small as they are, and from afar an even one, a little mottled.
+  // There is nothing between a tree and a wood that could be seen from above: lumps of a hundred metres were taken for giant trees
+  float single = uDetail > 0 ? smoothstep(5.6, 3., mpp) * smoothstep(.9, 1.6, mpp) : 0., tops = 0., lean = 0.;
+  if (wood > .01 && mpp < 9. && mpp > 1.) { vec4 a = fine(uWave, n2, vec2(0.), 5., 12., 6656., vMean.z), b = fine(uWave, n2, lampT * 4., 5., 12., 6656., vMean.z); float k = smoothstep(9., 4., mpp) * smoothstep(1., 1.6, mpp); tops = (a.a - vMean.w) * k; lean = (a.a - b.a) * k; }
+  float fray = w4.w * .55 + w5.w * .70 + w6.w * .5 + tops * .9 * smoothstep(6., 3.5, mpp); wood = mix(wood, sat(.5 + (wood - .5 + fray * .72) * 1.8), smoothstep(90., 30., mpp) * smoothstep(1.2, 3.5, mpp) * step(.004, wood) * ground);          // its edge is ragged, by a noise as wide as some trees and more; as much of it as there was
   if (uMask == 3) { gl_FragColor = vec4(vec3(wood), 1.); return; }
   float floor_ = smoothstep(3., 1.3, mpp);                                                                // lower down the trees themselves stand there, on a dark floor
-  vec3 shaded = leaf * (1. + (tops * .75 + lean * 1.25) * (1. - single * .8) + clump * .42 + big * .10 + mid * .14) * mix(1., .92, floor_);
-  if (single > 0. && wood > .01) { vec4 q = crowns(vNet.zw, wood, lampT); shaded = mix(shaded, mix(leaf * mix(.62, .80, 1. - q.w), leaf * (.72 + .68 * q.y) * (.86 + .28 * q.z), q.x), single); }
-  col = mix(col, shaded, wood * mix(mix(.88, .62, smoothstep(20., 160., mpp)), .76, floor_) * mix(1.12, 1., smoothstep(.25, .7, ndv)));          // seen aslant the trees hide the ground between them
+  vec3 shaded = leaf * (1. + (tops * .65 + lean * .9) * (1. - single * .8) + big * .10 + mid * .14 + w5.w * .10) * mix(1., .92, floor_);
+  if (single > 0. && stand > .01) { vec4 q = crowns(vNet.zw, stand, lampT); shaded = mix(shaded, mix(leaf * mix(.62, .80, 1. - q.w), leaf * (.72 + .68 * q.y) * (.86 + .28 * q.z), q.x), single); wood = mix(wood, q.x + (1. - q.x) * stand * .86, single); }          // a tree that stands alone is a whole tree
+  shaded *= 1. + (w5.w * .13 + w4.w * .08) * smoothstep(3., 9., mpp) * smoothstep(60., 25., mpp);          // one kind of tree here, another there: a difference of dye, never of light, or it would be lumps
+  col = mix(col, shaded, wood * mix(.80, .76, floor_) * mix(1.12, 1., smoothstep(.25, .7, ndv)));          // seen aslant the trees hide the ground between them
   // heights are bare and pale: the highest place in sight can be found on the map
   float summit = smoothstep(uHigh.x * .95, uHigh.y * 1.35, h + (big * .5 + mid * .25) * uHigh.x) * smoothstep(4., 40., mpp); col = mix(col, vec3(.800,.765,.735), summit * mix(.50, .34, wood));
            // from high up woodland is a quiet tint, not the loudest thing on the map
@@ -214,7 +235,6 @@ void main() {
 
   // ---- the peoples: read here, laid on as ink at the very end
   vec3 duv = vec3(bakedUV(vAB, uDyeRes), vFace); vec4 dye = mix(texture(uDyeA, duv), texture(uDyeB, duv), uDyeMix), net = mix(texture(uNetA, duv), texture(uNetB, duv), uDyeMix); dye.a *= uHaveDye; net.rg *= uHaveDye;
-  float rimPx = max(length(vec2(dFdx(dye.a), dFdy(dye.a))), 1e-5);
 
   // ---- snow: what was recorded for the country round about, more of it high up, on slopes turned to the pole and in hollows, less low down, in the noon sun and on what is steep. So its edge follows the land
   float tloc = temp - away * .0065, pack = cold.r + (away > 0. ? min(away * .00034, .30) * smoothstep(3.5, -2., tloc) : max(away * .00030, -.15) * smoothstep(-9., 1., tloc));
@@ -235,10 +255,10 @@ void main() {
     sea *= 1. + big * .07 + mid * .05; sea = mix(sea, sea * vec3(.90,1.06,1.03), sat(.5 + noise(d * 6. + noise(d * 3.).xyz * .8).w * 1.6));          // shot silk: two threads of different blue
     // waves of true size, from ripples to the long bands of the swell; each sort is gone before it is finer than a pixel, and what they do to the light goes with them
     { float t = uTime, calm = smoothstep(.5, 9., depth) * .75 + .25; vec4 q; vec2 gust = vec2(w2.w + w3.w * .6, w1.w); float wind = sat(.62 + gust.x * .55 + gust.y * .35), dim = mix(.95, 3.2, smoothstep(.38, .02, dot(d, uSunDir)));          // dim: in low light the waves show by the sky they mirror, so they stand out the more
-      if (mpp < 3.) { q = fine(uWave, n1 + vec2(t * 1.1, t * .4), 1., 0., 64., vMean.z) * smoothstep(3., 1., mpp) * calm * wind; Gs += (T1 * q.y + T2 * q.z) * .85; sea *= 1. + q.x * .34 * dim; foam += smoothstep(.30, .42, q.x) * smoothstep(.62, .95, wind) * smoothstep(3., 20., depth); }
-      if (mpp < 40.) { q = swell(n2 + vec2(t * 2.2, t * 1.), 3., 4., 2048., w4.w + w3.w * .5) * smoothstep(13., 5., mpp) * calm * mix(.6, 1., wind); Gs += (T1 * q.y + T2 * q.z) * .95; sea *= 1. + q.x * .46 * dim; }
-      if (mpp < 500.) { q = swell(n2 + vec2(t * 3., t), 12., 5., 36000., w2.w + w3.w * .6) * smoothstep(500., 90., mpp) * mix(.5, 1., wind); Gs += (T1 * q.y + T2 * q.z) * .98; sea *= 1. + q.x * .50 * min(dim, 2.0); }
-      if (mpp < 2500.) { q = fine(uWave, n2, 5., -12., 340000., vMean.z) * smoothstep(2500., 700., mpp); Gs += (T1 * q.y + T2 * q.z) * .45; sea *= 1. + q.x * .20 * dim; }
+      if (mpp < 3.) { q = fine(uWave, n1, vec2(t * 1.1, t * .4), 1., 0., 64., vMean.z) * smoothstep(3., 1., mpp) * calm * wind; Gs += (T1 * q.y + T2 * q.z) * .85; sea *= 1. + q.x * .34 * dim; foam += smoothstep(.30, .42, q.x) * smoothstep(.62, .95, wind) * smoothstep(3., 20., depth); }
+      if (mpp < 40.) { q = swell(n2, vec2(t * 2.2, t * 1.), 3., 4., 2048., w4.w + w3.w * .5) * smoothstep(13., 5., mpp) * calm * mix(.6, 1., wind); Gs += (T1 * q.y + T2 * q.z) * .95; sea *= 1. + q.x * .46 * dim; }
+      if (mpp < 500.) { q = swell(n2, vec2(t * 3., t), 12., 5., 36000., w2.w + w3.w * .6) * smoothstep(500., 90., mpp) * mix(.5, 1., wind); Gs += (T1 * q.y + T2 * q.z) * .98; sea *= 1. + q.x * .50 * min(dim, 2.0); }
+      if (mpp < 2500.) { q = fine(uWave, n2, vec2(0.), 5., -12., 340000., vMean.z) * smoothstep(2500., 700., mpp); Gs += (T1 * q.y + T2 * q.z) * .45; sea *= 1. + q.x * .20 * dim; }
       sea *= 1. - (wind - .62) * .20 * dim * smoothstep(400., 60., mpp);                                   // squalls darken it in long patches
       sea = mix(sea, vec3(.88,.91,.90), sat(foam) * .7 * smoothstep(1.2, .4, mpp)); }
     if (mpp < 1.5) {                                                                         // it laps at the shore, and small waves run in
@@ -284,17 +304,19 @@ void main() {
 
   // ---- light. A measure is read by day, at night too
   float nl = mix(dot(d, uSunDir), max(dot(d, uSunDir), .5), over), day = smoothstep(-.10, .20, nl), bold = mix(4.6, 2.5, smoothstep(5.3, .2, log(uEyeH)));          // map relief is drawn bolder from afar
-  vec3 G = mix(slope, slope * .16 + great * 3.6, orbit) * bold * mix(.10 * smoothstep(20., 200., uEyeH), 1., ground);
+  vec3 G = (slope * mix(mix(1., .58, range_), .32, orbit) + great * mix(1.9 * range_, 3.6, orbit)) * bold * mix(.10 * smoothstep(20., 200., uEyeH), 1., ground);
   if (uEyeH > 30.) G += noise(d * 13. + noise(d * 5.).xyz).xyz * .055 * smoothstep(30., 300., uEyeH);                       // the drape of the silk
+  col *= 1. + clamp((h - cold.b) * .0011, -.20, .20) * range_ * mix(1., .7, orbit) * mix(.3, 1., day) * ground * (1. - snow * .6);          // valleys lie in the shade of the range, its ridges in the light
   float plain = mix(.5, 1., max(snow, rock));                                                              // sand is smoother than snow and rock, or a desert looks like a leopard's skin
   G += ((w2.xyz * .06 + w3.xyz * .10 + w4.xyz * .13 + w5.xyz * .14 * plain) * (1. + snow * .5) + (w6.xyz * .13 * plain + w7.xyz * .10 + w8.xyz * .08) * (1. - snow * .72)) * ground * (.5 + rock * .8);          // snow lies in long drifts and fills what is small
   { vec2 q = (gA.yz * .8 + gB.yz * .75 + gC.yz * .5 + gD.yz * .35) * mix(1., .35, snow); G += (T1 * q.x + T2 * q.y) * ground * (1. - wood * .7); }
   if (snow * ground + ice > .02 && mpp < 40.) {                                                             // what the wind has made of it: long ridges, one behind the other
-    vec4 q = fine(uWave, n2, 3., 4., 2048., vMean.z) * smoothstep(40., 10., mpp) * .55; if (mpp < 6.) q += fine(uWave, n1, 4., -3., 512., vMean.z) * smoothstep(6., 2., mpp) * .55; if (mpp < 1.) q += fine(uWave, n1, 1., 0., 64., vMean.z) * smoothstep(1., .3, mpp) * .5;
+    vec4 q = fine(uWave, n2, vec2(0.), 3., 4., 2048., vMean.z) * smoothstep(40., 10., mpp) * .55; if (mpp < 6.) q += fine(uWave, n1, vec2(0.), 4., -3., 512., vMean.z) * smoothstep(6., 2., mpp) * .55; if (mpp < 1.) q += fine(uWave, n1, vec2(0.), 1., 0., 64., vMean.z) * smoothstep(1., .3, mpp) * .5;
     G += (T1 * q.y + T2 * q.z) * mix(ice, snow * (1. - wood), ground) * .8; }
   G += (Gs * (1. - ice) + (w1.xyz * .05 + w2.xyz * .06 + w3.xyz * .07 + w4.xyz * .08 + w5.xyz * .08 + w6.xyz * .07) * ice * 1.8) * (1. - ground);
   // woods stand up from the ground like stitches on silk: lit on one side, a shadow on the other
-  { vec3 dx = dFdx(vRel), dy = dFdy(vRel), r1 = cross(dy, d), r2 = cross(d, dx); float det = dot(dx, r1); vec3 up = (r1 * clamp(dFdx(wood), -.6, .6) + r2 * clamp(dFdy(wood), -.6, .6)) / (abs(det) < fw * fw * .02 ? 1e9 : det) * max(${f(14 * M)}, fw * .55) * (1. - floor_) * smoothstep(620., 120., mpp) * mix(.75, 1., smoothstep(15., 70., mpp)); up /= 1. + length(up) * .8; G += up * (dot(up, lampDir(d)) < 0. ? .55 : 1.); }
+  { vec3 dx = dFdx(vRel), dy = dFdy(vRel), r1 = cross(dy, d), r2 = cross(d, dx); float det = dot(dx, r1), a = 2. * sin(asin(clamp(forest, .001, .999) * 2. - 1.) / 3.), u = (2. * a / sqrt(1. - a * a) - vWood.x) / vWood.y, w = 1. / sqrt(4. + u * u);          // how fast the cover falls where the noise of the groves rises, by its formula: asked of the pixels beside it comes out in squares of two
+    vec3 up = (r1 * dFdx(vWood.x) + r2 * dFdy(vWood.x)) / (abs(det) < fw * fw * .02 ? 1e9 : det) * (-3. * w * w * w * (1. - u * u * w * w) / vWood.y) * step(.002, forest) * max(${f(14 * M)}, fw * .55) * (1. - floor_) * smoothstep(620., 120., mpp) * mix(.75, 1., smoothstep(15., 70., mpp)); up /= 1. + length(up) * .8; G += up * ground * (dot(up, lampDir(d)) < 0. ? .55 : 1.); }
   G -= d * dot(G, d); G /= 1. + length(G) * .72; vec3 N = normalize(d - G);
   float lit = dot(N, lamp) / max(.25, dot(d, lamp)), shade = .46 + .56 * pow(clamp(lit, 0., 1.75), 1.15);                    // no valley wall so dark that it could be taken for a river
   shade *= 1. + (bend * .16 * far_ - .02) * ground;
@@ -327,11 +349,19 @@ void main() {
   c += lights * dark * (1. - over * .7) * uNightGlow;
 
   // ---- whose land it is: ink on the map, a pen line with a thin wash inside. It lies on the picture, not in the soil: hills and light do not touch it, and it is gone before one comes down to the ground
-  float folk = id == 4 ? over : 0., inkOn = max(folk, smoothstep(2.6, 4.4, log(uEyeH)) * (1. - over)) * step(.004, dye.a); inkOn *= mix(.30, 1., ground);
+  float folk = id == 4 ? over : 0., inkOn = max(folk, smoothstep(2.6, 4.4, log(uEyeH)) * (1. - over)) * step(.004, dye.a) * ground;          // on land alone: out at sea the line was taken for a route of ships
   if (inkOn > 0.) {
-    float in_ = smoothstep(${f(RIM - .02)}, ${f(RIM + .02)}, dye.a), line = smoothstep(1.5, .5, abs(dye.a - ${f(RIM)}) / rimPx / mix(1., 1.35, step(1.5, uDpr))), pool = smoothstep(${f(RIM + .16)}, ${f(RIM)}, dye.a) * in_, g = dot(c, vec3(.3, .55, .15)), wash = in_ * (mix(.05 + .26 * pool * pool, .58 + .10 * pool, folk) + .20 * smoothstep(250., 900., uEyeH) * (1. - folk)) * ground;          // as in an old atlas: strong along the line, next to nothing inside
-    vec3 tone = dye.rgb * mix(1.05, 1., folk); c = mix(c, mix(tone * (.30 + 1.05 * g), tone * (.55 + .6 * g), folk) * mix(vec3(.50,.55,.70), vec3(1.), max(day, over)), wash * inkOn); c = mix(c, tone * tone * mix(.45, .62, day), line * .80 * inkOn);
+    vec2 q = duv.xy * uDyeRes - .5, i = floor(q), f = q - i, g0 = (1. - f) * (1. - f) * (1. - f) / 6., g3 = f * f * f / 6., g1 = 2. / 3. - f * f * (1. - f * .5), s0 = g0 + g1, s1 = 1. - s0; vec4 u = vec4(i - .5 + g1 / s0, i + 1.5 + g3 / s1) / uDyeRes; float A = 0.;          // read as a curve, not from point to point with corners
+    for (int k = 0; k < 4; k++) { vec3 at = vec3((k & 1) == 0 ? u.x : u.z, k < 2 ? u.y : u.w, vFace); A += mix(textureLod(uDyeA, at, 0.).a, textureLod(uDyeB, at, 0.).a, uDyeMix) * ((k & 1) == 0 ? s0.x : s1.x) * (k < 2 ? s0.y : s1.y); } A *= uHaveDye;
+    float rimPx = max(length(vec2(dFdx(A), dFdy(A))), 1e-5), in_ = smoothstep(-.6, .6, (A - ${f(RIM)}) / rimPx), line = smoothstep(1.35, .35, abs(A - ${f(RIM)}) / rimPx / mix(1., 1.35, step(1.5, uDpr))), pool = smoothstep(${f(RIM + .22)}, ${f(RIM)}, A) * in_, g = dot(c, vec3(.3, .55, .15)), wash = in_ * (mix(.06 + .34 * pool * pool, .58 + .10 * pool, folk) + .16 * smoothstep(250., 900., uEyeH) * (1. - folk));          // as in an old atlas: strong along the line, next to nothing inside
+    vec3 tone = dye.rgb * mix(1.05, 1., folk); c = mix(c, mix(tone * (.30 + 1.05 * g), tone * (.55 + .6 * g), folk) * mix(vec3(.50,.55,.70), vec3(1.), max(day, over)), wash * inkOn); c = mix(c, tone * tone * mix(.55, .80, day), line * mix(.52, .8, folk) * inkOn);
   }
+
+  // ---- the two ends of the axis, where there may be nothing but sea or snow: rings of true size round them, each half a decade wider, and a small cross of pixels, as on a chart
+  if (abs(d.z) > .985) {
+    vec2 m = d.xy * ${f(1 / M)}; float r = max(length(m), 1e-3), w = max(length(vec2(dFdx(r), dFdy(r))), 1e-6), k = floor(log(r) * .8685890 + .5), R = pow(10., k * .5), mark = smoothstep(1.3, .3, abs(r - R) / w) * smoothstep(9., 22., R / w) * step(k, 9.) * mix(.42, .22, smoothstep(40., 200., r / w));
+    vec2 ax = abs(m) / max(fwidth(m), vec2(1e-6)); mark = max(mark, smoothstep(1.2, .3, min(ax.x, ax.y)) * smoothstep(34., 12., r / w) * smoothstep(2., 5., r / w) * .75);
+    c = mix(c, dot(c, vec3(.3, .59, .11)) > .42 ? vec3(.20,.24,.32) : vec3(.72,.80,.84), mark * (1. - over * .4) * mix(1., .55, smoothstep(300., 700., uEyeH))); }
 
   // ---- air
   if (uCloudOn > 0.) { vec3 sd = normalize(d + (uSunDir - d * nl) * .014); float cov = cloudCover(sd), am = cloudAmount(cloudTex(sd), cov); c *= 1. - am * .30 * day * uCloudOn * (1. - over); }
@@ -387,7 +417,7 @@ void main() {
   bool wetMap = int(uOver.x + .5) == 2; if (wetMap) cover = mix(cover, max(cover, a * vRun.w * open * smoothstep(.02, .30, vWide.z)), uOver.y);          // on the map of water the rivers are drawn at their strongest
   if (uOver.y > 0.) col = mix(col, wetMap ? vec3(.035,.150,.400) : mix(vec3(.16,.33,.44), pale(col, 0.) * .86, wide), uOver.y);          // under a measure too the rivers are what one finds one's way by
   vec3 lamp = lampDir(d), N = normalize(d + G); float lit = dot(N, lamp) / max(.25, dot(d, lamp)); vec3 c = col * (.46 + .56 * clamp(lit, 0., 1.75)) * warmth(nl);
-  vec3 Hs = normalize(uSunDir + V); c += pow(sat(dot(normalize(d + G * 1.6), Hs)), 90.) * .30 * day * (1. - ice) * wide;
+  vec3 Hs = normalize(uSunDir + V); if (dot(G, G) > 0.) c += max(0., pow(sat(dot(normalize(d + G * 1.6), Hs)), 90.) - pow(sat(dot(d, Hs)), 90.)) * .30 * day * (1. - ice) * wide;          // glints of single waves only: the mirrored sun itself lay over half a river as a pale stain that moved with the eye
   c = mix(starlight(mix(col, vec3(.72,.92,1.), .70), lit), c, day); float alpha = cover * mix(1., mix(.62, .96, smoothstep(0., .5, q)), smoothstep(.5, .1, mpp));           // by night water is what shines
   // the bank just above the water is wet
   if (vWide.w > 0.) { float w = sat(1. - (x - seen) / vWide.w) * (1. - a) * .34 * vWide.z * vRun.w * smoothstep(0., 12., vMeet.y) * smoothstep(.95, 1.15, e); vec3 mud = vec3(.36,.29,.21) * (.4 + .6 * day); c = mix(mud, c, alpha / max(alpha + w * (1. - alpha), 1e-4)); alpha += w * (1. - alpha); }
