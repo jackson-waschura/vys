@@ -8,7 +8,7 @@ const across = B => B.page.evaluate(() => {
   return out;
 });
 module.exports = { jobs: [{ name: 'one water', rec: 'tot', run: async (B, R, { C }) => {
-  await B.go({ site: 2, frame: 370, km: .3, tilt: 0, hour: 11 }); const docks = (await across(B)).filter((_, i) => i % 4 === 0).slice(0, 2).map(d => d.line.find(Boolean)); let seen = 0, spots = 0, free = 0;
+  await B.go({ site: 2, frame: 370, km: .3, tilt: 0, hour: 11 }); const docks = (await across(B)).filter((_, i) => i % 4 === 0).slice(0, 2).map(d => d.line.find(Boolean)); let seen = 0, mouths = 0, spots = 0, free = 0;
   for (const p of docks) for (const hour of [11, 14, 22]) {
     const l = Math.hypot(...p); await B.go({ lat: Math.asin(p[2] / l) * 180 / Math.PI, lon: Math.atan2(p[1], p[0]) * 180 / Math.PI, frame: 370, km: .05, tilt: 0, heading: 0, hour });
     await B.page.evaluate(() => { const { yard: y, group: g } = window.__kindling.ctx.workshop; g.children.filter(o => o.renderOrder === 20).forEach(o => g.remove(o)); y.shadows = () => { y.u.uShadowOn.value = 0; }; y.shadows(); }); const s = await B.take({ masks: ['machine', 'person'] }), { W, H, a } = s.colour;
@@ -22,9 +22,9 @@ module.exports = { jobs: [{ name: 'one water', rec: 'tot', run: async (B, R, { C
       R.add(C.F('dock water has the colour of its river', 1, far(r, d), 34, 'of 255 apart', `river ${r.map(Math.round)}, dock ${d.map(Math.round)}`), where, () => [s.colour, s.masks.machine]); (by.get(name) || by.set(name, []).get(name)).push(c.slice(2).map((v, i) => far(v, c[i])));
     }
     // a line across the mouth is in every one of them at the same place; a streak of foam is not
-    for (const [name, L] of by) if (L.length > 2) R.add(C.F('no line across the mouth of a dock', 1, Math.max(...L[0].map((_, i) => L.map(l => l[i]).sort((a, b) => a - b)[L.length >> 1])), 26, 'of 255 at once', `the largest step within an eighth of the way, in the middle one of ${L.length} lines`), `Brashiog, ${name}, ${hour} h`, () => [s.colour, s.masks.machine]);
+    for (const [name, L] of by) if (L.length > 1) { mouths++; R.add(C.F('no line across the mouth of a dock', 1, Math.max(...L[0].map((_, i) => Math.min(...L.map(l => l[i])))), 26, 'of 255 at once', `the largest step within an eighth of the way that all ${L.length} lines have there`), `Brashiog, ${name}, ${hour} h`, () => [s.colour, s.masks.machine]); }
   }
-  R.add(C.F('docks were there to look at', 1, 10 - seen, 0, 'too few', `${seen} lines across the mouths of docks seen, ${free} of ${spots} spots free`), 'Brashiog');
+  R.add(C.F('docks were there to look at', 1, Math.max(10 - seen, 5 - mouths), 0, 'too few', `${seen} lines, ${mouths} times two in one mouth, across the mouths of docks seen, ${free} of ${spots} spots free`), 'Brashiog');
 } }, { name: 'no hole at a dock', rec: 'tot', run: async (B, R, { marks }) => {
   for (const km of [.06, .12, .3]) for (const heading of [0, 140]) { await B.go({ site: 2, frame: 370, km, tilt: 65, heading, hour: 11 }); await marks(await B.take({ holes: true }), `Brashiog, ${km} km, tilted, towards ${heading}`); }
 } }] };
