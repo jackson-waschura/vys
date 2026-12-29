@@ -22,4 +22,7 @@ for (const [k, w, d] of [['hut', 5.2, 5.2], ['gable', 6, 8.4], ['hip', 7.6, 9.6]
 say('bare crowns are seen through', /twigs\(/.test(G.TREE_FRAG) && /twigs\(/.test(G.CARD_FRAG || ''), 'the crown thins out to twigs');
 // the farmer's year goes by the calendar that the panel shows
 if (Season.phaseOf) { const q = [.02, .27, .52, .77].map(y => { const p = Season.phaseOf(y * 52, {}); return (p + Math.PI) % (2 * Math.PI) - Math.PI; }); say('sown in spring, ripe towards autumn, bare in winter', q[0] < -.9 && Math.abs(q[1]) < .8 && q[2] > .7 && q[2] < 1.6 && Math.abs(q[3]) > 2.3, q.map(v => v.toFixed(2)).join(', ')); } else say('sown in spring, ripe towards autumn, bare in winter', false, 'crops ripen by how warm it is');
+// roofs and trees end their snow where the ground ends its own: the same words in both shaders
+const ground = (await import(at('js/shaders/globe-surface.js'))).FRAG, words = ground.match(/vec3 wob = [^]*?(?=vec3 fd =)/)?.[0].trim(), cold = ground.match(/vec4 cold = winter\((.+?)\); float temp/)?.[1];
+say('one snow line for all', !!words && !!cold && [G.BUILD_VERT, G.TREE_VERT, G.ROOF_VERT, G.PAINT_VERT].every(v => v.includes(words) && v.includes(cold)), words && cold ? 'read at the same spot as the ground reads it' : 'the ground reads it in a way not known here');
 process.exit(bad ? 1 : 0);

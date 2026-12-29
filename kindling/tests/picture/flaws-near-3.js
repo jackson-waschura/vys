@@ -23,4 +23,6 @@ module.exports = { jobs: [{ name: 'one water', rec: 'tot', run: async (B, R, { C
     }
   }
   R.add(C.F('docks were there to look at', 1, 10 - seen, 0, 'too few', `${seen} lines across the mouths of docks seen, ${free} of ${spots} spots free`), 'Brashiog');
+} }, { name: 'no hole at a dock', rec: 'tot', run: async (B, R, { marks }) => {
+  for (const km of [.06, .12, .3]) for (const heading of [0, 140]) { await B.go({ site: 2, frame: 370, km, tilt: 65, heading, hour: 11 }); await marks(await B.take({ holes: true }), `Brashiog, ${km} km, tilted, towards ${heading}`); }
 } }] };

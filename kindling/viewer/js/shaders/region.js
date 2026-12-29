@@ -8,6 +8,7 @@ import { CLOTH_GLSL } from '../paint.js';
 import { FADE_GLSL } from './fade.js';
 import { ASIDE_GLSL } from '../aside.js';
 import { SEASON_GLSL, PHASE_GLSL } from './season.js';
+import { FRAG as GROUND } from './globe-surface.js';
 
 const f = x => x.toExponential(9);
 const MATH = /* glsl */`
@@ -26,11 +27,13 @@ const vec3 SNOW = vec3(.940,.945,.950), EARTH = vec3(.705,.603,.468);`;
 
 /** How much snow lies in the country round a place (for snowShare): by the very sum with which the globe whitens its ground (pack in globe-surface.js), without what single slopes add. Never
  *  by the byte of the cell alone: at the edge of the snow the ground was white and all that stood on it was in full summer. d: where, up: metres above the sea. Needs FIELD_GLSL and NOISE_GLSL. */
+const part = (from, otherwise) => from.exec(GROUND)?.[1] ?? otherwise,                    // how far aside of a spot its weather is read is taken from the ground's own shader, word for word: with other words the snow would end elsewhere
+  WOBBLE = part(/\n\s*(vec3 wob = [^]*?)vec3 fd =/, 'vec3 wob = vec3(0.);'), COLD = part(/vec4 cold = winter\((.+?)\); float temp/, 'd');
 const WHITE_GLSL = /* glsl */`
 uniform sampler2DArray uCover; uniform vec2 uTemp;
 float whiteAt(vec3 d, float up) {
-  float cell = 1.5708 / uN; vec3 wob = noise(d / cell * .8 + 2.).xyz * .34 + noise(d / cell * 2.3).xyz * .17 + noise(d / cell * 6.1 + 7.).xyz * .07;
-  vec4 cold = textureLod(uCover, faceUV(normalize(d + wob * cell * .9)) + vec3(0., 0., 6.), 0.) * vec4(1.25, 1., 8000., 1.); float away = up - cold.b, tloc = mix(uTemp.x, uTemp.y, field(0, normalize(d + wob * cell)).r) - away * .0065;
+  float cell = 1.5708 / uN; ${WOBBLE}
+  vec4 cold = textureLod(uCover, faceUV(${COLD}) + vec3(0., 0., 6.), 0.) * vec4(1.25, 1., 8000., 1.); float away = up - cold.b, tloc = mix(uTemp.x, uTemp.y, field(0, normalize(d + wob * cell)).r) - away * .0065;
   return max(0., cold.r + (away > 0. ? min(away * .00034, .30) * smoothstep(3.5, -2., tloc) : max(away * .00030, -.15) * smoothstep(-9., 1., tloc)) + noise(d / cell * 1.7 + 9.).w * .05 * smoothstep(0., .08, cold.r));
 }`, WHITE = `${FIELD_GLSL}${NOISE_GLSL}${WHITE_GLSL}\n`;
 
