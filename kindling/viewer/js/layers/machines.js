@@ -58,7 +58,8 @@ export function create(ctx) {
   const spare = () => Array.from({ length: ROWS }, (_, i) => ROWS - 1 - i);
   /** Finer or coarser, but nothing goes: what is modelled already stays as it is until its machine leaves. */
   function requality() { if (!yard) return; T = TIER[ctx.opts.quality]; yard.sharp(T.shadow); smoke(); }
-  function clear() { parts.forEach(p => p.dispose()); machines.forEach(m => { m.pit?.dispose(); }); parts = []; machines = []; free = spare(); puffs?.clear(); ground?.count(0); cut?.begin(); cut?.end(); W = ctx.workshop = site = null; group.visible = false; job++; busy = false; key = ''; uid = -1; veil = 0; }
+  function clear() { parts.forEach(p => p.dispose()); machines.forEach(m => { m.pit?.dispose(); if (ground) { ground.begin(m.row); ground.end(); } });          // the paint too, or it lies in the next town
+     parts = []; machines = []; free = spare(); puffs?.clear(); ground?.count(0); cut?.begin(); cut?.end(); W = ctx.workshop = site = null; group.visible = false; job++; busy = false; key = ''; uid = -1; veil = 0; }
   function scrap() { clear(); cut?.dispose(); cut = null; inlets?.dispose(); inlets = null; puffs?.dispose(); ground?.dispose(); yard?.dispose(); yard = null; }
 
   // ---- frame ----------------------------------------------------------------------------------------------------

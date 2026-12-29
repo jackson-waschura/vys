@@ -52,7 +52,7 @@ export class Baker {
     const r = this.r, auto = r.autoClear;
     r.autoClear = false;
     r.setRenderTarget(target, layer);
-    if (clear) { r.getClearColor(this.cc ||= new THREE.Color()); const a = r.getClearAlpha(); r.setClearColor(0, 0); r.clear(true, false, false); r.setClearColor(this.cc, a); }
+    if (clear) { r.getClearColor(this.cc ||= new THREE.Color()); const a = r.getClearAlpha(); r.setClearColor(0, 0); r.clear(true, !!target.depthBuffer, false); r.setClearColor(this.cc, a); }
     if (mat) { this.quad.material = mat; r.render(this.scene, this.cam); }
     if (over) r.render(over, this.cam);
     r.setRenderTarget(null);
@@ -73,19 +73,23 @@ void faceTangents(float f, vec3 d, out vec3 t1, out vec3 t2) {
 // The land of a people begins at the true seats of its towns and is lost some way out; hills hold it up and valleys lead it on. rgb: the colour, a: how much theirs the place is.
 export const RIM = .30;                                            // where on that scale the pen line runs round it
 const DYE_FRAG = `${FIELD_GLSL}${NOISE_GLSL}${DYE_GLSL}${TEXEL}
-uniform sampler2D uNet;
+uniform sampler2D uNet, uWhose;
+/** The dye of whoever's land it is at a point of the picture: only colours are mixed, and only over the width of one point. Two hues mixed gave the land of a third people between any two that met. */
+vec3 whose(vec2 at, float h) { vec2 q = at * uRes - .5, f = fract(q); ivec2 i = ivec2(floor(q)); vec4 c = vec4(0.); for (int k = 0; k < 4; k++) { ivec2 o = ivec2(k & 1, k >> 1); vec4 t = texelFetch(uWhose, clamp(i + o, ivec2(0), ivec2(uRes) - 1), 0); c += vec4(folkDye(t.r), 1.) * t.a * mix(1. - f.x, f.x, float(o.x)) * mix(1. - f.y, f.y, float(o.y)); } return c.a > .01 ? c.rgb / c.a : folkDye(h); }
 void main() {
   // The line is an even one: it swings a little over tens of kilometres, and nothing in it is as small as a cell of the recording or a point of this picture. Hooks, steps and saw teeth say nothing
   vec3 d = faceDir(uFace, texelAB()), t1 = normalize(cross(d, abs(d.z) < .8 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))), t2 = cross(d, t1), w = noise(d * 9. + 5.).xyz * .022 + noise(d * 21.).xyz * .0075;
   vec3 e = normalize(d + t1 * w.x + t2 * w.y), C = faceDir(uFace, vec2(0.)), t = faceDir(uFace, vec2(.2, 0.)), U = normalize(t - C * dot(t, C)); vec2 ab = atan(vec2(dot(e, U), dot(e, cross(C, U))) / dot(e, C)) * 1.2732395447;
-  vec4 own = textureLod(uNet, ((ab + 1.) * .5 * (uRes - ${2 * PAD}.) + ${PAD}.) / uRes, 0.); float s = own.b * 2. + max(0., own.a * 2. - .42) * .9;          // what lies between the towns of a people is theirs too: no holes there
+  vec2 there = ((ab + 1.) * .5 * (uRes - ${2 * PAD}.) + ${PAD}.) / uRes; vec4 own = textureLod(uNet, there, 0.); float s = own.b * 2. + max(0., own.a * 2. - .42) * .9;          // what lies between the towns of a people is theirs too: no holes there
   float h = atan(own.g / max(own.b, 1e-4) * 2. - 1., own.r / max(own.b, 1e-4) * 2. - 1.) / 6.2831853;
-  gl_FragColor = vec4(folkDye(h), s / (.75 + s));
+  gl_FragColor = vec4(whose(there, h), s / (.75 + s));
 }`;
 
 const NET_FRAG = `${TEXEL}
 uniform sampler2D uNet; void main() { vec4 n = textureLod(uNet, vUV, 0.); gl_FragColor = vec4(n.b, n.g, 0., 1.); }`;
 
+// how much of the land round a town is its own: w near by, z farther out
+const THEIRS = `in vec3 vW; in vec2 vAcross; void main() { float r = dot(vAcross, vAcross); if (r > 1.) discard; float far = r * r, q = r * 2.56, w = q < 1. ? exp(-q * 3.2) * (1. - q) * vW.z * .5 : 0., a = vW.x * 6.2831853, z = exp(-r * 2.4) * (1. - r) * (1. - r) * vW.z * .25;`;
 const BLOB_VERT = `${GRID_GLSL.replace(/^/, 'uniform float uN;')}
 in vec3 aFrom, aOwn; in vec4 aVal; uniform float uFace, uRes, uLands; out vec3 vW; out vec2 vAcross;       // aVal: radius in cells, ink, power, a number of its own; aOwn: hue of its people, how far their land goes (radians), how much it counts
 void main() {
@@ -101,12 +105,12 @@ export class DyeBake {
   constructor(baker, ctx, noise, res, sets = 3) {
     this.b = baker; this.ctx = ctx; this.res = res;
     this.sets = Array.from({ length: sets }, () => ({ dye: baker.array(res, 6, false), net: baker.array(res, 6, false), frame: null, next: null, face: 6, used: 0, stale: false }));
-    this.scratch = baker.flat(res); this.scratchLand = baker.flat(res, true);
+    this.scratch = baker.flat(res); this.scratchLand = baker.flat(res, true); this.scratchHue = new THREE.WebGLRenderTarget(res, res, { depthBuffer: true, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false }); this.scratchHue.texture.colorSpace = THREE.NoColorSpace;
     const t = ctx.tex.uniforms;
     const c = ctx.app.cloth.uniforms;
     this.map = Object.fromEntries(['people', 'power', 'flowgoods'].map(n => [n, remap(ctx.data, n)]));
     const u = this.u = { uMapS: c.uMapS, uMapO: c.uMapO, uFieldA: { value: null }, uFieldB: { value: null }, uLand: t.uLand, uMix: { value: 0 }, uN: t.uN, uNoise: noise,
-      uFace: { value: 0 }, uRes: { value: res }, uNet: { value: this.scratch.texture }, uLands: { value: 0 } };
+      uFace: { value: 0 }, uRes: { value: res }, uNet: { value: this.scratch.texture }, uWhose: { value: this.scratchHue.texture }, uLands: { value: 0 } };
     this.mDye = baker.material(u, DYE_FRAG);
     this.mNet = baker.material(u, NET_FRAG);
     const line = (geo, vert, frag, equation = THREE.MaxEquation) => {
@@ -126,7 +130,9 @@ export class DyeBake {
       float a = atan(vAcross.y, vAcross.x), r = length(vAcross) * (1.04 + .09 * sin(a * 2. + vW.z) + .06 * sin(a * 3. - vW.z * 3.) + .03 * sin(a * 7. + vW.z * 5.));
       float s = clamp(1. - r, 0., 1.); s = s * s * (3. - 2. * s);
       gl_FragColor = vec4(0., s * vW.y, s * vW.x, 0.); }`));
-    this.landScene = new THREE.Scene(); this.landScene.add(line(geo, BLOB_VERT, `in vec3 vW; in vec2 vAcross; void main() { float r = dot(vAcross, vAcross); if (r > 1.) discard; float far = r * r, q = r * 2.56, w = q < 1. ? exp(-q * 3.2) * (1. - q) * vW.z * .5 : 0., a = vW.x * 6.2831853, z = exp(-r * 2.4) * (1. - r) * (1. - r) * vW.z * .25; gl_FragColor = vec4((cos(a) * .5 + .5) * w, (sin(a) * .5 + .5) * w, w, z); }`, THREE.AddEquation));
+    this.landScene = new THREE.Scene(); this.landScene.add(line(geo, BLOB_VERT, `${THEIRS} gl_FragColor = vec4((cos(a) * .5 + .5) * w, (sin(a) * .5 + .5) * w, w, z); }`, THREE.AddEquation));
+    // the same once more, only to say whose it is: at every point the town with the strongest claim stays on top
+    this.hueScene = new THREE.Scene(); { const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({ uniforms: u, vertexShader: BLOB_VERT, fragmentShader: `${THEIRS} gl_FragDepth = 1. - min(.999, w + z); gl_FragColor = vec4(fract(vW.x), 0., 0., 1.); }`, side: THREE.DoubleSide, blending: THREE.NoBlending })); m.frustumCulled = false; this.hueScene.add(m); }
     this.lut = null; this.tick = 0; this.work = null;
   }
 
@@ -175,7 +181,7 @@ export class DyeBake {
       u.uFieldA.value = u.uFieldB.value = src.tex; u.uMix.value = 0;
       while (s.face < 6 && faces-- > 0) {
         u.uFace.value = s.face;
-        u.uLands.value = 1; this.b.draw(this.scratchLand, 0, null, this.landScene, true); u.uNet.value = this.scratchLand.texture; this.b.draw(s.dye, s.face, this.mDye);
+        u.uLands.value = 1; this.b.draw(this.scratchLand, 0, null, this.landScene, true); u.uNet.value = this.scratchLand.texture; this.b.draw(this.scratchHue, 0, null, this.hueScene, true); this.b.draw(s.dye, s.face, this.mDye);
         u.uLands.value = 0; this.b.draw(this.scratch, 0, null, this.netScene, true); u.uNet.value = this.scratch.texture; this.b.draw(s.net, s.face, this.mNet);
         s.face++;
       }
@@ -184,8 +190,8 @@ export class DyeBake {
   }
   dispose() {
     for (const s of this.sets) { s.dye.dispose(); s.net.dispose(); }
-    for (const t of [this.scratch, this.scratchLand, this.mDye, this.mNet, this.towns]) t.dispose();
-    for (const m of [...this.netScene.children, ...this.landScene.children]) m.material.dispose();
+    for (const t of [this.scratch, this.scratchLand, this.scratchHue, this.mDye, this.mNet, this.towns]) t.dispose();
+    for (const m of [...this.netScene.children, ...this.landScene.children, ...this.hueScene.children]) m.material.dispose();
   }
 }
 

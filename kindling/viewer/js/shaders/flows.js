@@ -1,7 +1,7 @@
 // Moving things on the map: roads, trade, marches, lines of authority, the marks of towns and of events.
 // All but carts and boats blend as "premultiplied": colour * a, a. By day they are pigment on the cloth, by night they give light.
 // Every place comes from the CPU, as numbers relative to a point near the eye: no shader here knows a height or a line of its own.
-import { M } from '../grid.js';
+import { M, RELIEF } from '../grid.js';
 import { NOISE_GLSL, DYE_GLSL } from './globe-common.js';
 import * as Common from './globe-common.js';
 import * as Region from './region.js';
@@ -14,8 +14,8 @@ const FLAT = 'uniform float uFlat;', white = s => s.replace(/}\s*$/, '  if (uFla
 
 /** A strip along a line. One instance per stretch; it sees the points before and after, so that corners close. `half` is a true
  *  half width in metres; what is thinner than a pixel and a half is drawn that wide, facing the eye, and `body` may pale it. */
-const lineVert = (out, body) => `#define M ${M.toExponential(9)}
-${SMALL}${LIGHT_GLSL}${DYE_GLSL}
+const lineVert = (out, body, more = '') => `#define M ${M.toExponential(9)}
+${more}${SMALL}${LIGHT_GLSL}${DYE_GLSL}
 in vec4 aA, aB, aC, aD, aQ, aR, aS, aT;       // points before, at, after and beyond: place, metres along (-1: no such point, -.5: not drawn to, but the line goes on there) | what is known at the two ends: Q, Q, R, R
 uniform vec3 uRef, uEye; uniform float uPx, uNear, uFarther; out vec2 vQ; out vec3 vRel, vD; out float vS, vFace; ${out}
 void main() {
@@ -36,22 +36,14 @@ const COVER = 'float strip(vec2 q) { return sat(q.y - abs(q.x)); }';
 /** Trodden earth: the roads between towns, from orbit a hair, from the ground two ruts. Each side has its own edge, for where two roads run
  *  side by side they are one: layers/flows.js `beside` lets each reach to the middle between them. Q.x holds the half width and both. */
 export const EDGE = { none: 127, pack: (half, l, r) => half + 8 * (l + 128 * r), of: e => Math.max(0, Math.min(126, Math.round((e + 4) * 16))) };
-/** The ground's own light by night (shaders/globe-surface.js): the cloth by starlight, and round every town a pool of lamplight. A road is ground, and lies in it too: in the light of
- *  things that stand (`light`) it was a cold black band through a town lit warm. */
-const NIGHT = `uniform vec4 uTown[8]; uniform vec2 uTownR[8]; uniform int uTowns; uniform float uNightGlow, uPx;
-vec3 groundLight(vec3 col, vec3 d, vec3 rel, float snow) {
-  float day = dayAt(d); vec3 c = light(col, d, d, 1.); if (day >= 1.) return c;
-  vec3 grey = vec3(dot(col, vec3(.3, .55, .15))), was = mix(grey, col, .45) * vec3(.255,.315,.460) * (.45 + .8 * max(0., dot(d, lampDir(d)) * .78 + .22)) + vec3(.009,.013,.024), n = (mix(grey, col, .5) * mix(vec3(.300,.365,.510), vec3(.320,.385,.540), smoothstep(2., 60., uEyeH)) * 1.18 + vec3(.008,.012,.024)) * 1.12 * (1. + snow * .5), lights = vec3(0.);
-  for (int i = 0; i < 8; i++) { if (i >= uTowns) break; float q = length(rel - uTown[i].xyz) / M, w = max(uTownR[i].x, 5. * length(rel) * uPx / M); lights += mix(vec3(1.,.50,.20), vec3(1.,.76,.44), uTownR[i].y) * uTown[i].w * (exp(-q * q / (w * w)) * .52 + exp(-q / (w * 1.5)) * .22 + .07 * exp(-q / min(w * 5., w * 1.6 + 1300.))) * (.50 + .9 * dot(col, vec3(.4,.4,.2))); }
-  lights *= .62 / max(.62, max(lights.r, max(lights.g, lights.b))); return c + (n - was + lights * uNightGlow) * (1. - day);
-}`;
 export const ROAD_VERT = lineVert('uniform float uTrade; out vec4 vR, vE; out vec2 vW, vJ; out float vHalf, vHome, vM;', `float code = floor(Q.x / 8.); vHalf = Q.x - code * 8.; vec2 e = vec2(mod(code, 128.), floor(code / 128.)); vJ = step(e, vec2(126.5)); vec2 hs = max(vHalf + (e / 16. - 4.) * vJ, .2);
-  half_ = side < 0. ? hs.x : hs.y; vE = vec4(hs, 0., 0.); vW = max(hs * M, .75 * px) / px + .5; vHome = R.w; lean = (side < 0. ? R.x : R.y) * half_ / vHalf; vR = vec4(Q.yzw, R.z);
-  float thin = vHalf * M / (.75 * px); vR.x *= pow(min(1., thin), mix(.03, .38, uTrade)) * vFace * mix(1., smoothstep(350., 650., dist / M), Q.w); vM = side * max(half_, .75 * px / M) + side * .5 * px / M;      // too thin to see: paler, not wider, but only as far as the thread of trade takes over: a road that faded out and came back while one went down would be two things. Near by a bridge (region.js) shows its own deck; from further off, where the ground, drawn coarsely, can hide the bridge, the road goes on over it`);
+  half_ = side < 0. ? hs.x : hs.y; vE = vec4(hs, 0., 0.); vW = max(hs * M, .75 * px) / px + .5; vHome = R.w; lean = (side < 0. ? R.x : R.y) * half_ / vHalf; vR = vec4(Q.yzw, uEyeH < 90. ? min(1.2, whiteAt(d, (length(uEye + rel) - 1.) * ${(1 / RELIEF / M).toExponential(9)})) * smoothstep(90., 45., uEyeH) : 0.);          // as white as the ground it lies on
+  
+  float thin = vHalf * M / (.75 * px); vR.x *= pow(min(1., thin), mix(.03, .38, uTrade)) * vFace * mix(1., smoothstep(350., 650., dist / M), Q.w); vM = side * max(half_, .75 * px / M) + side * .5 * px / M;      // too thin to see: paler, not wider, but only as far as the thread of trade takes over: a road that faded out and came back while one went down would be two things. Near by a bridge (region.js) shows its own deck; from further off, where the ground, drawn coarsely, can hide the bridge, the road goes on over it`, Region.WHITE);
 export const ROAD_FRAG = white(`precision highp float; 
 #define M ${M.toExponential(9)}
-${NOISE_GLSL}${SMALL}${LIGHT_GLSL}${NIGHT}${COVER}${FLAT}
-in vec2 vQ, vW, vJ; in vec3 vRel, vD; uniform float uOpen; in vec4 vR, vE; in float vS, vFace, vHalf, vHome, vM;       // vR: strength, how trodden, on a deck, snow | metres to the town it begins at | metres from the middle; how far it goes there, and whether another road goes on
+${NOISE_GLSL}${SMALL}${LIGHT_GLSL}${Common.GROUND_LIGHT_GLSL}${COVER}${FLAT}
+in vec2 vQ, vW, vJ; in vec3 vRel, vD; uniform float uOpen, uPx; in vec4 vR, vE; in float vS, vFace, vHalf, vHome, vM;       // vR: strength, how trodden, on a deck, snow | metres to the town it begins at | metres from the middle; how far it goes there, and whether another road goes on
 void main() {
   bool left = vQ.x < 0.; float w = (vW.x + vW.y) * .5, h = left ? vE.x : vE.y, joined = left ? vJ.x : vJ.y, near = smoothstep(2.5, 9., w), m = vM, fm = fwidth(m), fine = near * smoothstep(1.3, .4, fwidth(vS)), n = noise(vec3(vS * .11, m * .45, 3.)).w, n2 = noise(vec3(vS * .73, m * 1.3, 9.)).w, y = abs(m + n * .35 * fine);
   float edge = mix(strip(vec2(vQ.x, left ? vW.x : vW.y)), smoothstep(h + .1 + fm * .5, h - .75 - fm * .5, y + n2 * .35 * fine), near);
@@ -61,7 +53,7 @@ void main() {
   float rut = smoothstep(.42, .10, abs(y - 1.2)) , grass = smoothstep(.55, .1, y) * (1. - vR.y) * (1. - max(vJ.x, vJ.y));
   col *= 1. - near * (.17 * rut * smoothstep(1.6, .5, fm) - .05 * n2 * fine); col = mix(col, vec3(.53,.52,.36), near * grass * smoothstep(1.6, .5, fm) * (.45 + .3 * n2 * fine)); col = mix(col, vec3(.90,.91,.92), smoothstep(.10, .32, vR.w) * .7);
   float a = edge * vR.x * mix(1., .93, near) * (1. - uOpen * smoothstep(9., 1., vHome));             // close by, it runs out into the square of the town
-  gl_FragColor = vec4(haze(groundLight(col, vD, vRel, smoothstep(.10, .32, vR.w)), vRel, vD, 1.), 1.) * a;
+  gl_FragColor = vec4(haze(groundLight(col, vD, vRel, smoothstep(.10, .32, vR.w), length(vRel) * uPx / M), vRel, vD, 1.), 1.) * a;
 }`);
 
 /** Trade, drawn on the map: a fine line of ink in the dyes of the two towns, exactly on the road that the loads take, and on it the loads
@@ -79,14 +71,14 @@ void main() {
 
 /** Carts and boats, in true metres, seen through whatever stands before them. */
 export const ROLL_VERT = `#define M ${M.toExponential(9)}
-in vec4 aAt, aGo, aUp, aC; in vec4 aPart;    // place relative to the eye, how much of it is there | forward, metres rolled | up, snow | folk colour, seed
+${Region.WHITE}in vec4 aAt, aGo, aUp, aC; in vec4 aPart; uniform vec3 uEye;    // place relative to the eye, how much of it is there | forward, metres rolled | up | folk colour, seed
 uniform float uAfloat, uTime; out vec3 vRel, vN, vD, vObj; flat out vec3 vFolk; flat out vec4 vS, vT; out vec4 vP; flat out float vPart, vThere;
 void main() {
   vec3 p = position, n = normal, up = aUp.xyz, f = normalize(aGo.xyz - up * dot(aGo.xyz, up) * uAfloat), s = normalize(cross(f, up)); vec3 u = cross(s, f);
   if (aPart.w > 0.) { float a = -aGo.w / .7, c = cos(a), q = sin(a); vec2 o = vec2(-.4, aPart.w); p.xy = o + mat2(c, q, -q, c) * (p.xy - o); n.xy = mat2(c, q, -q, c) * n.xy; }
   else if (uAfloat > .5) { float r = sin(uTime * 1.3 + aC.a * 40.) * .05; p.z += p.y * r; p.y += sin(uTime * .9 + aC.a * 70.) * .06; }
   else if (p.x > 2.5) p.y += sin(aGo.w * 2.2 + p.x) * .04;
-  vRel = aAt.xyz + (f * p.x + u * p.y + s * p.z) * M; vN = f * n.x + u * n.y + s * n.z; vD = up; vObj = position; vFolk = aC.rgb; vS = vec4(aC.a, 0., 1., aUp.w * .8); vT = vec4(.3, 0., 10., 0.); vP = vec4(aPart.yz, position.y + 1.2, n.y); vPart = aPart.x; vThere = aAt.w;
+  vRel = aAt.xyz + (f * p.x + u * p.y + s * p.z) * M; vN = f * n.x + u * n.y + s * n.z; vD = up; vObj = position; vFolk = aC.rgb; vS = vec4(aC.a, 0., 1., min(1.2, whiteAt(up, (length(uEye + aAt.xyz) - 1.) * ${(1 / RELIEF / M).toExponential(9)})) * .8); vT = vec4(.3, 0., 10., 0.); vP = vec4(aPart.yz, position.y + 1.2, n.y); vPart = aPart.x; vThere = aAt.w;
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * vRel, 1.);
 }`;
 export const ROLL_FRAG = Region.BUILD_FRAG.replace('float there = 1.;', '').replace(/void main\(\)\s*{/, `flat in float vThere; ${FLAT}
@@ -176,7 +168,8 @@ void main() {
     float R = .25 + .55 * sqrt(age), e = r + n * .30 + n2 * .16, burnt = smoothstep(R + .02, R - .22, e) * (.86 + .3 * n2 + .2 * n3); float edge = ring(e, R - .03, .05 + aa) * (1. - age) * sat(.62 + n3 * .9);
     float flick = .82 + .18 * sin(uTime * 7. + n3 * 5.); a = max(burnt * .72 * (1. - age * .6), edge); c = mix(vec3(.13,.09,.09), mix(vec3(.86,.27,.07), vec3(1.,.70,.28), sat(n3 + .4)) * flick, edge / max(a, .01)); glow = edge;
   } else if (k == 3) {                          // flood
-    float R = .30 + .55 * open, e = r + n * .32 + n2 * .10, w = smoothstep(R, R - .06, e), rip = .5 + .5 * sin(e * 46. - uTime * 3.); w *= smoothstep(R, R - .22, e) * .5 + .5; a = w * (.52 + .14 * rip) * (1. - age); c = mix(vec3(.22,.40,.47), vec3(.70,.82,.82), ring(e, R - .03, .025) * .4 + rip * .18);
+    float z = 0., pale = 0.; for (int i = -1; i <= 1; i++) { float y = vQ.y - float(i) * .36 - .085 * sin(vQ.x * 10. + uTime * 1.1 + float(i) * 2.1), l = .80 - .22 * abs(float(i)), e = smoothstep(l, l - .22, abs(vQ.x)); z = max(z, ring(y, 0., fine * 1.2 + aa * .4) * e); pale = max(pale, ring(y, 0., fine * 3.2 + aa) * e * .34); }          // three waves in ink, as on a map: a blue blot was a second lake, and lay on the sea too
+    a = max(z, pale) * (1. - age * .8); c = mix(vec3(.95,.92,.84), vec3(.10,.25,.36), z / max(a, .01) * (1. - age * .8));
   } else if (k == 4) {                          // drought: the ground opens
     vec2 g = vQ * 9. + vec2(n2, n) * .5, id = floor(g); float d1 = 9., d2 = 9.;                // plates of dried mud; the cracks are where two are equally near
     for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { vec2 o = vec2(float(i), float(j)), q = id + o; float h = hash1(dot(q, vec2(1.7, 9.3)) + seed * 31.), l = length(o + .5 + (vec2(h, hash1(h * 91. + 3.)) - .5) * .8 - fract(g)); if (l < d1) { d2 = d1; d1 = l; } else d2 = min(d2, l); }
@@ -197,8 +190,8 @@ void main() {
   } else {                                         // two become one, a way opens: a knot is tied
     float w = .30, d1 = abs(length(vQ - vec2(w * (1. - open * .5), 0.)) - .34), d2 = abs(length(vQ + vec2(w * (1. - open * .5), 0.)) - .34); a = max(smoothstep(.04 + aa, .015, d1), smoothstep(.04 + aa, .015, d2)) * (1. - age); c = mix(c, vec3(1.,.93,.75), .3); glow = .5;
   }
-  if (k == 1 || k == 6 || k == 8) c = mix(c, vec3(.60,.57,.55), dark * .8);                    // drawn lines are ink by day; on the dark cloth of the night they are chalk
-  a = sat(a) * s; vec3 lit = c * mix(1., k == 1 || k == 6 || k == 8 ? .7 : .22 + glow * 1.1, dark); gl_FragColor = vec4(lit, mix(1., mix(.75, .15, sat(glow)), dark)) * a;
+  if (k == 1 || k == 3 || k == 6 || k == 8) c = mix(c, vec3(.60,.57,.55), dark * .8);                    // drawn lines are ink by day; on the dark cloth of the night they are chalk
+  a = sat(a) * s; vec3 lit = c * mix(1., k == 1 || k == 3 || k == 6 || k == 8 ? .7 : .22 + glow * 1.1, dark); gl_FragColor = vec4(lit, mix(1., mix(.75, .15, sat(glow)), dark)) * a;
 }`;
 
 /** What stands above the ground: plumes, flames, a falling star, a finger of light. */

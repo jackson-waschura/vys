@@ -89,8 +89,8 @@ export class Data {
     this.times = [];               // the last loads: {path, ms, bytes}
   }
 
-  async open(url, { live = false, frame = 0, seed, causes } = {}) {
-    if (url === 'sim:') return this.openSim({ seed, causes });
+  async open(url, { live = false, frame = 0, seed, causes, kept } = {}) {
+    if (url === 'sim:') return this.openSim({ seed, causes, kept });
     this.base = url.endsWith('/') ? url : url + '/';
     const m = await this.json('manifest.json').catch(e => { throw new Error(`No recording could be read at ${url} (${e.message}).`); });
     if (!m || m.version !== 1) throw new Error('This is not a Kindling recording (manifest version 1).');
@@ -193,7 +193,7 @@ export class Data {
       const file = this.manifest[name] === undefined ? name + '.json' : this.manifest[name];
       if (!file) return;
       try {
-        const v = await this.json(file);
+        const v = await this.json(file); if (this.live) { const told = this.told_ ||= new Set(); if (told.has(name) && alike(this[name], v)) return; told.add(name); }          // a living planet's files are read again every second, mostly unchanged: then nobody need do anything anew
         this[name] = v;
         if (name === 'events') this.eventById = new Map(v.map(e => [e.id, e]));
         if (name === 'designs') this.designById = new Map(v.map(d => [d.id, d]));
@@ -528,7 +528,7 @@ export class Data {
     if (frame + 1 < this.frames || fresh) { this.rewind(frame); this.frames = frame + 1; this.bus.emit('grow', { n: this.frames }); }
     this.pendingFrame = frame;
     if (this.refreshing) return;
-    this.refreshing = setTimeout(async () => {
+    const asked = frame; this.refreshing = setTimeout(async () => {
       try {
         const m = await this.json('manifest.json');
         if (this.closed) return;
@@ -540,6 +540,8 @@ export class Data {
         await this.teach(); await this.side(this.sim ? ['events', 'designs', 'cast', 'sites'] : ['events', 'designs', 'cast', 'sites', 'why']);
       } catch (e) { console.info('live refresh failed', e.message); }
       this.refreshing = null;
+      // a frame that came while this was under way: without another look the page would stay one behind for as long as the planet stands still
+      if (!this.closed && this.pendingFrame >= this.frames && (this.pendingFrame !== asked || (this.late = (this.late || 0) + 1) < 5)) this.grow(this.pendingFrame); else this.late = 0;
     }, this.sim ? 1600 : 1000);
   }
   rewind(frame) {
@@ -556,22 +558,24 @@ export class Data {
 
   // ---- a planet simulated in this browser ---------------------------------------------------------------------
 
-  async openSim({ seed = 1, causes = {} }) {
-    const { Sim } = await import('../sim/client.js');
+  /** Hand the simulation on, history and all, to the Data that comes after this one: the graphics chip may drop the page, but nobody's planet dies of it. */
+  keepSim() { const k = this.sim && this.manifest && { sim: this.sim, state: this.simState }; if (!k) return null; this.sim = null; k.sim.news = () => {}; return k; }
+  async openSim({ seed = 1, causes = {}, kept }) {
+    const { Sim } = kept ? {} : await import('../sim/client.js');
     this.base = 'sim:'; this.live = this.inBrowser = true; this.canWhy = this.canDetail = false;
     this.budget = Math.min(this.budget, 128 * MB);            // the simulation keeps its own history beside ours
-    const S = this.simState = { run: 'sim', frame: 0, step: 0, paused: true, speed: 1, pace: 0, busy: 'Starting the simulation', error: null };
+    const S = this.simState = kept?.state || { run: 'sim', frame: 0, step: 0, paused: true, speed: 1, pace: 0, busy: 'Starting the simulation', error: null };
     this.seen = [];
-    this.sim = new Sim(m => this.simNews(m));
+    this.sim = kept?.sim || new Sim(() => {}); this.sim.news = m => this.simNews(m);
     this.bus?.emit('progress', { got: 0, need: 0, what: 'simulation' });
-    const m = await this.sim.ask('create', { seed, causes: causes || {} });
+    const m = kept ? await this.json('manifest.json') : await this.sim.ask('create', { seed, causes: causes || {} });
     S.busy = null;
     this.startWorkers();
     this.apply(m);
     this.connected = true;
-    const first = this.loadLand(0); await this.teach();
+    const first = this.loadLand(this.landIndex(this.frames - 1)); await this.teach();
     this.side(['events', 'designs', 'cast', 'sites']);
-    this.focus(0, 1, 0);
+    this.focus(this.frames - 1, 1, 0);
     await first;
     // a hidden tab must not go on burning the battery
     this.onHide = () => {
@@ -666,6 +670,11 @@ export class Data {
   }
 }
 
+/** Does what was read again say the same as what is known? Layers may have hung notes of their own on what is known: those are not looked at. */
+function alike(was, now) {
+  if (was === now) return true; if (!was || !now || typeof was !== 'object' || typeof now !== 'object' || Array.isArray(was) !== Array.isArray(now)) return false;
+  if (Array.isArray(now) && was.length !== now.length) return false; for (const k in now) if (!alike(was[k], now[k])) return false; return true;
+}
 const FLOW = Float64Array.from({ length: 256 }, (_, b) => b ? .1 * 1e5 ** ((b - 1) / 254) : 0);       // m3/s of a river byte
 function lut({ lo, hi, log }) {
   const t = new Float32Array(256);

@@ -97,11 +97,11 @@ async function start(place, more = {}) {
     lost = [...lost.filter(t => now - t < 180000), now];
     console.error(`The graphics chip dropped the page (${lost.length} in three minutes). Starting the picture again at the lowest quality.`);
     if (lost.length > 3) return fail(new Error('The graphics chip has dropped the page four times. Close other tabs, then open it again.'));
-    // a simulated planet lives in a worker that goes with the page's data, so it starts over from its causes
-    const m = app.data?.manifest;
-    again(place, { view: where(app), quality: 0, time: { playing: app.clock?.playing, speed: app.clock?.speed || 1 }, seed: more.seed, causes: sim ? m?.causes : undefined });
+    // a simulated planet lives in a worker of its own: it goes on there, and only the picture is made anew. If it had not begun yet, it begins again
+    const m = app.data?.manifest, kept = sim ? app.data?.keepSim() : null, ran = kept ? !kept.state.paused : true;
+    again(place, { view: where(app), quality: 0, time: { playing: app.clock?.playing, speed: app.clock?.speed || 1 }, seed: more.seed, causes: sim ? m?.causes : undefined, kept, ran });
   });
-  const mine = app, ctx = await app.open(place, { live: q.has('live'), seed: more.seed ?? num('seed'), causes: more.causes });
+  const mine = app, ctx = await app.open(place, { live: q.has('live'), seed: more.seed ?? num('seed'), causes: more.causes, kept: more.kept });
   if (!ctx || mine !== app) return;
   const { rig, clock, grid, data } = ctx;
   document.title = page ? document.title : data.manifest.title || 'Kindling';
@@ -144,7 +144,7 @@ async function start(place, more = {}) {
   app.run();
   if (data.nearest(clock.t)) first();
   if (more.time) { clock.setSpeed(more.time.speed); if (more.time.playing) clock.play(); }
-  if (sim) { data.send({ pause: false }); clock.play(); }
+  if (sim && !more.kept) { data.send({ pause: false }); clock.play(); } else if (sim && more.ran) { if (document.hidden) data.napping = true; else data.send({ pause: false }); }
   if (location.hash === '#debug') debug(ctx);
   if (!shot && !sim) timer = setInterval(() => {
     if (clock.playing || rig.flight || rig.dragging) return;

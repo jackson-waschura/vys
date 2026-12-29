@@ -81,7 +81,7 @@ export function create(ctx) {
     let chief = cast.find(p => p.id === head); if (!chief) chief = cast.reduce((a, b) => b.rank > (a?.rank ?? 2) ? b : a, null);
     for (const p of cast) p.chief = p === chief; leader = chief || null;
     const anon = folk.filter(p => p.id < 0);
-    for (let i = 0; cast.length < most; i++) { const p = anon[i] || person(-1, i); p.job = SPREAD[i % SPREAD.length]; p.folk = hue; p.health = cl(.35 + .35 * fed + .3 * warm, .2, 1); cast.push(p); }
+    for (let i = 0; cast.length < most; i++) { const p = anon[i] || person(-1, i); p.job = SPREAD[i % SPREAD.length]; p.folk = f.sites.kin?.[r] ?? hue; p.health = cl(.35 + .35 * fed + .3 * warm, .2, 1); cast.push(p); }
     // a home of their own: of all houses the one that suits them best, so that a new house moves nobody but those who go to live in it
     folk = cast; folk.forEach((p, i) => { p.row = i; if (!p.home || moved) { let b = null, bd = 9; for (const h of homes) { const e = hash(p.s, h.n, 9); if (e < bd) { bd = e; b = h; } } p.home = b || { x: 0, z: 0 }; } }); moved = false;
     // hands for the machines: those recorded as workers first, then neighbours; who goes to which hangs on nothing but the two

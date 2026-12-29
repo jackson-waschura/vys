@@ -421,7 +421,7 @@ between places; boats lying at a jetty are the town's), `trade`, `townmark`; als
 - *Handing over a town.* `townmark` is a flat round spot of ink, 5 to 13 px across by people. It is at full strength while the town (some 300 m) is smaller than about 14 px, and gone when it is 34 px
   across: with a phone's lens from some 40 km down to 16 km. So the town's tint, squares and roofs must already be there, as faint as their size makes them, at 40 km.
   After dark the same spot is the town's lamps: a point from afar, then a pool of light as wide as the town, gone (between 70 and 300 px of radius) when its windows are seen one by one.
-- *Signs of events* are lines of ink, never blots, always as small, one at each place (the others are words); those of towns fade between 11 and 4 km, before houses are seen.
+- *Signs of events* are lines of ink, never blots (a flood too: three waves), and chalk by night, always as small, one at each place (the others are words); those of towns fade between 11 and 4 km, before houses are seen.
 - `ctx.flows.towns` tells where every town is on the screen; `face` there is how steeply one looks down on it (0 edge-on, 1 from above). Below about .1 there is no spot and no name.
 - Draw order: roads 1.5, carts 3, trade and marks above 6. Country roads lie a hair nearer to the eye than the ground (0.1 m + 0.2 % of the distance, more from orbit).
 
@@ -441,13 +441,18 @@ Nobody else draws ground, sea, lakes, rivers, banks or shores, or cuts a hole in
 - Draw order: ground 0 (writes depth), rivers 1 (see-through, they write no depth: piers and posts show through), then flows' roads 1.5 and the rest. Nothing of mine is pulled towards the eye by more than .1 m + .1 % of the distance.
 - *What lies on the ground* is read at a true size and never by the height of the eye. Grass, scrub, waves and closed woods are two small pictures that repeat (`bakeFine`), laid turned over each other; woods are a plain cloth above some 9 m a pixel (nothing between a tree and a wood is lit like a crown); from 5.6 down to 0.9 m
   a pixel the globe draws the very trees of `land/wood.js` from above (`crowns`), so the region finds them where they were. `winter(d)` gives snow, sea ice, mean height and warmth smoothed over some ten kilometres: snow goes by it and by height
-  and slope, not by the cell. The colours of the peoples begin at the towns' true seats; they are ink on the map (a line, a thin wash along it), laid on after the light and gone below some 15 km. Near a shore slopes are told by the land alone.
-- *Who has the byte of the snow already* takes its amount by `snowLog(data)` (globe-common.js) and lays it on with smoothstep(.10, .32): roads, carts, machines, trees, roofs. No other thresholds anywhere.
+  and slope, not by the cell. The colours of the peoples begin at the towns' true seats; where two peoples meet each point has the dye of the stronger claim, never a mixture of two hues, which is the hue of a third; they are ink on the map (a line, a thin wash along it), laid on after the light and gone below some 15 km. Near a shore slopes are told by the land alone.
+- *Who has the byte of the snow already* takes its amount by `snowLog(data)` (globe-common.js) and lays it on with smoothstep(.10, .32): machines, trees, roofs. No other thresholds anywhere. Roads, carts and boats below 90 km ask `whiteAt(d, height)` (`WHITE` in shaders/region.js), as trees do: the byte of the cell alone made a road white over bare ground.
+- *Light of a town on the ground by night*: `uTown, uTownR, uTowns, uNightGlow` are in `shared(ctx).uniforms`, filled by the globe, and `groundLight(col, d, rel, snow, px)` in `GROUND_LIGHT_GLSL` lights anything that lies on the ground as the globe lights the ground: roads and the roads over bridges. Do not write a second formula. A camp's pool is almost gone when its windows are seen.
 - *Snow* has one rule, for ground, roofs, trees, roads and clothes: `snowOn(rawByte)` in `SNOW_GLSL` (after `REMAP_GLSL`, with `uMapS`, `uMapO` of `shared(ctx).uniforms`), or `snowOf(data)(rawByte)` in a script, both in
   `shaders/globe-common.js`: 0..1 white, a dusting at 3 kg/m2, all white from some 12 on. Do not compare the byte itself: its scale differs between recordings.
 - *From region*: `painted(rel)` as you wrote it; I lay it over my colour, on land only, after snow and dye. I do not paint fields or roads: under a tilled field you see your strip, from far off the tint of the cloth.
   Woods as colour are mine at every height with `woodCover`, exactly the groves in which `source.trees` stand.
 - The peoples' dye is a soft stain where they live, darker at the seats of towns. No threads, roads or gold cords are painted by me any more; lamps at night by me only as a glow of the ground, single lights are region's and flows'.
+
+- *Whose people a town is*: `S.folk` of a town in `frame.sites` is its dye (dyes.js gives neighbours unlike ones), `frame.sites.kin[row]` the hue that was recorded: skin and features go by `kin`, clothes and maps by `folk`. A packed `manifest.json` may carry `dyes`, so that the map is right before the history is read.
+- *A planet grown in the browser outlives its picture*: when the graphics chip drops the page, `data.keepSim()` hands the running worker on and `open('sim:', { kept })` goes on with it (tests/picture/flaws-rejoin-3.js). A living planet's 'data' is told only when a file says something new.
+- *Trees at the eye* fade between 17 and 9 m from it, or one crown is the whole picture. What a machine paints on the ground is wiped when its town is left.
 
 ## Region: towns, woods, fields, and the ground cloth (`layers/region.js`, `shaders/region.js`, `props.js`, `paint.js`)
 

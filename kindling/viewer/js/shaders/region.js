@@ -3,7 +3,7 @@
 // land module with the things themselves: no shader here knows a formula for the ground.
 import { RELIEF, M } from '../grid.js';
 import { FIELD_GLSL } from '../textures.js';
-import { NOISE_GLSL, LIGHT_GLSL, REMAP_GLSL, SNOW_GLSL } from './globe-common.js';
+import { NOISE_GLSL, LIGHT_GLSL, GROUND_LIGHT_GLSL, REMAP_GLSL, SNOW_GLSL } from './globe-common.js';
 import { CLOTH_GLSL } from '../paint.js';
 import { FADE_GLSL } from './fade.js';
 import { ASIDE_GLSL } from '../aside.js';
@@ -35,7 +35,8 @@ float whiteAt(vec3 d, float up) {
   float cell = 1.5708 / uN; ${WOBBLE}
   vec4 cold = textureLod(uCover, faceUV(${COLD}) + vec3(0., 0., 6.), 0.) * vec4(1.25, 1., 8000., 1.); float away = up - cold.b, tloc = mix(uTemp.x, uTemp.y, field(0, normalize(d + wob * cell)).r) - away * .0065;
   return max(0., cold.r + (away > 0. ? min(away * .00034, .30) * smoothstep(3.5, -2., tloc) : max(away * .00030, -.15) * smoothstep(-9., 1., tloc)) + noise(d / cell * 1.7 + 9.).w * .05 * smoothstep(0., .08, cold.r));
-}`, WHITE = `${FIELD_GLSL}${NOISE_GLSL}${WHITE_GLSL}\n`;
+}`;
+export const WHITE = `${FIELD_GLSL}${NOISE_GLSL}${WHITE_GLSL}\n`;
 
 /** One row per town in uSite; see `state()` in layers/region.js for the columns. */
 const SITE_GLSL = /* glsl */`
@@ -115,7 +116,7 @@ void main() {
 }`;
 
 export const BUILD_FRAG = `precision highp float;
-${MATH}${LIGHT_GLSL}${COLOURS}${FADE_GLSL}
+${MATH}${LIGHT_GLSL}${GROUND_LIGHT_GLSL}${COLOURS}${FADE_GLSL}
 uniform float uTime, uPxM, uAlone;
 in vec3 vRel, vN, vD, vObj; flat in vec3 vFolk; flat in vec4 vS, vT; in vec4 vP; flat in float vPart;
 #ifdef FADES
@@ -133,7 +134,7 @@ void main() {
 #endif
     if (uAlone > .5) { gl_FragColor = vec4(vec3(1.), there); return; }
     vec3 c = mix(vec3(.64,.53,.385), vec3(.72,.62,.475), use); if (vP.y < 40.) c = mix(c, vec3(.50,.42,.29), .45 * close * smoothstep(h - .95, h - .25, y)); c *= 1. - .17 * smoothstep(.42, .10, abs(y - 1.2)) * close;
-    c = mix(c, vec3(.53,.52,.36), smoothstep(.55, .1, y) * (1. - use) * close * .45); c = mix(c, vec3(.90,.91,.92), smoothstep(.10, .32, vS.w) * .7); gl_FragColor = vec4(haze(light(c, vD, vD, 1.), vRel, vD, 1.), there); return;
+    c = mix(c, vec3(.53,.52,.36), smoothstep(.55, .1, y) * (1. - use) * close * .45); c = mix(c, vec3(.90,.91,.92), smoothstep(.10, .32, vS.w) * .7); gl_FragColor = vec4(haze(groundLight(c, vD, vRel, smoothstep(.10, .32, vS.w), fm), vRel, vD, 1.), there); return;
   }
   if (uAlone > .5) { gl_FragColor = vec4(vec3(1.), there); return; }
   int part = int(vPart + .5); float seed = vS.x, ruin = vS.y, wealth = vT.x, near = smoothstep(.25, .06, length(vRel) * uPxM);   // metres per pixel
@@ -453,7 +454,7 @@ void main() {
   vec3 rel0 = uAt + aT.xyz, d = normalize(uEye + rel0); float seed = fract(aU.x * 7.13 + aU.y * 3.7), away = length(rel0 + d * (aT.w * RELIEF * M)) / M, needle = mod(aU.z, 2.);
   vec4 F1 = field(1, d), F0 = field(0, d); float vis, s, temp = mix(uTemp.x, uTemp.y, F0.r), snow = whiteAt(d, aT.w), bare = uWild > .5 ? 0. : bareOf(seed, needle, temp);
   if (uWild > .5) { vFade = 1. - smoothstep(.72, 1., length(rel0 + d * (aT.w * RELIEF * M) - uWildAt.xyz) / uWildAt.w); vis = step(aU.y, (.25 + .55 * F0.a * smoothstep(-6., 6., temp)) * (1. - .92 * snowShare(snow))) * smoothstep(0., .4, vFade); s = .55 + .75 * aU.x; vFade = step(.01, vis); s *= vis; }
-  else { vis = grown(aU.y, F1.r); vFade = come(aU.w); { float e = lies(fract(seed * 7.7), step(1.5, aU.z)); vFade *= 1. - smoothstep(e * .97, e, away); } s = tallOf(aU.x, needle) / uTall * mix(.35, 1., vis); }
+  else { vis = grown(aU.y, F1.r); vFade = come(aU.w); { float e = lies(fract(seed * 7.7), step(1.5, aU.z)); vFade *= 1. - smoothstep(e * .97, e, away); } s = tallOf(aU.x, needle) / uTall * mix(.35, 1., vis); vFade *= smoothstep(9., 17., length(rel0 + d * (aT.w * RELIEF + s * uTall * .6) * M) / M); }          // one that stands about the eye makes way, or a crown fills the picture
   bool bough = aPart.x > 9.5 && aPart.x < 10.5 && aPart.y > 90.;          // those are inside the crown while it has leaves
   if (vis <= .01 || vFade <= 0. || bough && bare < .02) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float gone = !bough && aPart.x > 8.5 && aPart.x < 9.5 ? bare * (1. - smoothstep(110., 330., away)) : 0.; if (gone > .75) { gl_Position = vec4(2., 2., 2., 1.); return; }          // near by its twigs are drawn one by one (boughs() in props.js) and the crown dwindles among them as the leaves fall; farther off it is a veil of twigs

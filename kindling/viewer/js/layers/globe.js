@@ -36,9 +36,9 @@ export async function create(ctx) {
     ...tex.uniforms, ...sh.uniforms, ...paint.uniforms, ...seasonOf(ctx),
     uPos: { value: squares.pos }, uAtt: { value: squares.att }, uInfo: { value: squares.table }, uRiver: { value: squares.river },
     uDyeA: { value: null }, uDyeB: { value: null }, uNetA: { value: null }, uNetB: { value: null }, uDyeRes: { value: 1 }, uDyeMix: { value: 0 }, uHaveDye: { value: 0 },
-    uPx: { value: .001 }, uDpr: { value: 1 }, uTime: { value: 0 }, uEyeH: { value: 900 }, uNightGlow: { value: 1.25 }, uEyeHi: { value: V3() }, uEyeLo: { value: V3() }, uRight: { value: rig.right }, uUp: { value: rig.up },
+    uPx: { value: .001 }, uDpr: { value: 1 }, uTime: { value: 0 }, uEyeH: { value: 900 }, uEyeHi: { value: V3() }, uEyeLo: { value: V3() }, uRight: { value: rig.right }, uUp: { value: rig.up },
     uOver: { value: new THREE.Vector4(0, 0, 0, 0) }, uTemp: { value: lohi('temp') }, uHigh: { value: new THREE.Vector2(400, 1600) }, uDetail: { value: 1 }, uMask: { value: 0 },
-    uTurf: { value: fineCloth.turf.texture }, uWave: { value: fineCloth.wave.texture }, uTown: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) }, uTownR: { value: Array.from({ length: 8 }, () => new THREE.Vector2(1, 0)) }, uTowns: { value: 0 }
+    uTurf: { value: fineCloth.turf.texture }, uWave: { value: fineCloth.wave.texture }
   };
 
   // ---- one square of net, drawn once for every square of ground, with a skirt that hides hair cracks between neighbours
@@ -124,7 +124,7 @@ export async function create(ctx) {
       lit.sort((a, b) => a.a - b.a); lit.length = Math.min(8, lit.length); for (const l of lit) { const g = squares.up(l.d.x, l.d.y, l.d.z); l.r = 1 + Math.max(0, g === g ? g : 0) * RELIEF * M; }
     }
     U.uTowns.value = lit.length; const deep = Math.log(Math.max(h, .3)), up = THREE.MathUtils.smoothstep(6.2 - deep, 0, 3);          // nothing at 400 km, all of it from some twenty on; less again where the town fills the picture and its windows light the streets themselves: a great town sooner and by more
-    lit.forEach((l, i) => { const wide = 210 + 14 * Math.sqrt(l.pop), over = Math.max(0, Math.log(wide / 380)), least = Math.min(.5, .5 * (380 / wide) ** 1.1), yields = least + (1 - least) * THREE.MathUtils.smoothstep(Math.log(Math.max(h, .3) * 1000 / wide), -.2 + over * 1.4, 2 + over * 1.5); U8[i].set(l.d.x * l.r - E.x, l.d.y * l.r - E.y, l.d.z * l.r - E.z, up * yields * Math.min(.88, .35 + .22 * Math.log10(1 + l.pop))); U.uTownR.value[i].set(wide, Math.min(1, Math.max(0, Math.log10(1 + l.pw / Math.max(1, l.pop) * 10) / 2))); });
+    lit.forEach((l, i) => { const wide = 210 + 14 * Math.sqrt(l.pop), over = Math.max(0, Math.log(wide / 380)), least = Math.min(.2, .5 * (380 / wide) ** 1.1), yields = least + (1 - least) * THREE.MathUtils.smoothstep(Math.log(Math.max(h, .3) * 1000 / wide), -.2 + over * 1.4, 2 + over * 1.5); U8[i].set(l.d.x * l.r - E.x, l.d.y * l.r - E.y, l.d.z * l.r - E.z, up * yields * Math.min(.88, .35 + .22 * Math.log10(1 + l.pop))); U.uTownR.value[i].set(wide, Math.min(1, Math.max(0, Math.log10(1 + l.pw / Math.max(1, l.pop) * 10) / 2))); });
   }
 
   // ---- overlays -----------------------------------------------------------------------------------------------------

@@ -17,7 +17,7 @@
 // ctx.flows            {stats, authority(uid|true|null), routeOf(uidA, uidB) -> way | null, towns: [{uid, dir, pop, x, y, px, r, face, show, seen}]}
 import * as THREE from 'three';
 import { M, RADIUS_KM, RELIEF, groundRadius } from '../grid.js';
-import { shared, snowLog } from '../shaders/globe-common.js';
+import { shared } from '../shaders/globe-common.js';
 import { LandSource, wayAt, newWater } from '../land/index.js';
 import { shape } from '../props.js';
 import { Ways, Line, SEA } from '../ways.js';
@@ -55,12 +55,13 @@ function floored(g) {
 }
 
 export function create(ctx) {
-  const { scene, data, grid, view, rig, bus, clock } = ctx, sh = shared(ctx), snowy = snowLog(data), S = data.S, E = rig.eye, shot = !!ctx.app.opts.shot;
+  const { scene, data, grid, view, rig, bus, clock } = ctx, sh = shared(ctx), S = data.S, E = rig.eye, shot = !!ctx.app.opts.shot;
   const source = ctx.land ||= new LandSource(grid), ways = new Ways(data, source, { now: shot }); let T = TIER[ctx.opts.quality];
+  const warm = data.manifest.fields.find(x => x.name === 'temp') || { lo: 0, hi: 1 }, temps = new THREE.Vector2(warm.lo, warm.hi);
   const group = new THREE.Group(); group.name = 'flows'; scene.add(group);
   const U = {
-    ...sh.uniforms, uRight: { value: rig.right }, uUp: { value: rig.up }, uBack: { value: rig.back }, uEye: { value: new THREE.Vector3() }, uRef: { value: new THREE.Vector3() }, uPx: { value: .001 }, uPxM: { value: 1 }, uTime: { value: 0 }, uEyeH: { value: 900 },
-    uNear: { value: .1 }, uFarther: { value: .002 }, uTrade: { value: 1 }, uDark: { value: 0 }, uFlat: { value: 0 }, uOpen: { value: 0 }, uTowns: { value: 0 }, uTown: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) }, uTownR: { value: Array.from({ length: 8 }, () => new THREE.Vector2(1, 0)) }, uNightGlow: { value: 1 }, uStitch: { value: new THREE.Vector3(1000, 0, 0) }
+    ...ctx.tex.uniforms, ...sh.uniforms, uRight: { value: rig.right }, uUp: { value: rig.up }, uBack: { value: rig.back }, uEye: { value: new THREE.Vector3() }, uRef: { value: new THREE.Vector3() }, uPx: { value: .001 }, uPxM: { value: 1 }, uTime: { value: 0 }, uEyeH: { value: 900 },
+    uNear: { value: .1 }, uFarther: { value: .002 }, uTrade: { value: 1 }, uDark: { value: 0 }, uFlat: { value: 0 }, uOpen: { value: 0 }, uTemp: { value: temps }, uStitch: { value: new THREE.Vector3(1000, 0, 0) }
   };
   const stats = { pairs: 0, ways: 0, queue: 0, roads: 0, points: 0, carts: 0, marks: 0, arcs: 0, linesMs: 0 };
   const over = { transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor }, ink = { ...over, depthTest: false };
@@ -150,14 +151,14 @@ export function create(ctx) {
   /** Of all the places for a load along a road, how many are taken: more where more is carried. */
   const share = (p, w) => w ? (.05 + .8 * ways.use(w)) * p.busy * smooth(0, .12, w / (p.go + p.back)) : 0; let round5 = 0; const full = new Map(), FULL = .8;
   function lay(dist) {
-    const t0 = performance.now(); ref[0] = E.x; ref[1] = E.y; ref[2] = E.z; laidDist = rig.dist; laidT = view.t; laidMix = view.mix; growing = false; spare = shot ? 1e9 : 60; roads.n = trade.n = 0; sidesLeft = 1e5; let nr = 0, nw = 0; const snow = view.a.field('snow');
+    const t0 = performance.now(); ref[0] = E.x; ref[1] = E.y; ref[2] = E.z; laidDist = rig.dist; laidT = view.t; laidMix = view.mix; growing = false; spare = shot ? 1e9 : 60; roads.n = trade.n = 0; sidesLeft = 1e5; let nr = 0, nw = 0;
     const every = ctx.opts.trade !== false;
     siblings.length = 0; round5 = Math.round(view.t * 2); if (dist < 4) for (const q of ways.pieces.values()) { const m = q.line.mid; if (q.alive * q.show >= .02 && !q.line.ferry && span3(m[0] - E.x, m[1] - E.y, m[2] - E.z) - q.line.r < 4500 * M) siblings.push(q); }
     for (const q of ways.pieces.values()) {
-      const l = q.line, half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true; const s = snow && dist < 60 ? snowy(snow[grid.locate(l.mid[0], l.mid[1], l.mid[2])] / 255) : 0;
+      const l = q.line, half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true;
       const h = q.home;                                  // 0 at the start, 1 at the end, -1 nowhere: at which end there is a town. Metres along run evenly between points, so any few of them will do
       const side = siblings.length > 1 && siblings.includes(q) ? beside(q) : null;
-      if (put(roads, l, (a, o, i) => { a[o + 4] = G.EDGE.pack(half, side ? side[i * 2] : G.EDGE.none, side ? side[i * 2 + 1] : G.EDGE.none); a[o + 5] = l.kind[i] === SEA || l.ferry && l.kind[i] ? 0 : strength; a[o + 6] = q.use; a[o + 7] = l.kind[i] === 1 && !l.ferry ? 1 : 0; a[o + 10] = s; a[o + 11] = h < 0 ? 1e5 : h ? q.len - l.s[i] : l.s[i]; }, dist < 1.5, side)) nr++;
+      if (put(roads, l, (a, o, i) => { a[o + 4] = G.EDGE.pack(half, side ? side[i * 2] : G.EDGE.none, side ? side[i * 2 + 1] : G.EDGE.none); a[o + 5] = l.kind[i] === SEA || l.ferry && l.kind[i] ? 0 : strength; a[o + 6] = q.use; a[o + 7] = l.kind[i] === 1 && !l.ferry ? 1 : 0; a[o + 10] = 0; a[o + 11] = h < 0 ? 1e5 : h ? q.len - l.s[i] : l.s[i]; }, dist < 1.5, side)) nr++;
     }
     // many pairs may share one road: together they fill no more than `FULL` of its places, or the strokes run together into a white tape
     full.clear(); if (every && U.uStitch.value.z > .01) for (const p of ways.list) if (p.line && p.go + p.back) for (const q of p.way.pieces) full.set(q.key, (full.get(q.key) || 0) + share(p, p.go) + share(p, p.back));
@@ -199,13 +200,13 @@ export function create(ctx) {
           for (let q = 0, n = sea ? nb : nc; q < n; q++) { const o = q * 16, a = pool.a; if (Math.abs(a[o] - X) + Math.abs(a[o + 1] - Y) + Math.abs(a[o + 2] - Z) < 9 * M && a[o + 4] * at.ahead[0] + a[o + 5] * at.ahead[1] + a[o + 6] * at.ahead[2] > 0) { ok = false; break; } } if (!ok) continue;
           let gx = at.ahead[0], gy = at.ahead[1], gz = at.ahead[2];
           if (!sea) { wayAt(p.way, clamp(u + (dir ? -2 : 2), 0, len), next); const a = next.up; wayAt(p.way, clamp(u + (dir ? 2 : -2), 0, len), next); const rise = clamp((a - next.up) / 4 * 2, -.35, .35); gx += v.x * rise; gy += v.y * rise; gz += v.z * rise; }
-          const o = (sea ? nb++ : nc++) * 16, a = pool.a; sh.folkColor(hueOf(dir ? p.to : p.from), rgb); a[o] = X; a[o + 1] = Y; a[o + 2] = Z; a[o + 3] = real; a[o + 4] = gx; a[o + 5] = gy; a[o + 6] = gz; a[o + 7] = s % 1000; a[o + 8] = v.x; a[o + 9] = v.y; a[o + 10] = v.z; a[o + 11] = snowNow; a[o + 12] = rgb[0]; a[o + 13] = rgb[1]; a[o + 14] = rgb[2]; a[o + 15] = hash(j, p.a * 2 + dir, p.b);
+          const o = (sea ? nb++ : nc++) * 16, a = pool.a; sh.folkColor(hueOf(dir ? p.to : p.from), rgb); a[o] = X; a[o + 1] = Y; a[o + 2] = Z; a[o + 3] = real; a[o + 4] = gx; a[o + 5] = gy; a[o + 6] = gz; a[o + 7] = s % 1000; a[o + 8] = v.x; a[o + 9] = v.y; a[o + 10] = v.z; a[o + 11] = 0; a[o + 12] = rgb[0]; a[o + 13] = rgb[1]; a[o + 14] = rgb[2]; a[o + 15] = hash(j, p.a * 2 + dir, p.b);
         }
       }
     }
     carts.show(nc); shades.geometry.instanceCount = nc; shades.visible = nc > 0; boats.show(nb); stats.carts = nc;
   }
-  const next = { dir: new Float64Array(3), ahead: new Float64Array(3), up: 0, kind: 0 }; let snowNow = 0;
+  const next = { dir: new Float64Array(3), ahead: new Float64Array(3), up: 0, kind: 0 };
 
   // ---- towns on the map -----------------------------------------------------------------------------------------------------------------
   const towns = [], known = new Map(); let round = 0, townsA = null, townsB = null, townsMix = -1, townsLand = null;
@@ -340,14 +341,12 @@ export function create(ctx) {
   function mask(kind) { if (only !== null) for (const [m, was] of wasVisible) m.visible = was; only = kind; U.uFlat.value = kind === null ? 0 : 1; if (kind !== null) for (const [m, k] of KIND) { wasVisible.set(m, m.visible); if (k !== kind) m.visible = false; } }
   let unprobe = null; import('../probe.js').then(({ Probe }) => { if (!gone) unprobe = (ctx.probe ||= new Probe()).register('flows', { kinds, items, mask }); }); let gone = false;
 
-  let asked = 0, laidAt = 0, laidVersion = -1, laidTrade, lamps = null; const look = { x: 0, y: 0, z: 0, dist: 1, eye: E };
+  let asked = 0, laidAt = 0, laidVersion = -1, laidTrade; const look = { x: 0, y: 0, z: 0, dist: 1, eye: E };
   return {
     update(vw, dt) {
       group.visible = !!(view.a && view.land); if (!group.visible) return; if (only !== null) mask(null);
       const dist = rig.dist * RADIUS_KM; U.uEye.value.copy(E); U.uTime.value = view.time % 3600; U.uEyeH.value = view.height_km; U.uPx.value = view.px / rig.dist; U.uPxM.value = view.px / rig.dist / view.dpr / M; U.uDark.value = 1 - view.day;
-      U.uTrade.value = smooth(9, 30, dist); { const lv = Math.log2(Math.max(SLOT, view.px / M * GAP) / SLOT), l0 = Math.floor(lv); U.uStitch.value.set(SLOT * 2 ** l0, smooth(.25, .9, lv - l0), smooth(7, 14, dist)); } U.uFarther.value = .002 + .006 * smooth(6, 60, dist); snowNow = dist < 14 ? snowy(view.a.field('snow')[grid.locate(rig.focus.x, rig.focus.y, rig.focus.z)] / 255) : 0; U.uOpen.value = smooth(1.3, .6, dist);
-      // the lamps of the towns near by, as the ground has them
-      if (!lamps) scene.traverse(o => { if (!lamps && o.material?.uniforms?.uTownR && o.material.uniforms.uNightGlow && o.material.uniforms.uTowns !== U.uTowns) lamps = o.material.uniforms; }); if (lamps) { U.uTowns.value = lamps.uTowns.value; U.uTown.value = lamps.uTown.value; U.uTownR.value = lamps.uTownR.value; U.uNightGlow.value = lamps.uNightGlow.value; }
+      U.uTrade.value = smooth(9, 30, dist); { const lv = Math.log2(Math.max(SLOT, view.px / M * GAP) / SLOT), l0 = Math.floor(lv); U.uStitch.value.set(SLOT * 2 ** l0, smooth(.25, .9, lv - l0), smooth(7, 14, dist)); } U.uFarther.value = .002 + .006 * smooth(6, 60, dist); U.uOpen.value = smooth(1.3, .6, dist);
       const wasLand = ways.land; ways.tell(view, dt);
       if (shot || view.time - asked > .3 || view.time < asked) { asked = view.time; look.x = rig.focus.x; look.y = rig.focus.y; look.z = rig.focus.z; look.dist = Math.max(rig.dist, 4 / RADIUS_KM); look.eye = E; ways.ask(look); }
       for (const p of ways.list) if (p.way && p.alive < 1) { p.alive = Math.min(1, p.alive + dt / .8); growing = true; }

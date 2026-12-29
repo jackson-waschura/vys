@@ -79,7 +79,8 @@ export class Squares {
     if (first) { const slot = this.slot(); if (slot < 0) return false; t = { key, face: q.face, level: q.level, i: q.i, j: q.j, slot, used: this.tick, drawn: -9, born: null, c: new Float64Array(3), kids: [null, null, null, null], up: null, q: (q.i & 1) + 2 * (q.j & 1), at: -1, n: 0, segs: null, joins: 0, wide: 0, wetAt: 0 }; this.map.set(key, t); }
     t.up = up; if (up) up.kids[t.q] = t; if (first) for (let k = 0; k < 4; k++) { const c = this.map.get(keyOf(t.face, t.level + 1, t.i * 2 + (k & 1), t.j * 2 + (k >> 1))); if (c) { c.up = t; t.kids[k] = c; } } const o = t.slot * G * G * 4, size = G * G * 4, ease = !first && !this.still && !t.bare && t.drawn > this.tick - 3;
     if (ease) t.from = { P: this.P.slice(o, o + size), A: Float32Array.from(this.A.subarray(o, o + size), THREE.DataUtils.fromHalfFloat) };
-    this.fill(t, q); t.stale = false; t.bare = bare; t.lo = q.lo; t.hi = q.hi; t.h = q.h; t.scale = spacing(t.level);
+    // lo goes down to its rivers: a coarse square stands high above a deep valley that it can not show, and with the eye down there it was held to be out of sight, and all the ground went
+    this.fill(t, q); t.stale = false; t.bare = bare; t.lo = q.lo; t.hi = q.hi; if (q.rivers) { const A = q.rivers.data; for (let p = 2; p < A.length; p += 4) if (A[p] - 9 < t.lo) t.lo = A[p] - 9; } t.h = q.h; t.scale = spacing(t.level);
     if (ease) { t.to = { P: this.P.slice(o, o + size), A: Float32Array.from(this.A.subarray(o, o + size), THREE.DataUtils.fromHalfFloat) }; t.since = 0; this.easing.add(t); this.blend(t, 0); } else { t.from = t.to = null; this.easing.delete(t); }
     this.pos.addLayerUpdate(t.slot); this.att.addLayerUpdate(t.slot); this.pos.needsUpdate = this.att.needsUpdate = true;
     this.give(t); if (q.rivers) this.streams(t, q.rivers); t.wetAt = first ? 1 : t.wetAt && t.n ? .0 : 0; this.version++; this.fresh++; this.sum = -1; return true;
@@ -191,8 +192,8 @@ export class Squares {
     if (this.count) { this.table.needsUpdate = true; }
     this.lines();
   }
-  /** Could any of it be in the picture? Its rivers count too: they are wider than the squares their middle runs through. */
-  seen(f, level, i, j, c, lo, hi, t = null, q = -1) { const pad = t ? t.wide : 0, half = HALF / 2 ** level, a = 1 + Math.max(0, lo) * RELIEF * M, b = 1 + Math.max(0, hi) * RELIEF * M, mid = (a + b) / 2, E = this.eye, x = c[0] * mid - E.x, y = c[1] * mid - E.y, z = c[2] * mid - E.z, r = span3(half * mid, (b - a) / 2, 0); this.dist = Math.max(0, span3(x, y, z) - r); return this.see(x, y, z, r + pad, c, half + pad, b, t ? this.corners(t, q) : null, r * half * .5 + (b - a) + pad); }
+  /** Could any of it be in the picture? Its rivers count too: they are wider than the squares their middle runs through. a: its bottom, or the eye if that is lower yet, in a hollow the square is too coarse to know of. */
+  seen(f, level, i, j, c, lo, hi, t = null, q = -1) { const pad = t ? t.wide : 0, half = HALF / 2 ** level, b = 1 + Math.max(0, hi) * RELIEF * M, a = Math.min(1 + Math.max(0, lo) * RELIEF * M, Math.max(1, 1 / this.L)), mid = (a + b) / 2, E = this.eye, x = c[0] * mid - E.x, y = c[1] * mid - E.y, z = c[2] * mid - E.z, r = span3(half * mid, (b - a) / 2, 0); this.dist = Math.max(0, span3(x, y, z) - r); return this.see(x, y, z, r + pad, c, half + pad, b, t ? this.corners(t, q) : null, r * half * .5 + (b - a) + pad); }
   /** Its four corners, or those of a quarter of it, from the eye. */
   corners(t, q) { const K = this.K ||= new Float64Array(12), P = this.P, o = t.slot * G * G * 4, E = this.eye; for (let k = 0; k < 4; k++) { const p = o + (q < 0 ? (k & 1) * N + (k >> 1) * N * G : ((k & 1) + (q & 1)) * N / 2 + ((k >> 1) + (q >> 1)) * N / 2 * G) * 4; K[k * 3] = P[p] + t.c[0] - E.x; K[k * 3 + 1] = P[p + 1] + t.c[1] - E.y; K[k * 3 + 2] = P[p + 2] + t.c[2] - E.z; } return K; }
   visit(t) {

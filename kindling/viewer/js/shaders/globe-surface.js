@@ -7,7 +7,7 @@ import { COVER_GLSL } from '../land/wood.js';
 import { NOISE_GLSL, CLOUD_GLSL, DYE_GLSL, REMAP_GLSL, SNOW_GLSL } from './globe-common.js';
 import { BAKED_GLSL, TANGENT_GLSL, RIM } from './globe-bake.js';
 import { TREES } from '../land/wood.js';
-import { HEAT, WET } from './heat.js';
+import { HEAT, WET, COLDEST, SPAN } from './heat.js';
 import { SEASON_GLSL } from './season.js';
 
 const f = x => x.toExponential(8), METRE = Math.PI / 2 / 2 ** 19 / M;          // METRE: one step of the net on a face
@@ -77,7 +77,7 @@ uniform vec2 uTemp;
 uniform vec2 uHigh;                             // metres: where heights begin on this planet, and where only its peaks are (LandSource.high)
 
 vec3 ramp(int id, float v) {
-  if (id == 1) { float t = v * 70. - 35.; ${HEAT.slice(1).map(([b, q], i) => { const [a, p] = HEAT[i], c = x => `vec3(${x.map(f).join(',')})`; return a === b ? '' : `if (t < ${f(b)}) return mix(${c(p)}, ${c(q)}, (t - ${f(a)}) / ${f(b - a)});`; }).join(' ')} return vec3(${HEAT[HEAT.length - 1][1].map(f).join(',')}); }          // the legend's own colours
+  if (id == 1) { float t = v * ${f(SPAN)} + ${f(COLDEST)}; ${HEAT.slice(1).map(([b, q], i) => { const [a, p] = HEAT[i], c = x => `vec3(${x.map(f).join(',')})`; return a === b ? '' : `if (t < ${f(b)}) return mix(${c(p)}, ${c(q)}, (t - ${f(a)}) / ${f(b - a)});`; }).join(' ')} return vec3(${HEAT[HEAT.length - 1][1].map(f).join(',')}); }          // the legend's own colours
   ${WET.slice(1).map(([b, q], i) => { const [a, p] = WET[i], c = x => `vec3(${x.map(f).join(',')})`; return `if (v < ${f(b)}) return mix(${c(p)}, ${c(q)}, (v - ${f(a)}) / ${f(b - a)});`; }).join(' ')} return vec3(${WET[WET.length - 1][1].map(f).join(',')});
 }
 const mat3 TURN = mat3(.36,.48,-.8, -.8,.6,0., .48,.64,.6);                                          // askew, or the lattice of the noise shows in straight edges
@@ -196,7 +196,7 @@ void main() {
   vec3 leaf = mix(broad, needle, spruce);
   // a wood does not end at a line: bushes stand before it, along the brooks and singly on good ground
   float leafy = smoothstep(.10, .45, damp) * smoothstep(-6., 4., temp), hem = sat(woodCover(forest, vWood.x - .62, vWood.y) - wood) * ground, bushy = sat(hem * .75 + smoothstep(.75, 1.1, valley) * .16 * smoothstep(120., 20., mpp) + .05 + .10 * smoothstep(.1, .6, w3.w + w4.w * .5)) * leafy * (1. - rock * .6) * ground;
-  float bush = 0., under = 0., turned = 0.; { float k = smoothstep(7., 3.5, mpp), lim = 1. - bushy * 1.15; if (k > 0. && bushy > .01 && mpp > .7) { vec4 q = fine(uTurf, n2, lampT * 5., 12., 5., 6656., vMean.x); bush = smoothstep(lim * .62, lim * .62 + .16, gD.a / max(k, .01)); under = sat(smoothstep(lim * .62, lim * .62 + .16, q.a) - bush) * k; turned = (gD.a / max(k, .01) - q.a) * k; } bush = mix(bushy * .42, bush, k); float low = smoothstep(.7, 2.2, mpp); bush = mix(bushy * .30, bush, low); under *= low; }          // close up bushes are things that stand there, not spots on the ground
+  float bush = 0., under = 0., turned = 0.; { float k = smoothstep(7., 3.5, mpp), lim = 1. - bushy * 1.15; if (k > 0. && bushy > .01 && mpp > .7) { vec4 q = fine(uTurf, n2, lampT * 5., 12., 5., 6656., vMean.x); bush = smoothstep(lim * .62, lim * .62 + .16, gD.a / max(k, .01)); under = sat(smoothstep(lim * .62, lim * .62 + .16, q.a) - bush) * k; turned = (gD.a / max(k, .01) - q.a) * k; } bush = mix(bushy * .42, bush, k); float low = smoothstep(1.4, 3.8, mpp); bush = mix(bushy * .30, bush, low); under *= low; }          // close up bushes are things that stand there, not spots on the ground
   col = mix(col, leaf * (1.0 + clamp(turned, -.35, .35) * 1.1 + w4.w * .12), bush * .82 * (1. - wood)); col *= 1. - under * .30 * (1. - wood);
   // tops: tree by tree where one can be told from the next, and those are the trees one then finds there; before that a closed cloth of crowns as small as they are, and from afar an even one, a little mottled.
   // There is nothing between a tree and a wood that could be seen from above: lumps of a hundred metres were taken for giant trees
@@ -255,7 +255,7 @@ void main() {
     sea *= 1. + big * .07 + mid * .05; sea = mix(sea, sea * vec3(.90,1.06,1.03), sat(.5 + noise(d * 6. + noise(d * 3.).xyz * .8).w * 1.6));          // shot silk: two threads of different blue
     // waves of true size, from ripples to the long bands of the swell; each sort is gone before it is finer than a pixel, and what they do to the light goes with them
     { float t = uTime, calm = smoothstep(.5, 9., depth) * .75 + .25; vec4 q; vec2 gust = vec2(w2.w + w3.w * .6, w1.w); float wind = sat(.62 + gust.x * .55 + gust.y * .35), dim = mix(.95, 3.2, smoothstep(.38, .02, dot(d, uSunDir)));          // dim: in low light the waves show by the sky they mirror, so they stand out the more
-      if (mpp < 3.) { q = fine(uWave, n1, vec2(t * 1.1, t * .4), 1., 0., 64., vMean.z) * smoothstep(3., 1., mpp) * calm * wind; Gs += (T1 * q.y + T2 * q.z) * .85; sea *= 1. + q.x * .34 * dim; foam += smoothstep(.30, .42, q.x) * smoothstep(.62, .95, wind) * smoothstep(3., 20., depth); }
+      if (mpp < 3.) { q = fine(uWave, n1, vec2(t * 1.1, t * .4), 1., 0., 64., vMean.z) * smoothstep(3., 1., mpp) * calm * wind; Gs += (T1 * q.y + T2 * q.z) * .72; sea *= 1. + q.x * .28 * dim; foam += smoothstep(.30, .42, q.x) * smoothstep(.62, .95, wind) * smoothstep(3., 20., depth); }
       if (mpp < 40.) { q = swell(n2, vec2(t * 2.2, t * 1.), 3., 4., 2048., w4.w + w3.w * .5) * smoothstep(13., 5., mpp) * calm * mix(.6, 1., wind); Gs += (T1 * q.y + T2 * q.z) * .95; sea *= 1. + q.x * .46 * dim; }
       if (mpp < 500.) { q = swell(n2, vec2(t * 3., t), 12., 5., 36000., w2.w + w3.w * .6) * smoothstep(500., 90., mpp) * mix(.5, 1., wind); Gs += (T1 * q.y + T2 * q.z) * .98; sea *= 1. + q.x * .50 * min(dim, 2.0); }
       if (mpp < 2500.) { q = fine(uWave, n2, vec2(0.), 5., -12., 340000., vMean.z) * smoothstep(2500., 700., mpp); Gs += (T1 * q.y + T2 * q.z) * .45; sea *= 1. + q.x * .20 * dim; }
@@ -286,9 +286,9 @@ void main() {
   // ---- overlays: the same land, paler, and the measure over it in steps with a thin line round each, so that it can be read and does not blur
   int id = int(uOver.x + .5), id2 = int(uOver.z + .5);
   if (over > 0. || uOver.w > 0.) { F0 = vec4(0.); float all = 0.; for (int i = 0; i < 13; i++) { float q = sqrt(float(i) / 13.), a = float(i) * 2.39996, k = exp(-q * q * 1.8); F0 += k * tuned0(field(0, normalize(d + wob * cell * .7 + (T1 * cos(a) + T2 * sin(a)) * q * cell * 1.5))); all += k; } F0 /= all; temp = mix(uTemp.x, uTemp.y, F0.r); moist = F0.a; }          // rounder than the cells it was measured in
-  float tv = sat((temp + 35.) / 70.), wv = moist * ground;
+  float tv = sat((temp - ${f(COLDEST)}) / ${f(SPAN)}), wv = moist * ground;
   if (over > 0.) {
-    vec3 land = pale(col, ground), c = land; float v = id == 1 ? tv : wv, steps = id == 1 ? 14. : 8., st = v * steps, sw = max(fwidth(st), 1e-4), stepped = (floor(st) + smoothstep(.5 - .5 * min(1., sw), .5 + .5 * min(1., sw), fract(st)) ) / steps;
+    vec3 land = pale(col, ground), c = land; float v = id == 1 ? tv : wv, steps = id == 1 ? ${f(SPAN / 5)} : 8., st = v * steps, sw = max(fwidth(st), 1e-4), stepped = (floor(st) + smoothstep(.5 - .5 * min(1., sw), .5 + .5 * min(1., sw), fract(st)) ) / steps;
     float contour = smoothstep(1.2, .3, abs(fract(st) - .5) / sw) * smoothstep(1., .4, sw);
     float relief = dot(col, vec3(.32, .50, .18)) / .72;
     if (id == 1) { c = mix(land, ramp(1, mix(stepped, v, .6)) * mix(1., relief, .40 * ground), mix(.96, .80, ground)); c *= 1. - contour * .16; }          // on the sea nothing shines through: blue under orange is mud

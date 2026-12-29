@@ -1,5 +1,6 @@
 // What the globe, its bakes and the sky share: one tileable noise volume, the dye colours, clouds and air.
 import * as THREE from 'three';
+import { M } from '../grid.js';
 
 // Plant and earth dyes round the folk ring (hue 0..1), taken from the "Inheritance" study.
 const RING = ['#b8452f', '#d98a3d', '#dcb14c', '#7f9a5a', '#3f8f86', '#3d6d9c', '#5b4f8f', '#a34a78'];
@@ -99,6 +100,7 @@ export function shared(ctx) {
     uNoise: { value: noiseVolume() },
     uClouds: { value: null }, uCover: { value: null }, uCloudTime: { value: new THREE.Vector4(0, .5, 1, 0) }, uCloudOn: { value: 0 }, uSpin: { value: .35 + .65 * day },
     uCloudLat: { value: 0 },
+    uTown: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) }, uTownR: { value: Array.from({ length: 8 }, () => new THREE.Vector2(1, 0)) }, uTowns: { value: 0 }, uNightGlow: { value: 1.25 },          // the light the towns near by give at night (layers/globe.js, lamps)
     uSunDir: { value: ctx.view.sun },
     uAir: { value: new THREE.Vector4(Math.min(1.7, .35 + .55 * air), Math.max(.55, Math.min(1.8, 1.25 - (air - 1.2) * .22)), sun, uv) }
   };
@@ -156,4 +158,14 @@ vec3 haze(vec3 c, vec3 rel, vec3 d, float k) {
   float h = 1. - exp(-dist * 300. / (430. / uAir.x) * smoothstep(400., 8., uEyeH) * (.35 + 1.7 * (1. - ndv)));
   k = mix(k, 1., smoothstep(.0008, .03, dist));                                                  // what is near keeps its colour
   return mix(c, skyC * day + vec3(.035,.050,.085) * (1. - day), sat(max(rim, h)) * smoothstep(-.22, .12, nl + .05) * k);
+}`;
+
+/** The light on what is itself ground, roads and the ways over bridges. By night the ground (globe-surface.js) has starlight, and round every town a pool of lamplight; in the light of things that
+ *  stand (`light`) a road was a cold black band through a town lit warm. px: metres under a pixel. After LIGHT_GLSL. */
+export const GROUND_LIGHT_GLSL = /* glsl */`uniform vec4 uTown[8]; uniform vec2 uTownR[8]; uniform int uTowns; uniform float uNightGlow;
+vec3 groundLight(vec3 col, vec3 d, vec3 rel, float snow, float px) {
+  float day = dayAt(d); vec3 c = light(col, d, d, 1.); if (day >= 1.) return c;
+  vec3 grey = vec3(dot(col, vec3(.3, .55, .15))), was = mix(grey, col, .45) * vec3(.255,.315,.460) * (.45 + .8 * max(0., dot(d, lampDir(d)) * .78 + .22)) + vec3(.009,.013,.024), n = (mix(grey, col, .5) * mix(vec3(.300,.365,.510), vec3(.320,.385,.540), smoothstep(2., 60., uEyeH)) * 1.18 + vec3(.008,.012,.024)) * 1.12 * (1. + snow * .5), lights = vec3(0.);
+  for (int i = 0; i < 8; i++) { if (i >= uTowns) break; float q = length(rel - uTown[i].xyz) * ${(1 / M).toExponential(8)}, w = max(uTownR[i].x, 5. * px); lights += mix(vec3(1.,.50,.20), vec3(1.,.76,.44), uTownR[i].y) * uTown[i].w * (exp(-q * q / (w * w)) * .52 + exp(-q / (w * 1.5)) * .22 + .07 * exp(-q / min(w * 5., w * 1.6 + 1300.))) * (.50 + .9 * dot(col, vec3(.4,.4,.2))); }
+  lights *= .62 / max(.62, max(lights.r, max(lights.g, lights.b))); return c + (n - was + lights * uNightGlow) * (1. - day);
 }`;
