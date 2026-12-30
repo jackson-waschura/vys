@@ -31,3 +31,12 @@ def test_rivers_grew_by_themselves():
     p = subprocess.run(["node", ROOT / "tests/picture/land-grown.mjs", RUN], capture_output=True, text=True, timeout=600)
     print(p.stdout)
     assert p.returncode == 0, p.stdout + p.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None or not (RUN / "manifest.json").exists(), reason="needs Node and the recording runs/tot")
+@pytest.mark.parametrize("part", ["rivers", "carved", "bridges"])
+def test_water_runs_and_is_crossed(part):
+    """Rivers wander and meet as water does (land-rivers), brooks begin on the open slope (land-carved), bridges are as long as their water is wide (land-bridges)."""
+    p = subprocess.run(["node", ROOT / f"tests/picture/land-{part}.mjs", RUN], capture_output=True, text=True, timeout=600)
+    print(p.stdout)
+    assert p.returncode == 0, p.stdout + p.stderr

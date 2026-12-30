@@ -249,6 +249,8 @@ Tests: `tests/test_viewer_land.py` says what must hold, `tests/viewer_land.mjs` 
 `tests/picture/land.mjs` asks what eyes found wrong with the picture; the exam and `tests/test_picture_land.py` run it, and so for `tests/picture/land-lines.mjs`, which asks whether the lines of the land look grown: rivers off the map's grid,
 springs that begin small, one shore to a lake, roads a cart could climb. Where the hills lie between the rivers: `relief.js`. Where the rivers lie between the cells: `net.js`. It keeps which basin drains to which mouth, as recorded, but lets the streams inside a basin
 find their own way: `down` knows four directions, and great rivers ran in square corners. A recorded great river stays near its recorded valley. `tests/picture/land-grown.mjs` watches over that, and over mouths.
+Water that comes to the drawn shore ends there; it does not run on along the beach. The hills know the rivers: `carve` in `relief.js` cuts each valley into them, and brooks begin on the open slope. `tests/picture/land-rivers.mjs` counts hairpins, sticks, corners, spokes and rivers side by side,
+`land-carved.mjs` springs in a pit, `land-bridges.mjs` bridges too long or too low and hard corners of roads beside towns; `VIEWER=<folder>` asks other code the same. An edit of the heights may now move rivers and places up to ten cells away (it was seven), because courses are eased over nine.
 
 **The book of roads** (`land/book.js`, written by `tools/bake_roads.mjs`, which `tools/build_artifact.py` calls; `roads` in the manifest). To find the roads of a crowded planet takes a phone many minutes; a recorded history has the same
 ones every time, so they are found once, when the page is put together: 1 to 2 MB. `Roads` looks into the book first and seeks only what is not in it. Its lands are known by what they are made of, and some heights are compared: a book
@@ -404,7 +406,7 @@ between places; boats lying at a jetty are the town's), `trade`, `townmark`; als
   Whoever wants roads takes them from here and asks `source.way` for no others, or there will be roads that nobody uses.
 - *Which roads there are* is a matter of the moment shown alone: `ways.js` reads what went between towns in every recorded moment of the twelve years before it (chunks that
   are not in memory are fetched when nothing else is loading), so none appears or vanishes from one moment to the next. Carts stand where `view.time` puts them, at 1.4 m/s, and never by the height of the eye.
-- *Nobody wades.* Every way meets a river on a bridge from bank to bank, 1.5 m above the water and more, and `up` of its points is the deck: the land has no fords. Within 350 m the bridge shows its own deck;
+- *Nobody wades.* Every way meets a river on a bridge from bank to bank, 1.2 m above the water and more and some 5 m longer than the water is wide, and `up` of its points is the deck: the land has no fords. Within 350 m the bridge shows its own deck;
   from 650 m on my road runs over it as well, so that there is a road over the water at every distance.
 - *What is much trade* is the same on every planet and in every year: 6 kg a week (`LOAD` in `ways.js`) make an ordinary road. Never measure against the most in a recording: in a history that is still growing, past years changed.
 - *Two roads side by side* (nearer than some 9 m) are drawn as one broad road until they fork; the lines themselves stay the land's.

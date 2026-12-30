@@ -22,7 +22,7 @@ function rivers(L, thorough) {
     const m = r * (M + 1); for (let k = 1; k <= R.mouth[r]; k++) { if (R.level[m + k] > R.level[m + k - 1] || R.level[m + k] === R.level[m + k - 1] && R.level[m + k] > .001) o.uphill++; if (k <= M) o.jumpWidth = Math.max(o.jumpWidth, Math.abs(R.half[m + k] / R.half[m + k - 1] - 1) * (R.half[m + k] > 3 ? 1 : 0)); }
     if (R.next[r] >= 0 && R.end[r] < 2) {
       const z = R.next[r], j = R.join[r]; L.along(r, M, a); L.along(z, j, b); const d = len(a, b); o.jumpPlace = Math.max(o.jumpPlace, R.end[r] === 0 ? d : d - b[7]); o.jumpLevel = Math.max(o.jumpLevel, b[6] - a[6], R.end[r] === 0 ? a[6] - b[6] : 0);
-      if (R.end[r] === 0) { const p = [...a]; L.along(z, 0, b); L.along(r, M - 1e-3, a); const u = unit([p[0] - a[0], p[1] - a[1], p[2] - a[2]]); L.along(z, 1e-3, a); const v = unit([a[0] - b[0], a[1] - b[1], a[2] - b[2]]); o.joinAngle = Math.max(o.joinAngle, Math.acos(Math.min(1, u[0] * v[0] + u[1] * v[1] + u[2] * v[2])) * 57.3); o.jumpWidth = Math.max(o.jumpWidth, Math.abs(p[7] / b[7] - 1)); }
+      if (R.end[r] === 0) { const p = [...a]; L.along(z, 0, b); L.along(r, M - 1e-4, a); const u = unit([p[0] - a[0], p[1] - a[1], p[2] - a[2]]); L.along(z, 1e-4, a); const v = unit([a[0] - b[0], a[1] - b[1], a[2] - b[2]]); o.joinAngle = Math.max(o.joinAngle, Math.acos(Math.min(1, u[0] * v[0] + u[1] * v[1] + u[2] * v[2])) * 57.3); o.jumpWidth = Math.max(o.jumpWidth, Math.abs(p[7] / b[7] - 1)); }
     }
     if (R.end[r] === 2) { L.along(r, R.mouth[r], a); const e = {}; L.look(a[0], a[1], a[2], 0, null, e); if (e.coast > 0) o.dryMouths++; }
   }

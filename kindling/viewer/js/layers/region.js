@@ -38,7 +38,7 @@ const COLS = 12, STEP = 12, SLOTS = 96;
 // they have every twig. Which houses, trees, bridges, stones and tufts of grass there are never depends on the quality, only how they are drawn
 const TIER = [
   { towns: 40, house: 3600, stand: 230, full: 100 }, { towns: 60, house: 4600, stand: 230, full: 110 },
-  { towns: 80, house: 6000, stand: 230, full: 120 }, { towns: 96, house: 8000, stand: 900, full: 400 }], SPAN = 6000, TUFTS = 2200, WILD = 105 * Math.sqrt(TUFTS / 1600) ** .5, WILD_STEP = Math.sqrt(Math.PI * (WILD * 1.25) ** 2 / TUFTS);     // metres: bridges go at the same distance on every phone; how far off tufts and stones are seen, and how far apart they are
+  { towns: 80, house: 6000, stand: 230, full: 110 }, { towns: 96, house: 8000, stand: 900, full: 400 }], SPAN = 6000, TUFTS = 2200, WILD = 105 * Math.sqrt(TUFTS / 1600) ** .5, WILD_STEP = Math.sqrt(Math.PI * (WILD * 1.25) ** 2 / TUFTS);     // metres: bridges go at the same distance on every phone; how far off tufts and stones are seen, and how far apart they are
 // how far a shape reaches from its middle and how tall it is (for its shadow; negative: none), seen from above: length along x, along z, what roof (see ROOF_FRAG; -1 none), and which kind it is to the probe
 const BODY = {
   hut: [3, 4.6, 7, 7, 2, 1], gable: [4.1, 5.6, 7.2, 9.6, 0, 1], hip: [4.9, 6, 9, 11, 1, 1], store: [3.9, 7.4, 7.6, 9, 1, 1], hall: [7.4, 11, 13, 19.4, 1, 1], shed: [3.8, 3.2, 8, 6.4, 1, 2], mill: [4.6, 6.6, 8.2, 9.2, 0, 2], windmill: [3, 11, 5.4, 5.4, 2, 2],

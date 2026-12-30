@@ -8,8 +8,9 @@ import { slopes, sameSlopes, gullies } from './relief.js';
 import { noise, clamp, smooth, hash } from './noise.js';
 
 const R_M = RADIUS_KM * 1000, KEEP = 3000, PAD = 900, FAR = 800;      // PAD: how far a place for a town without a river levels the hills around it; FAR: spacing in metres from which rivers no longer shape the ground
+const STRAY = 17;                                                      // metres that a river leans to one side and the other within some 600 m
 const BENDS = 1.05;                                                    // by how much of a turn chance moves the bends of a river
-const lie4 = new Float64Array(4), s4 = new Float64Array(5), v3 = new Float64Array(3), P = new Float64Array(12), FC = { r: -1, j: 0, u: 0, d: 0, half: 0, level: 0, tx: 0, ty: 0, tz: 0 };
+const lie4 = new Float64Array(4), s4 = new Float64Array(6), v3 = new Float64Array(3), P = new Float64Array(12), FC = { r: -1, j: 0, u: 0, d: 0, half: 0, level: 0, tx: 0, ty: 0, tz: 0 };
 /** Level between two points of a course, t = 0..1, with the slopes a and b there: smooth, and never uphill. */
 const fallTo = (l0, l1, a, b, t) => { const t2 = t * t, t3 = t2 * t, h = 3 * t2 - 2 * t3; return l0 + (l1 - l0) * h + a * (t3 - 2 * t2 + t) + b * (t3 - t2); };
 /** The lesser of a and b, rounded where they are less than k apart and untouched where they are not. */
@@ -58,7 +59,7 @@ export class Land {
     let tx = pts[o - 3] * da + pts[o] * db + pts[o + 3] * dc + pts[o + 6] * dd, ty = pts[o - 2] * da + pts[o + 1] * db + pts[o + 4] * dc + pts[o + 7] * dd, tz = pts[o - 1] * da + pts[o + 2] * db + pts[o + 5] * dc + pts[o + 8] * dd, l = 1 / Math.sqrt(tx * tx + ty * ty + tz * tz); tx *= l; ty *= l; tz *= l;
     // bends: a wide lazy one after two small quick ones, then none for a while, never two alike. pace: how quickly they follow each other here; quick ones are small, or they would be hairpins
     const id = R.cellOf[r], j = r * (M + 1) + k, n = R.waves[r], s = u / M, q = s * n, len = R.len[r], w = this.phase(r, u), p0 = (this.phase(r, u + .02) - this.phase(r, u - .02)) * M / (.25132741 * n), pace = (p0 + Math.sqrt(p0 * p0 + .04)) * .5, wild = clamp(.62 + .95 * noise(q * .31 + id * 3.1, id * .77, 5.5), .04, 1.15) * 2 / (pace + pace * pace + .15), ends = smooth(0, 1.1, q) * smooth(0, 1.1, n - q);
-    const A = (R.amp[j] + (R.amp[j + 1] - R.amp[j]) * t) * (scale ? swung(len / n / scale) : 1) * ends * 1.3 * wild / Math.sqrt(wild * wild + 1.69) * METRE, sn = Math.sin(w), side = A * (.88 * sn + .3 * Math.sin(w * .437 + id)), slip = -A * Math.min(1, A * R_M * n * pace / len * 4) * .36 * Math.sin(2 * w);
+    const A = (R.amp[j] + (R.amp[j + 1] - R.amp[j]) * t) * (scale ? swung(len / n / scale) : 1) * ends * 1.3 * wild / Math.sqrt(wild * wild + 1.69) * METRE, sn = Math.sin(w), at = s * len / 330, lean = STRAY * METRE * (scale ? swung(660 / scale) : 1) * smooth(0, .9, at) * smooth(0, .9, len / 330 - at) * noise(at + id * 1.37, 3.7, id * .71) /* longer and lazier than its bends: or a brook that is too steep for them would be a canal */, side = A * (.88 * sn + .3 * Math.sin(w * .437 + id)) + lean, slip = -A * Math.min(1, A * R_M * n * pace / len * 4) * .36 * Math.sin(2 * w);
     x += (y * tz - z * ty) * side + tx * slip; const y0 = y, z0 = z; y += (z * tx - (x - (y0 * tz - z0 * ty) * side - tx * slip) * tz) * side + ty * slip; z += ((x - (y0 * tz - z0 * ty) * side - tx * slip) * ty - y0 * tx) * side + tz * slip;
     // a side stream turns into the line of the river it joins over its last few widths
     if (R.end[r] === 1) { const rest = (1 - s) * len, b2 = R.half[R.next[r] * (M + 1) + R.join[r]], L = 40 + b2 * 5 + R.half[r * (M + 1) + M] * 10; if (rest < L) { const q = 1 - rest / L, k2 = q * q * (3 - 2 * q); this.back(R.next[r], R.join[r], rest, P, scale); const x1 = P[0], y1 = P[1], z1 = P[2]; x += (x1 - x) * k2; y += (y1 - y) * k2; z += (z1 - z) * k2; } }
@@ -137,7 +138,7 @@ export class Land {
         const F = D[o + 6] + (D[o + STRIDE + 6] - D[o + 6]) * ts, e = d - (F - 12) / uneven - 12 - broad, r_ = 40 + F * .3; let g = d / reach; g = 1.0001 - g * g * g; const steep = (D[o + 7] + (D[o + STRIDE + 7] - D[o + 7]) * ts) * (1 + broken * (d > 500 ? 500 / d : 1)) / g; let up = 0, fall = 0; if (e > 0) { up = steep * (Math.sqrt(e * e + r_ * r_) - r_); fall = steep * (Math.sqrt(e * e + 250000) - 500); }
         const lv = fallTo(D[o + 4], D[o + STRIDE + 4], R.fall[j * 2 + 1], R.fall[j * 2 + 2], t) + over * R.fall[j * 2 + (over < 0 ? 1 : 2)] /* beyond its ends the stretch falls on, or the valley would go down in steps */, top = lv + bankOf(D[o + 5] + (D[o + STRIDE + 5] - D[o + 5]) * t) + .15, st = 1 - smooth(0, 60 + F * .4, e), q = d * d + 100; let w = g * g * g / (q * q); if (past > 0) { const f = 1 - past * Math.sqrt(bx * bx + by * by + bz * bz) * R_M / (6 + .8 * d); w *= f > .02 ? f * f : 4e-4; }
         ws += w; hi += w * (top + .45 + up); lo += w * (top - fall); lvs += w * lv; if (D[o + 9] > 0) open += w * (D[o + 9] + (D[o + STRIDE + 9] - D[o + 9]) * ts) * smooth(F + 15, F * 1.5 + 160, d);
-        if (st > flat) flat = st; if (e / g < clear) clear = e / g; /* and none is felt at the end of its reach */ { const wide = (R.half[j] + (R.half[j + 1] - R.half[j]) * t) * (R.main[r] < 0 ? smooth(0, 9, k + t) : 1), b = (300 + wide * 14) * Math.min(1, .15 + wide * .5) * (1 + 1.1 * (uneven - 1 + broken * .8)); if (d < b * 2) { const m = smooth(b * 2, b * .2, d) * (R.main[r] < 0 && k < 9 ? smooth(0, 9, k + t) : 1) * g; green = green + m - green * m; } }
+        if (st > flat) flat = st; if (e / g < clear) clear = e / g; /* and none is felt at the end of its reach */ { const wide = (R.half[j] + (R.half[j + 1] - R.half[j]) * t) * (R.main[r] < 0 ? smooth(0, 9, k + t) : 1), b = (300 + wide * 14) * Math.min(1, .15 + wide * .5) * Math.max(.12, 1 + 1.4 * (uneven - 1 + broken * .8)); if (d < b * 2) { const m = smooth(b * 2, b * .2, d) * (R.main[r] < 0 && k < 9 ? smooth(0, 9, k + t) : 1) * g; green = green + m - green * m; } }
       }
       for (let i = p0; i < p1; i++) { const j = Q.list[i], dx = R.spot[j] - x, dy = R.spot[j + 1] - y, dz = R.spot[j + 2] - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz) * R_M; if (d < PAD) { const st = 1 - smooth(110, 300, d); if (st > flat) flat = st; } }          // (of the grain of the ground alone)
       if (L < .5 && solid > 0) L += (.5 - L) * solid * (1 - away);
@@ -153,7 +154,7 @@ export class Land {
     if (only) { h = 0; if (L > 0 && deep < 0 && lakeBank < 1e8) kind = 'lake'; }
     else if (L > 0) {
       const ramp = climbIn(L, lie4[1]), am = (rough * .05 + 7) * smooth(0, .4, L), floor = 14 * L, H = hills(S, scale, am);
-      let E = 0, G = 0; if (S.relief && scale < 5000) { slopes(S, x, y, z, s4); E = s4[0] * (scale > 0 ? smooth(3, 6.5, 8000 / scale) : 1) * smooth(0, .4, L); G = gullies(x, y, z, s4[1], s4[2], s4[3], s4[4], scale, clear + T) * smooth(0, .8, L); }
+      let E = 0, G = 0; if (S.relief && scale < 5000) { slopes(S, x, y, z, s4); E = s4[0] * (scale > 0 ? smooth(3, 6.5, 8000 / scale) : 1) * smooth(0, .4, L); G = gullies(x, y, z, s4[1], s4[2], s4[3], s4[4], s4[5], scale, clear + T) * smooth(0, .8, L); }
       const up = (lie4[1] + 2.5) * ramp + H * am + E, whole = up, e = up - floor, dry = floor + (e + Math.sqrt(e * e + 16 * L)) * .5; h = dry;
       // the valley's walls keep something of the ridges and gullies of the hills they are cut into
       if (hi < 1e8) { h = least(h, hi, (.3 + Math.min(260, Math.max(0, hi - lo) * .4)) * Math.min(1, L * 6)); }
@@ -176,7 +177,7 @@ export class Land {
     if (s1 > s0 && scale < 30) {
       let cut = 1e9, dry = 1, bed = h;                                       // bed: the ground, nowhere below the banks
       for (let i = s0; i < s1; i++) {
-        const j = list[i], r = j / M1 | 0, k = j - r * M1; if (k === M) continue; const b0 = half[j], b1 = half[j + 1], bm = b0 > b1 ? b0 : b1, o = (r * PER + k + 1) * 3, reach = (Math.max(amp[j], amp[j + 1]) * 1.55 + bm * 7 + 45) * METRE;
+        const j = list[i], r = j / M1 | 0, k = j - r * M1; if (k === M) continue; const b0 = half[j], b1 = half[j + 1], bm = b0 > b1 ? b0 : b1, o = (r * PER + k + 1) * 3, reach = (Math.max(amp[j], amp[j + 1]) * 1.55 + bm * 7 + 45 + STRAY) * METRE;
         // near enough to this stretch of its course?
         const ax = pts[o] - x, ay = pts[o + 1] - y, az = pts[o + 2] - z, bx = pts[o + 3] - pts[o], by = pts[o + 4] - pts[o + 1], bz = pts[o + 5] - pts[o + 2], l2 = bx * bx + by * by + bz * bz; let t = -(ax * bx + ay * by + az * bz) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t; { const cx = ax + bx * t, cy = ay + by * t, cz = az + bz * t, g = reach + Math.sqrt(l2) * .10; const c2 = cx * cx + cy * cy + cz * cz; if (c2 > g * g) { const m = (Math.sqrt(c2) - g) * R_M + bm * 6 + 45; if (m < sure) sure = m; continue; } }
         const q = this.piece(j), n = q.length / 5 - 1; let bd = 1e9, bi = 0, bt = 0;

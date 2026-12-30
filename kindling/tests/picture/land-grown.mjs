@@ -46,7 +46,7 @@ const args = process.argv.slice(2), k = args.indexOf('--only'), only = k >= 0 ? 
 for (const dir of args.length ? args : ['tot', 'fake'].map(n => new URL('../../runs/' + n, import.meta.url).pathname).filter(d => fs.existsSync(d + '/manifest.json'))) { const r = read(dir), L = new Land(r.G, r), o = out[dir.split('/').filter(Boolean).pop()] = {}; for (const p of only) { const t = Date.now(); o[p] = PARTS[p](r, L); console.error(p, JSON.stringify(o[p]), Date.now() - t, 'ms'); } }
 const LAWS = {
   corners: { 'great rivers draw two sides of a rectangle: more than one such corner on 5000 km': o => o.corners > o.km / 5000 + 1 },
-  mouths: { 'land heaped up in the sea round rivers: more than 1 finger on 100 mouths': o => o.fingers > o.mouths * .01 },
+  mouths: { 'land heaped up in the sea round rivers: more than 5 fingers on 1000 mouths': o => o.fingers > o.mouths * .005 },
   rims: { 'level places look like craters': o => o.rings > o.places * .02 },
 };
 const wrong = Object.entries(out).flatMap(([n, o]) => Object.entries(o).flatMap(([p, v]) => Object.entries(LAWS[p] || {}).filter(([, f]) => f(v)).map(([say]) => `FAIL ${n}, ${p}: ${say}`)));

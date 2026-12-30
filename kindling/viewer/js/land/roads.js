@@ -6,7 +6,7 @@
 //   trail  between two such places: straight where the ground is easy, else sought over points 50 m apart, winding up a slope
 // It keeps out of water, crosses rivers square and seldom, and where it must cross the sea it says so.
 import { dirs, faceCoords } from '../grid.js';
-import { M, PER, PATCH, METRE, patchAt, cut, bankWide } from './rivers.js';
+import { M, PER, PATCH, METRE, patchAt, cut } from './rivers.js';
 import { cellAt } from './shape.js';
 import { hash, noise, clamp, smooth } from './noise.js';
 import { newWater } from './land.js';
@@ -14,7 +14,7 @@ import { newWater } from './land.js';
 const WORN = .7;                                     // how much dearer some ground is than other for no visible reason: so ways that go nearly the same way choose the very same one
 const K = 8, FINE = 16, R_M = 1 / METRE, v = new Float64Array(3), q8 = new Float64Array(8), wat = newWater(), wat2 = newWater();
 export const LAND = 0, DECK = 1, SEA = 2;
-/** Metres from the middle of a river to where the road over it leaves the ground: for a bridge the top of the bank; to a ferry it runs down to the water. */
+/** Metres from the middle of a river to where the road over it leaves the ground: for a bridge the foot of the bank, a good step from the water; to a ferry it runs down to the water. */
 const across = G => G.kind === 'bridge' ? G.span : G.half + 1.7;
 const PLANK = 3, BRIDGE = 26;                        // half widths in metres up to which a bridge is a few planks, or can be built at all. Nobody wades: a road seen through water looks like a drowned one
 const EASY = .075;                                   // a rise of 7.5 in 100 doubles the price of a stretch
@@ -106,9 +106,9 @@ export class Roads {
     const amp = R.amp[r * (M + 1) + k]; for (let i = -16; i <= 16; i++) { const u = u0 + i / 16 * Math.min(1, du * .75); if (u < .8 || u > last) continue; const c = Math.abs(i) / 16 * 20 + (1 - Math.abs(Math.sin(land.phase(r, u)))) * amp; if (c < best) { best = c; bu = u; } } if (bu < 0) return null;
     const swing = R.amp[r * (M + 1) + Math.floor(bu)]; land.along(r, bu, q8); const half = q8[7], level = q8[6], C = { x: q8[0], y: q8[1], z: q8[2] }; land.along(r, Math.min(M, bu + .003), q8); let tx = q8[0], ty = q8[1], tz = q8[2]; land.along(r, Math.max(0, bu - .003), q8); tx -= q8[0]; ty -= q8[1]; tz -= q8[2]; const l = 1 / Math.sqrt(tx * tx + ty * ty + tz * tz); tx *= l; ty *= l; tz *= l;
     const nx = C.y * tz - C.z * ty, ny = C.z * tx - C.x * tz, nz = C.x * ty - C.y * tx, over = (b.x - a.x) * nx + (b.y - a.y) * ny + (b.z - a.z) * nz >= 0;       // always from the right bank to the left; over: so is the way from a to b
-    const kind = half <= BRIDGE ? 'bridge' : 'ferry', span = half + bankWide(half) + 1.5, E = clamp(2 * (swing * 1.5 + half + 8), 2 * (span + 27), Math.max(260, 2 * (span + 27))) * METRE, go = s => unit(C.x + nx * s, C.y + ny * s, C.z + nz * s);
+    const kind = half <= BRIDGE ? 'bridge' : 'ferry', span = half * 1.1 + 2.2 /* a bridge spans the water and rests on the foot of its banks: over the whole width of the banks, a brook of 3 m had one of 26 */, E = clamp(2 * (swing * 1.5 + half + 8), 2 * (span + 27), Math.max(260, 2 * (span + 27))) * METRE, go = s => unit(C.x + nx * s, C.y + ny * s, C.z + nz * s);
     // a deck lies over the ground in its whole width, or the slope beside it would cover a corner
-    const high = (e, w) => { const p = unit(C.x + (nx * e + tx * w) * METRE, C.y + (ny * e + ty * w) * METRE, C.z + (nz * e + tz * w) * METRE); return land.height(p.x, p.y, p.z); }, bank = kind === 'bridge' && Math.max(...[-span, span].map(e => { const m = high(e, 0); return Math.min(m + 1.5, Math.max(m, high(e, 4), high(e, -4))); })), deck = kind === 'ferry' ? level + .25 : Math.max(bank + .15, level + 1.5 + half * .04);
+    const high = (e, w) => { const p = unit(C.x + (nx * e + tx * w) * METRE, C.y + (ny * e + ty * w) * METRE, C.z + (nz * e + tz * w) * METRE); return land.height(p.x, p.y, p.z); }, bank = kind === 'bridge' && Math.max(...[-span, span].map(e => { const m = high(e, 0); return Math.min(m + 1.5, Math.max(m, high(e, 4), high(e, -4))); })), deck = kind === 'ferry' ? level + .25 : Math.max(bank + .15, level + 1.22 + Math.min(half, 9) * .08);
     return { id: 'g' + R.cellOf[r] + '/' + Math.round(bu * 1e6), reach: r, cell: R.cellOf[r], u: bu, kind, half, level, deck, span, c: C, n: [nx, ny, nz], p0: { ...go(-E), toward: C }, p1: { ...go(E), toward: C }, over };
   }
   /** A close look at a link that a road would really use: finds its trails, and what it truly costs. Is it any good? */

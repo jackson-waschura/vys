@@ -41,12 +41,19 @@ export function tree(grid, height, down, cells, order) {
     if (round === ROUNDS - 1) break; const n = new Float64Array(C).fill(1), up = order.filter(c => runs(c)).sort((a, b) => cost[b] - cost[a] || a - b); for (const c of up) n[to[c]] += n[c]; const got = blur(Float64Array.from(n, (v, c) => land(c) ? Math.sqrt(v) - 1 : 0), 0); pull = near.map((v, c) => v / (1 + 1.4 * got[c]));
   }
   for (const c of order) if (runs(c)) down[c] = to[c];
+  // Water that has come to the shore goes into the sea there. The recording often lets it run on beside the sea, from one cell of the coast to the next: two and three rivers side by side, and hairpins to a mouth further on
+  const wet = c => { for (let k = 0; k < 8; k++) { const m = D8(c, k); if (m >= 0 && !land(m)) return true; } return false; };
+  for (const c of order) {
+    if (!runs(c)) continue; let far = 0, d = down[c]; while (land(d) && down[d] !== d && wet(d) && far < 9) { far++; d = down[d]; } if (land(d) || far < (cells[c] > 30 ? 2 : 1)) continue;
+    let best = -1, most = -2; const o = c * 3, e = down[c] * 3; for (let k = 0; k < 4; k++) { const m = nbr[c * 4 + k]; if (land(m)) continue; let like = 0; for (let i = 0; i < 3; i++) like += (xyz[m * 3 + i] - xyz[o + i]) * (xyz[e + i] - xyz[o + i]); like *= q * q; for (let j = 0; j < 4; j++) if (!land(nbr[m * 4 + j])) like += .2; if (like > most) { most = like; best = m; } }
+    if (best >= 0) down[c] = best;
+  }
   return down;
 }
 
 /** Where each cell's river lies: node (x y z of every cell, changed in place) eased. home: where it would lie without; no node goes further from there than `far` cells, by the sea a quarter of one. */
-export function ease(grid, height, down, from, node, cell, { rounds = 4, far = .62 } = {}) {
-  const { C, nbr, xyz } = grid, D = corners(grid), home = Float64Array.from(node), P = node, push = new Float64Array(C * 3), wet = c => height[c] <= 0, runs = c => !wet(c) && down[c] !== c, near = .80 * cell, tight = .42 * cell;
+export function ease(grid, height, down, from, node, cell, { rounds = 9, far = .62 } = {}) {
+  const { C, nbr, xyz } = grid, D = corners(grid), home = Float64Array.from(node), P = node, push = new Float64Array(C * 3), wet = c => height[c] <= 0, runs = c => !wet(c) && down[c] !== c, near = .80 * cell, tight = .46 * cell;
   const land = []; for (let c = 0; c < C; c++) if (runs(c)) land.push(c);
   for (let round = 0; round < rounds; round++) {
     push.fill(0);
@@ -57,9 +64,9 @@ export function ease(grid, height, down, from, node, cell, { rounds = 4, far = .
       if (f >= 0) for (let e = 0; e < 3; e++) push[o + e] += ((P[f + e] + P[t + e]) / 2 - P[o + e]) * .5;
       // away from what is not of the same line, among the cells around
       for (let q = 0; q < 8; q++) { const m = q < 4 ? nbr[c * 4 + q] : D[c * 12 + (q - 4) * 3]; if (m < 0 || m === c || down[c] === m || down[m] === c) continue; const i = m * 3, x = P[o] - P[i], y = P[o + 1] - P[i + 1], z = P[o + 2] - P[i + 2], d = Math.sqrt(x * x + y * y + z * z); if (d >= near || d < 1e-9) continue; const k = .30 * (near - d) / d; push[o] += x * k; push[o + 1] += y * k; push[o + 2] += z * k; }
-      // and what goes over a corner needs room between the two cells there
-      for (let q = 0; q < 4; q++) if (D[c * 12 + q * 3] === down[c]) for (let w = 1; w < 3; w++) {
-        const a = D[c * 12 + q * 3 + w] * 3, bx = P[t] - P[o], by = P[t + 1] - P[o + 1], bz = P[t + 2] - P[o + 2], s = clamp(((P[a] - P[o]) * bx + (P[a + 1] - P[o + 1]) * by + (P[a + 2] - P[o + 2]) * bz) / (bx * bx + by * by + bz * bz), 0, 1), x = P[a] - P[o] - bx * s, y = P[a + 1] - P[o + 1] - by * s, z = P[a + 2] - P[o + 2] - bz * s, d = Math.sqrt(x * x + y * y + z * z) || 1e-9;
+      // nor may the river of a cell nearby lie on the way from here to the next, or the two would run side by side
+      for (let q = 0; q < 8; q++) {
+        const m = q < 4 ? nbr[c * 4 + q] : D[c * 12 + (q - 4) * 3]; if (m < 0 || m === c || m === down[c] || down[m] === c || down[down[c]] === m || wet(m)) continue; const a = m * 3, bx = P[t] - P[o], by = P[t + 1] - P[o + 1], bz = P[t + 2] - P[o + 2], s = clamp(((P[a] - P[o]) * bx + (P[a + 1] - P[o + 1]) * by + (P[a + 2] - P[o + 2]) * bz) / (bx * bx + by * by + bz * bz), 0, 1), x = P[a] - P[o] - bx * s, y = P[a + 1] - P[o + 1] - by * s, z = P[a + 2] - P[o + 2] - bz * s, d = Math.sqrt(x * x + y * y + z * z) || 1e-9;
         // from which side it should be seen is known from where the cells are, not from where they have been pushed to
         const X = xyz, i = c * 3, j = down[c] * 3, ux = X[j] - X[i], uy = X[j + 1] - X[i + 1], uz = X[j + 2] - X[i + 2], side = (X[a] - X[i]) * (uy * X[i + 2] - uz * X[i + 1]) + (X[a + 1] - X[i + 1]) * (uz * X[i] - ux * X[i + 2]) + (X[a + 2] - X[i + 2]) * (ux * X[i + 1] - uy * X[i]);
         const ok = side * ((x * (by * X[i + 2] - bz * X[i + 1]) + y * (bz * X[i] - bx * X[i + 2]) + z * (bx * X[i + 1] - by * X[i]))) > 0, gap = ok ? d : -d; if (gap >= tight) continue; const k = .30 * (tight - gap) / d * (ok ? 1 : -1);

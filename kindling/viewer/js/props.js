@@ -79,8 +79,8 @@ class Shape {
 }
 
 const W = PART.wall, R = PART.roof, T = PART.wood, S = PART.stone;
-/** One storey of a needle tree, with normals that go round it, so that it is soft to look at. Its boughs reach out in six points, the rim drawn in and up between them, or from above it would be a paving stone. */
-const fir = (s, rings, phase) => { const from = s.p.length, sides = 12; s.turned(rings, sides, PART.leaf, 0, 0, phase); for (let i = from; i < s.p.length; i += 3) {
+/** One storey of a needle tree, with normals that go round it, so that it is soft to look at. Its boughs reach out in five points, the rim drawn in and up between them, or from above it would be a paving stone. */
+const fir = (s, rings, phase) => { const from = s.p.length, sides = 10; s.turned(rings, sides, PART.leaf, 0, 0, phase); for (let i = from; i < s.p.length; i += 3) {
   const l = Math.hypot(s.p[i], s.p[i + 2]), up = l < .05 ? .9 : .42, k = Math.sqrt(1 - up * up) / (l || 1); s.n[i] = l < .05 ? 0 : s.p[i] * k; s.n[i + 1] = l < .05 ? 1 : up; s.n[i + 2] = l < .05 ? 0 : s.p[i + 2] * k;
   if (l > rings[0][0] * .6 && Math.round((Math.atan2(s.p[i], s.p[i + 2]) / (2 * Math.PI) - phase) * sides + sides * 2) % 2) { s.p[i] *= .74; s.p[i + 2] *= .74; s.p[i + 1] += .22; } } };
 const chance = seed => () => { seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x6d2b79f5 | 0; const x = Math.imul(seed ^ (seed >>> 12), 0x297a2d39); return ((x ^ (x >>> 15)) >>> 0) / 4294967296; };
