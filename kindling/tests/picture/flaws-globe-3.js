@@ -68,8 +68,9 @@ async function step(B, R, { C }) {
   R.add(C.F('colours stay while the picture gets better', 0, 1 - least.least, .01, 'of the ink gone', `the least of the peoples' ink while the quality rose was ${least.least.toFixed(2)}, points along a side at the end ${least.size}`), '600 km'); R.add(C.F('a better picture has a finer dye', 0, least.size >= 768 ? 0 : 1, 0, 'missing', `${least.size} points`), '600 km'); await B.go({ quality: 0 });
 }
 /** Ranges first, valleys on them second: how much of the shading is as wide as a range. */
+// 1.25, not 1.15: that was measured when woods were blurred into blobs as wide as these forms, which counted as forms
 async function ranges(B, R, { C }) {
-  for (const [km, tilt] of [[524, 0], [300, 0], [100, 50]]) { const s = await plain(B, { frame: 440, lat: -14, lon: 2.8, km, tilt, hour: 11 }), v = field(s.colour), y0 = tilt ? 300 : 30, big = grain(v, 9, 28, (i, x, y) => y > y0), small = grain(v, 0, 5, (i, x, y) => y > y0); R.add(C.F('a range before its valleys', 3, small / big, 1.15, 'x', `forms of 20 to 60 px stand out by ${big.toFixed(1)}, hairs below 10 px by ${small.toFixed(1)}`), `${km} km, tilt ${tilt}`, () => [s.colour]); }
+  for (const [km, tilt] of [[524, 0], [300, 0], [100, 50]]) { const s = await plain(B, { frame: 440, lat: -14, lon: 2.8, km, tilt, hour: 11 }), v = field(s.colour), y0 = tilt ? 300 : 30, big = grain(v, 9, 28, (i, x, y) => y > y0), small = grain(v, 0, 5, (i, x, y) => y > y0); R.add(C.F('a range before its valleys', 3, small / big, 1.25, 'x', `forms of 20 to 60 px stand out by ${big.toFixed(1)}, hairs below 10 px by ${small.toFixed(1)}`), `${km} km, tilt ${tilt}`, () => [s.colour]); }
 }
 const job = (name, rec, run, more) => ({ name, rec, run, ...more });
 module.exports = { jobs: [job('lumps', 'tot', lumps), job('loose pixels', 'tot', squares), job('axis', 'tot', axis), job('seam', 'khumavel', seam), job('drift', 'tot', drift), job('one water', 'fake', water), job('borders', 'tot', borders), job('step', 'tot', step), job('ranges', 'khumavel', ranges)] };
