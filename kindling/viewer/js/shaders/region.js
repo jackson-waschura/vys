@@ -8,6 +8,7 @@ import { CLOTH_GLSL } from '../paint.js';
 import { FADE_GLSL } from './fade.js';
 import { ASIDE_GLSL } from '../aside.js';
 import { SEASON_GLSL, PHASE_GLSL } from './season.js';
+import { CARDS_GLSL, TURNS, RISES, BROAD, FIR } from '../cards.js';
 import { FRAG as GROUND } from './globe-surface.js';
 
 const f = x => x.toExponential(9);
@@ -49,16 +50,17 @@ Town town(float slot) {
   v = texelFetch(uSite, ivec2(2, s), 0); t.Y = v.xyz; t.worn = v.w; t.Z = cross(t.X, t.Y);
   t.n0 = texelFetch(uSite, ivec2(3, s), 0); t.n1 = texelFetch(uSite, ivec2(4, s), 0); t.folk = texelFetch(uSite, ivec2(5, s), 0);
   t.a = texelFetch(uSite, ivec2(6, s), 0); t.b = texelFetch(uSite, ivec2(7, s), 0); t.c = texelFetch(uSite, ivec2(8, s), 0); t.d = texelFetch(uSite, ivec2(9, s), 0);
-  #ifdef WHITE
-  t.b.z = whiteAt(t.Y, t.up);
-  #endif
   t.hi = texelFetch(uSite, ivec2(10, s), 0).xyz; t.lo = texelFetch(uSite, ivec2(11, s), 0).xyz;
   return t;
 }
-// a: peak share, ruin age 0..1, wealth 0..1, smoke   b: temp C, trend, snow (on its logarithm, for snowShare), radius m   c: fed, moist, damage, burnt   d: wind x, z, ash, -
+// a: peak share, ruin age 0..1, wealth 0..1, smoke   b: temp C, trend, -, radius m   c: fed, moist, damage, burnt   d: wind x, z, ash, -
 float countOf(Town t, float cat) { int c = int(cat + .1); return c < 4 ? t.n0[c] : t.n1[c - 4]; }
 /** x, z metres from the seat, up metres above the seat's ground, h metres above that, relative to the eye. */
 vec3 stand(Town t, vec2 xz, float up, float h) { vec3 o = (t.X * xz.x + t.Z * xz.y) * M; float c = dot(o, o) * .5; return t.at + o * (1. - c) + t.Y * ((up * RELIEF + h) * M - c); }
+#ifdef WHITE
+/** The snow at a spot of the town, up metres above its seat: asked there and not at the seat, for the edge of the snow may run through a town, and trees and ground ask it where they are. */
+float snowAt(Town t, vec2 xz, float up) { return whiteAt(normalize(t.Y + (t.X * xz.x + t.Z * xz.y) * M), t.up + up); }
+#endif
 /** x: how much of it stands (0..1), y: how much of a ruin it is. */
 vec2 standing(Town t, float cat, float idx, float seed) {
   float n = countOf(t, cat), alive = sat(n - idx) * idleOf(cat, idx), was = sat(n * t.a.x - idx);
@@ -108,7 +110,7 @@ void main() {
   vec3 up = t.Y, rel = stand(t, aA.xy, aC.y, 0.) + (t.X * p.x + t.Z * p.z + up * p.y) * M;
   vRel = rel; vN = t.X * n.x + t.Z * n.z + up * n.y; vD = up; vObj = position; vFolk = t.folk.rgb;
   vPart = part; vP = vec4(aPart.yz, high, n.y);
-  vS = vec4(aC.x, st.y, t.folk.w, t.b.z); vT = vec4(t.a.z, t.c.w, t.b.x, t.a.y);
+  vS = vec4(aC.x, st.y, t.folk.w, snowAt(t, aA.xy, aC.y)); vT = vec4(t.a.z, t.c.w, t.b.x, t.a.y);
 #ifndef RUIN
   vS.y = 0.;          // what still stands is no ruin yet
 #endif
@@ -174,8 +176,10 @@ void main() {
   else if (part == 13) col = mix(vec3(.55,.47,.42), vec3(.42,.38,.39), hash2(floor(vObj.xz * 2.)));
   else col = mix(vec3(.72,.55,.33), vFolk, step(.5, fract(seed * 41.)) * .7);
   if (part != 4 && part != 8) {
-    float white = smoothstep(.10, .32, vS.w + (fract(seed * 19.) - .5) * .07) * smoothstep(.12, .55, vP.w) * smoothstep(.0, .5, vP.z);
-    col = mix(col, vec3(.940,.945,.950), white * (part == 1 ? .78 : .85));
+    // a little snow shows more on a smooth roof than on rough grass, here thicker and there thinner, or it is taken for a paler dye
+    float white = pow(smoothstep(.10, .32, vS.w + (fract(seed * 19.) - .5) * .05), .6), thick = sin(vObj.x * .62 + seed * 40.) * sin(vObj.z * .55 + vObj.y * .4 + seed * 17.);
+    white = sat(white + thick * white * (1. - white)) * smoothstep(.12, .55, vP.w) * smoothstep(.0, .5, vP.z);
+    col = mix(col, vec3(.940,.945,.950), white * (part == 1 ? .86 : .85));
     col = mix(col, vec3(.40,.41,.32) * (.85 + .3 * hash2(floor(vObj.xz * 1.3))), ruin * (.10 + .65 * vT.w) * mix(.5, 1., smoothstep(-.2, .8, vP.w)));          // moss and dust come with the years
     col *= 1. - ruin * .10;
   }
@@ -219,7 +223,7 @@ void main() {
   vec2 size = aB.xy; if (type > 4.5 && type < 5.5) { size = vec2(t.b.w * 3.4 + 60.); vis = t.worn * t.show * smoothstep(.04, .30, field(1, t.Y).r); room = 1.45; } if (uOnly > -.5 && abs(uOnly - aC.w) > .1) vis = 0.;
   if (vis <= .003) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float cy = cos(aA.z), sy = sin(aA.z); vec2 q = position.xy * (size * room + uTexel * 2.);          // room: its rim wanders; where the square ended first the clearing had a corner cut with a ruler
-  vQ = q; vSize = size; vPx = max(uTexel, uFine); vFolk = t.folk.rgb; vI = vec4(aC.x, type, vis, was * (1. - alive)); vB = t.b; vB.y = phaseAt(t.Y.z, aC.x); vC = vec4(t.c.xy, t.d.z, t.c.w);
+  vQ = q; vSize = size; vPx = max(uTexel, uFine); vFolk = t.folk.rgb; vI = vec4(aC.x, type, vis, was * (1. - alive)); vB = t.b; vB.z = snowAt(t, aA.xy, 0.); vB.y = phaseAt(t.Y.z, aC.x); vC = vec4(t.c.xy, t.d.z, t.c.w);
   gl_Position = lie(t, aA.xy + vec2(cy * q.x + sy * q.y, -sy * q.x + cy * q.y));
 }`;
 export const PAINT_FRAG = `precision highp float;
@@ -283,7 +287,7 @@ void main() {
   float half_ = aC.y * .5, seen = max(half_, uTexel * .6), out_ = seen * 1.3 + uTexel, e = position.x + .5; vec2 a = aA.xy, b = aA.zw, d = normalize(b - a + 1e-5);
   float first = step(.5, mod(aV.w, 2.)), last = max(step(1.5, mod(aV.w, 4.)), step(3.5, aV.w) * step(max(n, n * t.a.x) - floor(aV.w / 4.) + 1., .5)), past = (e < .5 ? -first : last) * out_;
   vec2 p = mix(a, b, e) + mix(aB.xy, aB.zw, e) * (position.y * 2. * out_) + d * past; float s = mix(aV.x, aV.y, e) + past;
-  vQ = vec3(position.y * 2. * out_, s, first > .5 && e < .5 || last > .5 && e > .5 ? 1. : 0.); vI = vec4(seen, half_ / seen * vis, first > .5 ? aV.x : -1e6, last > .5 ? aV.y : 1e6); vB = vec4(fract(aV.z), max(uTexel, uFine), t.b.z, t.c.y);
+  vQ = vec3(position.y * 2. * out_, s, first > .5 && e < .5 || last > .5 && e > .5 ? 1. : 0.); vI = vec4(seen, half_ / seen * vis, first > .5 ? aV.x : -1e6, last > .5 ? aV.y : 1e6); vB = vec4(fract(aV.z), max(uTexel, uFine), snowAt(t, p, 0.), t.c.y);
   gl_Position = lie(t, p);
 }`;
 export const STREET_FRAG = `precision highp float; ${NOISE_GLSL}${MATH}${COLOURS}${LAY}
@@ -306,7 +310,7 @@ out vec2 vQ; flat out vec3 vFolk; flat out vec4 vI, vB; flat out vec2 vSize, vLa
 void main() {
   Town t = town(aA.w); vec2 st = standing(t, aB.z, aB.w, aC.x); float vis = st.x * smoothstep(uStand * .45, uStand * .7, away(t, aA.xy)) * t.show, kind = aB.z < 1.6 ? 1. : 2.;
   if (uOnly > -.5 && abs(uOnly - kind) > .1) vis = 0.; if (vis <= .003 || aC.z < 0.) { gl_Position = vec4(2., 2., 2., 1.); return; }
-  float cy = cos(aA.z), sy = sin(aA.z); vec2 q = position.xy * (aB.xy + uTexel * 2.); vQ = q; vSize = aB.xy * .5; vFolk = t.folk.rgb; vI = vec4(aC.x, aC.z, vis, uTexel); vB = vec4(t.a.z, t.b.z, st.y, t.c.w);
+  float cy = cos(aA.z), sy = sin(aA.z); vec2 q = position.xy * (aB.xy + uTexel * 2.); vQ = q; vSize = aB.xy * .5; vFolk = t.folk.rgb; vI = vec4(aC.x, aC.z, vis, uTexel); vB = vec4(t.a.z, snowAt(t, aA.xy, 0.), st.y, t.c.w);
   vec2 l = vec2(dot(uLamp, t.X), dot(uLamp, t.Z)); vLamp = vec2(cy * l.x - sy * l.y, sy * l.x + cy * l.y); gl_Position = lie(t, aA.xy + vec2(cy * q.x + sy * q.y, -sy * q.x + cy * q.y));
 }`;
 export const ROOF_FRAG = `precision highp float; ${MATH}${COLOURS}${LAY}
@@ -316,7 +320,7 @@ void main() {
   if (roof == 2 || roof == 3 || roof == 4 || roof == 5) { a = smoothstep(-px * .5, px * .5, vSize.x - length(vQ)); N = normalize(vQ + 1e-4); } else { a = sat(e.x / px + .5) * sat(e.y / px + .5); if (roof == 1 && e.y < e.x) N = vec2(0., sign(vQ.y)); }
   if (roof == 3) col = vec3(.60,.56,.53); else if (roof == 4) col = vec3(.84,.69,.38); else if (roof == 5) col = vec3(.48,.43,.41); else if (roof == 6) col = vec3(.49,.38,.29);
   col *= (.93 + .36 * dot(N, vLamp)) * mix(1., .70, smoothstep(2.5, 7., px));                              // a cluster of dark roofs on pale ground: so a town is found from afar
-  col = mix(col, SNOW, smoothstep(.10, .32, vB.y + (fract(seed * 19.) - .5) * .07) * .70);
+  col = mix(col, SNOW, pow(smoothstep(.10, .32, vB.y + (fract(seed * 19.) - .5) * .05), .6) * .74);
   col = mix(col, vec3(.50,.45,.38), vB.z * .75); col = mix(col, vec3(.13,.11,.11), vB.w * (.45 + .5 * step(fract(seed * 31.), .7))); lay(col, a * vI.z);
 }`;
 export const SHADE_VERT = `${CLOTH}${FLAT_ATTR}
@@ -428,39 +432,32 @@ float grown(float least, float forest) { return smoothstep(0., .035, forest - le
 float come(float born) { return smoothstep(0., .9, uNow - born); }
 /** As seenTo in this file. */
 float shown(float rank, float d) { float D = rank < .9999 ? mix(${FIRST}., ${LAST}., rank) : ${f(YOUNG_AT * 1.35)}; return 1. - smoothstep(D, D * ${FADE}, d); }`;
-/** How much of a crown without leaves is wood at the place q in it (the crown is a ball of radius 1): boughs that fan out from the top of the trunk and fork twice, as seen by an eye whose ray is `ray`. So it
- *  looks the same on the solid crown and on the card. px: how much of q one pixel is; where that is more than a twig it is only a veil. */
-const TWIG_GLSL = `float twigs(vec3 q, vec3 d, vec3 ray, float seed, float px) {
-  vec3 R = cross(d, ray); float l = length(R); R = l > .05 ? R / l : normalize(vec3(d.y, -d.x, .01)); vec3 U = cross(ray, R); if (dot(U, d) < 0.) U = -U; vec2 o = vec2(dot(q, R), dot(q, U) + 1.08 * l);
-  float r = length(o), a = atan(o.x, o.y) * .1591549 + sin(r * 5. + seed * 40.) * .012 * r + seed, turn = r * 6.2832, w = px * .55 + .004;
-#define FORK(n, wide) smoothstep(wide + w, wide * .75 - w * .4, abs(fract(a * n) - .5) / n * turn)
-  float t = max(max(FORK(15., .050) * smoothstep(1.35, 1.15, r), FORK(30., .034) * smoothstep(.55, .75, r) * smoothstep(1.85, 1.6, r)), FORK(60., .022) * smoothstep(1.05, 1.3, r)); return mix(t, .5, smoothstep(.05, .16, px)); }
-`;
 const TREE_ATTR = 'in vec4 aT, aU;       // offset from the anchor (unit sphere), metres above the sea | size 0..1, least forest, 1: a needle tree | solid: + 2 a young one, when it was first drawn | painted and cards: + 2 x the side (1..4) whose neighbour it waits for, rank 0..1 (1: young)\n';
 /** Height of a tree in metres from its size 0..1. */
 const TALL = `float tallOf(float size, float needle) { float s = size * size * (3. - 2. * size); return needle > .5 ? mix(7., 18., s) : mix(6., 16.5, s); }`;
-/** The light on a tree, solid or card, and the snow on it. up01: how high up on it. A fir carries its snow on the rims of its three tiers (as conifer() in props.js has them) and is dark under each, or a white wood is one of grey cones. */
-const TREE_LIGHT = `vec3 treeLight(vec3 col, vec3 N, vec3 d, vec3 rel, float up01, float snow, float white, float seed) {
-  float up = dot(N, d), lies_ = smoothstep(.10, .32, snow + (seed - .5) * .08), y = up01 * 8.6, w = sat(length(vec2(dFdx(y), dFdy(y))) * .9 - .35), rough = sin(dot(N, vec3(6., -8., 4.5)) + seed * 40.);
-  if (white > .8) { float above = smoothstep(.70, .95, abs(dot(normalize(rel), d))), f = y < 5.1 ? fract((y - 1.1) * .5 + 2.) : (y - 5.1) / 3.5; w = max(w, above * .85); col *= mix(1.04 - .32 * smoothstep(.45, 1., f), .92, w);          // from above the tiers would be rings of a target
-    lies_ *= mix(max(1. - smoothstep(.26, .60, f + rough * .11), smoothstep(7.1, 7.9, y) * .8), mix(.46, .62 + rough * .16 + .16 * sin(dot(N, vec3(17., 13., -15.)) + seed * 60.), above), w) * .94; }
+/** The light on a tree, solid or card, and the snow on it. up01: how high up on it; blur: how many of its 8.6 parts one pixel is. A fir carries its snow on the rims of its three tiers (as conifer() in props.js has them) and is dark under each, or a white wood is one of grey cones. */
+const TREE_LIGHT = `vec3 treeLight(vec3 col, vec3 N, vec3 d, vec3 rel, float up01, float snow, float white, float seed, float blur) {
+  float up = dot(N, d), lies_ = smoothstep(.10, .32, snow + (seed - .5) * .08), y = up01 * 8.6, w = sat(blur * .9 - .35), rough = sin(dot(N, vec3(6., -8., 4.5)) + seed * 40.);
+  if (white > .8) { float above = smoothstep(.70, .95, abs(dot(normalize(rel), d))), f = y < 5.1 ? fract((y - 1.1) * .5 + 2.) : (y - 5.1) / 3.5, tier = max(1. - smoothstep(.26, .60, f + rough * .11), smoothstep(6.6, 7.9, y) * .9); w = max(w, above * .85); col *= mix(1.04 - .32 * smoothstep(.45, 1., f), .92, w);          // from above the tiers would be the rings of a target: there they are faint, round a white top
+    lies_ *= mix(tier, mix(.46, .44 + .30 * tier + rough * .10, above), w) * .94; }
   else lies_ *= smoothstep(.22, .62, up + rough * .12) * white * 1.1;
   col = mix(col, vec3(.940,.945,.950), lies_);
   col *= .9 + .22 * smoothstep(0., 1., up); return haze(light(col, N, d, mix(.66, 1.05, sat(up01))), rel, d, .4); }`;
 export const TREE_VERT = `${WHITE}${REMAP_GLSL}${SNOW_GLSL}${VMATH}${TREE_SHARED}${TALL}${TREE_ATTR} in vec4 aPart, aTo;
-uniform vec3 uAt; uniform float uWild, uTall, uPxM; uniform vec4 uWildAt;
-out vec3 vRel, vN, vD, vCol; out vec4 vY; flat out vec4 vW; flat out float vFade;          // vY: how high up, and the place in the crown, for twigs()
+uniform vec3 uAt; uniform float uWild, uTall, uPxM; uniform vec4 uWildAt, uLook;
+out vec3 vRel, vN, vD, vCol; out float vY; flat out vec3 vW; flat out float vFade;          // vY: how high up
 void main() {
   vec3 rel0 = uAt + aT.xyz, d = normalize(uEye + rel0); float seed = fract(aU.x * 7.13 + aU.y * 3.7), away = length(rel0 + d * (aT.w * RELIEF * M)) / M, needle = mod(aU.z, 2.);
   vec4 F1 = field(1, d), F0 = field(0, d); float vis, s, temp = mix(uTemp.x, uTemp.y, F0.r), snow = whiteAt(d, aT.w), bare = uWild > .5 ? 0. : bareOf(seed, needle, temp);
   if (uWild > .5) { vFade = 1. - smoothstep(.72, 1., length(rel0 + d * (aT.w * RELIEF * M) - uWildAt.xyz) / uWildAt.w); vis = step(aU.y, (.25 + .55 * F0.a * smoothstep(-6., 6., temp)) * (1. - .92 * snowShare(snow))) * smoothstep(0., .4, vFade); s = .55 + .75 * aU.x; vFade = step(.01, vis); s *= vis; }
-  else { vis = grown(aU.y, F1.r); vFade = come(aU.w); { float e = lies(fract(seed * 7.7), step(1.5, aU.z)); vFade *= 1. - smoothstep(e * .97, e, away); } s = tallOf(aU.x, needle) / uTall * mix(.35, 1., vis); vFade *= smoothstep(9., 17., length(rel0 + d * (aT.w * RELIEF + s * uTall * .6) * M) / M); }          // one that stands about the eye makes way, or a crown fills the picture
+  else { vis = grown(aU.y, F1.r); vFade = come(aU.w); { float e = lies(fract(seed * 7.7), step(1.5, aU.z)); vFade *= 1. - smoothstep(e * .97, e, away); } s = tallOf(aU.x, needle) / uTall * mix(.35, 1., vis); { float D = length(rel0 + d * (aT.w * RELIEF + s * uTall * .6) * M) / M, broad = s * 2.9 / D * projectionMatrix[0][0];
+    vFade *= smoothstep(9., 17., D) * (1. - smoothstep(.42, .80, broad) * smoothstep(.95, .60, D * M / length(uLook.xyz))); } }          // one that stands about the eye makes way, and so does one that hides what is looked at behind a crown as wide as half the picture
   bool bough = aPart.x > 9.5 && aPart.x < 10.5 && aPart.y > 90.;          // those are inside the crown while it has leaves
   if (vis <= .01 || vFade <= 0. || bough && bare < .02) { gl_Position = vec4(2., 2., 2., 1.); return; }
-  float gone = !bough && aPart.x > 8.5 && aPart.x < 9.5 ? bare * (1. - smoothstep(110., 330., away)) : 0.; if (gone > .75) { gl_Position = vec4(2., 2., 2., 1.); return; }          // near by its twigs are drawn one by one (boughs() in props.js) and the crown dwindles among them as the leaves fall; farther off it is a veil of twigs
+  float gone = !bough && aPart.x > 8.5 && aPart.x < 9.5 ? bare : 0.; if (gone > .75) { gl_Position = vec4(2., 2., 2., 1.); return; }          // its boughs are drawn one by one (boughs() in props.js) and the crown dwindles among them as the leaves fall; the cards farther off are pictures of the same
   float yaw = seed * 6.2832, c = cos(yaw), n = sin(yaw), leaf = step(8.5, aPart.x) * step(aPart.x, 9.5); vec3 p = position, nn = normal; float wide = mix(.86, 1.16, fract(seed * 5.3));
   if (aTo.w > 1.5) { float k = smoothstep(uThin.x * .66, uThin.x * .95, away); p = mix(p, aTo.xyz, k); if (needle < .5) nn = normalize(mix(nn, normalize(aTo.xyz - vec3(0., 3.6, 0.)), k)); }          // a finer crown grows out of the plainer one
-  vec3 q = vec3(p.x * wide, p.y - 4.6, p.z * wide) / 2.7; p = mix(p, vec3(0., 4.6, 0.), gone); p.xz *= wide; vFade *= 1. - smoothstep(.35, .75, gone);
+  p = mix(p, vec3(0., 4.6, 0.), gone); p.xz *= wide; vFade *= 1. - smoothstep(.35, .75, gone);
   p.xz += vec2(sin(uTime * 1.1 + seed * 40.), cos(uTime * .9 + seed * 30.)) * p.y * p.y * .0032;
   p.xz = mat2(c, -n, n, c) * p.xz; nn.xz = mat2(c, -n, n, c) * nn.xz;
   vec3 X = normalize(abs(d.z) < .99 ? vec3(-d.y, d.x, 0.) : vec3(0., -d.z, d.y)), Z = cross(X, d);
@@ -468,53 +465,47 @@ void main() {
   if (bough) { vec3 along = X * nn.x + d * nn.y * .9 + Z * nn.z, side = normalize(cross(along, rel) + 1e-9); float w = aPart.w * s, px = away * uPxM * M * .6; rel += side * aPart.z * max(w, px) * M; vFade *= sat(w / px * 1.3); }
   if (uWild > .5) col = mix(mix(vec3(.80,.68,.42), vec3(.56,.62,.34), smoothstep(.15, .5, F0.a)), vec3(.62,.54,.42), smoothstep(6., -4., temp));
   if (leaf < .5) col = aPart.x < 4. ? vec3(.62,.58,.55) : mix(vec3(.40,.32,.26), TWIG, bough ? .6 : 0.);
-  vRel = rel; vN = X * nn.x + d * nn.y + Z * nn.z; vD = d; vCol = col; vY = vec4(position.y / uTall, X * q.x + d * q.y + Z * q.z); vW = vec4(snow, seed, mix(mix(.74, .35, bare), .9, needle), leaf * bare);          // snow slips off bare twigs
+  vRel = rel; vN = X * nn.x + d * nn.y + Z * nn.z; vD = d; vCol = col; vY = position.y / uTall; vW = vec3(snow, seed, mix(mix(.74, .35, bare), .9, needle));          // snow slips off bare twigs
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
-export const TREE_FRAG = `precision highp float; ${MATH}${LIGHT_GLSL}${FADE_GLSL}${TWIG_GLSL}${TREE_LIGHT}
-in vec3 vRel, vN, vD, vCol; in vec4 vY; flat in vec4 vW; flat in float vFade; uniform float uAlone;
+export const TREE_FRAG = `precision highp float; ${MATH}${LIGHT_GLSL}${FADE_GLSL}${TREE_LIGHT}
+in vec3 vRel, vN, vD, vCol; in float vY; flat in vec3 vW; flat in float vFade; uniform float uAlone;
 void main() {
-  float there = vFade; if (vW.w > .01) there *= mix(1., twigs(vY.yzw, vD, normalize(vRel), vW.y, max(length(dFdx(vY.yzw)), length(dFdy(vY.yzw)))), vW.w);
-  there = thinned(there); if (uAlone > .5) { gl_FragColor = vec4(vec3(1.), there); return; }
-  gl_FragColor = vec4(treeLight(vCol, normalize(vN), vD, vRel, vY.x, vW.x, vW.z, vW.y), there);
+  float y = vY * 8.6, blur = length(vec2(dFdx(y), dFdy(y))), there = thinned(vFade); if (uAlone > .5) { gl_FragColor = vec4(vec3(1.), there); return; }
+  gl_FragColor = vec4(treeLight(vCol, normalize(vN), vD, vRel, vY, vW.x, vW.z, vW.y, blur), there);
 }`;
-/** The same trees farther off: a triangle each, that faces the eye. Its rows are those of the square they belong to, which lie in the graphics chip already: nothing is gathered for them. */
+/** The same trees farther off: a triangle each, that faces the eye and shows a picture of the solid one (cards.js). Its rows are those of the square they belong to, which lie in the graphics chip already: nothing is gathered for them. */
 export const CARD_VERT = `${WHITE}${VMATH}${TREE_SHARED}${TALL}${TREE_ATTR}
-uniform vec3 uAt; uniform float uBorn, uPxM; uniform vec4 uSide;
-out vec2 vQ; out vec3 vRel; flat out vec3 vD, vCol, vR, vV; flat out vec4 vW, vS; flat out float vFade;          // vS: broad: middle of the crown 0..1, its height there, where the trunk ends; needle: height of the top, of the skirt's rim, 1
+uniform vec3 uAt; uniform float uBorn, uPxM; uniform vec4 uSide, uCardBox[${2 * RISES}]; uniform vec2 uCardWide, uCardTile;
+out vec2 vQ; out vec3 vRel; flat out vec3 vD, vCol, vR, vV, vK; flat out vec4 vW; flat out float vFade, vBlur;          // vK: which direction, how steep, how small the picture
 void main() {
   gl_Position = vec4(2., 2., 2., 1.); vec3 rel0 = uAt + aT.xyz, d = normalize(uEye + rel0), root = rel0 + d * (aT.w * RELIEF * M); float dist = length(root), away = dist / M, young = step(.9999, aU.w), seed = fract(aU.x * 7.13 + aU.y * 3.7), own = fract(seed * 7.7), e = lies(own, young), g = ends(own, young);
   if (away < e * .93 || away > g * 1.12) return; vec4 F1 = field(1, d); float vis = grown(aU.y, F1.r); if (vis <= .01) return;
   vFade = shown(aU.w, away) * come(aU.z < 1.5 ? uBorn : max(uBorn, uSide[int(aU.z * .5 + .01) - 1])) * smoothstep(e * .93, e * .97, away) * (1. - smoothstep(g * .92, g * 1.12, away)); if (vFade <= .003) return;
-  vec4 F0 = field(0, d); float needle = mod(aU.z, 2.), temp = mix(uTemp.x, uTemp.y, F0.r), tall = tallOf(aU.x, needle) * mix(.35, 1., vis), wide = mix(.86, 1.16, fract(seed * 5.3)), px = away * uPxM * M, rh, ry, bare = bareOf(seed, needle, temp);
-  vec3 V = -root / dist, U = d - V * dot(V, d); float ce = length(U), se = max(dot(V, d), 0.); U = ce > .02 ? U / ce : normalize(cross(V, vec3(V.y, -V.x, .3))); vec3 R = cross(U, V), at; vec2 p; int k = int(position.x + .5);
-  if (needle < .5) { rh = .375 * tall * wide; float rv = .345 * tall; ry = sqrt(rv * rv * ce * ce + rh * rh * se * se); p = k == 0 ? vec2(-1.95, 1.13) : k == 1 ? vec2(1.95, 1.13) : vec2(0., -2.25); at = root + (d * .635 * tall + R * p.x * rh + U * p.y * ry) * M; vS = vec4(.635, .345, -.635 * tall * ce / ry, 0.); }
-  else { rh = .295 * tall * wide; float b = max(rh * se, px * .4), H = .93 * tall * ce, A = max(H, 2. * b), q = b / A; ry = rh; p = k == 2 ? vec2(0., A * 1.02) : vec2((k == 0 ? -1.04 : 1.04) * rh * (1. + q) / sqrt(1. - q * q), -b * 1.04); at = root + (d * .07 * tall + R * p.x + U * p.y) * M; p /= rh; vS = vec4(H / rh, b / rh, tall / rh, 1.); }
-  vQ = p; vRel = at; vD = d; vR = R; vV = V; vCol = leafOf(seed, needle, d.z, F0, F1); vW = vec4(whiteAt(d, aT.w), seed, mix(mix(.74, .35, bare), .9, needle), bare); 
+  vec4 F0 = field(0, d); float needle = mod(aU.z, 2.), temp = mix(uTemp.x, uTemp.y, F0.r), s = tallOf(aU.x, needle) / mix(${f(BROAD)}, ${f(FIR)}, needle) * mix(.35, 1., vis), wide = mix(.86, 1.16, fract(seed * 5.3)), px = away * uPxM * M / s, bare = bareOf(seed, needle, temp);
+  // the frame of the picture: the nearest of the directions it was drawn from, as the solid one is turned (TREE_VERT)
+  vec3 V = -root / dist, X = normalize(abs(d.z) < .99 ? vec3(-d.y, d.x, 0.) : vec3(0., -d.z, d.y)), Z = cross(X, d); float se = sat(dot(V, d)), ce = sqrt(1. - se * se), yaw = seed * 6.2832, c = cos(yaw), n = sin(yaw); vec2 h = vec2(dot(V, X), dot(V, Z)); h = dot(h, h) > 1e-6 ? normalize(h) : vec2(1., 0.);
+  float turn = mod(floor(atan(c * h.x - n * h.y, n * h.x + c * h.y) * ${f(TURNS / 2 / Math.PI)} + .5), ${TURNS}.), a = turn * ${f(2 * Math.PI / TURNS)}; h = vec2(c * sin(a) + n * cos(a), -n * sin(a) + c * cos(a));
+  vec3 U = d * ce - (X * h.x + Z * h.y) * se; U = normalize(U - V * dot(U, V)); vec3 R = cross(U, V);
+  float rise = asin(se) * ${f((RISES - 1) * 2 / Math.PI)}; int r = min(int(rise), ${RISES - 2}), o = needle > .5 ? ${RISES} : 0; vec4 b0 = uCardBox[o + r], b1 = uCardBox[o + r + 1]; vec2 box = mix(b0.xy, b1.xy, rise - float(r)) * mix(1., wide, se * se); float w = needle > .5 ? uCardWide.y : uCardWide.x;
+  int k = int(position.x + .5); float tip = abs(b0.w); vec2 p = k == 2 ? vec2(0., tip + .02) : vec2(k == 0 ? -b0.z : b0.z, -.02); if (b0.w < 0.) p.y = 1. - p.y;
+  vec3 at = root + (R * (p.x * w * wide) + U * mix(box.x, box.y, p.y)) * (s * M); at *= 1. - w * s * ce * M / dist;          // a little nearer to the eye, that its lower rim is not in the ground
+  vQ = p; vRel = at; vD = d; vR = R; vV = V; vCol = leafOf(seed, needle, d.z, F0, F1); vW = vec4(whiteAt(d, aT.w), seed, needle, bare); vBlur = px * mix(1., 1.8, se);
+  vK = vec3(turn, rise, clamp(log2(px * min(uCardTile.y * .9 / (box.y - box.x), uCardTile.x * .44 / (w * wide))) - .2, 0., 3.7));
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * at, 1.);
 }`;
-export const CARD_FRAG = `precision highp float; ${MATH}${LIGHT_GLSL}${FADE_GLSL}${TWIG_GLSL}${TREE_LIGHT}
-in vec2 vQ; in vec3 vRel; flat in vec3 vD, vCol, vR, vV; flat in vec4 vW, vS; flat in float vFade; uniform float uAlone;
+export const CARD_FRAG = `precision highp float; ${MATH}${LIGHT_GLSL}${FADE_GLSL}${TREE_LIGHT}${CARDS_GLSL}
+in vec2 vQ; in vec3 vRel; flat in vec3 vD, vCol, vR, vV, vK; flat in vec4 vW; flat in float vFade, vBlur; uniform float uAlone;
 void main() {
-  vec2 q = vQ; float px = max(length(vec2(dFdx(q.x), dFdy(q.x))), length(vec2(dFdx(q.y), dFdy(q.y)))), a, h; vec3 N, U = cross(vV, vR), col = vCol; bool trunk = false;
-  if (vS.w < .5) {
-    float t = atan(q.y, q.x), r = length(q) * (1. + .055 * sin(t * 3. + vW.y * 40.) + .04 * sin(t * 7. + vW.y * 90.)); a = sat((1. - r) / px + .5); N = vR * q.x + U * q.y + vV * sqrt(max(0., 1. - min(r, 1.) * min(r, 1.))); h = vS.x + vS.y * dot(N, vD);
-    if (vW.w > .01) a *= mix(1., twigs(vR * q.x + U * q.y, vD, -vV, vW.y, px), vW.w);
-    if (q.y < 0. && q.y > vS.z) { float w = sat((.075 * (1. + (.5 - vW.w * .2) * q.y / vS.z) - abs(q.x)) / px + .5); if (a < w * .9) { a = w; trunk = true; } }
-  } else {
-    // seen aslant it is hung round the rim of its lowest branches; where one looks straight down there is only the rim
-    float H = vS.x, b = vS.y, y = q.y, e = length(vec2(q.x, y / b)); a = sat((1. - e) / px * min(1., b * 2.) + .5); float w = 1.; if (H > b * 1.05) { float k = b / H, y0 = b * k; w = sqrt(1. - k * k) * (H - y) / (H - y0); if (y > y0) a = max(a, sat((w - abs(q.x)) / px + .5)); w = y > y0 ? w : 1.; }
-    float s = clamp(q.x / max(w, .05), -1., 1.); vec3 F = normalize(vV - vD * dot(vV, vD) + 1e-4); N = normalize((vR * s + F * sqrt(1. - s * s)) * .9 + vD * .42); if (H < b * 2.) N = normalize(mix(vR * q.x + U * q.y / max(b, .1) + vD * .6, N, smoothstep(.9, 2., H / b)));
-    h = .1 + .9 * sat((y + b * .3) / max(H, .4)); h = mix(1. - .6 * length(q), h, smoothstep(.6, 2., H / b));
-  }
-#ifdef SOFT
-  a = thinned(a * vFade);
-#else
-  if (vW.w < .01) a = step(.5, a); a = thinned(a * vFade);
+  if (abs(vQ.x) > 1.03 || vQ.y < -.015 || vQ.y > 1.015) discard;
+  float bare = vW.w; vec4 c = vec4(0.); if (bare < .99) c = cardAt(vQ, vK.x, vK.y, vW.z, vK.z); if (bare > .01) c = mix(c, cardAt(vQ, vK.x, vK.y, 2., vK.z), bare); if (c.a < .02) discard;
+  vec2 n = c.xy / c.a * 2. - 1.; float h = c.z / c.a, trunk = smoothstep(.14, .06, h), a = c.a; h = max(.1, (h - .2) * 1.25);
+#ifndef SOFT
+  if (bare < .01) a = step(.5, a);
 #endif
-  if (uAlone > .5) { gl_FragColor = vec4(vec3(1.), a); return; }
-  if (trunk) { col = vec3(.40,.32,.26); N = normalize(vR * q.x * 9. + vV); h = .1; }
-  gl_FragColor = vec4(treeLight(col, normalize(N), vD, vRel, h, vW.x, trunk ? 0. : vW.z, vW.y), a);
+  a = thinned(a * vFade); if (uAlone > .5) { gl_FragColor = vec4(vec3(1.), a); return; }
+  vec3 N = normalize(vR * n.x + cross(vV, vR) * n.y + vV * sqrt(max(.0, 1. - dot(n, n))));
+  gl_FragColor = vec4(treeLight(mix(vCol, vec3(.40,.32,.26), trunk), N, vD, vRel, h, vW.x, mix(mix(mix(.74, .35, bare), .9, vW.z), .0, trunk * (1. - bare)), vW.y, vBlur), a);
 }`;
 /** Trees in the ground cloth: crowns where they are too small to stand (CROWN), and the shadows of all. */
 export const STAMP_VERT = `${WHITE}${REMAP_GLSL}${SNOW_GLSL}${VMATH}${CLOTH_GLSL}${TREE_SHARED}${TALL}${TREE_ATTR}

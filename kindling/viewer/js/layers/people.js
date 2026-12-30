@@ -66,7 +66,7 @@ export function create(ctx) {
   // ---- who ------------------------------------------------------------------------------------------------------------
   function person(id, i) {
     const s = id >= 0 ? id : i * 131 + uid * 17 + 5, h = hash(s, 1);
-    return { id, i, s, seed: h, beat: 40, began: 0, free: 0, all: 0, rest: null, pace: 1, job: 'rest', health: 1, age: 18 + hash(s, 2) * 48, folk: 0, fame: 0, rank: 0, chief: false, x: 0, z: 0, y: 0, yaw: hash(s, 3) * 6.3, v: 0, phase: h * 7, act: 'stand', was: 'stand', since: 9, goal: { x: 0, z: 0, yaw: null, act: 'stand' }, turn: -1, home: null, seat: null, size: 1, old: new Float32Array(POSE), hidden: false, boss: -1, stuck: 0, fresh: true, a: new Float32Array(9), there: 0, path: null, leg: 0, from: [0, 0, null], dock: null, sat: null, lost: 0 };
+    return { id, i, s, row: -1, seed: h, beat: 40, began: 0, free: 0, all: 0, rest: null, pace: 1, job: 'rest', health: 1, age: 18 + hash(s, 2) * 48, folk: 0, fame: 0, rank: 0, chief: false, x: 0, z: 0, y: 0, yaw: hash(s, 3) * 6.3, v: 0, phase: h * 7, act: 'stand', was: 'stand', since: 9, goal: { x: 0, z: 0, yaw: null, act: 'stand' }, turn: -1, home: null, seat: null, size: 1, away: false, ox: 0, oz: 0, old: new Float32Array(POSE), hidden: false, boss: -1, stuck: 0, fresh: true, a: new Float32Array(9), there: 0, path: null, leg: 0, from: [0, 0, null], dock: null, sat: null, lost: 0 };
   }
   // ---- the clock ------------------------------------------------------------------------------------------------------------
   /** Which turn of their day somebody is at, and the second it began. */
@@ -83,13 +83,16 @@ export function create(ctx) {
     const anon = folk.filter(p => p.id < 0);
     for (let i = 0; cast.length < most; i++) { const p = anon[i] || person(-1, i); p.job = SPREAD[i % SPREAD.length]; p.folk = f.sites.kin?.[r] ?? hue; p.health = cl(.35 + .35 * fed + .3 * warm, .2, 1); cast.push(p); }
     // a home of their own: of all houses the one that suits them best, so that a new house moves nobody but those who go to live in it
-    folk = cast; folk.forEach((p, i) => { p.row = i; if (!p.home || moved) { let b = null, bd = 9; for (const h of homes) { const e = hash(p.s, h.n, 9); if (e < bd) { bd = e; b = h; } } p.home = b || { x: 0, z: 0 }; } }); moved = false;
+    folk = cast; ranks(); folk.forEach(p => { if (!p.home || moved) { let b = null, bd = 9; for (const h of homes) { const e = hash(p.s, h.n, 9); if (e < bd) { bd = e; b = h; } } p.home = b || { x: 0, z: 0 }; } }); moved = false;
     // hands for the machines: those recorded as workers first, then neighbours; who goes to which hangs on nothing but the two
     const had = new Map(folk.map(p => [p, p.seat?.key])), pools = [folk.filter(p => !p.chief && p.id >= 0 && p.job === 'work'), folk.filter(p => !p.chief && p.id < 0)]; for (const p of folk) p.seat = null;
     for (const s of seats) { const L = pools[0].length ? pools[0] : pools[1]; let b = -1, bd = 9; for (let i = 0; i < L.length; i++) { const e = hash(L[i].s, s.key, 8); if (e < bd) { bd = e; b = i; } } s.who = null; if (b < 0) continue; const p = s.who = L.splice(b, 1)[0]; p.seat = s; p.job = 'work'; }
-    for (const p of folk) { if (p.seat?.key !== had.get(p)) p.turn = -1; p.beat = (p.chief || p.job === 'invent' || p.job === 'mine' ? 80 : 34) + 26 * hash(p.s, 6); clothe(p); }
+    for (const p of folk) { if (p.seat?.key !== had.get(p)) p.turn = -1; else if (p.sat && p.seat && p.sat.m === p.seat.m) p.sat = p.seat;          // the same grip in a new list: hands stay on it
+      p.beat = (p.chief || p.job === 'invent' || p.job === 'mine' ? 80 : 34) + 26 * hash(p.s, 6); clothe(p); }
     crowd.dirty = true;
   }
+  /** A row on the graphics chip for everybody: who has one keeps it, for what is drawn there stays until the next picture. */
+  function ranks() { const n = folk.length; byRow.length = 0; for (const p of folk) if (p.row >= 0 && p.row < n && !byRow[p.row]) byRow[p.row] = p; else p.row = -1; let r = 0; for (const p of folk) if (p.row < 0) { while (byRow[r]) r++; byRow[p.row = r] = p; } }
   function clothe(p) {
     const h = hash(p.id >= 0 ? p.id : p.i, 21), old = p.age > 58, w = p.chief ? ['cloak', 'tall'] : [], hat = p.chief ? null : p.job === 'work' ? (h < .3 ? 'cap' : null) : h < .75 ? HATS[p.job] : null;
     if (hat) w.push(hat); else if (!p.chief) w.push('crown');
@@ -173,7 +176,7 @@ export function create(ctx) {
   }
   /** Put p where they are at the second t, as if they had been about all day: on the way from the goal of the last turn to that of this one, or there already. */
   function arrive(p, t, still) {
-    const k = turnAt(p, t), g = p.goal; p.path = p.dock = p.sat = null; p.v = 0; p.phase = p.seed * 7; p.a.fill(0); p.was = p.act = 'stand'; p.since = 9;
+    const k = turnAt(p, t), g = p.goal; p.path = p.dock = p.sat = null; p.v = p.ox = p.oz = 0; p.phase = p.seed * 7; p.a.fill(0); p.was = p.act = 'stand'; p.since = 9;
     const put = () => { p.x = g.x; p.z = g.z; if (g.yaw !== null) p.yaw = g.yaw; };
     decide(p, k); p.yaw = hash(p.s, 3) * 6.3; if (g.act === 'seat') { put(); p.dock = g.machine.dock ? g.machine : null; return; }
     // back to a turn that surely began where the one before was to end: some walks take longer than a turn, and what was missed meanwhile is left out
@@ -230,7 +233,7 @@ export function create(ctx) {
     if (held) d = 0;
     if (!p.path && !p.lost && d > .5 && time()) { if (!dare(() => { p.lost = route(p) ? 0 : 1; })) p.path = null; else if (p.lost) { g.x = p.x; g.z = p.z; g.yaw = null; g.act = 'stand'; } }
     let act = p.path ? 'walk' : d < .5 || p.lost ? g.act : 'stand'; p.hidden = g.act === 'home' && !p.path && d < .6; if (act === 'home') act = 'stand';
-    let y; p.sat = act === 'seat' ? p.seat : null;
+    let y; const took = act === 'seat' && !p.sat; p.sat = act === 'seat' ? p.seat : null;
     if (p.path) {
       const n = p.path.length;
       let q = p.path[p.leg], dx = q[0] - p.x, dz = q[1] - p.z, e = span3(dx, dz); const A = p.from, steep = A[2] !== null || q[2] !== null ? Math.abs((q[2] ?? W.height(q[0], q[1])) - (A[2] ?? W.height(A[0], A[1]))) / Math.max(.3, span3(q[0] - A[0], q[1] - A[1])) : 0;
@@ -240,14 +243,15 @@ export function create(ctx) {
       if (e - go < (p.leg < n - 1 && q[2] === null && p.path[p.leg + 1][2] === null ? .3 : .06)) { p.from = [p.x, p.z, q[2]]; p.dock = null; if (++p.leg >= n) { p.path = null; p.free = p.began + p.all / p.pace; p.dock = g.act === 'seat' && g.machine?.dock && mills.includes(g.machine) ? g.machine : null; } }
       const f = p.from, t = p.path?.[p.leg]; if (t && (f[2] !== null || t[2] !== null)) { const L = span3(t[0] - f[0], t[1] - f[1]) || 1, k = cl(1 - span3(t[0] - p.x, t[1] - p.z) / L, 0, 1), a = f[2] ?? W.height(f[0], f[1]), b = t[2] ?? W.height(t[0], t[1]); y = a + (b - a) * k; } else y = p.dock ? p.dock.y : W.height(p.x, p.z);
     } else { p.v = 0; if (g.yaw !== null && act !== 'seat') p.yaw += wrap(g.yaw - p.yaw) * Math.min(1, dt * 5); y = p.dock ? p.dock.y : W.height(p.x, p.z); }
-    if (act === 'seat') y = sit(p, W, now, dt); else { const A = p.a; A[0] = p.phase; A[1] = p.v; A[2] = p.hold.includes('sack') ? 1 : p.chief ? 3 : /hoe|axe|pick|shovel/.test(p.hold[0] || '') ? 2 : p.age > 64 || p.health < .3 ? 4 : 0; }
+    if (act === 'seat') y = sit(p, W, now, dt, took && !still && p.there > .1); else { const A = p.a; A[0] = p.phase; A[1] = p.v; A[2] = p.hold.includes('sack') ? 1 : p.chief ? 3 : /hoe|axe|pick|shovel/.test(p.hold[0] || '') ? 2 : p.age > 64 || p.health < .3 ? 4 : 0; }
     if (act !== 'seat' && act !== p.act) { p.old.set(crowd.pose[p.row]); p.was = p.act; p.act = act; p.since = 0; }
     return p.y = y;
   }
   /** At a machine: hands go to the grip, wherever the part it sits on has turned to. Returns the height of the feet. */
-  function sit(p, W, now, dt) {
+  function sit(p, W, now, dt, took) {
     const { m, s, spot: q } = p.seat, B = W.yard.bones, act = hold(s, q, B.data, B.at(m.row), m.fast, dt, 1 / p.size, p.a, at4, p.seed > .5);
-    turn(m, at4[0], at4[2], spot); p.x = spot[0]; p.z = spot[1]; p.yaw += wrap(at4[3] + m.yaw - p.yaw) * (s.kind === 'capstan' ? 1 : Math.min(1, dt * 6));
+    turn(m, at4[0], at4[2], spot); if (took) { p.ox = p.x - spot[0]; p.oz = p.z - spot[1]; } const e = Math.exp(-dt * 5); p.ox *= e; p.oz *= e; p.x = spot[0] + p.ox; p.z = spot[1] + p.oz;          // the bar has gone round meanwhile: the last step to it
+    p.yaw += wrap(at4[3] + m.yaw - p.yaw) * (s.kind === 'capstan' ? 1 : Math.min(1, dt * 6));
     if (act !== p.act) { p.old.set(crowd.pose[p.row]); p.act = act; p.since = 0; }
     return m.y + at4[1];
   }
@@ -255,13 +259,20 @@ export function create(ctx) {
 
   // ---- layer ----------------------------------------------------------------------------------------------------------------
   function gone() { crowd?.dispose(); crowd = null; folk = []; seats = []; epoch = -1; uid = -1; tags.forEach(hide); ctx.crew = null; site = null; }
+  /** The land here is another now. Whoever stands or walks where it is still dry and free stays there and goes on from it; the others fade away and come again where they would be. */
+  function stay(p, W) {
+    const by = W.shift, q = p.path?.[p.leg], deck = q && (p.from[2] !== null || q[2] !== null); v.set(p.x, p.y, p.z).applyMatrix4(by); const y = v.y; p.x = v.x; p.z = v.z; p.yaw += Math.atan2(-by.elements[2], by.elements[0]);
+    if (p.dock || deck || p.sat && !mills.includes(p.sat.m)) { p.y = y; p.away = p.away || deck || !mills.includes(p.dock || p.sat.m); }
+    else { p.path = null; p.turn = -1; spot[0] = p.x; spot[1] = p.z; site.clear(spot, walls, .1); p.y = y; if (span3(spot[0] - p.x, spot[1] - p.z) > .5) p.away = true; else p.y = W.height(p.x, p.z); }
+    if (p.row >= 0 && p.row < seen) crowd.place(p.row, p.x, p.there <= 0 ? -900 : p.y, p.z, p.yaw);
+  }
   function hide(t) { if (t.who !== -1) { t.who = -1; t.e.style.display = 'none'; } }
   const offs = [bus.on('select', e => { chosen = e?.kind === 'person' ? e.id : -1; })];
   // ---- being asked what is drawn ------------------------------------------------------------------------------------------------
   const pd = [0, 0, 0], item = { kind: 'person', id: '', what: '', dir: pd, up: 0, size: [.35, 1.7, .5], yaw: 0, alpha: 1, mark: false };
   const unasked = ctx.probe?.register('people', { kinds: ['person'],
     items(kind, visit) {
-      const W = ctx.workshop, far = W ? cl((1.7 * W.px - SEEN[0]) / (SEEN[1] - SEEN[0]), 0, 1) : 0; if (!W || !crowd || !site || far <= 0 || !crowd.part.geo.instanceCount && !crowd.plain.instanceCount) return; const a = crowd.part.place.array;
+      const W = ctx.workshop, far = W ? cl((1.7 * W.px - SEEN[0]) / (SEEN[1] - SEEN[0]), 0, 1) * (W.landed ?? 1) : 0; if (!W || !crowd || !site || far <= 0 || !crowd.part.geo.instanceCount && !crowd.plain.instanceCount) return; const a = crowd.part.place.array;
       for (const p of folk) { const o = p.row * 4; if (p.row >= seen || p.there <= 0 || a[o + 1] < -800) continue; site.at(a[o], a[o + 2], pd); item.id = p.id >= 0 ? p.id : `${uid}:n${p.i}`; item.what = p.sat || p.dock ? 'at a machine' : p.path && (p.from[2] !== null || p.path[p.leg]?.[2] != null) ? 'on a bridge or ladder' : p.act; const sat = p.sat && p.seat; item.up = a[o + 1] - (sat ? sat.m.y + (sat.s.kind === 'capstan' ? sat.s.y || 0 : sat.s.kind === 'tend' ? 0 : sat.s.at?.[1] || 0) : p.dock ? p.dock.y : W.height(a[o], a[o + 2])); item.size[1] = 1.72 * p.size; item.yaw = Math.PI - a[o + 3]; item.alpha = p.there * far; visit(item); }
     },
     mask(kind) { masked = kind; if (crowd) crowd.part.mesh.visible = (kind === null || kind === 'person') && crowd.part.geo.instanceCount > 0; if (kind !== null) tags.forEach(hide); } });
@@ -280,7 +291,7 @@ export function create(ctx) {
       const W = ctx.workshop;
       done = !W; if (!shapes) { if (W) model(); return; }
       if (!W || !view.a) { if (crowd) gone(); return; }
-      const still = ctx.app.opts.shot, far = cl((1.7 * W.px - SEEN[0]) / (SEEN[1] - SEEN[0]), 0, 1);
+      const still = ctx.app.opts.shot, far = cl((1.7 * W.px - SEEN[0]) / (SEEN[1] - SEEN[0]), 0, 1) * (W.landed ?? 1);
       if (W.yard !== yard || !crowd) { gone(); yard = W.yard; crowd = new Crowd(yard, W.group, MOST, shapes); if (!still) return; }
       if (W.uid !== uid) { folk = []; uid = W.uid; epoch = -1; waited = 0; site = null; }
       // nobody sets out before all there is to work at has come, or the first would be given other posts than the last
@@ -289,7 +300,7 @@ export function create(ctx) {
       if (still) { const s = standing(true) + ' ' + W.epoch; if (s !== shown_ || site !== W.site) { shown_ = s; epoch = W.epoch; survey(W); roll(); for (const p of folk) p.fresh = true; } }            // a picture is worked out as a whole, whatever was shown before
       else {
         if (tick % 20 === 0 && site) { const s = standing(false); if (s !== shown_) { shown_ = s; epoch = -1; } }
-        if (epoch !== W.epoch) { epoch = W.epoch; const had = site; for (const p of folk) if (p.dock && (W.site !== had || !W.machines.includes(p.dock))) p.dock = null; survey(W); if (site !== had) for (const p of folk) { p.path = null; p.fresh = true; } fresh = true; return; }
+        if (epoch !== W.epoch) { epoch = W.epoch; const had = site; for (const p of folk) if (p.dock && !W.machines.includes(p.dock)) p.away = true; survey(W); if (site !== had && had && W.shift) { for (const p of folk) if (!p.fresh) stay(p, W); crowd.part.place.needsUpdate = true; } fresh = true; return; }
         if (fresh) { fresh = false; roll(); tick++; return; }
         if (view.a !== frameRef && tick % 20 === 0) roll();
       }
@@ -298,12 +309,12 @@ export function create(ctx) {
       const shown = far <= 0 ? 0 : tick % 6 === 1 || rowsOf !== folk || seen === 0 ? sight(F, E) : seen;            // from far off nobody is drawn, but they are about already
       for (let i = 0; i < folk.length; i++) {
         const p = folk[i];
-        if (p.fresh && time() && dare(() => arrive(p, now, still))) { p.fresh = false; p.there = 0; p.hidden = p.goal.act === 'home' && !p.path; }
+        if (p.fresh && time() && dare(() => arrive(p, now, still))) { p.fresh = p.away = false; p.there = 0; p.hidden = p.goal.act === 'home' && !p.path; }
         if (p.fresh) { if (p.row < shown) crowd.place(p.row, 0, -900, 0, 0); continue; }
-        p.there = still ? p.hidden ? 0 : 1 : cl(p.there + (p.hidden ? -dt : dt) * 2.2, 0, 1);
-        if (p.row >= shown) { step(p, W, rate, now, still); continue; }           // out of the picture: goes about its day, but is not drawn
+        p.there = still ? p.hidden ? 0 : 1 : cl(p.there + (p.hidden || p.away ? -dt : dt) * 2.2, 0, 1); if (p.away && p.there <= 0) { p.away = false; p.fresh = true; }
+        if (p.row >= shown) { if (p.away) p.there = 0; else step(p, W, rate, now, still); continue; }           // out of the picture: goes about its day, but is not drawn
         if (p.dress) { p.dress = false; crowd.dress(p.row, p.folk, p.id >= 0 ? p.id * .013 + 1 : p.i * .77 + .3, p.age, p.base, p.size, p.chief ? 1 : 0); }
-        const y = step(p, W, rate, now, still), row = p.row, pose = crowd.pose[row], tired = 1 - .5 * (1 - p.health);
+        const y = p.away ? p.y : step(p, W, rate, now, still), row = p.row, pose = crowd.pose[row], tired = 1 - .5 * (1 - p.health);
         p.since += dt; p.top = y + 1.85 * p.size;
         let bits = p.base; for (let q = 0; q < p.hold.length; q++) bits |= wear1(p.hold[q]); if (p.act === 'walk') { bits &= ~wear1('stool'); if (p.a[2] === 4 && !p.hold.length) bits |= wear1('cane'); } if (p.act === 'walk') bits &= ~wear1('board'); if (p.there <= 0) bits = 0;
         crowd.bits(row, bits);

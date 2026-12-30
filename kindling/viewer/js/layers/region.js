@@ -23,6 +23,7 @@ import { paintOf } from '../paint.js';
 import { hash } from '../land/noise.js';
 import { Cleared, homes, CAT, MAX, PAINT, KIND as ALL } from '../town.js';
 import { shape, growFrom, span, fallen, hasRuin, boughs } from '../props.js';
+import { bakeCards, BROAD, FIR } from '../cards.js';
 import { copies } from '../machine/site.js';
 import { Aside, tallOnes } from '../aside.js';
 import { seasonOf } from '../shaders/season.js';
@@ -36,8 +37,8 @@ const COLS = 12, STEP = 12, SLOTS = 96;
 // by quality: towns laid out; metres from the eye where houses are but roofs in the cloth; up to where trees are solid things and not cards; up to where
 // they have every twig. Which houses, trees, bridges, stones and tufts of grass there are never depends on the quality, only how they are drawn
 const TIER = [
-  { towns: 40, house: 3600, stand: 270, full: 130 }, { towns: 60, house: 4600, stand: 270, full: 150 },
-  { towns: 80, house: 6000, stand: 270, full: 160 }, { towns: 96, house: 8000, stand: 900, full: 400 }], SPAN = 6000, TUFTS = 2200, WILD = 105 * Math.sqrt(TUFTS / 1600) ** .5, WILD_STEP = Math.sqrt(Math.PI * (WILD * 1.25) ** 2 / TUFTS);     // metres: bridges go at the same distance on every phone; how far off tufts and stones are seen, and how far apart they are
+  { towns: 40, house: 3600, stand: 230, full: 100 }, { towns: 60, house: 4600, stand: 230, full: 110 },
+  { towns: 80, house: 6000, stand: 230, full: 120 }, { towns: 96, house: 8000, stand: 900, full: 400 }], SPAN = 6000, TUFTS = 2200, WILD = 105 * Math.sqrt(TUFTS / 1600) ** .5, WILD_STEP = Math.sqrt(Math.PI * (WILD * 1.25) ** 2 / TUFTS);     // metres: bridges go at the same distance on every phone; how far off tufts and stones are seen, and how far apart they are
 // how far a shape reaches from its middle and how tall it is (for its shadow; negative: none), seen from above: length along x, along z, what roof (see ROOF_FRAG; -1 none), and which kind it is to the probe
 const BODY = {
   hut: [3, 4.6, 7, 7, 2, 1], gable: [4.1, 5.6, 7.2, 9.6, 0, 1], hip: [4.9, 6, 9, 11, 1, 1], store: [3.9, 7.4, 7.6, 9, 1, 1], hall: [7.4, 11, 13, 19.4, 1, 1], shed: [3.8, 3.2, 8, 6.4, 1, 2], mill: [4.6, 6.6, 8.2, 9.2, 0, 2], windmill: [3, 11, 5.4, 5.4, 2, 2],
@@ -309,9 +310,10 @@ export function create(ctx) {
   const fresh = n => new THREE.InstancedInterleavedBuffer(new Float32Array(n * ROW), ROW).setUsage(THREE.DynamicDrawUsage), bindTrees = (g, buf, from = 0) => { g.setAttribute('aT', new THREE.InterleavedBufferAttribute(buf, 4, from * ROW)); g.setAttribute('aU', new THREE.InterleavedBufferAttribute(buf, 4, from * ROW + 4)); g._maxInstanceCount = undefined; };
   // painted: one mesh a square and kind of paint, one material for all; standing: broad and needle trees, each near, farther and far
   const stampOwn = { uAt: { value: new THREE.Vector3() }, uAtC: { value: new THREE.Vector3() }, uBorn: { value: 0 }, uSide: { value: new THREE.Vector4() } }, stampOf = [{}, { CROWN: 1 }].map(defines => new THREE.ShaderMaterial({ uniforms: { ...U, ...stampOwn }, vertexShader: G.STAMP_VERT, fragmentShader: G.STAMP_FRAG, defines, ...dye })), woodCloth = new THREE.Group(); cloth.add(woodCloth); for (const m of stampOf) { const q = new THREE.Mesh(plane(), m); q.visible = false; woodCloth.add(q); }          // two that are never drawn, so that the shaders are built ahead
-  const treeAt = { uAt: { value: new THREE.Vector3() } }, treeKinds = ['broad', 'conifer'].map((name, i) => { const own = { ...treeAt, uWild: { value: 0 }, uWildAt: { value: new THREE.Vector4() }, uTall: { value: i ? 8.6 : 7.4 } }, plain = growFrom(shape(name, true), null), full = make(growFrom(shape(name), plain), G.TREE_VERT, G.TREE_FRAG, 3, { side: THREE.DoubleSide }, own), m = new THREE.Mesh(plain, full.material); m.frustumCulled = false; m.renderOrder = 3; m.visible = false; group.add(m); if (i) return [full, m]; const twigs = new THREE.Mesh(growFrom(boughs(), null), full.material); twigs.frustumCulled = false; twigs.renderOrder = 3; twigs.visible = false; group.add(twigs); return [full, m, twigs]; });          // the third: what broad trees are without their leaves
+  const treeAt = { uAt: { value: new THREE.Vector3() } }, treeKinds = ['broad', 'conifer'].map((name, i) => { const own = { ...treeAt, uWild: { value: 0 }, uWildAt: { value: new THREE.Vector4() }, uTall: { value: i ? FIR : BROAD } }, plain = growFrom(shape(name, true), null), full = make(growFrom(shape(name), plain), G.TREE_VERT, G.TREE_FRAG, 3, { side: THREE.DoubleSide }, own), m = new THREE.Mesh(plain, full.material); m.frustumCulled = false; m.renderOrder = 3; m.visible = false; group.add(m); if (i) return [full, m]; const twigs = new THREE.Mesh(growFrom(boughs(), null), full.material); twigs.frustumCulled = false; twigs.renderOrder = 3; twigs.visible = false; group.add(twigs); return [full, m, twigs]; });          // the third: what broad trees are without their leaves
   // farther off: a triangle a tree, straight from the rows of its square; one material for all squares, told before each what is its own
-  const cardOwn = { uAt: { value: new THREE.Vector3() }, uBorn: { value: 0 }, uSide: { value: new THREE.Vector4() } }, cardKind = soften(renderer, new THREE.ShaderMaterial({ uniforms: { ...U, ...cardOwn }, vertexShader: G.CARD_VERT, fragmentShader: G.CARD_FRAG, side: THREE.DoubleSide })), cards = new THREE.Group(); group.add(cards);
+  const looks = bakeCards(renderer, { broad: treeKinds[0][1].geometry, fir: treeKinds[1][1].geometry, bare: treeKinds[0][2].geometry }, ctx.opts.quality > 0);
+  const cardOwn = { ...looks.uniforms, uAt: { value: new THREE.Vector3() }, uBorn: { value: 0 }, uSide: { value: new THREE.Vector4() } }, cardKind = soften(renderer, new THREE.ShaderMaterial({ uniforms: { ...U, ...cardOwn }, vertexShader: G.CARD_VERT, fragmentShader: G.CARD_FRAG, side: THREE.DoubleSide })), cards = new THREE.Group(); group.add(cards);
   const triangle = () => { const g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 2, 0, 0], 3)); g.instanceCount = 0; return g; }; { const m = new THREE.Mesh(triangle(), cardKind); m.visible = false; cards.add(m); }
   const cone = { tx: 0, ty: 0 };
   /** Is the spot p (unit vector, metres up) in the picture, give or take `room` metres? */
@@ -578,7 +580,7 @@ export function create(ctx) {
     warm() { return [[cloth, small], [sample, null]]; },
     ready() { return !group.visible || !dirty && !waiting && source.settled && !laneOf.job && !wood.job && !wood.make && !wood.stale && !wood.missing && (!treesOn || wood.turn === wood.had) && !wild.job && performance.now() > (wood.fresh || 0) && paint.ready; },
     dispose() {
-      offs.forEach(f => f()); scene.remove(group); sample.geometry.dispose(); cardKind.dispose(); broken.dispose(); sample.material.dispose(); small.dispose(); for (const root of [group, cloth]) root.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); for (const m of stampOf) m.dispose(); for (const k of KIND) for (const g of pools[k].geos) g.dispose(); siteTex.dispose(); paint.uniforms.uPaintOn.value = 0; if (ctx.app.closed) paint.dispose(); paint.scene = null; paint.kinds.clear(); paint.prepare = null; if (ctx.region === api) ctx.region = null;
+      offs.forEach(f => f()); scene.remove(group); sample.geometry.dispose(); cardKind.dispose(); looks.dispose(); broken.dispose(); sample.material.dispose(); small.dispose(); for (const root of [group, cloth]) root.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); for (const m of stampOf) m.dispose(); for (const k of KIND) for (const g of pools[k].geos) g.dispose(); siteTex.dispose(); paint.uniforms.uPaintOn.value = 0; if (ctx.app.closed) paint.dispose(); paint.scene = null; paint.kinds.clear(); paint.prepare = null; if (ctx.region === api) ctx.region = null;
     }
   };
 }

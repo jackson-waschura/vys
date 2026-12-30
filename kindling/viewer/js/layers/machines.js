@@ -13,14 +13,16 @@
 //   epoch                  changes whenever a machine came or went
 //   busy                   are there more to come?
 //   uid group yard site    town, the metre frame (x east, y up, z south), its light (machine/shade.js), its ground (machine/site.js)
+//   shift                  when `site` is another for the same town: from metres in the frame before to those in this one (Matrix4)
 //   machines [{design, m, x, y, z, yaw, r, fast, row, kind, dock}]
 //   height(x, z)           metres of the ground in this frame, terraces under machines included
 //   local(dir, out)        unit vector on the planet -> [x, z]
 //   eye focus dist         camera, focus point and distance in metres in this frame
 //   px                     points of the screen to a metre at that distance
+//   landed                 0..1: is the ground round the town drawn as fine as it will be from here? Until then nothing of the yard is shown, or docks lie beside a river that is still a coarse stand-in
 import * as THREE from 'three';
 import * as Town from '../town.js';
-import { M, RADIUS_KM } from '../grid.js';
+import { M, RADIUS_KM, faceCoords } from '../grid.js';
 import { LandSource, seats } from '../land/index.js';
 import { Yard, Cut } from '../machine/shade.js';
 import { Puffs } from '../machine/puffs.js';
@@ -29,7 +31,8 @@ import { build, digging } from '../machine/build.js';
 import { conditions, sortOf } from '../machine/compile.js';
 import { makeLooks, dye } from '../machine/looks.js';
 import { soil, drive } from '../machine/show.js';
-import { Site, PLACE, MANY, wanted as listed, copies } from '../machine/site.js';
+import { Site, PLACE, MANY, wanted as listed, copies, alike } from '../machine/site.js';
+import { coarse } from '../machine/landed.js';
 import { plan as docked, lip } from '../machine/pit.js';
 import { Inlets, sheet } from '../machine/inlet.js';
 export { GIRTH } from '../machine/site.js';
@@ -39,7 +42,7 @@ const TIER = [
   { detail: .75, shadow: 1024, lamps: 3, puffs: 420, px: 256 },
   { detail: 1, shadow: 1536, lamps: 4, puffs: 700, px: 384 },
   { detail: 1.25, shadow: 2048, lamps: 4, puffs: 900, px: 512 }];
-const FAR = 2.4, FLAT = 5.4, SPARE = 3, ROWS = MANY + SPARE, LAMPS = 4, SEEN = [2.6, 4.4];             // km from which a yard is set up; m of level ground; rows for those that go while others come; px of 5 m
+const FAR = 1.12, FLAT = 5.4, SPARE = 3, ROWS = MANY + SPARE, LAMPS = 4, SEEN = [2.6, 4.4];             // how much farther off a yard is set up than it begins to show; m of level ground; rows for those that go while others come; px of 5 m
 const FLOW = [.1, 1e4];                                                // m3/s at river byte 1 and 255 (history/observe.py)
 const cl = (x, a, b) => Math.min(b, Math.max(a, x)), smooth = (a, b, x) => { x = cl((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
 
@@ -47,7 +50,7 @@ export function create(ctx) {
   const { scene, data, bus, rig, view, grid } = ctx, S = data.S, P = data.P, still = () => ctx.app.opts.shot;
   const v = new THREE.Vector3(), ax = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], origin = new THREE.Vector3(), sun = new THREE.Vector3();
   const group = new THREE.Group(); group.name = 'yard'; group.visible = false; group.matrixAutoUpdate = false; scene.add(group);
-  let looks = null, T, yard, ground, puffs, cut, parts = [], machines = [], free = [], uid = -1, key = '', epoch = 0, job = 0, busy = false, tick = 0, W = null, site = null, failed = new Map(), inlets = null, cloth = '', laid = [], masked = null, moved = 0, places = null, veil = 0, next = -1;
+  let looks = null, T, yard, ground, puffs, cut, parts = [], machines = [], free = [], uid = -1, key = '', epoch = 0, job = 0, busy = false, tick = 0, W = null, site = null, failed = new Map(), inlets = null, cloth = '', laid = [], masked = null, moved = 0, places = null, veil = 0, next = -1, landed = false, here = 0, shaken = true;
   const lamps = Array.from({ length: LAMPS }, () => ({ x: 0, y: 0, z: 0, power: 0 }));
   const source = ctx.land ||= new LandSource(grid); if (Town.route) { Site.route = Town.route; Site.foot = Town.FOOT; } Site.crossings = () => ctx.roads?.crossings;
 
@@ -59,7 +62,7 @@ export function create(ctx) {
   /** Finer or coarser, but nothing goes: what is modelled already stays as it is until its machine leaves. */
   function requality() { if (!yard) return; T = TIER[ctx.opts.quality]; yard.sharp(T.shadow); smoke(); }
   function clear() { parts.forEach(p => p.dispose()); machines.forEach(m => { m.pit?.dispose(); if (ground) { ground.begin(m.row); ground.end(); } });          // the paint too, or it lies in the next town
-     parts = []; machines = []; free = spare(); puffs?.clear(); ground?.count(0); cut?.begin(); cut?.end(); W = ctx.workshop = site = null; group.visible = false; job++; busy = false; key = ''; uid = -1; veil = 0; }
+     parts = []; machines = []; free = spare(); puffs?.clear(); ground?.count(0); cut?.begin(); cut?.end(); W = ctx.workshop = site = null; group.visible = false; job++; busy = false; key = ''; uid = -1; veil = here = 0; landed = false; }
   function scrap() { clear(); cut?.dispose(); cut = null; inlets?.dispose(); inlets = null; puffs?.dispose(); ground?.dispose(); yard?.dispose(); yard = null; }
 
   // ---- frame ----------------------------------------------------------------------------------------------------
@@ -72,12 +75,15 @@ export function create(ctx) {
     return y;
   }
 
+  /** Kilometres from the eye at which the first of a yard is to be seen, in this window: a tall one shows it from farther off. */
+  const reach = () => 5 * view.h / (2 * Math.tan(rig.fov * Math.PI / 360) * SEEN[0]) / 1000;
+
   // ---- who is near ------------------------------------------------------------------------------------------------
   /** Where the towns of the recording stand: uid -> seat. */
   function towns() { if (!places) { places = new Map(); if (source.now) for (const [id, n] of seats(data.sites)) places.set(id, { n, seat: null }); } return places; }
   function seatOf(id) { const t = towns().get(id); return t ? t.seat ||= source.now.seat(t.n) : null; }
   function nearest() {
-    const t = view.a.sites, f = view.focus; let best = -1, bd = Math.cos(FAR / RADIUS_KM);
+    const t = view.a.sites, f = view.focus; let best = -1, bd = Math.cos(reach() * FAR / RADIUS_KM);
     for (let r = 0; r < t.n; r++) { const s = seatOf(t.at(r, S.uid)); if (!s || s.drowned) continue; const d = s.dir[0] * f.x + s.dir[1] * f.y + s.dir[2] * f.z + (t.at(r, S.uid) === uid ? 1e-10 : 0); if (d > bd) { bd = d; best = r; } }
     return best;
   }
@@ -106,13 +112,17 @@ export function create(ctx) {
     if (uid !== id || !site || site.land !== land) {
       let plan = null; if (source.town) { plan = await source.town(towns().get(id).n, id, 0); if (stop()) return; } else plan = ctx.region?.town(id)?.plan;
       if (uid !== id) { const k = key; clear(); job = mine; busy = true; uid = id; key = k; }
-      const s = new Site(land, id, seat, plan); if (site) for (const m of machines) if (Math.abs(s.exact(m.cx, m.cz) - m.at0) > .05) m.stale = true; site = s;
-      ax[0].fromArray(s.X); ax[1].fromArray(s.Y); ax[2].fromArray(s.Z); origin.copy(ax[1]).multiplyScalar(s.R0); // a metre along the ground is measured at sea level (`Site.at`), so it is drawn that little longer up here: without it all would stand .2 m beside its place in a high town
-      group.matrix.makeBasis(...ax).setPosition(origin).scale(v.set(M * s.R0, M, M * s.R0)); group.matrixWorldNeedsUpdate = true;
-      if (await rest()) return;
+      if (await rest()) return; const as = !!site && still_(seat, site.seat) && alike(plan, given);
+      if (as && !shaken) { site.land = land; site.seat = seat; }         // the land changed somewhere else: here all is as it was, and nobody notices
+      else {
+        const s = new Site(land, id, seat, plan), had = !!site; given = plan; shaken = land !== source.now; site = s; back.copy(group.matrix);
+        ax[0].fromArray(s.X); ax[1].fromArray(s.Y); ax[2].fromArray(s.Z); origin.copy(ax[1]).multiplyScalar(s.R0); // a metre along the ground is measured at sea level (`Site.at`), so it is drawn that little longer up here: without it all would stand .2 m beside its place in a high town
+        group.matrix.makeBasis(...ax).setPosition(origin).scale(v.set(M * s.R0, M, M * s.R0)); group.matrixWorldNeedsUpdate = true;
+        if (had) { shift = new THREE.Matrix4().copy(group.matrix).invert().multiply(back); for (const m of machines) { stay(m, shift); if (!as || Math.abs(s.exact(m.cx, m.cz) - m.at0) > .05) m.stale = true; } for (const p of parts) refill(p); smoke(); }
+      }
     }
     dye(hue, dyeRgb); yard.u.uDye.value.setRGB(...dyeRgb.map(x => Math.pow(x, 2.2) * .8)); weather(true);
-    W = ctx.workshop = { epoch: ++epoch, uid, group, yard, site, machines, height, local, get busy() { return busy; }, eye: W?.eye || [0, 0, 0], focus: W?.focus || [0, 0, 0], dist: W?.dist || 100, px: W?.px || 1 }; group.visible = masked === null || masked === 'machine' || masked === 'person';
+    W = ctx.workshop = { epoch: ++epoch, uid, group, yard, site, shift, machines, height, local, get busy() { return busy; }, eye: W?.eye || [0, 0, 0], focus: W?.focus || [0, 0, 0], dist: W?.dist || 100, px: W?.px || 1, landed: W?.landed || 0 }; group.visible = masked === null || masked === 'machine' || masked === 'person';
     const list = wanted(r); laid = list.map(w => w.design); const name = w => `${w.design.id}:${w.kind}${w.n}`, want = new Map(list.map(w => [name(w), w]));
     for (const p of parts) if (!same(p.design, data.designById.get(p.design.id))) for (const m of p.all) m.stale = true;
     for (const m of machines) if (m.stale || !want.has(m.name)) { if (!m.leaving) { m.leaving = true; W.epoch = ++epoch; } } else { m.leaving = false; want.delete(m.name); }
@@ -135,7 +145,11 @@ export function create(ctx) {
     }
     if (mine === job) busy = false;
   }
-  const dyeRgb = [0, 0, 0];
+  /** What stands in the yard keeps its place on the planet when the seat of the town, and with it the frame of the yard, moves. */
+  function stay(m, by) { v.set(m.x, m.y, m.z).applyMatrix4(by); m.x = v.x; m.y = v.y; m.z = v.z; v.set(m.cx, 0, m.cz).applyMatrix4(by); m.cx = v.x; m.cz = v.z; m.yaw += Math.atan2(-by.elements[2], by.elements[0]); m.c = Math.cos(m.yaw); m.s = Math.sin(m.yaw); }
+  const back = new THREE.Matrix4(), dyeRgb = [0, 0, 0], still_ = (a, b) => a.up === b.up && a.dir[0] === b.dir[0] && a.dir[1] === b.dir[1] && a.dir[2] === b.dir[2]; let given = null, shift = null;          // the plan as it was handed over
+  /** Did the ground of this town change? */
+  function quake(changed) { if (!site || shaken) return; if (!changed) { shaken = true; return; } for (let i = 0; i < 25 && !shaken; i++) { const p = site.at((i % 5 - 2) * 260, (Math.floor(i / 5) - 2) * 260), { f, a, b } = faceCoords(p[0], p[1], p[2]), L = 1024, k = x => Math.min(L - 1, Math.max(0, Math.floor((x + 1) / 2 * L))); shaken = source.touched(changed, { face: f, level: 10, i: k(a), j: k(b) }); } }
   /** Place L's machine at s: a stretch of bank from site.dock, or a yard. */
   function frame(L, part, s, name) {
     const m = part.m, it = { name, nr: L.design.id * 8 + L.copy, design: L.design, m, kind: L.kind, part, there: 0, come: still() ? 1 : 0, leaving: false, stale: false, fast: -1, fire: 0, frost: 0, goal: 0, rows: null, dock: null, top: m.core.hi[1] };
@@ -215,12 +229,12 @@ export function create(ctx) {
 
   // ---- every frame -------------------------------------------------------------------------------------------------------
   const foot = new THREE.Vector3(), byNear = (a, b) => a.near - b.near, order = [];
-  const offs = [bus.on('quality', requality), bus.on('data', e => { if (e.name === 'mats') { looks = null; failed.clear(); scrap(); } if (e.name === 'designs') redrawn(); if (e.name === 'sites' || e.name === 'grow') places = null; }), source.on(() => { places = null; moved++; })];
+  const offs = [bus.on('quality', requality), bus.on('data', e => { if (e.name === 'mats') { looks = null; failed.clear(); scrap(); } if (e.name === 'designs') redrawn(); if (e.name === 'sites' || e.name === 'grow') places = null; }), source.on((land, changed) => { places = null; moved++; quake(changed); })];
   let known = 0;
   return {
     update(vw, dt) {
       const dist = rig.dist / M / 1000;                                        // km
-      if (!view.a || !source.now || !data.designs.length || !data.mats.length || dist > FAR * (group.visible ? 1.1 : 1)) { if (group.visible || machines.length || busy) clear(); uid = -1; return; }
+      if (!view.a || !source.now || !data.designs.length || !data.mats.length || dist > reach() * FAR * (group.visible ? 1.08 : 1)) { if (group.visible || machines.length || busy) clear(); uid = -1; return; }
       if (!yard) kit();
       if (tick++ % 12 === 0 || uid < 0 && !busy) {
         const n = Object.keys(data.sites).length; if (n !== known) { known = n; places = null; }
@@ -235,11 +249,14 @@ export function create(ctx) {
       if (still() && site && uid >= 0) { weather(); for (const m of machines) seat(m); }                    // the wind of this very second, not of some pictures ago
       if (!W) return;
       veil = still() ? 1 : cl(veil + (next === uid ? dt : -dt) * 2.5, 0, 1); if (veil <= 0 && next !== uid) { clear(); return; }
+      // once the fine ground has been here the yard stays, while still finer ground comes under a camera that goes on down
+      if (!landed && uid === W.uid && (still() || tick % 3 === 0)) { landed = !coarse(ctx.globe, site.at(0, 0)); for (const m of machines) if (landed && m.dock) landed = !coarse(ctx.globe, site.at(m.cx, m.cz)); }
+      here = still() ? +landed : cl(here + (landed ? dt : -dt) * 2, 0, 1); W.landed = here * here * (3 - 2 * here);
       const u = yard.u, time = view.time % 3600;
       inYard(rig.eye, W.eye); const f2 = local(rig.focus, f0); W.focus[0] = f2[0]; W.focus[1] = site.y(f2[0], f2[1]); W.focus[2] = f2[1]; W.dist = dist * 1000; W.px = view.h / (2 * Math.tan(rig.fov * Math.PI / 360) * W.dist);
       u.uEye.value.set(W.eye[0], W.eye[1], W.eye[2]); u.uTime.value = time; u.uSnow.value += (env.snow - u.uSnow.value) * Math.min(1, still() ? 1 : dt * 2); u.uFlow.value = (u.uFlow.value + dt * Math.min(2, env.water / 1.6)) % 3600;
       sun.set(view.sun.dot(ax[0]), view.sun.dot(ax[1]), view.sun.dot(ax[2])); yard.daylight(sun);
-      const e = 1 - Math.exp(-dt * 1.4), B = yard.bones, dark = 1 - smooth(.25, .6, yard.day), far = smooth(SEEN[0], SEEN[1], W.px * 5) * veil; let gone = false; order.length = 0; ground.fade(far);
+      const e = 1 - Math.exp(-dt * 1.4), B = yard.bones, dark = 1 - smooth(.25, .6, yard.day), far = smooth(SEEN[0], SEEN[1], W.px * 5) * veil * W.landed; let gone = false; order.length = 0; ground.fade(far);
       for (const m of machines) {
         m.come = still() ? 1 : cl(m.come + (m.leaving ? -dt : dt) * 1.6, 0, 1); if (m.leaving && m.come <= 0) gone = true; const t = far * m.come;
         if (Math.abs(t - m.there) > .01 || t !== m.there && (t === 0 || t === 1)) { m.there = t; m.part.misc.array[m.slot * 4 + 2] = t; m.part.misc.needsUpdate = true; if (m.pit) { m.pit.misc.array[2] = t; m.pit.misc.needsUpdate = true; m.pit.count(t > 0 ? 1 : 0); } }
@@ -274,7 +291,7 @@ export function create(ctx) {
       const none = new THREE.BufferGeometry(), on = (mat, target = null) => [new THREE.Mesh(none, mat), target];
       return [...(cut?.mesh ? [on(cut.mat)] : []), ...(inlets.mat ? [on(inlets.mat)] : []), on(yard.machineMat), on(yard.material(yard.bones, { PEOPLE: 1 })), ...(yard.target ? [on(yard.machineDepth, yard.target), on(yard.depthMaterial(yard.bones, { PEOPLE: 1 }), yard.target)] : [])];
     },
-    ready() { return rig.dist / M / 1000 > FAR || !view.a || !data.designs.length || !data.mats.length || !!source.now && !busy && tick > 2 && (next < 0 || uid === next); },
+    ready() { return rig.dist / M / 1000 > reach() * FAR || !view.a || !data.designs.length || !data.mats.length || !!source.now && !busy && tick > 2 && (next < 0 || uid === next); },
     dispose() { offs.forEach(f => f()); unasked?.(); scrap(); scene.remove(group); }
   };
 }

@@ -24,7 +24,7 @@
 // getLand     frame                               {frame, height: Int16Array, plate, river: Uint8Array} in force at that frame
 // getDesigns  ids?: [id]                          rows as in designs.json
 // getTable    name: events|cast|sites|peoples|designs, since?: event id    as in the file of that name
-// file        name                                any file of the recording format, .json as object, .bin as bytes; null if none.
+// file        name                                any file of the recording format, .json as object (text: true: as its words), .bin as bytes; null if none.
 //                                                 'manifest.json' has live: true. This is all that a reader of recordings needs.
 // stats                                           {ms_step, ms_frame, ms_book, ms_create, wasm_MB, history_MB, checkpoints_MB, ...}
 import { Machine } from '../sim/machine.js';
@@ -121,7 +121,7 @@ const TYPES = {
   getLand({ frame }) { const l = planet().landAt(frame ?? rec.frames - 1); return l && { frame: l.frame, height: l.height.slice(), plate: l.plate.slice(), river: l.river.slice() }; },
   getDesigns({ ids }) { const d = planet().book.table('designs'); return ids ? d.filter(x => ids.includes(x.id)) : d; },
   getTable({ name, since }) { const t = planet().book.table(name); return name === 'events' && since !== undefined ? t.slice(since) : t; },
-  async file({ name }) { const v = await planet().file(String(name)); return v instanceof Uint8Array ? v.slice() : v; },
+  async file({ name, text }) { const v = await planet().file(String(name)); return v instanceof Uint8Array ? v.slice() : text && v !== null ? JSON.stringify(v) : v; },
   stats() { return { running, speed, ...planet().stats() }; }
 };
 

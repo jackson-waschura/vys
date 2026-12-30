@@ -21,6 +21,11 @@ export function wanted(kinds, river) {
   for (let c = 0; c < COPIES; c++) for (const q of kinds) if (c < copies(q.k)) { const sort = q.sort === 'water' && !river ? 'crew' : q.sort; n[sort] ??= 0; out.push({ design: q.d, copy: c, kind: sort, n: n[sort]++ }); }
   return out.slice(0, MANY);
 }
+/** Do two plans of a town say the same? What was only worked out from them is left out. */
+export function alike(a, b) {
+  if (a === b || a !== a && b !== b) return true; if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false; if (ArrayBuffer.isView(a) || Array.isArray(a)) { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (!alike(a[i], b[i])) return false; return true; }
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (k !== 'cleared' && !alike(a[k], b[k])) return false; return true;
+}
 export const copies = k => Math.min(COPIES, Math.ceil(Math.log2(k + 1)));
 
 /** All the docks a town can ever have, worked out with its plan (town.js) in the land worker, so that trees and grass keep off them too: plan.docks. foot: FOOT of town.js. */

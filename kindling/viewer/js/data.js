@@ -126,7 +126,13 @@ export class Data {
   }
   value(name, byte) { return this.lut[name][byte]; }
 
-  async json(name) {
+  /** A file of the recording, read. again: a living planet's files are asked for every second and seldom say anything new: if the words are the same as last time the answer is undefined, and nobody
+   *  has had to take them apart, let alone compare them thing by thing (which took some 40 ms in a long history, and more with every year). */
+  async json(name, again = false) {
+    if (this.live && again) {
+      let t; if (this.sim) t = await this.sim.ask('file', { name, text: true }); else { const r = await fetch(new URL(name, new URL(this.base, globalThis.location?.href)), { cache: 'no-cache' }); if (!r.ok) throw new Error(`${name}: ${r.status}`); t = await r.text(); }
+      if (t === null) throw new Error(`${name}: none`); const said = this.said ||= new Map(); if (said.get(name) === t) return undefined; const v = JSON.parse(t); said.set(name, t); return v;
+    }
     if (this.sim) { const v = await this.sim.ask('file', { name }); if (v === null) throw new Error(`${name}: none`); return v; }
     const r = await fetch(new URL(name, new URL(this.base, globalThis.location?.href)), { cache: 'no-cache' });
     if (!r.ok) throw new Error(`${name}: ${r.status}`);
@@ -136,7 +142,7 @@ export class Data {
   }
   /** Read which peoples there are, and give each its dye. */
   async teach() {
-    if (this.manifest.peoples === null) return; let p; try { p = await this.json(this.manifest.peoples || 'peoples.json'); } catch { return; } if (this.closed) return;
+    if (this.manifest.peoples === null) return; let p; try { p = await this.json(this.manifest.peoples || 'peoples.json', true); } catch { return; } if (this.closed || p === undefined) return;
     this.peoples = p; if (this.dyes.learn(p, this.manifest.dyes)) { for (const f of this.keys.values()) this.dyes.dress(f); for (const c of this.chunks.values()) for (const f of c.frames) this.dyes.dress(f); } this.bus?.emit('data', { name: 'peoples' });
   }
   /** The bytes of a file beside the manifest, unpacked. */
@@ -193,7 +199,7 @@ export class Data {
       const file = this.manifest[name] === undefined ? name + '.json' : this.manifest[name];
       if (!file) return;
       try {
-        const v = await this.json(file); if (this.live) { const told = this.told_ ||= new Set(); if (told.has(name) && alike(this[name], v)) return; told.add(name); }          // a living planet's files are read again every second, mostly unchanged: then nobody need do anything anew
+        const v = await this.json(file, true); if (v === undefined) return;          // nothing new
         this[name] = v;
         if (name === 'events') this.eventById = new Map(v.map(e => [e.id, e]));
         if (name === 'designs') this.designById = new Map(v.map(d => [d.id, d]));
@@ -670,11 +676,6 @@ export class Data {
   }
 }
 
-/** Does what was read again say the same as what is known? Layers may have hung notes of their own on what is known: those are not looked at. */
-function alike(was, now) {
-  if (was === now) return true; if (!was || !now || typeof was !== 'object' || typeof now !== 'object' || Array.isArray(was) !== Array.isArray(now)) return false;
-  if (Array.isArray(now) && was.length !== now.length) return false; for (const k in now) if (!alike(was[k], now[k])) return false; return true;
-}
 const FLOW = Float64Array.from({ length: 256 }, (_, b) => b ? .1 * 1e5 ** ((b - 1) / 254) : 0);       // m3/s of a river byte
 function lut({ lo, hi, log }) {
   const t = new Float32Array(256);
