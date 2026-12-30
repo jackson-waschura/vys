@@ -135,9 +135,14 @@ float cloudAmount(vec4 c, float cover) { float x = clamp((c.r - (.96 - cover)) /
 
 export { RGB as FOLK_RING };
 
+/** How much air lies before a place: 0..1. dist: planet radii; ndv: 1 seen from above, 0 from the side. Two layers, a thin high one and a low one near the ground. It depends on nothing but how far one looks and how flat,
+ *  so a land seen from outside keeps its colour however high one flies, and what is near keeps it too; the ground had more air than the trees on it, and one more by the height of the eye. */
+export const AIR_GLSL = /* glsl */`float airBefore(float dist, float ndv, float thick) { float km = dist * 300.; return 1. - exp(-thick * (.0070 / (1. / max(km, 1e-4) + (ndv + .12) / 12.) + .050 / (1. / max(km, 1e-4) + (ndv + .035) / .30))); }`;
+
 /** The lamp, warmth, night and haze of the ground, for everything that stands on it. Needs `float sat(float)`. */
 export const LIGHT_GLSL = /* glsl */`
 uniform vec3 uSunDir, uRight, uUp; uniform vec4 uAir; uniform float uEyeH;
+${AIR_GLSL}
 vec3 lampDir(vec3 d) { return normalize(normalize(uUp * .78 - uRight * .72) * .80 + (uSunDir - d * dot(d, uSunDir)) * .55 + d * .72); }
 float dayAt(vec3 d) { return smoothstep(-.10, .20, dot(d, uSunDir)); }
 vec3 light(vec3 col, vec3 N, vec3 d, float ao) {
@@ -151,13 +156,10 @@ vec3 light(vec3 col, vec3 N, vec3 d, float ao) {
   vec3 night = mix(grey, col, .45) * vec3(.255,.315,.460) * (.45 + .8 * wrap) * ao + vec3(.009,.013,.024) * (.4 + .6 * ao);
   return mix(night, c, day);
 }
-vec3 haze(vec3 c, vec3 rel, vec3 d, float k) {
+vec3 haze(vec3 c, vec3 rel, vec3 d, float k) {          // the very air of the ground; k is not asked any more
   float nl = dot(d, uSunDir), day = smoothstep(-.10, .20, nl), dist = length(rel), ndv = sat(dot(d, -rel / dist));
   vec3 skyC = mix(vec3(.93,.60,.42), mix(vec3(.63,.76,.83), vec3(.80,.79,.74), uAir.w * .5), smoothstep(-.02, .38, nl));
-  float rim = pow(1. - ndv, 3.4) * .62 * min(1.3, uAir.x);
-  float h = 1. - exp(-dist * 300. / (430. / uAir.x) * smoothstep(400., 8., uEyeH) * (.35 + 1.7 * (1. - ndv)));
-  k = mix(k, 1., smoothstep(.0008, .03, dist));                                                  // what is near keeps its colour
-  return mix(c, skyC * day + vec3(.035,.050,.085) * (1. - day), sat(max(rim, h)) * smoothstep(-.22, .12, nl + .05) * k);
+  return mix(c, skyC * day + vec3(.035,.050,.085) * (1. - day), airBefore(dist, ndv, uAir.x) * smoothstep(-.22, .12, nl + .05));
 }`;
 
 /** The light on what is itself ground, roads and the ways over bridges. By night the ground (globe-surface.js) has starlight, and round every town a pool of lamplight; in the light of things that

@@ -9,6 +9,7 @@ import { GRID_GLSL } from '../grid.js';
 import { FIELD_GLSL } from '../textures.js';
 import { NOISE_GLSL, DYE_GLSL, REMAP_GLSL, remap } from './globe-common.js';
 import { seats } from '../land/seats.js';
+import { P, GX, GY, GZ } from '../land/noise.js';
 
 export const PAD = 6;
 /** kW: what the green of the net stands for, on a logarithm, in the middle of a town. */
@@ -17,6 +18,8 @@ const QUAD = /* glsl */`out vec2 vUV; void main() { vUV = uv; gl_Position = vec4
 /** Baked-texture coordinate from face coordinates ab in [-1,1], and the reverse for the texel being drawn. */
 export const BAKED_GLSL = /* glsl */`
 vec2 bakedUV(vec2 ab, float res) { return ((ab + 1.) * .5 * (res - ${2 * PAD}.) + ${PAD}.) / res; }`;
+/** How many points more all round the scratch pictures of the dye have than the dye itself: its lines are bent by up to .035 of a radian, and what is looked up must be there past the edge of a face too, or a land is torn in two along it. */
+const wider = res => Math.ceil(.036 / (Math.PI / 2) * res) + 2;
 const TEXEL = /* glsl */`
 in vec2 vUV; uniform float uFace, uRes;
 vec2 texelAB() { return (vUV * uRes - ${PAD}.) / (uRes - ${2 * PAD}.) * 2. - 1.; }`;
@@ -73,44 +76,49 @@ void faceTangents(float f, vec3 d, out vec3 t1, out vec3 t2) {
 // The land of a people begins at the true seats of its towns and is lost some way out; hills hold it up and valleys lead it on. rgb: the colour, a: how much theirs the place is.
 export const RIM = .30;                                            // where on that scale the pen line runs round it
 const DYE_FRAG = `${FIELD_GLSL}${NOISE_GLSL}${DYE_GLSL}${TEXEL}
-uniform sampler2D uNet, uWhose;
+uniform sampler2D uNet, uWhose; uniform float uWide;
 /** The dye of whoever's land it is at a point of the picture: only colours are mixed, and only over the width of one point. Two hues mixed gave the land of a third people between any two that met. */
-vec3 whose(vec2 at, float h) { vec2 q = at * uRes - .5, f = fract(q); ivec2 i = ivec2(floor(q)); vec4 c = vec4(0.); for (int k = 0; k < 4; k++) { ivec2 o = ivec2(k & 1, k >> 1); vec4 t = texelFetch(uWhose, clamp(i + o, ivec2(0), ivec2(uRes) - 1), 0); c += vec4(folkDye(t.r), 1.) * t.a * mix(1. - f.x, f.x, float(o.x)) * mix(1. - f.y, f.y, float(o.y)); } return c.a > .01 ? c.rgb / c.a : folkDye(h); }
+vec3 whose(vec2 at, float h) { vec2 q = at * uWide - .5, f = fract(q); ivec2 i = ivec2(floor(q)); vec4 c = vec4(0.); for (int k = 0; k < 4; k++) { ivec2 o = ivec2(k & 1, k >> 1); vec4 t = texelFetch(uWhose, clamp(i + o, ivec2(0), ivec2(uWide) - 1), 0); c += vec4(folkDye(t.r), 1.) * t.a * mix(1. - f.x, f.x, float(o.x)) * mix(1. - f.y, f.y, float(o.y)); } return c.a > .01 ? c.rgb / c.a : folkDye(h); }
 void main() {
   // The line is an even one: it swings a little over tens of kilometres, and nothing in it is as small as a cell of the recording or a point of this picture. Hooks, steps and saw teeth say nothing
-  vec3 d = faceDir(uFace, texelAB()), t1 = normalize(cross(d, abs(d.z) < .8 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))), t2 = cross(d, t1), w = noise(d * 9. + 5.).xyz * .022 + noise(d * 21.).xyz * .0075;
-  vec3 e = normalize(d + t1 * w.x + t2 * w.y), C = faceDir(uFace, vec2(0.)), t = faceDir(uFace, vec2(.2, 0.)), U = normalize(t - C * dot(t, C)); vec2 ab = atan(vec2(dot(e, U), dot(e, cross(C, U))) / dot(e, C)) * 1.2732395447;
-  vec2 there = ((ab + 1.) * .5 * (uRes - ${2 * PAD}.) + ${PAD}.) / uRes; vec4 own = textureLod(uNet, there, 0.); float s = own.b * 2. + max(0., own.a * 2. - .42) * .9;          // what lies between the towns of a people is theirs too: no holes there
+  vec3 d = faceDir(uFace, texelAB()), w = noise(d * 9. + 5.).xyz * .022 + noise(d * 21.).xyz * .0075;
+  vec3 e = normalize(d + w - d * dot(d, w)), C = faceDir(uFace, vec2(0.)), t = faceDir(uFace, vec2(.2, 0.)), U = normalize(t - C * dot(t, C)); vec2 ab = atan(vec2(dot(e, U), dot(e, cross(C, U))) / dot(e, C)) * 1.2732395447;
+  vec2 there = .5 + ab * .5 * (uRes - ${2 * PAD}.) / uWide; vec4 own = textureLod(uNet, there, 0.); float s = own.b * 2. + max(0., own.a * 2. - .42) * .9;          // what lies between the towns of a people is theirs too: no holes there
   float h = atan(own.g / max(own.b, 1e-4) * 2. - 1., own.r / max(own.b, 1e-4) * 2. - 1.) / 6.2831853;
   gl_FragColor = vec4(whose(there, h), s / (.75 + s));
 }`;
 
 const NET_FRAG = `${TEXEL}
-uniform sampler2D uNet; void main() { vec4 n = textureLod(uNet, vUV, 0.); gl_FragColor = vec4(n.b, n.g, 0., 1.); }`;
+uniform sampler2D uNet; uniform float uWide; void main() { vec4 n = textureLod(uNet, .5 + (vUV - .5) * uRes / uWide, 0.); gl_FragColor = vec4(n.b, n.g, 0., 1.); }`;
 
 // how much of the land round a town is its own: w near by, z farther out
-const THEIRS = `in vec3 vW; in vec2 vAcross; void main() { float r = dot(vAcross, vAcross); if (r > 1.) discard; float far = r * r, q = r * 2.56, w = q < 1. ? exp(-q * 3.2) * (1. - q) * vW.z * .5 : 0., a = vW.x * 6.2831853, z = exp(-r * 2.4) * (1. - r) * (1. - r) * vW.z * .25;`;
+const THEIRS = `in vec3 vW; void main() { vec2 vAcross = across(); float r = dot(vAcross, vAcross); if (r > 1.) discard; float far = r * r, q = r * 2.56, w = q < 1. ? exp(-q * 3.2) * (1. - q) * vW.z * .5 : 0., a = vW.x * 6.2831853, z = exp(-r * 2.4) * (1. - r) * (1. - r) * vW.z * .25;`;
 const BLOB_VERT = `${GRID_GLSL.replace(/^/, 'uniform float uN;')}
-in vec3 aFrom, aOwn; in vec4 aVal; uniform float uFace, uRes, uLands; out vec3 vW; out vec2 vAcross;       // aVal: radius in cells, ink, power, a number of its own; aOwn: hue of its people, how far their land goes (radians), how much it counts
+in vec3 aFrom, aOwn; in vec4 aVal; uniform float uFace, uRes, uWide, uLands; out vec3 vW; flat out vec4 vFrom;       // aVal: radius in cells, ink, power, a number of its own; aOwn: hue of its people, how far their land goes (radians), how much it counts
 void main() {
   float cell = 1.5708 / uN; vec3 C = faceDir(uFace, vec2(0.)), t = faceDir(uFace, vec2(.2, 0.)), U = normalize(t - C * dot(t, C)), V = cross(C, U);
   float r = uLands > .5 ? aOwn.y : max(aVal.x * cell, 2.2 * 1.5708 / uRes);
-  vec3 p = normalize(aFrom + (U * position.x + V * position.y) * r);
+  vec3 A = normalize(cross(aFrom, abs(aFrom.z) < .8 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))), p = normalize(aFrom + (A * position.x + cross(aFrom, A) * position.y) * r * 1.3);
   float c = dot(p, C); vec2 ab = atan(vec2(dot(p, U), dot(p, V)) / max(c, .05)) * 1.2732395447;
-  gl_Position = dot(aFrom, C) < .4 ? vec4(9., 9., 9., 1.) : vec4(ab * (uRes - ${2 * PAD}.) / uRes, 0., 1.);
-  vW = uLands > .5 ? aOwn : aVal.yzw; vAcross = position.xy;
+  gl_Position = dot(aFrom, C) < .33 ? vec4(9., 9., 9., 1.) : vec4(ab * (uRes - ${2 * PAD}.) / uWide, 0., 1.);
+  vW = uLands > .5 ? aOwn : aVal.yzw; vFrom = vec4(aFrom, r);
 }`;
+/** Where in the round of a town a point lies, -1..1: asked of its true place on the planet and not of the four corners, or a land has another shape on each side of the cube and its border is torn along the edge. */
+const ACROSS = `${GRID_GLSL.replace(/^/, 'uniform float uN;')}
+flat in vec4 vFrom; uniform float uFace, uRes, uWide;
+vec2 across() { vec3 d = faceDir(uFace, (gl_FragCoord.xy / uWide * 2. - 1.) * uWide / (uRes - ${2 * PAD}.)), F = vFrom.xyz, A = normalize(cross(F, abs(F.z) < .8 ? vec3(0., 0., 1.) : vec3(1., 0., 0.))); d = d / max(dot(d, F), .1) - F; return vec2(dot(d, A), dot(d, cross(F, A))) / vFrom.w; }
+`;
 
 export class DyeBake {
   constructor(baker, ctx, noise, res, sets = 3) {
     this.b = baker; this.ctx = ctx; this.res = res;
     this.sets = Array.from({ length: sets }, () => ({ dye: baker.array(res, 6, false), net: baker.array(res, 6, false), frame: null, next: null, face: 6, used: 0, stale: false }));
-    this.scratch = baker.flat(res); this.scratchLand = baker.flat(res, true); this.scratchHue = new THREE.WebGLRenderTarget(res, res, { depthBuffer: true, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false }); this.scratchHue.texture.colorSpace = THREE.NoColorSpace;
+    const wide = res + 2 * wider(res); this.scratch = baker.flat(wide); this.scratchLand = baker.flat(wide, true); this.scratchHue = new THREE.WebGLRenderTarget(wide, wide, { depthBuffer: true, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false }); this.scratchHue.texture.colorSpace = THREE.NoColorSpace;
     const t = ctx.tex.uniforms;
     const c = ctx.app.cloth.uniforms;
     this.map = Object.fromEntries(['people', 'power', 'flowgoods'].map(n => [n, remap(ctx.data, n)]));
     const u = this.u = { uMapS: c.uMapS, uMapO: c.uMapO, uFieldA: { value: null }, uFieldB: { value: null }, uLand: t.uLand, uMix: { value: 0 }, uN: t.uN, uNoise: noise,
-      uFace: { value: 0 }, uRes: { value: res }, uNet: { value: this.scratch.texture }, uWhose: { value: this.scratchHue.texture }, uLands: { value: 0 } };
+      uFace: { value: 0 }, uRes: { value: res }, uWide: { value: wide }, uNet: { value: this.scratch.texture }, uWhose: { value: this.scratchHue.texture }, uLands: { value: 0 } };
     this.mDye = baker.material(u, DYE_FRAG);
     this.mNet = baker.material(u, NET_FRAG);
     const line = (geo, vert, frag, equation = THREE.MaxEquation) => {
@@ -126,13 +134,13 @@ export class DyeBake {
     const buf = this.townBuf = new THREE.InstancedInterleavedBuffer(new Float32Array(Math.min(16384, 4096) * 10), 10).setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('aFrom', new THREE.InterleavedBufferAttribute(buf, 3, 0)); geo.setAttribute('aOwn', new THREE.InterleavedBufferAttribute(buf, 3, 3)); geo.setAttribute('aVal', new THREE.InterleavedBufferAttribute(buf, 4, 6));
     geo.instanceCount = 0; this.towns = geo;
-    this.netScene.add(line(geo, BLOB_VERT, `in vec3 vW; in vec2 vAcross; void main() {
+    this.netScene.add(line(geo, BLOB_VERT, `${ACROSS}in vec3 vW; void main() { vec2 vAcross = across();
       float a = atan(vAcross.y, vAcross.x), r = length(vAcross) * (1.04 + .09 * sin(a * 2. + vW.z) + .06 * sin(a * 3. - vW.z * 3.) + .03 * sin(a * 7. + vW.z * 5.));
       float s = clamp(1. - r, 0., 1.); s = s * s * (3. - 2. * s);
       gl_FragColor = vec4(0., s * vW.y, s * vW.x, 0.); }`));
-    this.landScene = new THREE.Scene(); this.landScene.add(line(geo, BLOB_VERT, `${THEIRS} gl_FragColor = vec4((cos(a) * .5 + .5) * w, (sin(a) * .5 + .5) * w, w, z); }`, THREE.AddEquation));
+    this.landScene = new THREE.Scene(); this.landScene.add(line(geo, BLOB_VERT, `${ACROSS}${THEIRS} gl_FragColor = vec4((cos(a) * .5 + .5) * w, (sin(a) * .5 + .5) * w, w, z); }`, THREE.AddEquation));
     // the same once more, only to say whose it is: at every point the town with the strongest claim stays on top
-    this.hueScene = new THREE.Scene(); { const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({ uniforms: u, vertexShader: BLOB_VERT, fragmentShader: `${THEIRS} gl_FragDepth = 1. - min(.999, w + z); gl_FragColor = vec4(fract(vW.x), 0., 0., 1.); }`, side: THREE.DoubleSide, blending: THREE.NoBlending })); m.frustumCulled = false; this.hueScene.add(m); }
+    this.hueScene = new THREE.Scene(); { const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({ uniforms: u, vertexShader: BLOB_VERT, fragmentShader: `${ACROSS}${THEIRS} gl_FragDepth = 1. - min(.999, w + z); gl_FragColor = vec4(fract(vW.x), 0., 0., 1.); }`, side: THREE.DoubleSide, blending: THREE.NoBlending })); m.frustumCulled = false; this.hueScene.add(m); }
     this.lut = null; this.tick = 0; this.work = null;
   }
 
@@ -213,14 +221,13 @@ vec2 domes(vec2 uv, int p, int k, float lo, float hi, float share) {
   for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { ivec2 c = i + ivec2(x, y); vec4 r = R(c, p, k); if (r.w > share) continue; float w = mix(lo, hi, r.z), d = length(q - vec2(c) - .5 - (r.xy - .5) * .9) / w; if (d < 1.) { float t = sqrt(1. - d * d) * w; if (t > best.x) best = vec2(t, fract(r.z * 7.3 + r.w * 3.1)); } }
   return best;
 }`;
-// r: grass, blade over blade; a: scrub, bushes standing alone and in clumps
+// r: a sward: tufts and tussocks of many sizes with hollows between them, the same in every direction, for it is laid out at five sizes. Blades across each other were hair, as long as a house in the larger ones; a: scrub, bushes standing alone and in clumps
 const TURF_FRAG = `${PERIOD}
 void main() {
-  vec2 uv = vUV, w = uv + vec2(gn(uv, 6, 1), gn(uv, 6, 2)) * .03; float f = gn(w, 7, 3) * .5 + gn(w, 15, 4) * .4 + gn(w, 31, 5) * .3, blades = 0.;
-  for (int l = 0; l < 5; l++) { int p = 26 + l * 7; vec2 q = w * float(p); ivec2 i = ivec2(floor(q));
-    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { ivec2 c = i + ivec2(x, y); vec4 r = R(c, p, 20 + l); float a = r.z * 6.2831853, len = .55 + .5 * r.w; vec2 e = vec2(cos(a), sin(a)), v = q - vec2(c) - r.xy; float s = dot(v, e) / len, t = abs(dot(v, vec2(-e.y, e.x))); if (s < 0. || s > 1.) continue; blades = max(blades, smoothstep(.13 * (1.1 - s), .02, t) * (.35 + .65 * fract(r.w * 9.7)) * (.5 + .5 * s)); } }
+  vec2 uv = vUV, w = uv + vec2(gn(uv, 6, 1), gn(uv, 6, 2)) * .03 + vec2(gn(uv, 29, 6), gn(uv, 29, 7)) * .006; float f = gn(w, 5, 3) * .30 + gn(w, 13, 4) * .34 + gn(w, 31, 5) * .30 + gn(uv, 67, 9) * .22, thin = clamp(.55 + gn(uv, 9, 10) * .8, .15, .95);
+  float t = domes(w, 47, 21, .30, .85, thin).x * .55 + domes(w, 83, 22, .30, .80, thin).x * .42;
   float thick = gn(uv, 5, 8) * .6 + gn(uv, 11, 9) * .5; vec2 b = domes(uv, 34, 11, .22, .62, clamp(.16 + thick * .55, 0., .8)), c = domes(uv, 61, 12, .25, .6, clamp(.12 + thick * .4, 0., .6)); b.x = max(b.x, c.x * .55);
-  gl_FragColor = vec4(clamp(.30 + f * .22 + blades * .42, 0., 1.), .5, .5, clamp(b.x * (1.1 + .5 * b.y), 0., 1.));
+  gl_FragColor = vec4(clamp(.35 + f * .27 + t * .52, 0., 1.), .5, .5, clamp(b.x * (1.1 + .5 * b.y), 0., 1.));
 }`;
 // r: waves of the sea, mostly running one way; a: a closed wood seen from above
 const WAVE_FRAG = `${PERIOD}
@@ -240,6 +247,13 @@ export function bakeFine(baker, renderer) {
     t.texture.colorSpace = THREE.NoColorSpace; baker.draw(from, 0, m); u.uSteep.value = steep; baker.draw(t, 0, slope); m.dispose();
   }
   slope.dispose(); from.dispose(); return out;
+}
+
+/** The tables of the land's own noise (land/noise.js): in the first 256 rows, for i and j, the four numbers that k is added to; in two more the slopes. With it a shader asks for the very groves of land/wood.js at every pixel, where the points of the ground lie too far apart to show them. */
+export function groveTable() {
+  const T = new Float32Array(256 * 258 * 4); for (let j = 0, o = 0; j < 256; j++) for (let i = 0; i < 256; i++) { const A = P[i] + j, B = P[i + 1] + j; T[o++] = P[A]; T[o++] = P[A + 1]; T[o++] = P[B]; T[o++] = P[B + 1]; }
+  for (let i = 0, o = 256 * 256 * 4; i < 512; i++, o += 4) { const g = P[i]; T[o] = GX[g]; T[o + 1] = GY[g]; T[o + 2] = GZ[g]; }
+  const t = new THREE.DataTexture(T, 256, 258, THREE.RGBAFormat, THREE.FloatType); t.minFilter = t.magFilter = THREE.NearestFilter; t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true; return t;
 }
 
 // ---- clouds -------------------------------------------------------------------------------------------------------

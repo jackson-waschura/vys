@@ -2,7 +2,7 @@
 //   source.set(record)     tell it view.land; the same ground again costs nothing
 //   source.early           promise of the whole planet as six coarse squares, long before the first Land
 //   source.now             the Land shown (heights, water, places for towns), or null at first
-//   source.high            [m, m] where this planet's heights begin, and its peaks: for colouring them. Does not change with time
+//   source.high            [m, m] where this planet's heights begin, and its peaks: for colouring them. Changes only when another planet comes
 //   source.on(f)           f(land, changed) for every new Land, at once if there is one
 //   source.tile(..) trees(..) way(..) fields(..)   promises of squares of ground, of trees, of roads, of fields; source.forget(promise)
 // Everything about the land is asked of these; no layer works out its own. docs/CONTRACTS.md, "The land module", has examples.
@@ -18,6 +18,8 @@ const same = (a, b) => { if (a === b) return true; if (!a || !b || a.length !== 
 const alike = (a, b) => a === b || same(a.z || a.height, b.z || b.height) && same(a.down, b.down);
 /** Where the heights of this very planet begin and where only its peaks are, in metres: of 100 places on land 65 lie below the one and 97 below the other. */
 const heights = z => { const dry = Array.from(z).filter(v => v > 0).sort((a, b) => a - b), at = q => dry[Math.floor(q * dry.length)] || 0, low = Math.max(60, at(.65)); return [low, Math.max(low + 200, at(.97))]; };
+/** Are these the heights of another planet, and not of the same one after somebody has dug in it? Two planets have nothing to do with each other: their heights do not go together. */
+const other = (a, b) => { const n = a.length; if (n !== b.length) return true; let p = 0, q = 0; for (let i = 0; i < n; i++) { p += a[i]; q += b[i]; } p /= n; q /= n; let ab = 0, aa = 0, bb = 0; for (let i = 0; i < n; i++) { const x = a[i] - p, y = b[i] - q; ab += x * y; aa += x * x; bb += y * y; } return ab < .5 * Math.sqrt(aa * bb); };
 const ROADS = new Set(['way', 'fields', 'town']);                          // what only the builder can answer
 const bytes = r => { let n = 200; for (const b of buffers(r)) n += b.byteLength; return n; };
 const cores = () => typeof navigator !== 'undefined' && navigator.hardwareConcurrency || 2;
@@ -45,7 +47,7 @@ export class LandSource {
   }
   build(record) {
     this.building = record; const land = { height: record.z || record.height, down: record.down || null, key: record.key }, n = this.grid.n, version = ++this.version;
-    this.high ||= heights(land.height);
+    if (!this.high || other(this.tall, land.height)) this.high = heights(land.height); this.tall = land.height;
     if (version === 1) this.send({ do: 'early', n, land, points: 128 }, 0, r => this.gaveEarly(r));
     this.send({ do: 'build', n, land, version }, 0, r => {
       this.building = null; if (r) { this.record = record; const was = this.now, L = this.now = Land.from(this.grid, r.pack), { changed } = r; this.shown = version; this.gaveEarly(null);

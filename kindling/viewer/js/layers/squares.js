@@ -32,7 +32,7 @@ export class Squares {
     this.info = new Float32Array(rows * INFO * 4); this.table = new THREE.DataTexture(this.info, INFO, rows, THREE.RGBAFormat, THREE.FloatType); this.table.minFilter = this.table.magFilter = THREE.NearestFilter; this.table.needsUpdate = true;
     this.list = new Array(rows); this.quad = new Int8Array(rows); this.count = 0;                  // what is drawn: a square, and which quarter of it (-1: all)
     this.seg = new Float32Array(120000); this.segs = 0; this.sum = -1; this.segVersion = 0; this.tight = 1;
-    this.off = source.on((land, changed) => this.changed(changed)); this.t0 = null; this.missing = 0;
+    this.off = source.on((land, changed) => this.changed(changed)); this.t0 = null; this.missing = 0; this.lowest = this.lending = 99;
     source.early.then(six => { if (six && !this.gone) this.early(six); });
   }
   array(data, w, h, layers, type) {
@@ -64,7 +64,8 @@ export class Squares {
   take(most) {
     for (const [k, w] of this.wanted) if (!w.keep && !w.q && this.tick - w.tick > 40) { this.wanted.delete(k); this.source.forget(w.p); }
     if (this.come.length > 1) this.come.sort((a, b) => a.q.level - b.q.level); let n = 0;
-    while (this.come.length && n < most) { const e = this.come.shift(); this.wanted.delete(e.k); if (this.put(e.q)) n++; }
+    for (let i = 0; i < this.come.length && n < most;) { const e = this.come[i], q = e.q; if (q.level > BASE && !this.map.has(keyOf(q.face, q.level - 1, q.i >> 1, q.j >> 1)) && this.tick - e.tick <= 40) { i++; continue; }          // it waits for its coarser one
+      this.come.splice(i, 1); this.wanted.delete(e.k); if (this.put(q)) n++; }
     return n;
   }
   slot() {
@@ -80,11 +81,13 @@ export class Squares {
     t.up = up; if (up) up.kids[t.q] = t; if (first) for (let k = 0; k < 4; k++) { const c = this.map.get(keyOf(t.face, t.level + 1, t.i * 2 + (k & 1), t.j * 2 + (k >> 1))); if (c) { c.up = t; t.kids[k] = c; } } const o = t.slot * G * G * 4, size = G * G * 4, ease = !first && !this.still && !t.bare && t.drawn > this.tick - 3;
     if (ease) t.from = { P: this.P.slice(o, o + size), A: Float32Array.from(this.A.subarray(o, o + size), THREE.DataUtils.fromHalfFloat) };
     // lo goes down to its rivers: a coarse square stands high above a deep valley that it can not show, and with the eye down there it was held to be out of sight, and all the ground went
-    this.fill(t, q); t.stale = false; t.bare = bare; t.lo = q.lo; t.hi = q.hi; if (q.rivers) { const A = q.rivers.data; for (let p = 2; p < A.length; p += 4) if (A[p] - 9 < t.lo) t.lo = A[p] - 9; } t.h = q.h; t.scale = spacing(t.level);
+    this.fill(t, q); t.stale = false; t.bare = bare; t.lo = q.lo; t.hi = q.hi; if (q.rivers) { const A = q.rivers.data; for (let p = 2; p < A.length; p += 4) if (A[p] - 9 < t.lo) t.lo = A[p] - 9; } t.h = q.h; t.scale = spacing(t.level); t.err = up ? this.apart(t, up) : 0;
     if (ease) { t.to = { P: this.P.slice(o, o + size), A: Float32Array.from(this.A.subarray(o, o + size), THREE.DataUtils.fromHalfFloat) }; t.since = 0; this.easing.add(t); this.blend(t, 0); } else { t.from = t.to = null; this.easing.delete(t); }
     this.pos.addLayerUpdate(t.slot); this.att.addLayerUpdate(t.slot); this.pos.needsUpdate = this.att.needsUpdate = true;
     this.give(t); if (q.rivers) this.streams(t, q.rivers); t.wetAt = first ? 1 : t.wetAt && t.n ? .0 : 0; this.version++; this.fresh++; this.sum = -1; return true;
   }
+  /** By how many metres the edge of a square lies off the coarser one there: so far down its skirt must hang, or a steep slope tears open. */
+  apart(t, up) { let e = 0; const I = (t.i & 1) * N / 2, J = (t.j & 1) * N / 2; for (let k = 0; k <= N; k++) for (const [u, v] of [[k, 0], [k, N], [0, k], [N, k]]) { const d = Math.abs(Math.max(0, t.h[(v + 1) * m + u + 1]) - Math.max(0, this.on(up, I + u / 2, J + v / 2))); if (d > e) e = d; } return e; }
   blend(t, k) { const o = t.slot * G * G * 4, { from: a, to: b, slot } = t, P = this.P, A = this.A; for (let i = 0; i < G * G * 4; i++) { P[o + i] = (i & 3) === 3 ? wetPack(wetOff(a.P[i]) * (1 - k) + wetOff(b.P[i]) * k, wetDeep(a.P[i]) * (1 - k) + wetDeep(b.P[i]) * k) : a.P[i] + (b.P[i] - a.P[i]) * k; A[o + i] = H((i & 3) === 3 ? k < .5 ? a.A[i] : b.A[i] : a.A[i] + (b.A[i] - a.A[i]) * k); } this.pos.addLayerUpdate(slot); this.att.addLayerUpdate(slot); this.pos.needsUpdate = this.att.needsUpdate = true; }
   /** Ground that a god or a volcano changed rises or sinks into its new shape. */
   ease(dt) { let n = 0; for (const t of this.easing) { t.since += dt / 1.4; if (t.since >= 1) { this.blend(t, 1); t.from = t.to = null; this.easing.delete(t); } else if (n++ < 40) this.blend(t, t.since * t.since * (3 - 2 * t.since)); } }
@@ -97,10 +100,11 @@ export class Squares {
     for (let v = 0, o = 0; v < m; v++) for (let u = 0; u < m; u++, o += 3) { const s = X[u], w = Y[v], x = f0 + u0 * s + v0 * w, y = f1 + u1 * s + v1 * w, z = f2 + u2 * s + v2 * w, l = 1 / Math.sqrt(x * x + y * y + z * z); D[o] = x * l; D[o + 1] = y * l; D[o + 2] = z * l; }
     const mid = ((1 + N / 2) * m + 1 + N / 2) * 3, cx = t.c[0] = D[mid], cy = t.c[1] = D[mid + 1], cz = t.c[2] = D[mid + 2], P = this.P, A = this.A, S = 1 / spacing(t.level), inland = 2 * this.source.grid.n / L / N; let p = t.slot * G * G * 4;
     // lakes that reach into this square: their water stands above the bed that the land gives
-    const R = this.source.now?.rivers, lakes = R?.lakes, near = []; if (lakes) for (let i = 0; i < lakes.length; i += 5) if (span3(lakes[i] - cx, lakes[i + 1] - cy, lakes[i + 2] - cz) < lakes[i + 3] * 1.5 + 1.2 / L) near.push(i); t.lakes = near;
+    const R = this.source.now?.rivers, lakes = R?.lakes, near = []; if (lakes) for (let i = 0; i < lakes.length; i += 5) if (span3(lakes[i] - cx, lakes[i + 1] - cy, lakes[i + 2] - cz) < lakes[i + 3] * 1.5 + 1.2 / L) near.push(i); t.lakes = near; t.shore = near.length > 0;
     for (let v = 1; v <= G; v++) for (let u = 1; u <= G; u++, p += 4) {
-      const o = v * m + u, k = o * 3, x = D[k], y = D[k + 1], z = D[k + 2], e = h[o]; let wet = -e, lake = 0; for (const i of near) { const s = shoreOf(lakes, i, x, y, z, q.scale), off = s * lakes[i + 3] / M / q.scale; if (s < .3) wet = lakes[i + 4] - e; if (Math.abs(off) < OFF && off < 0 === wet > 0 && e > 0) lake = -off || -1e-5; }
-      const r = 1 + Math.max(0, e + Math.max(0, wet)) * RELIEF * M; P[p] = x * r - cx; P[p + 1] = y * r - cy; P[p + 2] = z * r - cz; P[p + 3] = wetPack(lake ? lake : near.length && wet > 0 && e > 0 ? OFF : shoreline(h, q.coast, o, inland), wet > 0 ? Math.log1p(wet * .5) : e < 400 * q.scale / 100 ? beside(h, o) : 0);
+      const o = v * m + u, k = o * 3, x = D[k], y = D[k + 1], z = D[k + 2], e = h[o], dry = e > 0 || q.coast[o] > .3; let wet = -e, lake = 0; for (const i of near) { const s = shoreOf(lakes, i, x, y, z, q.scale), off = s * lakes[i + 3] / M / q.scale; if (s < .3) wet = lakes[i + 4] - e; if (Math.abs(off) < OFF && off < 0 === wet > 0 && dry) lake = -off || -1e-5; }
+      const r = 1 + Math.max(0, e + Math.max(0, wet)) * RELIEF * M; P[p] = x * r - cx; P[p + 1] = y * r - cy; P[p + 2] = z * r - cz; const off = lake ? lake : near.length && wet > 0 && dry && (e > 0 || wet > -e) ? OFF : shoreline(h, q.coast, o, inland); if (off > -OFF + .5 || e < 0) t.shore = true;          // a bed below the sea: its river may be the sea's already
+      P[p + 3] = wetPack(off, wet > 0 ? Math.log1p(wet * .5) : e < 400 * q.scale / 100 ? beside(h, o) : 0);
       // rise per run towards higher ground, over all eight neighbours, or sharp ridges get teeth; along the two tangents of the face (`faceTangents` in the shaders)
       // At a shore only what lies on land counts, also for the points in the water beside it: with the bottom of the sea in it every point there would be a cliff of its own, and the shore a saw
       const mixed = shore(h, o), e1 = h[o + 1], e2 = h[o - 1], e3 = h[o + m], e4 = h[o - m], c1 = h[o + 1 + m], c2 = h[o - 1 + m], c3 = h[o + 1 - m], c4_ = h[o - 1 - m],
@@ -140,7 +144,7 @@ export class Squares {
     for (const t of this.map.values()) if (t.at >= 0) { for (let p = t.at; p < t.at + t.n; p++) { const o = p * L, id = land.rivers.reachOf[R[o + 11]]; if (id >= 0) R[o + 12] = this.rankAt(land, id, R[o + 7] / land.rivers.len[id] * LAST); } for (let l = Math.floor(t.at / PTS); l <= Math.floor((t.at + t.n - 1) / PTS); l++) this.river.addLayerUpdate(l); } this.river.needsUpdate = true;
   }
   /** A step along a river from (r, u), over the end of a reach where the next goes on in the same bed: both squares then say the same. */
-  onward(land, r, u, out) { const R = land.rivers; if (u > LAST) { if (R.end[r] === 0 && R.next[r] >= 0) { r = R.next[r]; u -= LAST; } else u = LAST; } else if (u < 0) { if (R.main[r] >= 0) { r = R.main[r]; u += LAST; } else u = 0; } land.along(r, u, out); }
+  onward(land, r, u, out) { const R = land.rivers; if (u > LAST) { if (R.end[r] === 0 && R.next[r] >= 0) { const l = R.len[r]; r = R.next[r]; u = Math.min((u - LAST) * l / R.len[r], LAST); } else u = LAST; } else if (u < 0) { if (R.main[r] >= 0) { const l = R.len[r]; r = R.main[r]; u = Math.max(0, LAST + u * l / R.len[r]); } else u = 0; } land.along(r, u, out); }
   /** Does a reach begin in a lake? Otherwise where nothing flows into it there is a spring. */
   fromLake(land, r) { const l = land.rivers.lakes; if (!l?.length) return false; land.along(r, 0, Q); for (let i = 0; i < l.length; i += 5) if (span3(l[i] - Q[0], l[i + 1] - Q[1], l[i + 2] - Q[2]) < l[i + 3] * 1.6 && shoreOf(l, i, Q[0], Q[1], Q[2], 0) < .25) return true; return false; }
   streams(t, r) {
@@ -163,13 +167,13 @@ export class Squares {
         keep.push(to); from = to;
       }
       const R = land.rivers, id = reach[k], len = R.len[id], spring = R.main[id] < 0 && !this.fromLake(land, id), sea = R.end[id] === 2 ? this.shore(land, id) : 1e9;
+      const step = Math.max(8, sc) * 24 / len;
       for (let i = 0; i < keep.length; i++) {
-        const p = keep[i], x = X(p, 0), y = X(p, 1), z = X(p, 2), e = keep[Math.min(keep.length - 1, i + 1)], b0 = keep[Math.max(0, i - 1)], up = A[p * 4], u = A[p * 4 + 3], run = spring ? u * len / 24 : 1e5, half = A[p * 4 + 1] * (run < 900 ? .2 + .8 * run / 900 * (2 - run / 900) : 1), rr = 1 + Math.max(0, up) * RELIEF * M;
-        let tx = X(e, 0) - X(b0, 0), ty = X(e, 1) - X(b0, 1), tz = X(e, 2) - X(b0, 2);
-        if (!i || i === keep.length - 1) { this.onward(land, id, u + .01, Q); tx = Q[0]; ty = Q[1]; tz = Q[2]; this.onward(land, id, u - .01, Q); tx -= Q[0]; ty -= Q[1]; tz -= Q[2]; }         // where the neighbour's part goes on, both must end along the same line
+        const p = keep[i], x = X(p, 0), y = X(p, 1), z = X(p, 2), e = keep[Math.min(keep.length - 1, i + 1)], up = A[p * 4], u = A[p * 4 + 3], run = spring ? u * len / 24 : 1e5, half = A[p * 4 + 1] * (run < 900 ? .2 + .8 * run / 900 * (2 - run / 900) : 1), rr = 1 + Math.max(0, up) * RELIEF * M;
+        this.onward(land, id, u + step, Q); let tx = Q[0], ty = Q[1], tz = Q[2]; this.onward(land, id, u - step, Q); tx -= Q[0]; ty -= Q[1]; tz -= Q[2];         // the way it runs, the same number of metres up and down the stream: taken from the points beside it, two points a hand apart faced different ways and the bands between them folded over each other, a dark hair across the river
         let ax = y * tz - z * ty, ay = z * tx - x * tz, az = x * ty - y * tx; const l = 1 / (span3(ax, ay, az) || 1);
-        const above = t.up ? Math.max(A[p * 4 + 2], this.on(t.up, (t.i & 1) * N / 2 + uv[(p - a) * 2] / 2, (t.j & 1) * N / 2 + uv[(p - a) * 2 + 1] / 2)) : up; let off = sea > 1e8 ? 1 : half < sc && this.on(t, uv[(p - a) * 2], uv[(p - a) * 2 + 1]) < 0 ? 0 : 1; for (const q of t.lakes) if (shoreOf(land.rivers.lakes, q, x, y, z, 0) < 0) off = 0; const j = cut.get(p) || FREE;
-        out.push(x * rr - t.c[0], y * rr - t.c[1], z * rr - t.c[2], half, ax * l, ay * l, az * l, u * len / 24, above - up, off, sea > 1e8 ? 1e5 : (sea - u) * len / 24, R.cellOf[id], this.rankAt(land, id, u), j[0], j[1] * ax * l + j[2] * ay * l + j[3] * az * l, run);
+        const above = t.up ? Math.max(A[p * 4 + 2], this.on(t.up, (t.i & 1) * N / 2 + uv[(p - a) * 2] / 2, (t.j & 1) * N / 2 + uv[(p - a) * 2 + 1] / 2)) : up; const j = cut.get(p) || FREE;
+        out.push(x * rr - t.c[0], y * rr - t.c[1], z * rr - t.c[2], half, ax * l, ay * l, az * l, u * len / 24, above - up, 1, sea > 1e8 ? 1e5 : u <= sea ? (sea - u) * len / 24 : -(half * 2.5 + 14) * (u - sea) / Math.max(1e-6, Math.min(R.mouth[id] - sea, (half * 2.5 + 14) / len * 24)), R.cellOf[id], this.rankAt(land, id, u), j[0], j[1] * ax * l + j[2] * ay * l + j[3] * az * l, run);
         if (i < keep.length - 1) (Math.abs((cut.get(e) || FREE)[0]) < 9 ? late : seg).push(total + i, quad(p));
       }
       total += keep.length;
@@ -182,7 +186,7 @@ export class Squares {
   /** eye: camera in planet radii; see(x, y, z, r, middle, half its angle, top, corners, slack): may a ball around a point relative to the eye be seen?; near: distances
    *  below which a level is split. still: everything at once, for pictures of tests. */
   choose(eye, see, near, dt, still) {
-    this.tick++; this.still = still; this.eye = eye; this.see = see; this.near = near; this.dt = dt; this.count = 0; this.held = 0; this.missing = 0; this.fading = 0; this.L = 1 / Math.sqrt(eye.x * eye.x + eye.y * eye.y + eye.z * eye.z);
+    this.tick++; this.still = still; this.eye = eye; this.see = see; this.near = near; this.dt = dt; this.count = 0; this.held = 0; this.lowest = this.lending; this.lending = 99; this.missing = 0; this.fading = 0; this.L = 1 / Math.sqrt(eye.x * eye.x + eye.y * eye.y + eye.z * eye.z);
     // From which share of its distance a square goes over to the coarser one. Its finer neighbour ends on this square's own shape, so along their edge, at most the finer
     // distance (half of this one) and a square's breadth away, it must still have that shape: earlier, and the ground tears open there
     this.from = clamp(.51 + .53 * 2 * HALF / 2 ** 6 / (near[6] * this.tight), .52, .95);
@@ -207,7 +211,7 @@ export class Squares {
         // moved: the land there has changed. By its old shape it is out of the picture, by the new one of this square it may well be in it: then that is drawn until the new one is here
         if (seen) { this.visit(k); continue; } if (k && !moved) { this.held++; continue; }
         const i = t.i * 2 + (q & 1), j = t.j * 2 + (q >> 1); middle(t.face, -1 + (2 * i + 1) * s, -1 + (2 * j + 1) * s, c); if (!this.seen(t.face, l + 1, i, j, c, t.lo - (t.hi - t.lo) * .2, t.hi + (t.hi - t.lo) * .2, t, q)) continue; this.held++;
-        this.want(t.face, l + 1, i, j, l + Math.min(9, this.dist * 20)); this.missing++; t.lent = this.tick; this.row(t, q, c, i, j);
+        this.want(t.face, l + 1, i, j, l + Math.min(9, this.dist * 20)); this.missing++; t.lent = this.tick; if (l < this.lending) this.lending = l; this.row(t, q, c, i, j);
       }
     } else this.row(t, -1, t.c, t.i, t.j);
   }
@@ -217,8 +221,17 @@ export class Squares {
     if (up) { I[o + 4] = up.c[0] - E.x; I[o + 5] = up.c[1] - E.y; I[o + 6] = up.c[2] - E.z; I[o + 7] = up.slot; I[o + 8] = near * this.from; I[o + 9] = near * .985; I[o + 10] = q < 0 ? t.born * t.born * (3 - 2 * t.born) : -1; I[o + 11] = q < 0 ? t.q : q; }
     else { I[o + 4] = I[o]; I[o + 5] = I[o + 1]; I[o + 6] = I[o + 2]; I[o + 7] = t.slot; I[o + 8] = 1e6; I[o + 9] = 2e6; I[o + 10] = 1; I[o + 11] = -1; }
     if (q < 0 && t.wetAt < 1) t.wetAt = this.still ? 1 : Math.min(1, t.wetAt + this.dt / .9);
-    I[o + 12] = -1 + i * 2 / L; I[o + 13] = -1 + j * 2 / L; I[o + 14] = 2 / L; I[o + 15] = t.face; for (let k = 0; k < 3; k++) I[o + 16 + k] = (c[k] / M) % 1024; I[o + 19] = Math.PI / 2 / L / N * .8; I[o + 20] = c[0]; I[o + 21] = c[1]; I[o + 22] = c[2]; I[o + 23] = t.wetAt;
+    I[o + 12] = -1 + i * 2 / L; I[o + 13] = -1 + j * 2 / L; I[o + 14] = 2 / L; I[o + 15] = t.face; for (let k = 0; k < 3; k++) I[o + 16 + k] = (c[k] / M) % 1024; I[o + 19] = Math.max(Math.PI / 2 / L / N * .8, this.hem(t) * 1.3 * RELIEF * M); I[o + 20] = c[0]; I[o + 21] = c[1]; I[o + 22] = c[2]; I[o + 23] = t.wetAt + (t.shore ? 2 : 0);
     this.list[this.count] = t; this.quad[this.count++] = q;
+  }
+  /** Two coarser shapes may meet at its edge, and as many as there are to the coarsest square that stands in for others now. */
+  hem(t) { let e = 0, n = 0; for (let a = t; a && (n < 2 || a.level > this.lowest); a = a.up, n++) e += a.err || 0; return e; }
+  /** The squares under a few places in the middle of the picture, down to the finest that will be needed there: asked for at once, all levels together. One after the other each had to come, and to fade in, before the next was sent for. */
+  scout(places) {
+    if (!this.source.now || !this.based) return; const E = this.eye; for (const p of places) {
+      const c = faceCoords(p.x, p.y, p.z), f = c.f, a = (c.a + 1) / 2, b = (c.b + 1) / 2, r = this.up(p.x, p.y, p.z), g = 1 + (r === r ? r : 0) * RELIEF * M, d = span3(p.x * g - E.x, p.y * g - E.y, p.z * g - E.z);
+      for (let l = BASE + 1; l <= DEEPEST && d < this.near[l - 1] * this.tight * .96; l++) { const L = 1 << l, i = clamp(Math.floor(a * L), 0, L - 1), j = clamp(Math.floor(b * L), 0, L - 1), t = this.map.get(keyOf(f, l, i, j)); if (!t) this.want(f, l, i, j, l * .5); else if (t.used < this.tick - 1) t.used = this.tick - 1; }
+    }
   }
   /** Stretches of river of the squares drawn: [point, row] each. Only when the squares changed. The ends of side streams after everything: they lie on the greater river. */
   lines() {
@@ -244,8 +257,9 @@ export class Squares {
 }
 /** On which side of the shore a point is and how many points off it: + in the water, 2 and more is 2. Told by the land's own `coast`, which is even
  *  on both sides: heights would make steps where a cliff stands by a shallow, and lines beside the shore where a flat beach ends.
+ *  A place well inland whose ground lies below the sea is the bed of a river, and its water is drawn as a river: called sea, a river had green shallows between banks like stairs. Only its last stretch is sea.
  *  inland: what `coast` grows by from one point to the next, going straight inland. */
-export function shoreline(h, coast, o, inland) { const e = h[o], c = coast[o]; return (c < 0 === e < 0 ? -clamp(c / inland, -OFF, OFF) : clamp(e * -.5, -2, 2)) || -1e-5; }
+export function shoreline(h, coast, o, inland) { const e = h[o], c = coast[o], sea = clamp(e * -.5, -2, 2), k = clamp((c - .3) / .15, 0, 1); return (c < 0 === e < 0 ? -clamp(c / inland, -OFF, OFF) : k ? sea * (1 - k) - k * clamp(c / inland, 1, OFF) : sea) || -1e-5; }
 /** Are there both land and sea among a point and its eight neighbours? Then RISE is how the land there rises from one point to the next, along the two sides of the square. */
 const RISE = [0, 0];
 function shore(h, o) {

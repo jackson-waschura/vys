@@ -1,0 +1,51 @@
+// Flaws of the ground found by eye with a phone in the hand, fourth round. For the form see flaws-ui.js; what needs no picture is in globe-4.mjs.
+const lum = (a, o) => .3 * a[o] + .59 * a[o + 1] + .11 * a[o + 2], D = Math.PI / 180;
+const field = p => { const { W, H, a } = p, v = new Float32Array(W * H); for (let i = 0; i < v.length; i++) v[i] = lum(a, i * 3); return { W, H, a: v }; };
+/** Mean over (2r + 1)^2 points. */
+function box({ W, H, a }, r) {
+  const S = new Float64Array((W + 1) * (H + 1)), o = new Float32Array(W * H); for (let y = 0; y < H; y++) { let s = 0; for (let x = 0; x < W; x++) { s += a[y * W + x]; S[(y + 1) * (W + 1) + x + 1] = S[y * (W + 1) + x + 1] + s; } }
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const x0 = Math.max(0, x - r), y0 = Math.max(0, y - r), x1 = Math.min(W, x + r + 1), y1 = Math.min(H, y + r + 1); o[y * W + x] = (S[y1 * (W + 1) + x1] - S[y0 * (W + 1) + x1] - S[y1 * (W + 1) + x0] + S[y0 * (W + 1) + x0]) / (x1 - x0) / (y1 - y0); } return { W, H, a: o };
+}
+const plain = async (B, o, take = {}) => { await B.go({ overlay: null, tilt: 0, heading: 0, hour: 11, ...o }); await B.call('weather', false); await B.go({ km: o.km }); const s = await B.take({ masks: [], ...take }); await B.call('weather', true); return s; };
+/** Mean colour and grain of a disc of the picture. */
+function patch(p, x, y, r) { const m = [0, 0, 0], l = []; for (let v = Math.round(y - r); v <= y + r; v++) for (let u = Math.round(x - r); u <= x + r; u++) { if (u < 0 || v < 0 || u >= p.W || v >= p.H || (u - x) ** 2 + (v - y) ** 2 > r * r) continue; const o = (v * p.W + u) * 3; for (let k = 0; k < 3; k++) m[k] += p.a[o + k]; l.push(lum(p.a, o)); } const n = l.length || 1, e = l.reduce((a, b) => a + b, 0) / n; return { c: m.map(v => v / n), sd: Math.sqrt(l.reduce((a, b) => a + (b - e) ** 2, 0) / n), n: l.length }; }
+
+/** Where a great river comes into the sea the two are one water: no slab of another colour, no line across. */
+async function mouth(B, R, { C }) {
+  for (const km of [18, 11.8, 5]) { const s = await plain(B, { frame: 480, lat: -41.143, lon: 169.421, km, hour: 11 }), at = await B.page.evaluate(() => { const L = window.__kindling.ctx.land.now, Q = new Float64Array(8), R = L.rivers; let id = 0; for (let i = 0; i < R.n; i++) if (R.end[i] === 2) { L.along(i, R.mouth[i], Q); if (Math.hypot(Q[0] - Math.cos(-41.143 * Math.PI / 180) * Math.cos(169.421 * Math.PI / 180), Q[1] - Math.cos(-41.143 * Math.PI / 180) * Math.sin(169.421 * Math.PI / 180)) < .001) id = i; } return [-.12, -.03, .03, .12].map(e => { L.along(id, R.mouth[id] + e, Q); return { x: Q[0], y: Q[1], z: Q[2] }; }); });
+    const q = at.map(p => C.project(s.cam, p)).filter(Boolean); if (q.length < 4) continue; const len = Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]), u = [(q[3][0] - q[0][0]) / len, (q[3][1] - q[0][1]) / len], w = 272 * 2 / s.cam.mpp, r = Math.max(4, w * .28), m = [(q[1][0] + q[2][0]) / 2, (q[1][1] + q[2][1]) / 2]; let step = 0;
+    for (let t = -w * 1.5; t < w * 1.5; t += r) { const a = patch(s.colour, m[0] + u[0] * (t - r), m[1] + u[1] * (t - r), r), b = patch(s.colour, m[0] + u[0] * (t + r), m[1] + u[1] * (t + r), r); if (a.n > 20 && b.n > 20) step = Math.max(step, Math.hypot(...a.c.map((v, k) => v - b.c[k])) / 1.732); }
+    R.add(C.F('a river and its sea are one water', 6, step, 13, 'of 255', `along the last kilometres of the greatest river of molorel its colour changes by up to ${step.toFixed(0)} within two thirds of its width`), `${km} km`, () => [s.colour]); }
+}
+/** Meadows are no steel wool: no long hairs, and what is as small as a pixel stands out no more than what is ten times as wide. */
+async function meadow(B, R, { C }) {
+  for (const o of [{ km: .05, tilt: 60, heading: 120 }, { km: .8, tilt: 0 }]) { const s = await plain(B, { frame: 370, lat: -45.61055, lon: 179.09675, ...o }), v = field(s.colour), { W, H } = v, soft = box(v, 2), wide = box(v, 12); let fine = 0, big = 0, n = 0, xx = 0, yy = 0, xy = 0; for (let y = H * .55 | 0; y < H - 30; y++) for (let x = 14; x < W - 14; x++) { const i = y * W + x; fine += (v.a[i] - soft.a[i]) ** 2; big += (soft.a[i] - wide.a[i]) ** 2; const gx = v.a[i + 1] - v.a[i - 1], gy = v.a[i + W] - v.a[i - W]; xx += gx * gx; yy += gy * gy; xy += gx * gy; n++; }
+    fine = Math.sqrt(fine / n); big = Math.sqrt(big / n); const along = Math.sqrt((xx - yy) ** 2 + 4 * xy * xy) / (xx + yy); R.add(C.F('a meadow is no steel wool', 3, fine, 9.5, 'of 255', `what is a pixel or two wide stands out by ${fine.toFixed(1)}, tufts and swards by ${big.toFixed(1)}; ${(along * 100).toFixed(0)} % of it runs one way`), `${o.km} km`, () => [s.colour]); }
+}
+/** Snow in low sun has a lit side and a shaded side: it is not one flat sheet. */
+async function lowsun(B, R, { C }) {
+  for (const km of [50, 8]) { const s = await plain(B, { frame: 420, lat: 71.29, lon: 32.5, km, hour: 10 }), { a } = s.colour, n = a.length / 3, t = new Map(); for (let i = 0; i < n; i++) { const k = (a[i * 3] >> 4) * 256 + (a[i * 3 + 1] >> 4) * 16 + (a[i * 3 + 2] >> 4); t.set(k, (t.get(k) || 0) + 1); } const k = [...t].sort((p, q) => q[1] - p[1])[0][0], c = [k >> 8, k >> 4 & 15, k & 15].map(v => v * 16 + 8); let same = 0; for (let i = 0; i < n; i++) if (Math.hypot(a[i * 3] - c[0], a[i * 3 + 1] - c[1], a[i * 3 + 2] - c[2]) < 16) same++;
+    R.add(C.F('snow in low sun is no flat sheet', 3, same / n * 100, 55, '% of the picture', `so much of it is within 16 of (${c})`), `rindiz, ${km} km`, () => [s.colour]); }
+}
+/** The same mountains keep their colour on the way down. */
+async function mountain(B, R, { C }) {
+  let first = null; for (const km of [88, 45, 22, 10]) { const s = await plain(B, { frame: 370, lat: -7.5166, lon: -152.8125, km }), r = Math.min(200, 4400 / s.cam.mpp), p = patch(s.colour, s.colour.W / 2, s.colour.H / 2, r); if (!first) { first = p.c; continue; } const d = Math.hypot(...p.c.map((v, i) => v - first[i])) / 1.732; R.add(C.F('mountains keep their colour on the way down', 3, d, 17, 'of 255', `the same 9 km are ${p.c.map(v => v.toFixed(0))}, from 88 km ${first.map(v => v.toFixed(0))}`), `${km} km`, () => [s.colour]); }
+}
+/** The land of a people goes on over an edge of the cube. */
+async function torn(B, R, { C }) {
+  const E = []; for (let i = -400; i <= 400; i++) for (const s of [1, -1]) for (const t of [1, -1]) { const u = Math.tan(i / 400 * Math.PI / 4), n = Math.sqrt(2 + u * u); for (const [x, y, z] of [[s, t, u], [s, u, t], [u, s, t]]) E.push({ x: x / n, y: y / n, z: z / n }); }
+  for (const o of [{ lat: 42.15, lon: -87.19, km: 110 }, { lat: 44.6, lon: -84, km: 110 }, { lat: 42.15, lon: -87.19, km: 215 }]) { const shot = f => plain(B, { frame: 400, ...o }, f), hide = v => B.page.evaluate(v => { const m = window.__kindling.ctx.scene.getObjectByName('ground'); m.onBeforeRender = v ? () => { m.material.uniforms.uHaveDye.value = 0; m.material.uniformsNeedUpdate = true; } : () => {}; }, v);
+    const on = await shot(); await hide(true); const off = await shot(); await hide(false); const { W, H, a } = on.colour, d = new Float32Array(W * H * 3); for (let i = 0; i < d.length; i++) d[i] = a[i] - off.colour.a[i]; const ink = (x, y) => { const m = [0, 0, 0]; for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) for (let k = 0; k < 3; k++) m[k] += d[((y + v | 0) * W + (x + u | 0)) * 3 + k] / 9; return m; };
+    const q = E.map(p => C.project(on.cam, p)).filter(p => p && p[0] > 16 && p[1] > 16 && p[0] < W - 16 && p[1] < H - 16); if (q.length < 8) { R.add(C.F('the edge of the cube is in the picture', 3, 1, 0, 'missing', 'nothing to look at'), `${o.lat}, ${o.km} km`); continue; } const jump = e => { let s = 0, n = 0; for (let i = 0; i + 1 < q.length; i++) { let b = null; for (let j = i + 1; j < Math.min(q.length, i + 14); j++) if (Math.hypot(q[j][0] - q[i][0], q[j][1] - q[i][1]) < 60) { b = q[j]; break; } if (!b) continue; const l = Math.hypot(b[0] - q[i][0], b[1] - q[i][1]) || 1, nx = -(b[1] - q[i][1]) / l, ny = (b[0] - q[i][0]) / l; for (let t = 0; t < 1; t += 3 / l) { const x = q[i][0] + (b[0] - q[i][0]) * t + nx * e, y = q[i][1] + (b[1] - q[i][1]) * t + ny * e; if (x < 9 || y < 9 || x > W - 9 || y > H - 9) continue; const m = ink(x + nx * 3, y + ny * 3), o = ink(x - nx * 3, y - ny * 3); s += Math.max(...m.map((v, k) => Math.abs(v - o[k]))); n++; } } return n ? s / n : 0; };
+    const here = jump(0), beside = (jump(9) + jump(-9)) / 2; R.add(C.F('no people torn in two along the cube', 6, here - beside, 2.2, 'of 255', `across the edge a people's ink jumps by ${here.toFixed(1)}, a few pixels beside it by ${beside.toFixed(1)}`), `${o.lat}, ${o.lon}, ${o.km} km`, () => [on.colour]); }
+}
+/** On the map of warmth every colour of the land is one of the legend's. */
+async function warmth(B, R, { C, root }) {
+  for (const km of [900, 200]) { const s = await plain(B, { frame: 440, lat: 8.383, lon: 173.4375, km, overlay: 'heat', hour: 15 }, { masks: ['sea'] }), { a } = s.colour, scale = { k: 3, a: [] }; const { HEAT } = await import('file://' + require('path').join(root, 'viewer/js/shaders/heat.js')); for (let i = 1; i < HEAT.length; i++) for (let t = 0; t <= 8; t++) for (let k = 0; k < 3; k++) scale.a.push((HEAT[i - 1][1][k] + (HEAT[i][1][k] - HEAT[i - 1][1][k]) * t / 8) * 255);
+   
+    let far = 0, n = 0; for (let i = 0; i < a.length / 3; i += 3) { if (s.masks.sea.a[i] > 4) continue; const x = [a[i * 3], a[i * 3 + 1], a[i * 3 + 2]], l = lum(x, 0); if (l < 24) continue; let b = 1e9; for (let j = 0; j < scale.a.length; j += scale.k) { const c = [scale.a[j], scale.a[j + 1], scale.a[j + 2]], k = Math.min(1.15, Math.max(.85, l / Math.max(1, lum(c, 0)))); b = Math.min(b, Math.hypot(x[0] - c[0] * k, x[1] - c[1] * k, x[2] - c[2] * k)); } n++; if (b > 34) far++; }
+    R.add(C.F('no colour on the map of warmth that is not in the legend', 3, far / Math.max(1, n) * 100, 12, '% of the land', `${far} of ${n} points of land have a colour that the legend has not`), `${km} km`, () => [s.colour]); }
+  await B.go({ overlay: null });
+}
+const job = (name, rec, run, more) => ({ name, rec, run, ...more });
+module.exports = { jobs: [job('mouth', 'molorel', mouth), job('meadow', 'tot', meadow), job('low sun', 'rindiz', lowsun), job('mountain', 'tot', mountain), job('torn', 'denokene', torn), job('warmth', 'khumavel', warmth)] };

@@ -1,5 +1,5 @@
-// Noise and chance for the land. Only + - * / and square roots, so every engine gives the same digits.
-const P = new Uint8Array(1024), GX = new Float64Array(256), GY = new Float64Array(256), GZ = new Float64Array(256);
+// Noise and chance for the land. P and GX, GY, GZ are its tables, for the shader that asks the same noise (shaders/globe-bake.js, groveTable). Only + - * / and square roots, so every engine gives the same digits.
+export const P = new Uint8Array(1024), GX = new Float64Array(256), GY = new Float64Array(256), GZ = new Float64Array(256);
 {
   let s = 0x2545f491; const rnd = () => { s = Math.imul(s ^ s >>> 15, 0x2c1b3c6d); s = Math.imul(s ^ s >>> 12, 0x297a2d39); s ^= s >>> 15; const v = (s >>> 0) / 4294967296; s = s + 0x6d2b79f5 | 0; return v; };
   for (let i = 0; i < 256; i++) P[i] = i;
