@@ -3,8 +3,9 @@
 // The band is the history as woven cloth: its height is the population (square root, so that small beginnings show),
 // its colours are the peoples in their own dye, measured from every frame in memory. Stitches under it are events, as
 // long as they mattered. The tape below shows the few years around now, season by season, for exact steps.
-import { h, icon, world, desk, clamp, count, drawMap, folkCss, pencil, isLive, calm, townHere } from './kit.js';
+import { h, icon, world, desk, clamp, count, folkCss, pencil, isLive, calm, townHere } from './kit.js';
 import { DYES } from '../dyes.js';
+import { create as globelet } from './globelet.js';
 
 const BINS = DYES, PX = 12, TAPE = 28;                                  // hues told apart in the band; pixels per season on the tape
 const TINT = ['#6f8a5c', '#c2a35a', '#a8643f', '#8fb0c6'];
@@ -16,7 +17,7 @@ export function create(ctx) {
   const cloth = h('canvas'), tapeC = h('canvas'), ghost = h('i.ghost', { hidden: true }), head = h('i.head');
   const weave = h('div.weave', { role: 'slider', tabIndex: 0, 'aria-label': 'Time', 'aria-valuemin': 0 }, cloth, ghost, head);
   const tape = h('div.tape', { 'aria-hidden': 'true' }, tapeC);
-  const pmap = h('canvas'), pday = h('b'), pline = h('p'), pbig = h('p.big'), preview = h('div.preview', { hidden: true }, pmap, pday, pline, pbig);
+  const ball = globelet(ctx, 92), pday = h('b'), pline = h('p'), pbig = h('p.big'), preview = h('div.preview', { hidden: true }, ball.el, h('div', pday, pline, pbig));
   const moment = h('button.moment.gone', { tabIndex: -1, onclick: () => { if (shown) { clock.pause(); bus.emit('select', { kind: 'event', id: shown.id }); } } });
   const nav = h('nav', { 'aria-label': 'Panels' });
   const dock = h('section.dock', { 'aria-label': 'Time' }, moment, playb, h('div.band', weave, tape, preview), pace, nav);
@@ -154,8 +155,9 @@ export function create(ctx) {
     preview.hidden = false; ghost.hidden = false;
     const x = f / Math.max(1, clock.n - 1) * W, bw = weave.parentNode.getBoundingClientRect();
     ghost.style.transform = `translateX(${x}px)`;
-    preview.style.transform = `translateX(${clamp(x - 94, 8 - bw.left, innerWidth - bw.left - 196)}px)`;
-    if (fr && fr !== preview.frame) { preview.frame = fr; ctx.chore('preview', () => drawMap(ctx, pmap, fr)); }
+    const wide = preview.offsetWidth, near = ctx.rig.height_km < 1100, key = near && fr ? `${fr.i} ${ctx.rig.focus.toArray().map(v => v.toFixed(2))}` : '';           // from far off the planet itself is the picture
+    preview.style.transform = `translateX(${clamp(x - wide / 2, 8 - bw.left, innerWidth - bw.left - 8 - wide)}px)`;
+    if (ball.el.hidden === near) ball.el.hidden = !near; if (key !== preview.key) { preview.key = key; if (key) ball.paint(fr); }
     pday.textContent = w.short(step);
     pline.textContent = `${count(sum.pop?.[i] || 0)} people, ${count(sum.machines?.[i] || 0)} machines`;
     let best = null; const reach = Math.max(1, clock.n / W * 5);
@@ -249,7 +251,7 @@ export function create(ctx) {
       if (Math.abs(t - tapeT) > .02) drawTape(t);
       if (now - tick > 120) {
         tick = now;
-        captions(now, t);
+        captions(now, t); ball.warm();
         if ((bandDirty || (late && now - bandAt > 900)) && !drag) { late = bandDirty = false; bandAt = now; ctx.chore('band', drawBand); }
         const step = clock.step, i = Math.round(t), pop = data.manifest.summary?.pop?.[i], sn = w.season(step), q = sn.text && (tight ? `northern ${sn.name}` : sn.text);
         const A = `Year ${count(w.year(step))}`, B = q ? q[0].toUpperCase() + q.slice(1) : '', near = here(), C = near ? `${count(near[1])} at ${near[0]}${tight ? '' : `, ${count(pop || 0)} in all`}` : pop === undefined ? '' : `${count(pop)} people`;

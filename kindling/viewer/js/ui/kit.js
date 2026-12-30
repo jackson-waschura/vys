@@ -294,44 +294,6 @@ export function spark(ctx, points, { label, format = amount, color = 'var(--ink)
 /** A bar for a share 0..1. */
 export const meter = (label, x, text, cls = '') => h('div.meter' + (cls ? '.' + cls : ''), h('span', label), h('span.v', text), h('i', { style: `--x:${clamp(x, 0, 1).toFixed(3)}` }));
 
-// The whole planet as a small flat map: relief as cloth, peoples as dye. Used by the time preview.
-const maps = new WeakMap(), NODYE = [0, 0, 0];
-/** In small steps, for ctx.chore: a generator that has drawn the frame when it is done. */
-export function* drawMap(ctx, canvas, frame, W = 144, H = 72) {
-  const { grid, data } = ctx;
-  let m = maps.get(ctx);
-  if (!m || m.W !== W) {
-    m = { W, cell: new Int32Array(W * H), land: null, base: new Uint8ClampedArray(W * H * 3), img: new ImageData(W, H) };
-    for (let y = 0; y < H; y++) { if (y % 12 === 11) yield; for (let x = 0; x < W; x++) {
-      const la = Math.PI / 2 - (y + .5) / H * Math.PI, lo = (x + .5) / W * 2 * Math.PI - Math.PI;
-      m.cell[y * W + x] = grid.locate(Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la));
-    } }
-    maps.set(ctx, m);
-  }
-  const L = data.land(frame.i);
-  if (L && m.land !== L.key) {
-    m.land = null;
-    for (let p = 0; p < W * H; p++) {
-      if (p % 1500 === 1499) yield;
-      const c = m.cell[p], z = L.height[c], s = clamp((z - L.height[m.cell[p % W ? p - 1 : p]]) / 900, -.25, .25);
-      const k = z < 0 ? [58, 92, 108] : [206, 190, 156];
-      for (let i = 0; i < 3; i++) m.base[p * 3 + i] = k[i] * (1 + s + (z < 0 ? clamp(z / 9000, -.35, 0) : 0));
-    }
-    m.land = L.key;
-  }
-  // whoever lives nearest has dyed the cell
-  const o = m.img.data, ppl = frame.field('people'), snow = frame.field('snow'), cache = {}, T = frame.sites, S = data.S, X = grid.xyz, whose = new Map();
-  const dyeAt = c => { let best = -2, r0 = -1; for (let r = 0; r < T.n; r++) { const k = T.at(r, S.cell) * 3, d = X[k] * X[c * 3] + X[k + 1] * X[c * 3 + 1] + X[k + 2] * X[c * 3 + 2]; if (d > best) { best = d; r0 = r; } } const hue = r0 < 0 ? 0 : T.at(r0, S.folk); return cache[hue] ||= rgb(folkCss(ctx, hue)); };
-  for (let p = 0; p < W * H; p++) {
-    if (p % 1500 === 1499) yield;
-    const c = m.cell[p], q = p * 4, a = ppl ? Math.min(1, ppl[c] / 120) : 0, w = snow && snow[c] > 90 ? .55 : 0;
-    let dye = NODYE; if (a > .01 && !(dye = whose.get(c))) whose.set(c, dye = dyeAt(c));
-    for (let i = 0; i < 3; i++) { const b = m.base[p * 3 + i]; o[q + i] = (b + (235 - b) * w) * (1 - a) + dye[i] * a; }
-    o[q + 3] = 255;
-  }
-  if (canvas.width !== W) { canvas.width = W; canvas.height = H; }
-  canvas.getContext('2d').putImageData(m.img, 0, 0);
-}
 export function rgb(css) {
   if (css[0] === '#') return [1, 3, 5].map(i => parseInt(css.slice(i, i + 2), 16));
   return css.match(/[\d.]+/g).slice(0, 3).map(Number);
