@@ -287,9 +287,9 @@ export function create(ctx) {
   function fill() {
     dirty = false; stats.rebuilds++; const all = [paintPool, streetPool, flatPool, glowPool, smokePool, fallPool, ...ruins.map(r => r.pool)]; for (const k of KIND) pools[k].n = 0; for (const p of all) p.n = 0; stats.items = 0;
     for (const s of slots) if (s.uid >= 0 && s.plan) {
-      for (let i = 0, o = s.slot * COLS * 4; i < 8; i++) s.room[i] = rows[o + 12 + i] * Math.max(1, rows[o + 24]) * 1.3 + 5; for (let i = 0; i < 8; i++) s.least[i] = Math.floor(rows[s.slot * COLS * 4 + 12 + i]); const P = s.plan, r = s.room;
+      for (let i = 0, o = s.slot * COLS * 4; i < 8; i++) s.room[i] = rows[o + 12 + i] * Math.max(1, rows[o + 24]) * 1.3 + 5; for (let i = 0; i < 8; i++) s.least[i] = Math.floor(rows[s.slot * COLS * 4 + 12 + i]); const P = s.plan, r = s.room; s.hurt = rows[s.slot * COLS * 4 + 34];          // also of a town too far off to stand: or a burnt one there would have all of this filled again in every picture
       if (standsUp(s)) {
-        for (const [k, src] of P.by) pools[k].put(src, s.slot, r, 6); s.hurt = rows[s.slot * COLS * 4 + 34];
+        for (const [k, src] of P.by) pools[k].put(src, s.slot, r, 6);
         for (const q of ruins) { const src = P.by.get(q.k); if (src) q.pool.put(src.filter(e => e[6] % 1 < .1 && mayFall(s, e)), s.slot, r, 6); }
          smokePool.put(P.smoke, s.slot, r, 6); if (P.by.has('weir')) fallPool.put(P.by.get('weir'), s.slot, r, 6); }
       paintPool.put(P.ground, s.slot, r, 6); streetPool.put(P.ways, s.slot, r, 10, 8); flatPool.put(P.flat, s.slot, r, 6); glowPool.put(P.glow, s.slot, r, 6); s.standing = standsUp(s);

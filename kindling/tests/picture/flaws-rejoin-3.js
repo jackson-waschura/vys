@@ -11,4 +11,9 @@ async function lost(B, R, { C }) {
   R.add(C.F('a lost picture does not lose the planet', 0, same && b.step >= a.step && b.seed === a.seed && b.people >= a.people ? 0 : 1, 0, 'planets lost', `before ${JSON.stringify(a)}, after ${JSON.stringify(b)}`), 'a grown planet');
   const e = B.errors.splice(0).filter(x => !/graphics chip|CONTEXT_LOST|context lost/i.test(x)); B.errors.push(...e);          // it says so aloud, and should
 }
-module.exports = { jobs: [{ name: 'lost picture', rec: 'sim:', run: lost, full: true }] };
+/** A burnt town seen from too far off for its houses to stand: its lists were filled again in every single picture, and the view never came to rest. */
+async function burnt(B, R, { C }) {
+  const n = () => B.page.evaluate(() => window.__kindling.ctx.region.stats.rebuilds);
+  for (const km of [16, 6]) { await B.go({ lat: -57.99863537117378, lon: 179.40747178579144, km, tilt: 0, frame: 480 }); const a = await n(); for (let i = 0; i < 20; i++) await B.call('beat', 33); const b = await n(); R.add(C.F('towns at rest are filled in once', 0, b - a, 0, 'times', `filled again ${b - a} times in 20 pictures, after ${a}`), `${km} km`); }
+}
+module.exports = { jobs: [{ name: 'burnt town at rest', rec: 'inv7', run: burnt }, { name: 'lost picture', rec: 'sim:', run: lost, full: true }] };
