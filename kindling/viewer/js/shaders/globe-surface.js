@@ -208,7 +208,8 @@ void main() {
   // ---- woods: the very groves whose trees stand there (land/wood.js). The recorded share as it is, not frayed, because the trees ask for it so
   // Where the points of the ground lie farther apart than some fifty metres they are asked for at the pixel itself: from point to point they came out as fuzzy squares standing in rows
   float grove = vWood.x, loose = vWood.y; vec3 groveUp; { vec3 dx = dFdx(vRel), dy = dFdy(vRel), r1 = cross(dy, d), r2 = cross(d, dx); float det = dot(dx, r1); groveUp = (r1 * dFdx(vWood.x) + r2 * dFdy(vWood.x)) / (abs(det) < fw * fw * .02 ? 1e9 : det); }
-  { float k = smoothstep(40., 90., vLand.z) * smoothstep(3000., 1500., mpp); if (k > 0. && ground > 0.) { float s; vec4 n = groves(d, mpp * 1.15, s); grove = mix(grove, clamp(n.w, -3.05, 3.05), k); loose = mix(loose, s, k); groveUp = mix(groveUp, n.xyz - d * dot(n.xyz, d), k); } }
+  { float k = smoothstep(40., 90., vLand.z) * smoothstep(3000., 1500., mpp); if (k > 0. && ground > 0.) { float s; vec4 n = groves(d, mpp * mix(1.15, 6., smoothstep(110., 300., mpp)), s);          // from high up woods are a cloth, or their specks hide the mountains
+    grove = mix(grove, clamp(n.w, -3.05, 3.05), k); loose = mix(loose, s, k); groveUp = mix(groveUp, n.xyz - d * dot(n.xyz, d), k); } }
   float forest = fieldUV(1, faceUV(d)).r, wood = woodCover(forest, grove, loose) * ground, stand = wood;          // stand: the share exactly as the trees have it
   // the colour is the mean of the trees one finds there (leafOf and needles in shaders/region.js), with the shade between them: broad ones, and needle trees where it is cold all the year
   float spruce = smoothstep(.2, .8, abs(d.z) * 1.25 + h / 3800. - .36 + w2.w * .35 + w3.w * .25), lush_ = smoothstep(16., 26., temp) * smoothstep(.45, .8, damp);

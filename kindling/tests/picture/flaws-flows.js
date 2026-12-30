@@ -25,12 +25,17 @@ const crossing = B => B.page.evaluate(() => {
     if (d < 8) most = Math.max(most, gap += .5); else gap = 0; }
   return { gap: most, seen, kind: at.kind, over: at.deck - at.level, earth };
 });
+/** The crossing nearest to a place, within 3 km: when the land is mended a river may shift, and the road over it. */
+const beside = async (B, at) => { await B.call('go', { ...at, km: 3, tilt: 0 }, 250000); return { ...at, ...await B.page.evaluate(() => {
+  const { ctx } = window.__kindling, f = ctx.view.focus; let near = 3 / 300, p = null; ctx.roads.each(r => { if (r.show > .5) for (const c of r.way.crossings) { const d = Math.hypot(c.place[0] - f.x, c.place[1] - f.y, c.place[2] - f.z); if (!c.sea && d < near) { near = d; p = c.place; } } }); if (!p) return {};
+  const D = 180 / Math.PI; return { lat: Math.asin(p[2]) * D, lon: Math.atan2(p[1], p[0]) * D };
+}) }; };
 /** The light of lamps round a point of the picture: how much redder than blue the brightest spot is, 0..255, and how bright. */
 const lamplight = (s, x, y, r, T) => { let warm = 0, bright = 0; const R = T.I.blur(s.colour, 1, 3, 0).a, G = T.I.blur(s.colour, 1, 3, 1).a, Z = T.I.blur(s.colour, 1, 3, 2).a, { W, H } = s.colour; for (let j = Math.max(0, y - r); j < Math.min(H, y + r); j++) for (let i = Math.max(0, x - r); i < Math.min(W, x + r); i++) { const o = j * W + i; warm = Math.max(warm, R[o] - Z[o]); bright = Math.max(bright, R[o] * .3 + G[o] * .55 + Z[o] * .15); } return [warm, bright]; };
 
 module.exports = { strips, crossing, jobs: [
   ...[['tot', 'a brook', { lat: 27.00296, lon: 59.71779, frame: 370 }, [0, 180]], ['tot', 'a river', { lat: -62.76138, lon: -160.20258, frame: 370 }, [60, 240]]].map(([rec, name, at, ways]) => ({ name: `a road goes over ${name} from every height`, rec, run: async (B, R, T) => {
-    for (const heading of ways) for (const [km, tilt] of [[.06, 55], [.113, 55], [.16, 50], [.22, 50], [.3, 50], [.45, 40], [.9, 0], [1.5, 0], [3, 0]]) {
+    at = await beside(B, at); for (const heading of ways) for (const [km, tilt] of [[.06, 55], [.113, 55], [.16, 50], [.22, 50], [.3, 50], [.45, 40], [.9, 0], [1.5, 0], [3, 0]]) {
       await B.call('go', { ...at, km, tilt, heading, hour: 13 }, 250000);                    // the many roads of a crowded planet take their time
       const c = await crossing(B), where = `${name}, ${km} km, tilt ${tilt}, heading ${heading}`; if (!c) { R.add(T.C.F('a road crosses here', 5, 1, 0, 'crossings', 'none found'), where); continue; }
       R.add(T.C.F('no gap in a road at the water', 5, c.gap, 1.5, 'm', `${c.kind}, ${c.seen} m looked at`), where); R.add(T.C.F('the road lies above the water', 5, -c.over, -.5, 'm', c.kind), where); if (km < .2) R.add(T.C.F('a bridge shows its own deck near by', 3, c.earth, 12, 'of 765', 'how much the road paints over it'), where);

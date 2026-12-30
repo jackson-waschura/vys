@@ -1,4 +1,4 @@
-// Flaws found by eye in the fourth round: roads torn open where two pieces of them meet, roads that glow in the snow by night, signs of floods as large as rivers, roads painted over landing stages. Picked up by tools/picture_exam.js.
+// Flaws found by eye in the fourth round: roads torn open where two pieces of them meet, roads that glow in the snow by night, signs of floods as large as rivers, roads painted over landing stages. Picked up by tools/picture_exam.js. The holes were widest with a baked book of roads (tools/bake_roads.mjs, then --books folder): it writes points down in steps of 9 mm, and two that lay close became one.
 const { along } = require('./flaws-flows-3.js');
 /** Walks along every road of a town, from `from` to `to` metres off its square: the longest stretch in the picture on which no road is drawn, and where. Only the roads between towns are drawn meanwhile, flat white: a street or a footpath of the town in the gap is no road. */
 const holes = (B, site, from, to) => B.page.evaluate(([site, from, to]) => {
