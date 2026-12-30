@@ -114,8 +114,12 @@ export class Ways {
   stretch(W, a, b) {
     const from = W.s[a], line = new Line(W.dir.subarray(a * 3, b * 3 + 3), W.up.subarray(a, b + 1), W.s.slice(a, b + 1).map(x => x - from), W.kind.subarray(a, b + 1), b - a + 1);
     // the way's own points next to its ends, so that where two pieces meet both turn the same way and no line is seen across the road
-    const next = i => { if (i < 0 || i >= W.n) return null; const r = 1 + Math.max(W.up[i], 0) * RELIEF * M; return [W.dir[i * 3] * r, W.dir[i * 3 + 1] * r, W.dir[i * 3 + 2] * r]; };
-    line.ferry = W.crossings.some(c => c.kind === 'ferry' && !c.sea && c.s > from && c.s < W.s[b]); line.pre = next(a - 1); line.post = next(b + 1); return line;
+    // (not one that lies as good as on the end itself: from a hair's breadth no direction can be told, and the first stretch of road behind the joint was not drawn at all)
+    const next = (i, by, end) => { while (i >= 0 && i < W.n && Math.abs(W.s[i] - end) < .5) i += by; if (i < 0 || i >= W.n) return null; const r = 1 + Math.max(W.up[i], 0) * RELIEF * M; return [W.dir[i * 3] * r, W.dir[i * 3 + 1] * r, W.dir[i * 3 + 2] * r]; };
+    line.ferry = W.crossings.some(c => c.kind === 'ferry' && !c.sea && c.s > from && c.s < W.s[b]); line.pre = next(a - 1, -1, W.s[a]); line.post = next(b + 1, 1, W.s[b]);
+    // from where to where there is no road but a landing stage, water and another landing stage (layers/region.js, `spec` and `landings`: so far back do its boards begin)
+    line.gaps = W.crossings.filter(c => c.kind === 'ferry' && c.s < W.s[b] + 9 && c.s + c.length > from - 9).map(c => { if (!c.sea) return [c.s - c.length / 2 - 6 - from, c.s + c.length / 2 + 6 - from]; let i = 0; while (i < W.n - 1 && W.s[i] < c.s - .01) i++; let j = i; while (j < W.n - 1 && W.s[j] < c.s + c.length - .01) j++; const back = (i, j) => i < 0 || j < 0 || j >= W.n ? 0 : Math.min(16, Math.abs(W.s[i] - W.s[j])) + 1; return [W.s[i] - back(i, i - 1) - from, W.s[j] + back(j, j + 1) - from]; });
+    return line;
   }
   /** Which pieces are part of a road now. Ways share them, and each is there once. */
   sort() {
@@ -148,7 +152,11 @@ export class Ways {
     }
   }
   none(p) { p.land = this.land; if (p.way) this.lay(p, null, true); }
-  lay(p, way, straight) { p.way = way; p.seas = null; p.line = way ? new Line(way.dir, way.up, way.s, way.kind, way.n) : null; p.from = straight ? p.a : p.b; p.to = straight ? p.b : p.a; this.version++; p.alive = this.hurry ? 1 : 0; this.stirred = true; }
+  /** After a new land most ways are the very same line. Then nothing goes out and comes in again: the carts and threads on it stay as they are. */
+  lay(p, way, straight) {
+    const was = p.way; let same = !!was && !!way && was.n === way.n; for (let i = 0; same && i < way.n * 3; i++) if (Math.abs(was.dir[i] - way.dir[i]) > .5 * M) same = false;
+    p.way = way; p.seas = null; p.line = way ? new Line(way.dir, way.up, way.s, way.kind, way.n) : null; p.from = straight ? p.a : p.b; p.to = straight ? p.b : p.a; this.version++; if (!same) p.alive = this.hurry ? 1 : 0; this.stirred = true;
+  }
 
   // ---- for everybody: ctx.roads -------------------------------------------------------------------------------------------
   /** visit({way, from, to, key, use, show, go, back (t/week from `from` to `to`, and back)}) */

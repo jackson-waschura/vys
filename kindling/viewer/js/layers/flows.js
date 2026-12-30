@@ -40,8 +40,8 @@ const TOWN = 300;                                          // metres across: a t
 const GOLD = [.90, .66, .24], INK = [.20, .13, .17], MARKS = {
   1: { s: 0, c: 'folk', px: 26, f: 5 }, 2: { s: 0, c: 'folk', px: 15, f: 3 }, 3: { s: 6, c: [.42, .37, .36], px: 16, f: 5 }, 4: { s: 0, c: GOLD, px: 20, f: 3 }, 5: { s: 0, c: [1, .80, .34], px: 32, f: 5 },
   6: { s: 0, c: [.72, .52, .28], px: 9, f: 2 }, 7: { s: 2, c: INK, px: 16, f: 3, up: 1 }, 8: { s: 6, c: [.50, .40, .32], px: 9, f: 2 }, 9: { s: 6, c: [.32, .28, .42], px: 18, f: 5 }, 10: { s: 6, c: [.55, .42, .18], px: 20, f: 6 },
-  11: { s: 5, c: INK, px: 22, f: 4 }, 12: { s: 6, c: [.36, .46, .20], px: 20, f: 6 }, 13: { s: 1, c: INK, px: 30, f: 3 }, 14: { s: 2, c: INK, km: 15, px: 26, f: 10, up: 0 }, 15: { s: 3, c: INK, km: 13, px: 24, f: 4 }, 16: { s: 4, c: INK, km: 34, px: 28, f: 7 },
-  17: { s: 5, c: INK, km: 34, px: 28, f: 6 }, 18: { s: 2, c: INK, km: 8, px: 18, f: 4, up: 1 }, 19: { s: 0, c: 'folk', px: 18, f: 3 }, 20: { s: 6, c: [.30, .20, .36], px: 16, f: 4 }, 21: { s: 9, c: 'folk', px: 30, f: 6 }, 22: { s: 10, c: 'folk', px: 26, f: 5 },
+  11: { s: 5, c: INK, px: 15, f: 4 }, 12: { s: 6, c: [.36, .46, .20], px: 20, f: 6 }, 13: { s: 1, c: INK, px: 30, f: 3 }, 14: { s: 2, c: INK, km: 15, px: 26, f: 10, up: 0 }, 15: { s: 3, c: INK, px: 15, f: 4 }, 16: { s: 4, c: INK, px: 15, f: 7 },
+  17: { s: 5, c: INK, px: 15, f: 6 }, 18: { s: 2, c: INK, km: 8, px: 18, f: 4, up: 1 }, 19: { s: 0, c: 'folk', px: 18, f: 3 }, 20: { s: 6, c: [.30, .20, .36], px: 16, f: 4 }, 21: { s: 9, c: 'folk', px: 30, f: 6 }, 22: { s: 10, c: 'folk', px: 26, f: 5 },
   23: { s: 8, c: INK, px: 26, f: 4 }, 24: { s: 8, c: INK, px: 34, f: 6 }, 25: { s: 6, c: [.40, .34, .30], px: 15, f: 4 }, 26: { s: 10, c: GOLD, px: 14, f: 3 }, 27: { s: 0, c: [.36, .66, .62], px: 20, f: 4 }, 28: { s: 0, c: 'folk', px: 11, f: 2 },
   29: { s: 0, c: [1, .95, .82], px: 30, f: 4, up: 3 }, 30: { s: 7, c: INK, km: 26, px: 34, f: 9, up: 2 }, 31: { s: 6, c: [.17, .10, .12], px: 24, f: 9 }
 };
@@ -109,9 +109,9 @@ export function create(ctx) {
   const ref = new Float64Array(3); let laidDist = 0, laidFor = '', laidT = NaN, laidMix = NaN, growing = false; let spare = 0;
   /** How much higher or lower the edges of a road lie than its middle, 2.6 m off. Worked out as one comes near, a little in every picture. */
   function lean(l, i, o, a) {
-    if (!l.left) { l.left = new Float32Array(l.n).fill(NaN); l.right = new Float32Array(l.n); }
-    if (l.left[i] !== l.left[i]) {
-      if (spare <= 0) { growing = true; return; } spare--; const L = source.now, D = l.dir, j = i ? i - 1 : 0, k = i + 1 < l.n ? i + 1 : i, x = D[i * 3], y = D[i * 3 + 1], z = D[i * 3 + 2], tx = D[k * 3] - D[j * 3], ty = D[k * 3 + 1] - D[j * 3 + 1], tz = D[k * 3 + 2] - D[j * 3 + 2];
+    if (!l.left) { l.left = new Float32Array(l.n).fill(NaN); l.right = new Float32Array(l.n); l.due = new Uint8Array(l.n).fill(1); }
+    if (l.due[i] && spare <= 0) { growing = true; if (l.left[i] !== l.left[i]) return; } else if (l.due[i]) {
+      l.due[i] = 0; spare--; const L = source.now, D = l.dir, j = i ? i - 1 : 0, k = i + 1 < l.n ? i + 1 : i, x = D[i * 3], y = D[i * 3 + 1], z = D[i * 3 + 2], tx = D[k * 3] - D[j * 3], ty = D[k * 3 + 1] - D[j * 3 + 1], tz = D[k * 3 + 2] - D[j * 3 + 2];
       let sx = y * tz - z * ty, sy = z * tx - x * tz, sz = x * ty - y * tx; const n = 2.6 * M / (span3(sx, sy, sz) || 1); sx *= n; sy *= n; sz *= n; const up = l.up[i], h = L.height(x, y, z);
       if (l.kind[i] || up > h + .3) l.left[i] = l.right[i] = 0; else { l.left[i] = clamp(L.height(x - sx, y - sy, z - sz) - up, -1.2, 1.2) * 2; l.right[i] = clamp(L.height(x + sx, y + sy, z + sz) - up, -1.2, 1.2) * 2; }
     }
@@ -140,14 +140,16 @@ export function create(ctx) {
   /** Put a line into a buffer, leaving out what is beyond the horizon and points nobody would miss. fill(a, o, i): what else is known at point i. */
   function put(buf, l, fill, close, keep = null) {
     const eye = Math.sqrt(E.x * E.x + E.y * E.y + E.z * E.z), m = l.mid, off = span3(m[0] - E.x, m[1] - E.y, m[2] - E.z), pixel = view.px / rig.dist / M * .33; if ((m[0] * E.x + m[1] * E.y + m[2] * E.z) / eye < 1 / eye - .012 - l.r) return 0;
-    const ix = l.points(Math.max(0, off - l.r) * pixel), p = l.p, worth = l.worth; buf.room(ix.length + 2); let run = false, last = -1; const from = buf.n, near = close && off - l.r < 700 * M;
+    const ix = l.points(Math.max(0, off - l.r) * pixel), p = l.p, worth = l.worth; buf.room(ix.length + 2); let run = false, last = -1; const from = buf.n, near = close && off - l.r < 700 * M; let sx = 9, sy = 9, sz = 9;
     for (let k = 0; k < ix.length; k++) {
-      const i = ix[k], x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2], d = span3(x - E.x, y - E.y, z - E.z); if (worth[i] < d * pixel && !(keep && (keep[i * 2] < 127 || keep[i * 2 + 1] < 127 || keep[i * 2 + 2] < 127 || keep[i * 2 + 3] < 127 || keep[i * 2 - 2] < 127 || keep[i * 2 - 1] < 127))) continue;
+      const i = ix[k], x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2], d = span3(x - E.x, y - E.y, z - E.z); if (run && k < ix.length - 1 && Math.abs(x - sx) + Math.abs(y - sy) + Math.abs(z - sz) < .2 * M) continue; if (worth[i] < d * pixel && !(keep && (keep[i * 2] < 127 || keep[i * 2 + 1] < 127 || keep[i * 2 + 2] < 127 || keep[i * 2 + 3] < 127 || keep[i * 2 - 2] < 127 || keep[i * 2 - 1] < 127))) continue;
       if ((x * E.x + y * E.y + z * E.z) / eye < 1 / eye - .012) { if (run) { buf.stop(); run = false; } continue; }
-      if (!run) { buf.stop(near && !i ? l.pre : null); run = true; } buf.room(2); const a = buf.a, o = buf.n * STEP; a[o] = x - ref[0]; a[o + 1] = y - ref[1]; a[o + 2] = z - ref[2]; a[o + 3] = l.s[i]; a[o + 8] = a[o + 9] = 0; fill(a, o, i); if (close && d < 700 * M && source.now) lean(l, i, o, a); buf.n++; last = i;
+      sx = x; sy = y; sz = z; if (!run) { buf.stop(near && !i ? l.pre : null); run = true; } buf.room(2); const a = buf.a, o = buf.n * STEP; a[o] = x - ref[0]; a[o + 1] = y - ref[1]; a[o + 2] = z - ref[2]; a[o + 3] = l.s[i]; a[o + 8] = a[o + 9] = 0; fill(a, o, i); if (close && d < 700 * M && source.now) lean(l, i, o, a); buf.n++; last = i;
     }
     if (run) buf.stop(near && last === l.n - 1 ? l.post : null); return buf.n - from;
   }
+  /** Metres to where a landing stage begins, below 0 on it and on the water. */
+  const quay = (l, s) => { let d = 1e3; for (const [a, b] of l.gaps || []) d = Math.min(d, Math.max(a - s, s - b)); return Math.max(d, -1e3); };
   /** Of all the places for a load along a road, how many are taken: more where more is carried. */
   const share = (p, w) => w ? (.05 + .8 * ways.use(w)) * p.busy * smooth(0, .12, w / (p.go + p.back)) : 0; let round5 = 0; const full = new Map(), FULL = .8;
   function lay(dist) {
@@ -158,7 +160,7 @@ export function create(ctx) {
       const l = q.line, half = ways.half(q.use), strength = q.alive * q.show; if (strength < .004) continue; if (q.alive < 1 && !shot) growing = true;
       const h = q.home;                                  // 0 at the start, 1 at the end, -1 nowhere: at which end there is a town. Metres along run evenly between points, so any few of them will do
       const side = siblings.length > 1 && siblings.includes(q) ? beside(q) : null;
-      if (put(roads, l, (a, o, i) => { a[o + 4] = G.EDGE.pack(half, side ? side[i * 2] : G.EDGE.none, side ? side[i * 2 + 1] : G.EDGE.none); a[o + 5] = l.kind[i] === SEA || l.ferry && l.kind[i] ? 0 : strength; a[o + 6] = q.use; a[o + 7] = l.kind[i] === 1 && !l.ferry ? 1 : 0; a[o + 10] = 0; a[o + 11] = h < 0 ? 1e5 : h ? q.len - l.s[i] : l.s[i]; }, dist < 1.5, side)) nr++;
+      if (put(roads, l, (a, o, i) => { a[o + 4] = G.EDGE.pack(half, side ? side[i * 2] : G.EDGE.none, side ? side[i * 2 + 1] : G.EDGE.none); a[o + 5] = (l.kind[i] === SEA || l.ferry && l.kind[i]) && (!i || l.kind[i - 1]) && (i === l.n - 1 || l.kind[i + 1]) ? 0 : strength; a[o + 6] = q.use; a[o + 7] = l.kind[i] === 1 && !l.ferry ? 1 : 0; a[o + 10] = quay(l, l.s[i]); a[o + 11] = h < 0 ? 1e5 : h ? q.len - l.s[i] : l.s[i]; }, dist < 1.5, side)) nr++;
     }
     // many pairs may share one road: together they fill no more than `FULL` of its places, or the strokes run together into a white tape
     full.clear(); if (every && U.uStitch.value.z > .01) for (const p of ways.list) if (p.line && p.go + p.back) for (const q of p.way.pieces) full.set(q.key, (full.get(q.key) || 0) + share(p, p.go) + share(p, p.back));
@@ -267,13 +269,13 @@ export function create(ctx) {
         if (!playing && dtE >= 0 && dtE < 1.2) age = Math.max(age, (view.time * .16 + x.seed) % 1 * .85);             // standing still at the moment it happens: let it play over and over
         s *= clamp(smooth(.05, .3, (e.score ?? .5) + smooth(260, 60, km) * .4), 0, 1); if (age >= 1) continue;
         const r = groundRadius(at.up), rx = ux * r - E.x, ry = uy * r - E.y, rz = uz * r - E.z, away = span3(rx, ry, rz), P1 = pxw * away / rig.dist;
-        const real = m.km ? m.km * (.55 + .45 * (e.mag ?? .5)) / RADIUS_KM : 0, R = Math.max(real, m.px * P1 * (.7 + .6 * (e.mag ?? .5))), Rpx = R / P1;
+        const real = m.km ? m.km * (.55 + .45 * (e.mag ?? .5)) / RADIUS_KM : 0, sky = m.s > 2 && m.s < 6, R = sky ? m.px * P1 : Math.max(real, m.px * P1 * (.7 + .6 * (e.mag ?? .5))), Rpx = R / P1;          // sky: water, drought and frost have a small sign that stands upright over the place, always as large. Drawn as wide as the land they struck, the waves of a flood were taken for three more rivers
         const calm = m.km ? smooth(.46, .24, Rpx / Math.min(view.w, view.h)) : smooth(4, 11, km);   // a sign on a map, always as small: it goes when the houses come, among which a ring would lie like a thing
         if (m.c === 'folk') { if (x.hue === null) { const q = view.a.sites.find(x.uid), q2 = q < 0 ? view.b.sites.find(x.uid) : -1; if (q >= 0) x.hue = view.a.sites.at(q, S.folk); else if (q2 >= 0) x.hue = view.b.sites.at(q2, S.folk); } sh.folkColor(x.hue ?? .12, rgb); } else { rgb[0] = m.c[0]; rgb[1] = m.c[1]; rgb[2] = m.c[2]; }
         if (s * calm > .01 && nm < MAXM && dtE >= 0) {
           const alone = m.km || first.get(x.uid >= 0 ? x.uid : -1 - e.cell) === x ? 1 : 0, o = (alone ? nm++ : nm) * 16, a = marks.a; a[o] = rx; a[o + 1] = ry; a[o + 2] = rz; a[o + 3] = Math.min(R, .6); a[o + 4] = ux; a[o + 5] = uy; a[o + 6] = uz; a[o + 7] = 0; a[o + 8] = m.s; a[o + 9] = age; a[o + 10] = s * calm; a[o + 11] = x.seed; a[o + 12] = rgb[0]; a[o + 13] = rgb[1]; a[o + 14] = rgb[2]; a[o + 15] = Rpx;
           // where it is on screen, for picking
-          const z = -(rx * rig.back.x + ry * rig.back.y + rz * rig.back.z), tan = Math.tan(rig.fov * Math.PI / 360); x.px = (rx * rig.right.x + ry * rig.right.y + rz * rig.right.z) / (z * tan) * view.h / 2 + view.w / 2 + rig.shift.x; x.py = view.h / 2 - (rx * rig.up.x + ry * rig.up.y + rz * rig.up.z) / (z * tan) * view.h / 2 + rig.shift.y; x.r = Rpx; x.word = s * calm * (playing ? 1 - age : 1); if (s > .15 && z > 0) live.push(x);
+          const z = -(rx * rig.back.x + ry * rig.back.y + rz * rig.back.z), tan = Math.tan(rig.fov * Math.PI / 360); x.px = (rx * rig.right.x + ry * rig.right.y + rz * rig.right.z) / (z * tan) * view.h / 2 + view.w / 2 + rig.shift.x; x.py = view.h / 2 - (rx * rig.up.x + ry * rig.up.y + rz * rig.up.z) / (z * tan) * view.h / 2 + rig.shift.y; x.r = Rpx; if (sky) x.py -= Rpx + 9; x.word = s * calm * (playing ? 1 - age : 1); if (s > .15 && z > 0) live.push(x);
         }
         if (m.up !== undefined && np < MAXP - 6) {
           const post = (style, high, wide, ag, st, dx = 0, dy = 0, seed = x.seed) => { if (st <= .005) return; const o = np++ * 16, a = plumes.a; a[o] = rx + rig.right.x * dx + rig.up.x * dy; a[o + 1] = ry + rig.right.y * dx + rig.up.y * dy; a[o + 2] = rz + rig.right.z * dx + rig.up.z * dy; a[o + 3] = high; a[o + 4] = ux; a[o + 5] = uy; a[o + 6] = uz; a[o + 7] = wide; a[o + 8] = style; a[o + 9] = ag; a[o + 10] = st; a[o + 11] = seed; a[o + 12] = rgb[0]; a[o + 13] = rgb[1]; a[o + 14] = rgb[2]; a[o + 15] = 0; };
@@ -321,7 +323,7 @@ export function create(ctx) {
     arcs.show(n); stats.arcs = n;
   }
 
-  const offs = [bus.on('data', e => { if (e.name === 'events' || e.name === 'sites') { ledger(); ways.sites(); places.clear(); townsA = bondsAt = null; } }), bus.on('grow', () => { if (ev.length !== data.events.length) ledger(); ways.sites(); places.clear(); }), bus.on('quality', q => { T = TIER[q]; }), source.on(() => { places.clear(); placesOf = source.now; bondsAt = null; for (const l of ways.pieces.values()) l.line.left = null; laidDist = 0; })];
+  const offs = [bus.on('data', e => { if (e.name === 'events' || e.name === 'sites') { ledger(); ways.sites(); places.clear(); townsA = bondsAt = null; } }), bus.on('grow', () => { if (ev.length !== data.events.length) ledger(); ways.sites(); places.clear(); }), bus.on('quality', q => { T = TIER[q]; }), source.on(() => { places.clear(); placesOf = source.now; bondsAt = null; for (const l of ways.pieces.values()) l.line.due?.fill(1); laidDist = 0; })];
   ledger();
   const api = ctx.flows = { stats, towns, signs: live, authority(x) { ctx.opts.authority = x; }, routeOf(a, b) { return ways.pairs.get(Math.min(a, b) * (1 << 21) + Math.max(a, b))?.way || null; } }; ctx.roads = ways;
 
