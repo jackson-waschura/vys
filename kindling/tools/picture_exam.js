@@ -95,8 +95,10 @@ async function jobs() {
   if (!args.only) return L; const want = args.only.split(','), rank = j => want.findIndex(o => j.id.includes(o)); return L.filter(j => rank(j) >= 0).sort((a, b) => rank(a) - rank(b));          // in the order in which they were asked for
 }
 const where = p => p.uid !== undefined ? { site: p.uid } : { lat: p.lat, lon: p.lon };
+/** Places at the water are chosen from the recorded cells; the river as drawn may lie kilometres from there. The nearest real one, or the mouth stands in a meadow and nothing about mouths is judged. */
+const WATERS = name => { const { ctx } = window.__kindling, L = ctx.land.now, R = L.rivers, f = ctx.view.focus, q = new Float64Array(8); let near = .3, at = null; for (let r = 0; r < R.next.length; r++) { if (name === 'mouth' ? R.end[r] < 2 : R.end[r] >= 2 || R.next[r] < 0) continue; if (name === 'confluence') L.along(R.next[r], R.join[r], q); else L.along(r, name === 'mouth' ? R.mouth[r] - .6 : 12, q); const d = Math.hypot(q[0] - f.x, q[1] - f.y, q[2] - f.z) + (q[7] < 5 && name !== 'thin river' ? .1 : 0); if (d < near) { near = d; at = [q[0], q[1], q[2]]; } } return at && { lat: Math.asin(at[2]) * 180 / Math.PI, lon: Math.atan2(at[1], at[0]) * 180 / Math.PI }; };
 /** Stand over the place once, so that a town is where the viewer says it is; from then on use that spot. */
-async function find(B, p) { await B.go({ ...where(p), frame: p.frame, km: 3, tilt: 0 }); if (p.uid === undefined) return { lat: p.lat, lon: p.lon, frame: p.frame }; const f = await B.call('home', p.uid); return { ...(f || await B.call('focus')), frame: p.frame }; }
+async function find(B, p) { await B.go({ ...where(p), frame: p.frame, km: 3, tilt: 0 }); if (/^(mouth|confluence|thin river)$/.test(p.name)) { const q = await B.page.evaluate(WATERS, p.name); if (q) return { ...q, frame: p.frame }; } if (p.uid === undefined) return { lat: p.lat, lon: p.lon, frame: p.frame }; const f = await B.call('home', p.uid); return { ...(f || await B.call('focus')), frame: p.frame }; }
 
 class Report {
   constructor(id) { this.id = id; this.worst = new Map(); this.pics = new Map(); this.n = {}; }
