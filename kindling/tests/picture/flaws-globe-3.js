@@ -46,7 +46,8 @@ async function drift(B, R, { C }) {
 /** One river is one water: along a stretch within one picture its colour is about the same, near the rim of the picture as in the middle. */
 async function water(B, R, { C }) {
   for (const site of [87]) for (const km of [6, 2.4, .8]) { const s = await plain(B, { frame: 399, site, km, hour: 11 }, { masks: ['river'] }), { W, H, a } = s.colour, m = box({ W, H, a: Float32Array.from(s.masks.river.a) }, 1).a, v = []; for (let y = 12; y < H - 12; y++) for (let x = 12; x < W - 12; x++) { const i = y * W + x; if (m[i] > 252) v.push([x, y, lum(a, i * 3)]); } if (v.length < 60) continue;
-    let worst = 0; for (const k of [0, 1]) { const l = v.slice().sort((p, q) => p[k] - q[k]), n = Math.max(20, l.length / 8 | 0), t = []; for (let i = 0; i + n <= l.length; i += n) t.push(l.slice(i, i + n).map(p => p[2]).sort((p, q) => p - q)[n >> 1]); worst = Math.max(worst, Math.max(...t) - Math.min(...t)); }
+    const wide = k => Math.max(...v.map(p => p[k])) - Math.min(...v.map(p => p[k])), ways = wide(0) > 2 * wide(1) ? [0] : wide(1) > 2 * wide(0) ? [1] : [0, 1];          // along it: across it the shallows are lighter than the deep
+    let worst = 0; for (const k of ways) { const l = v.slice().sort((p, q) => p[k] - q[k]), n = Math.max(20, l.length / 8 | 0), t = []; for (let i = 0; i + n <= l.length; i += n) t.push(l.slice(i, i + n).map(p => p[2]).sort((p, q) => p - q)[n >> 1]); worst = Math.max(worst, Math.max(...t) - Math.min(...t)); }
     R.add(C.F('one river, one water', 3, worst, 22, 'of 255', `from one end of the picture to the other the river changes by ${worst.toFixed(0)}`), `site ${site}, ${km} km`, () => [s.colour]); }
 }
 /** What the peoples' ink alone does to the picture: with it and without. */

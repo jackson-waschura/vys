@@ -168,8 +168,10 @@ export function* layTown(land, number, uid, ways) {
   const leaves = [...N.next[0].map(([n]) => n)], heads = () => N.streets.filter(s => s.at[0] === 0).map(s => { const n = s.at[min(3, s.at.length - 1)]; return atan2(N.z[n], N.x[n]); });
   if (river) { land.along(seat.reach, seat.u, C); const a = atan2(C[3] * S.Z[0] + C[4] * S.Z[1] + C[5] * S.Z[2], C[3] * S.X[0] + C[4] * S.X[1] + C[5] * S.X[2]); for (const t of [a, a + PI]) if (heads().every(h => abs(turnTo(h - t)) > .75)) yield* grow(0, t, 250, { shore: true, order: 1 }); }
   for (let n = 0, a = R() * 6.3; n < 12 && heads().length < 3; n++, a += 1.9 + R() * .4) if (S.off(cos(a) * 45, sin(a) * 45) > 24 && heads().every(h => abs(turnTo(h - a)) > .95)) yield* grow(0, a, 200, { order: 1 });
-  for (let k = 0; k < N.streets.length && N.streets.length < 60; k++) {
-    const s = N.streets[k]; if (s.order > 2) continue; let go = 0, next = s.at[0] === 0 ? 30 + R() * 12 : 34 + R() * 12, side = R() < .5 ? 1 : -1;
+  // where water and slopes left too little street for a great town, side streets are tried again, and off the side streets too
+  const metres = () => { let m = 0; for (const s of N.streets) for (let i = 1; i < s.at.length; i++) m += hypot(N.x[s.at[i]] - N.x[s.at[i - 1]], N.z[s.at[i]] - N.z[s.at[i - 1]]); return m; };
+  for (let round = 0; round < 4 && (!round || metres() < 2600); round++) for (let k = 0; k < N.streets.length && N.streets.length < 60; k++) {
+    const s = N.streets[k]; if (s.order > 2 + round) continue; let go = 0, next = s.at[0] === 0 ? 30 + R() * 12 : 34 + R() * 12, side = R() < .5 ? 1 : -1;
     for (let i = 1; i < s.at.length - 2; i++) {
       const a = s.at[i - 1], b = s.at[i], c = s.at[i + 1]; go += hypot(N.x[b] - N.x[a], N.z[b] - N.z[a]); if (go < next || N.deck[b] || N.deck[c] || !S.dry(N.x[b], N.z[b], 9) || hypot(N.x[b], N.z[b]) > 235) continue; next = go + 27 + R() * 16;
       const h = atan2(N.z[c] - N.z[a], N.x[c] - N.x[a]); for (const f of R() < .3 ? [1, -1] : [side]) yield* grow(b, h + f * (PI / 2 + (R() - .5) * .4), 55 + R() * 100, { order: s.order + 1 }); side = -side;
@@ -305,8 +307,9 @@ export function* layTown(land, number, uid, ways) {
     yield* link(pit, CAT.pit, 0, 'lane', way);
   }
   // ---- houses: round the square first, then along the streets, near before far --------------------------------------------------------------------
-  for (const l of lots) {
-    if (home >= MAX.home) break; yield; if (home === 3 && hall) home++; const isStore = store < MAX.store && home >= store * 12 + 6, r = R(), close = smooth(170, 30, l.s), gap = .7 + (1 - close) * 3.4 * R(), kind = isStore ? 'store' : r < .34 - .2 * close + home / 900 ? 'hut' : r < .80 ? 'gable' : 'hip', size = isStore ? .9 + R() * .14 : .84 + R() * .22; homesFor = isStore ? min(home - 1, store * 12 + 5) : home;
+  // where so many find no room, small ones are fitted in between at last
+  for (const tight of [0, 1, 2]) for (const l of lots) {
+    if (home >= (tight ? 150 : MAX.home)) break; yield; if (home === 3 && hall) home++; const isStore = store < MAX.store && home >= store * 12 + 6, r = R(), close = smooth(170, 30, l.s), gap = tight ? .5 : .7 + (1 - close) * 3.4 * R(), kind = isStore ? 'store' : tight ? 'hut' : r < .34 - .2 * close + home / 900 ? 'hut' : r < .80 ? 'gable' : 'hip', size = isStore ? .9 + R() * .14 : tight ? .92 - tight * .06 : .84 + R() * .22; homesFor = isStore ? min(home - 1, store * 12 + 5) : home;
     const h = stand(l, kind, size, gap, isStore ? CAT.store : CAT.home, isStore ? store : home); if (!h) continue; reach = max(reach, hypot(h.x, h.z)); if (isStore) { store++; continue; }
     far[home] = reach; gardens.push([h, home]); home++;
   }

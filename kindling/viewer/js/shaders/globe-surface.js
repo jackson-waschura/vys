@@ -238,7 +238,7 @@ void main() {
   // heights are bare and pale: the highest place in sight can be found on the map
   float summit = smoothstep(uHigh.x * .95, uHigh.y * 1.35, h + (big * .5 + mid * .25) * uHigh.x) * smoothstep(4., 40., mpp); col = mix(col, vec3(.800,.765,.735), summit * mix(.44, .20, wood) * (1. - .8 * smoothstep(.10, .45, forest)));
   // single stands of trees and tufts, before they are large enough to be drawn: a country, no carpet. At every height by the noise that is some 2 to 3 points of the picture wide: anything wider is a pattern of blots
-  if (mpp > 3. && mpp < 190.) { float o = log2(mpp / 3.), k = floor(o), L = 9.6 * exp2(k); vec3 e = vec3(dot(at, vec3(.64, .48, .6)), dot(at, vec3(-.6, .8, 0.)), dot(at, vec3(-.48, -.36, .8))); col *= 1. + mix(noise(e / L).w, noise(e / (2. * L)).w, smoothstep(.2, .8, o - k)) * .40 * smoothstep(3., 6.5, mpp) * smoothstep(190., 110., mpp) * ground; }
+  if (mpp > 3. && mpp < 190.) { float o = log2(mpp / 3.), k = floor(o), L = 9.6 * exp2(k); vec3 e = vec3(dot(at, vec3(.64, .48, .6)), dot(at, vec3(-.6, .8, 0.)), dot(at, vec3(-.48, -.36, .8))); col *= 1. + mix(noise(e / L).w, noise(e / (2. * L)).w, smoothstep(.2, .8, o - k)) * mix(.35, .42, wood) * mix(1., .75, smoothstep(45., 95., mpp)) * smoothstep(3., 6.5, mpp) * smoothstep(190., 110., mpp) * ground; }
            // from high up woodland is a quiet tint, not the loudest thing on the map
 
   // ---- standing on it: grass, bare earth, stones, the odd flower ----
