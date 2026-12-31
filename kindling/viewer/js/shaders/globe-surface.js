@@ -272,7 +272,7 @@ void main() {
   col = mix(col, white, thin * .16 * (1. - wood * .5)); col = mix(col, white, snow * (.97 - wood * mix(.32, .41, smoothstep(1., 12., mpp))));
 
   // ---- fields, streets, yards, roofs from afar: region's ground cloth
-  float cloth = 0.; { vec4 p = painted(vRel); p *= ground; cloth = p.a; if (uPaintOnly > .5) { if (p.a < .004) discard; gl_FragColor = vec4(vec3(p.a), 1.); return; } col = col * (1. - p.a) + p.rgb; }
+  float cloth = 0.; { vec4 p = painted(vRel); p *= ground; cloth = p.a; if (uPaintOnly > .5) { gl_FragColor = vec4(vec3(p.a), 1.); return; } col = col * (1. - p.a) + p.rgb; }
 
   // ---- sea and lakes, as deep as they are
   float ice = 0., foam = 0.; vec3 Gs = vec3(0.);

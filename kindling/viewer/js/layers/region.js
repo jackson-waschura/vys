@@ -161,7 +161,7 @@ export function create(ctx) {
     const X = p.X, Z = p.Z; p.no = ++laid; p.at = { dir: new THREE.Vector3(...seat.dir), X: new THREE.Vector3(...X), Z: new THREE.Vector3(...Z), up: seat.up };
     p.by = new Map(); p.flat = []; p.glow = []; p.smoke = []; let i = 0;
     for (const [k, x, z, yaw, size, height, cat, index, seed, up] of p.items) {
-      const b = BODY[k], c = cat + (LIGHT.has(k) ? .25 : 0), high = up - seat.up, row = [x, z, yaw, 0, size, height, c, index, seed, high, b[0], b[1]]; i++; let list = p.by.get(k); if (!list) p.by.set(k, list = []); list.push(row);
+      const b = BODY[k], c = cat + (LIGHT.has(k) ? .25 : hasRuin(k) ? 0 : .05), high = up - seat.up, row = [x, z, yaw, 0, size, height, c, index, seed, high, b[0], b[1]]; i++; let list = p.by.get(k); if (!list) p.by.set(k, list = []); list.push(row);
       const r = Math.max(size, .4), dx = k === 'mill' ? -3 * r : 0; if (b[1] > 0) p.flat.push([x + Math.cos(yaw) * dx, z - Math.sin(yaw) * dx, yaw, 0, b[2] * r, b[3] * r, c, index, seed, b[1] * height, b[4] < 0 ? -1 : b[4] + (b[5] ? 0 : .3), b[0] * r]); if (b[1] > 2.5 && b[5]) p.glow.push(row);
       const f = FLUE[k]; if (f && (k !== 'hut' && k !== 'gable' && k !== 'hip' || seedOf(uid, i, 9) < .42)) p.smoke.push([...row, ...f]);
     }
@@ -392,7 +392,7 @@ export function create(ctx) {
         if ((++work & 127) === 0) yield; const least = q.least[k]; if (least > top) continue; const o3 = k * 3, x = q.dir[o3], y = q.dir[o3 + 1], z = q.dir[o3 + 2], up = q.up[k], id = t.id[from ? k >> 1 : k], i = id % 32768, j = Math.floor(id / 32768) % 32768, needle = needleAt(z, up, i, j);
         if (road?.has(box(x, y, z))) continue; const big = q.size[k] ** 2 * (3 - 2 * q.size[k]), crown = 1 + (needle ? .30 * mixf(7, 18, big) : .4 * mixf(6, 16.5, big)); let off = false;
         for (const w of towns) { const dx = (x - w.dir.x) / M, dy = (y - w.dir.y) / M, dz = (z - w.dir.z) / M, a = dx * w.X.x + dy * w.X.y + dz * w.X.z, b = dx * w.Z.x + dy * w.Z.y + dz * w.Z.z, R = w.plan.reach + 8, d2 = a * a + b * b; if (d2 < R * R && (d2 < (w.radius * 1.5) ** 2 && seedOf(id, 77) > .10 + .9 * smooth(w.radius * .75, w.radius * 1.5, Math.sqrt(d2)) || clearedOf(w.plan).at(a, b, w.held, crown, w.counts[0]))) { off = true; break; } } if (off) continue;
-        const o = n++ * ROW; rows[o] = x - cx; rows[o + 1] = y - cy; rows[o + 2] = z - cz; rows[o + 3] = up; rows[o + 4] = q.size[k]; rows[o + 5] = least; rows[o + 6] = needle + 2 * edge(x, y, z, id); rows[o + 7] = from ? 1 : k / t.n;
+        const o = n++ * ROW; rows[o] = x - cx; rows[o + 1] = y - cy; rows[o + 2] = z - cz; rows[o + 3] = up; rows[o + 4] = q.size[k]; rows[o + 5] = least; rows[o + 6] = needle + 2 * edge(x, y, z, id); rows[o + 7] = from ? 1 + k / q.n : k / t.n;
       }
       if (!from) both = n;
     }
@@ -478,10 +478,10 @@ export function create(ctx) {
     wildKinds.forEach((k, i) => { k.mesh.geometry.dispose(); k.buf = k.next; bindTrees(k.mesh.geometry, k.buf, 0); k.mesh.geometry.instanceCount = n[i]; }); wild.at.copy(c); wild.n = n; wild.land = land;
   }
   function meadow(dist) {
-    const close = smooth(.42, .2, dist); if (!close || !source.now) { for (const k of wildKinds) k.mesh.visible = false; wild.job = null; return; } const moved = wild.at.distanceTo(rig.focus) / M;
+    if (dist >= .42 || !source.now) { for (const k of wildKinds) k.mesh.visible = false; wild.job = null; return; } const moved = wild.at.distanceTo(rig.focus) / M;
     if (!wild.job && !laneOf.job && (moved > 16 || wild.land !== source.now || wild.key !== clearKey)) { wild.key = clearKey; wild.job = sow(); }
     if (wild.job) { const until = performance.now() + (shot() ? 1e9 : 1.4); do if (wild.job.next().done) { wild.job = null; break; } while (performance.now() < until); }
-    wildKinds.forEach((k, i) => { k.mesh.visible = wild.n[i] > 0 && wild.land !== null; const a = wild.at; k.own.uAt.value.set(a.x - E.x, a.y - E.y, a.z - E.z); k.own.uWildAt.value.set(rig.focus.x * rig.ground - E.x, rig.focus.y * rig.ground - E.y, rig.focus.z * rig.ground - E.z, WILD * M * (.3 + .7 * close)); });
+    wildKinds.forEach((k, i) => { k.mesh.visible = wild.n[i] > 0 && wild.land !== null; const a = wild.at; k.own.uAt.value.set(a.x - E.x, a.y - E.y, a.z - E.z); k.own.uWildAt.value.set(rig.focus.x * rig.ground - E.x, rig.focus.y * rig.ground - E.y, rig.focus.z * rig.ground - E.z, WILD * M); });
   }
 
   // ---- bridges and landings: one mesh each, built when it comes near ------------------------------------------------------------------------------------

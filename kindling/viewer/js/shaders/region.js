@@ -77,9 +77,14 @@ float away(Town t, vec2 xz) { return length(t.at + (t.X * xz.x + t.Z * xz.y) * M
 const BUILD_ATTR = /* glsl */`
 in vec4 aA, aB, aC;           // x z yaw slot | size height category index | seed up foot tall (tall < 0: stretch along x)
 in vec4 aPart;`;
+/** What stands low by the water (a mill fallen in, a weir) came out of the ground at once on the way down: from some hundred metres on the ground is drawn too coarsely
+ *  for the bed of a stream, and lies up to three and a half metres above it. So these are drawn nearer to the eye by as much as that, with growing distance, and a hair more, as the river is:
+ *  that changes neither their place nor their size in the picture, only what they are hidden by. rel: from the eye. */
+const BY_WATER = /* glsl */`
+vec3 clearOfBank(vec3 rel) { float d = length(rel) / M; return rel * (1. - (min(.012 * max(d - 150., 0.), 3. + .001 * d) + .0015 * d) / max(d, 1.)); }`;
 
 export const BUILD_VERT = `#define WHITE
-${WHITE}${VMATH}${SITE_GLSL}${BUILD_ATTR}
+${WHITE}${VMATH}${SITE_GLSL}${BUILD_ATTR}${BY_WATER}
 out vec3 vRel, vN, vD, vObj; flat out vec3 vFolk; flat out vec4 vS, vT; out vec4 vP; flat out float vPart; flat out float vFade; uniform float uStand;     // uStand: metres from the eye where houses are but paint
 void main() {
   Town t = town(aA.w);
@@ -98,6 +103,7 @@ void main() {
 #ifdef RUIN
   if (st.y <= .01) { gl_Position = vec4(2., 2., 2., 1.); return; } p.y *= st.y * mix(.4, 1., vis);
 #else
+  if (fract(aB.z) > .02 && fract(aB.z) < .08) st.y = 0.;          // a weir or a heap of spoil does not fall in: it has no ruin, and water ran over a weir that was not there
   if (st.y >= .99) { gl_Position = vec4(2., 2., 2., 1.); return; } p.y *= 1. - st.y;
   // going up: walls first, then the roof settles on them
   float g = st.y > .5 ? 1. : vis; p.y *= mix(.08, 1., smoothstep(0., .8, g)); p.xz *= mix(.55, 1., smoothstep(0., .5, vis));
@@ -114,6 +120,7 @@ void main() {
 #ifndef RUIN
   vS.y = 0.;          // what still stands is no ruin yet
 #endif
+  if (int(aB.z + .1) == 2) rel = clearOfBank(rel);
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
 
@@ -359,13 +366,13 @@ void main() {
 }`;
 
 /** The water at a weir: it stands a little higher above it, runs over the edge, breaks white and carries its foam away. x across and z along the river, metres. */
-export const FALL_VERT = `${VMATH}${SITE_GLSL}
+export const FALL_VERT = `${VMATH}${SITE_GLSL}${BY_WATER}
 in vec4 aA, aB, aC; out vec3 vRel, vN; out vec2 vQ; flat out vec3 vD; flat out vec4 vI; uniform float uStand;
 float high(float z) { return z < 0. ? mix(.03, .47, smoothstep(-13., -.8, z)) - .05 * smoothstep(-.8, 0., z) : mix(.42, .05, smoothstep(0., 1.7, z)); }
 void main() {
   Town t = town(aA.w); float vis = standing(t, aB.z, aB.w, aC.x).x * t.show * (1. - smoothstep(uStand * .4, uStand * .7, away(t, aA.xy))); if (vis <= .01) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float z = position.y, half_ = aB.x * .5 - 1., x = position.x * (half_ + .5), c = cos(aA.z), s = sin(aA.z), h = high(z), e = .15; vec2 g = normalize(vec2(e * 2., high(z - e) - high(z + e)));
-  vRel = stand(t, aA.xy + vec2(c * x + s * z, -s * x + c * z), aC.y, h * vis); vRel *= 1. - .0021 - .05 * M / max(length(vRel), 4. * M);                                       // as near to the eye as the river is drawn, and a hair nearer
+  vRel = stand(t, aA.xy + vec2(c * x + s * z, -s * x + c * z), aC.y, h * vis); vRel = clearOfBank(vRel) * (1. - .0021 - .05 * M / max(length(vRel), 4. * M));                                       // as near to the eye as the river is drawn, and a hair nearer
   vN = t.Y * g.x + (t.X * s + t.Z * c) * g.y; vD = t.Y; vQ = vec2(x, z); vI = vec4(half_, vis, t.b.x, aC.x); gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * vRel, 1.);
 }`;
 export const FALL_FRAG = `precision highp float; ${NOISE_GLSL}${MATH}${LIGHT_GLSL}
@@ -395,15 +402,15 @@ export const GLOW_FRAG = `precision highp float; in vec2 vQ; in vec3 vC; void ma
 // ---- woods and wayside plants ----------------------------------------------------------------------------------------------
 // Metres from the eye. Near by a tree is a solid thing; from some hundred metres on, where nobody can tell, it is one triangle that faces the eye, with the outline, the light and the
 // colour of the solid one (CARD): so woods stand up to where a tree is a few pixels tall, also seen aslant, where paint on the ground looks like cobbles. Then its crown is painted,
-// up to where that is some two pixels wide; then the ground's own colour of woods, which has the same mean, goes on alone. Each fades by itself over 1.6 times its distance, the last
+// up to where that is some two pixels wide; then the ground's own colour of woods, which has the same mean, goes on alone. Each fades by itself over twice its distance, the last
 // of the list first, so that neither a belt nor a step is seen. The same on every phone.
-const FIRST = 4700, LAST = 2700, YOUNG_AT = 1500, FADE = 1.6, CARD = [3000, 4200], CARD_YOUNG = [1150, 1700];
+const FIRST = 3760, LAST = 2160, YOUNG_AT = 1200, FADE = 2, CARD = [3000, 4200], CARD_YOUNG = [1150, 1700];
 export const WOOD_FAR = FIRST * FADE, YOUNG_FAR = YOUNG_AT * 1.35 * FADE, SHADE_FAR = 1700, EDGE = 260, YOUNG = .7, CARD_FAR = CARD[1] * 1.12, CARD_YOUNG_FAR = CARD_YOUNG[1] * 1.12;                 // EDGE: how wide the ragged rim of a wood is whose next square is not there yet; YOUNG: young trees are solid up to that share of the distance of old ones
 const step01 = x => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
-/** Opacity of a tree, whether standing or painted: rank 0..1 in the list, 1 and more for a young one; d metres from the eye. */
+/** Opacity of a tree, whether standing or painted: rank 0..1 in the list, 1..2 for a young one; d metres from the eye. */
 /** How many metres from the eye a tree can be a solid thing at most, by its size and least forest: as `lies` in the shader, for whoever picks those that go to the graphics chip. */
 export const standsTo = (size, least, young, stand) => { const a = size * 7.13 + least * 3.7, b = (a - Math.floor(a)) * 7.7; return stand * (.8 + .4 * (b - Math.floor(b))) * (young ? YOUNG : 1) * 1.09; };
-export const seenTo = (rank, d) => { const D = rank < 1 ? FIRST + (LAST - FIRST) * rank : YOUNG_AT * 1.35; return 1 - step01((d - D) / (D * (FADE - 1))); };
+export const seenTo = (rank, d) => { const D = rank < 1 ? FIRST + (LAST - FIRST) * rank : YOUNG_AT * 1.35 * (1.25 - .25 * rank); return 1 - step01((d - D) / (D * (FADE - 1))); };
 /** How much a place is one for needle trees (half of them where this is .5): z of its direction, metres above the sea. The share of them is about smoothstep(.2, .8, this). */
 export const needles = (z, up) => Math.abs(z) * 1.25 + up / 3800 - .36;
 /** The share of a square's main trees (they are sorted by rank) that is still to be seen when the nearest of them is d metres off. */
@@ -431,8 +438,8 @@ float grown(float least, float forest) { return smoothstep(0., .035, forest - le
 /** A square of trees that has just been worked out comes in softly. */
 float come(float born) { return smoothstep(0., .9, uNow - born); }
 /** As seenTo in this file. */
-float shown(float rank, float d) { float D = rank < .9999 ? mix(${FIRST}., ${LAST}., rank) : ${f(YOUNG_AT * 1.35)}; return 1. - smoothstep(D, D * ${FADE}, d); }`;
-const TREE_ATTR = 'in vec4 aT, aU;       // offset from the anchor (unit sphere), metres above the sea | size 0..1, least forest, 1: a needle tree | solid: + 2 a young one, when it was first drawn | painted and cards: + 2 x the side (1..4) whose neighbour it waits for, rank 0..1 (1: young)\n';
+float shown(float rank, float d) { float D = rank < .9999 ? mix(${FIRST}., ${LAST}., rank) : ${f(YOUNG_AT * 1.35)} * (1.25 - .25 * rank); return 1. - smoothstep(D, D * ${f(FADE)}, d); }`;
+const TREE_ATTR = 'in vec4 aT, aU;       // offset from the anchor (unit sphere), metres above the sea | size 0..1, least forest, 1: a needle tree | solid: + 2 a young one, when it was first drawn | painted and cards: + 2 x the side (1..4) whose neighbour it waits for, rank 0..1 (1..2: young)\n';
 /** Height of a tree in metres from its size 0..1. */
 const TALL = `float tallOf(float size, float needle) { float s = size * size * (3. - 2. * size); return needle > .5 ? mix(7., 18., s) : mix(6., 16.5, s); }`;
 /** The light on a tree, solid or card, and the snow on it. up01: how high up on it; blur: how many of its 8.6 parts one pixel is. A fir carries its snow on the rims of its three tiers (as conifer() in props.js has them) and is dark under each, or a white wood is one of grey cones. */
@@ -449,14 +456,15 @@ out vec3 vRel, vN, vD, vCol; out float vY; flat out vec3 vW; flat out float vFad
 void main() {
   vec3 rel0 = uAt + aT.xyz, d = normalize(uEye + rel0); float seed = fract(aU.x * 7.13 + aU.y * 3.7), away = length(rel0 + d * (aT.w * RELIEF * M)) / M, needle = mod(aU.z, 2.);
   vec4 F1 = field(1, d), F0 = field(0, d); float vis, s, temp = mix(uTemp.x, uTemp.y, F0.r), snow = whiteAt(d, aT.w), bare = uWild > .5 ? 0. : bareOf(seed, needle, temp);
-  if (uWild > .5) { vFade = 1. - smoothstep(.72, 1., length(rel0 + d * (aT.w * RELIEF * M) - uWildAt.xyz) / uWildAt.w); vis = step(aU.y, (.25 + .55 * F0.a * smoothstep(-6., 6., temp)) * (1. - .92 * snowShare(snow))) * smoothstep(0., .4, vFade); s = .55 + .75 * aU.x; vFade = step(.01, vis); s *= vis; }
+  if (uWild > .5) { vFade = (1. - smoothstep(.6, 1., length(rel0 + d * (aT.w * RELIEF * M) - uWildAt.xyz) / uWildAt.w)) * (1. - smoothstep(140., 310., away));          // each stone grows by itself, slowly, as the eye comes: once the circle they stand in grew instead, and passed over a stone in one step
+    vis = step(aU.y, (.25 + .55 * F0.a * smoothstep(-6., 6., temp)) * (1. - .92 * snowShare(snow))) * vFade; s = .55 + .75 * aU.x; vFade = step(.01, vis); s *= vis; }
   else { vis = grown(aU.y, F1.r); vFade = come(aU.w); { float e = lies(fract(seed * 7.7), step(1.5, aU.z)); vFade *= 1. - smoothstep(e * .97, e, away); } s = tallOf(aU.x, needle) / uTall * mix(.35, 1., vis); { float D = length(rel0 + d * (aT.w * RELIEF + s * uTall * .6) * M) / M, broad = s * 2.9 / D * projectionMatrix[0][0];
     vFade *= smoothstep(9., 17., D) * (1. - smoothstep(.33, .39, broad) * smoothstep(.95, .60, D * M / length(uLook.xyz))); } }          // one that stands about the eye makes way, and so does one that hides what is looked at behind a crown as wide as two fifths of the picture
   bool bough = aPart.x > 9.5 && aPart.x < 10.5 && aPart.y > 90.;          // those are inside the crown while it has leaves
   if (vis <= .01 || vFade <= 0. || bough && bare < .02) { gl_Position = vec4(2., 2., 2., 1.); return; }
   float gone = !bough && aPart.x > 8.5 && aPart.x < 9.5 ? bare : 0.; if (gone > .75) { gl_Position = vec4(2., 2., 2., 1.); return; }          // its boughs are drawn one by one (boughs() in props.js) and the crown dwindles among them as the leaves fall; the cards farther off are pictures of the same
   float yaw = seed * 6.2832, c = cos(yaw), n = sin(yaw), leaf = step(8.5, aPart.x) * step(aPart.x, 9.5); vec3 p = position, nn = normal; float wide = mix(.86, 1.16, fract(seed * 5.3));
-  if (aTo.w > 1.5) { float k = smoothstep(uThin.x * .66, uThin.x * .95, away); p = mix(p, aTo.xyz, k); if (needle < .5) nn = normalize(mix(nn, normalize(aTo.xyz - vec3(0., 3.6, 0.)), k)); }          // a finer crown grows out of the plainer one
+  float high = p.y; if (aTo.w > 1.5) { float k = smoothstep(uThin.x * .40, uThin.x * .95, away); p = mix(p, aTo.xyz, k); high = p.y; if (needle < .5 && aTo.w < 2.5) nn = normalize(mix(nn, normalize(aTo.xyz - vec3(0., 3.6, 0.)), k)); }          // a finer crown grows out of the plainer one
   p = mix(p, vec3(0., 4.6, 0.), gone); p.xz *= wide; vFade *= 1. - smoothstep(.35, .75, gone);
   p.xz += vec2(sin(uTime * 1.1 + seed * 40.), cos(uTime * .9 + seed * 30.)) * p.y * p.y * .0032;
   p.xz = mat2(c, -n, n, c) * p.xz; nn.xz = mat2(c, -n, n, c) * nn.xz;
@@ -465,7 +473,7 @@ void main() {
   if (bough) { vec3 along = X * nn.x + d * nn.y * .9 + Z * nn.z, side = normalize(cross(along, rel) + 1e-9); float w = aPart.w * s, px = away * uPxM * M * .6; rel += side * aPart.z * max(w, px) * M; vFade *= sat(w / px * 1.3); }
   if (uWild > .5) col = mix(mix(vec3(.80,.68,.42), vec3(.56,.62,.34), smoothstep(.15, .5, F0.a)), vec3(.62,.54,.42), smoothstep(6., -4., temp));
   if (leaf < .5) col = aPart.x < 4. ? vec3(.62,.58,.55) : mix(vec3(.40,.32,.26), TWIG, bough ? .6 : 0.);
-  vRel = rel; vN = X * nn.x + d * nn.y + Z * nn.z; vD = d; vCol = col; vY = position.y / uTall; vW = vec3(snow, seed, mix(mix(.74, .35, bare), .9, needle));          // snow slips off bare twigs
+  vRel = rel; vN = X * nn.x + d * nn.y + Z * nn.z; vD = d; vCol = col; vY = high / uTall; vW = vec3(snow, seed, mix(mix(.74, .35, bare), .9, needle));          // snow slips off bare twigs
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
 export const TREE_FRAG = `precision highp float; ${MATH}${LIGHT_GLSL}${FADE_GLSL}${TREE_LIGHT}
@@ -481,7 +489,7 @@ out vec2 vQ; out vec3 vRel; flat out vec3 vD, vCol, vR, vV, vK; flat out vec4 vW
 void main() {
   gl_Position = vec4(2., 2., 2., 1.); vec3 rel0 = uAt + aT.xyz, d = normalize(uEye + rel0), root = rel0 + d * (aT.w * RELIEF * M); float dist = length(root), away = dist / M, young = step(.9999, aU.w), seed = fract(aU.x * 7.13 + aU.y * 3.7), own = fract(seed * 7.7), e = lies(own, young), g = ends(own, young);
   if (away < e * .93 || away > g * 1.12) return; vec4 F1 = field(1, d); float vis = grown(aU.y, F1.r); if (vis <= .01) return;
-  vFade = shown(aU.w, away) * come(aU.z < 1.5 ? uBorn : max(uBorn, uSide[int(aU.z * .5 + .01) - 1])) * smoothstep(e * .93, e * .97, away) * (1. - smoothstep(g * .92, g * 1.12, away)); if (vFade <= .003) return;
+  vFade = shown(aU.w, away) * come(aU.z < 1.5 ? uBorn : max(uBorn, uSide[int(aU.z * .5 + .01) - 1])) * smoothstep(e * .93, e * .97, away) * (1. - smoothstep(g * .82, g * 1.12, away)); if (vFade <= .003) return;
   vec4 F0 = field(0, d); float needle = mod(aU.z, 2.), temp = mix(uTemp.x, uTemp.y, F0.r), s = tallOf(aU.x, needle) / mix(${f(BROAD)}, ${f(FIR)}, needle) * mix(.35, 1., vis), wide = mix(.86, 1.16, fract(seed * 5.3)), px = away * uPxM * M / s, bare = bareOf(seed, needle, temp);
   // the frame of the picture: the nearest of the directions it was drawn from, as the solid one is turned (TREE_VERT)
   vec3 V = -root / dist, X = normalize(abs(d.z) < .99 ? vec3(-d.y, d.x, 0.) : vec3(0., -d.z, d.y)), Z = cross(X, d); float se = sat(dot(V, d)), ce = sqrt(1. - se * se), yaw = seed * 6.2832, c = cos(yaw), n = sin(yaw); vec2 h = vec2(dot(V, X), dot(V, Z)); h = dot(h, h) > 1e-6 ? normalize(h) : vec2(1., 0.);
@@ -489,7 +497,7 @@ void main() {
   vec3 U = d * ce - (X * h.x + Z * h.y) * se; U = normalize(U - V * dot(U, V)); vec3 R = cross(U, V);
   float rise = asin(se) * ${f((RISES - 1) * 2 / Math.PI)}; int r = min(int(rise), ${RISES - 2}), o = needle > .5 ? ${RISES} : 0; vec4 b0 = uCardBox[o + r], b1 = uCardBox[o + r + 1]; vec2 box = mix(b0.xy, b1.xy, rise - float(r)) * mix(1., wide, se * se); float w = needle > .5 ? uCardWide.y : uCardWide.x;
   int k = int(position.x + .5); float tip = abs(b0.w); vec2 p = k == 2 ? vec2(0., tip + .02) : vec2(k == 0 ? -b0.z : b0.z, -.02); if (b0.w < 0.) p.y = 1. - p.y;
-  vec3 at = root + (R * (p.x * w * wide) + U * mix(box.x, box.y, p.y)) * (s * M); at *= 1. - w * s * ce * M / dist;          // a little nearer to the eye, that its lower rim is not in the ground
+  vec3 at = root + (R * (p.x * w * wide) + U * mix(box.x, box.y, p.y)) * (s * M); at *= 1. - (w * ce + .7 * mix(${f(BROAD)}, ${f(FIR)}, needle) * se) * s * M / dist;          // nearer to the eye, as its crown is: or its lower rim is in the ground and, seen from above, all of it lies at the height of its foot, where the coarser ground by a stream covered it
   vQ = p; vRel = at; vD = d; vR = R; vV = V; vCol = leafOf(seed, needle, d.z, F0, F1); vW = vec4(whiteAt(d, aT.w), seed, needle, bare); vBlur = px * mix(1., 1.8, se);
   vK = vec3(turn, rise, clamp(log2(px * min(uCardTile.y * .9 / (box.y - box.x), uCardTile.x * .44 / (w * wide))) - .2, 0., 3.7));
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * at, 1.);
@@ -514,7 +522,7 @@ void main() {
   vec3 rel0 = uAt + aT.xyz, d = normalize(uEye + rel0); vec4 F1 = field(1, d), F0 = field(0, d); float seed = fract(aU.x * 7.13 + aU.y * 3.7), away = length(rel0 + d * (aT.w * RELIEF * M)) / M, needle = mod(aU.z, 2.), vis = grown(aU.y, F1.r), a = shown(aU.w, away) * come(aU.z < 1.5 ? uBorn : max(uBorn, uSide[int(aU.z * .5 + .01) - 1]));
   if (uOnly > -.5 && abs(uOnly - 3.) > .1) vis = 0.;
 #ifdef CROWN
-  { float e = ends(fract(seed * 7.7), step(.9999, aU.w)); a *= smoothstep(e * .80, e * .96, away) * mix(1., .55, bareOf(seed, needle, mix(uTemp.x, uTemp.y, F0.r))); }          // it goes slowly from under the tree that stands on it
+  { float e = ends(fract(seed * 7.7), step(.9999, aU.w)); a *= smoothstep(e * .70, e * .86, away) * mix(1., .55, bareOf(seed, needle, mix(uTemp.x, uTemp.y, F0.r))); }          // it goes slowly from under the tree that stands on it
 #else
   if (uOnly > -.5) vis = 0.; a *= mix(1., .5, bareOf(seed, needle, mix(uTemp.x, uTemp.y, F0.r))); if (aU.w > .9999) a *= 1. - smoothstep(${f(SHADE_FAR * .6)}, ${f(SHADE_FAR)}, away);          // the shadow of a young tree is soon too small
 #endif

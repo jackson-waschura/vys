@@ -245,7 +245,8 @@ const plainOf = s => { const g = s.build(), o = new THREE.BufferGeometry(); for 
 /** far: true for the plain version, for things a few pixels tall. */
 export function shape(name, far = false) { const s = new Shape(), make = far && LOW[name] || MAKE[name]; make(s); return s.build(); }
 /** Lets a finer crown grow out of the coarser one, so that it is never exchanged at once: aTo is where each corner of its leaves lies on the coarser crown, seen from
- *  the middle; the fourth number is 2 for those and 1 for what stays as it is. */
+ *  the middle; the fourth number is 2 for those and 1 for what stays as it is. The corners of the two do not meet: tips of the coarser crown, up to two metres of them, would go at once. So
+ *  where they do not, the finer tree carries the coarser crown too (3), which dwindles inside its own while that grows: at the exchange both are the same to the eye. */
 export function growFrom(fine, coarse) {
   const leaves = g => { const p = g.attributes.position.array, a = g.attributes.aPart.array, out = []; for (let i = 0; i < p.length / 3; i += 3) if (a[i * 4] > 8.5 && a[i * 4] < 9.5) out.push(Array.from(p.subarray(i * 3, i * 3 + 9))); return out; };
   const T = coarse ? leaves(coarse) : [], p = fine.attributes.position.array, a = fine.attributes.aPart.array, n = p.length / 3, to = new Float32Array(n * 4), mid = 3.9, seen = new Map();
@@ -260,7 +261,13 @@ export function growFrom(fine, coarse) {
       let best = 1e9, at = null; for (const t of T) for (let k = 0; k < 9; k += 3) { const r = Math.hypot(t[k] - x, t[k + 1] - y, t[k + 2] - z); if (r < best) { best = r; at = t.slice(k, k + 3); } } if (at) { const r = Math.hypot(at[0], at[2]), w = Math.hypot(x, z) || 1, m = Math.min(1, r * .9 / w); to[i * 4] = x * m; to[i * 4 + 1] = at[1]; to[i * 4 + 2] = z * m; } continue; }
     seen.set(key, far); to[i * 4] = d[0] * far; to[i * 4 + 1] = mid + d[1] * far; to[i * 4 + 2] = d[2] * far;
   }
-  fine.setAttribute('aTo', new THREE.BufferAttribute(to, 4)); return fine;
+  const near = t => { let r = 9; for (let i = 0; i < n; i++) if (to[i * 4 + 3] > 1.5) r = Math.min(r, Math.hypot(to[i * 4] - t[0], to[i * 4 + 1] - t[1], to[i * 4 + 2] - t[2])); return r; };
+  if (!T.some(t => [0, 3, 6].some(k => near(t.slice(k, k + 3)) > .05))) { fine.setAttribute('aTo', new THREE.BufferAttribute(to, 4)); return fine; }
+  const own = coarse.attributes, L = []; for (let i = 0; i < own.position.count; i++) if (own.aPart.array[i * 4] > 8.5 && own.aPart.array[i * 4] < 9.5) L.push(i);
+  for (let i = 0; i < n; i++) if (to[i * 4 + 3] > 1.5) { to[i * 4] *= .96; to[i * 4 + 1] = mid + (to[i * 4 + 1] - mid) * .96; to[i * 4 + 2] *= .96; }          // just inside it
+  const join = (a, b, k) => { const o = new Float32Array(a.length + L.length * k); o.set(a); o.set(b, a.length); return new THREE.BufferAttribute(o, k); }, P = own.position.array, take = (from, k) => L.flatMap(i => Array.from(from.subarray(i * k, i * k + k)));
+  fine.setAttribute('aTo', join(to, L.flatMap(i => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2], 3]), 4)); fine.setAttribute('position', join(p, L.flatMap(i => [P[i * 3] * .5, mid + (P[i * 3 + 1] - mid) * .5, P[i * 3 + 2] * .5]), 3));
+  fine.setAttribute('normal', join(fine.attributes.normal.array, take(own.normal.array, 3), 3)); fine.setAttribute('aPart', join(a, take(own.aPart.array, 4), 4)); return fine;
 }
 /** What is left of a building that has come down: walls broken off at odd heights with the open sky between them, rubble in the middle, and the roof in pieces, lying where it slid.
  *  Each stays on the ground its house had. Kinds that have none here are simply gone. */
