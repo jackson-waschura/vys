@@ -415,7 +415,7 @@ void main() {
 export const WATER_VERT = `${ROW}
 in vec2 aSeg;                       // position x: which end, y: side; aSeg: number of the first point, row of its square
 uniform highp sampler2DArray uRiver; uniform vec3 uEyeHi, uEyeLo; uniform float uPx, uDpr;
-out vec3 vRel; out vec4 vRun; out vec4 vWide; out vec2 vMeet; flat out float vId;
+out vec3 vRel; out vec4 vRun; out vec4 vWide; out vec2 vMeet; out vec2 vSides; flat out float vId;
 void main() {
   int i = int(aSeg.x + .5) + int(position.x + .5), row = int(aSeg.y + .5); ivec3 at = ivec3((i & 511) * 4, 0, i >> 9); vec4 a = texelFetch(uRiver, at, 0), b = texelFetch(uRiver, at + ivec3(1, 0, 0), 0), c = texelFetch(uRiver, at + ivec3(2, 0, 0), 0), e = texelFetch(uRiver, at + ivec3(3, 0, 0), 0);
   vec4 when = info(row, 2); bool lent = when.z < 0.; vec3 rel = info(row, lent ? 1 : 0).xyz + a.xyz, d = normalize(uEyeHi + (uEyeLo + rel)); float k = lent || when.w < 0. ? 0. : turning(when, length(rel));
@@ -426,7 +426,7 @@ void main() {
   float seen = max(half_, mix(.62, .90, ink) * mix(.45, 1., grow) * mpp), strength = max(ink * .94 * grow, smoothstep(.45, 1., half_ / mpp) * born) * mix(1., smoothstep(.03, .16, dot(V, d)), smoothstep(150000., 400000., dist * ${f(1 / M)})), bank = min(half_ * .30 + .8, 5.) * smoothstep(1.2, .3, mpp), wide = seen + .7 * mpp + bank;
   // a river at the very rim of the planet goes: drawn a little nearer than the ground, one behind the horizon would show over it
   rel += b.xyz * (position.y * wide * ${f(M)}); rel -= rel / dist * min(dist * .0015 + ${f(.04 * M)}, dist * .02);
-  vRel = rel; vRun = vec4(b.w, position.y * wide, half_, c.y); vWide = vec4(seen, mpp, strength * mod(info(row, 5).w, 2.), bank); vMeet = vec2(e.y + e.z * position.y * wide, c.z); vId = mod(c.w, 97.) + (info(row, 5).w >= 2. ? 97. * float(row + 1) : 0.);          // and the row of its square, where sea or a lake is near
+  vRel = rel; vRun = vec4(b.w, position.y * wide, half_, 1.); vSides = vec2(floor(c.y) / 255., fract(c.y) / .99); vWide = vec4(seen, mpp, strength * mod(info(row, 5).w, 2.), bank); vMeet = vec2(e.y + e.z * position.y * wide, c.z); vId = mod(c.w, 97.) + (info(row, 5).w >= 2. ? 97. * float(row + 1) : 0.);          // and the row of its square, where sea or a lake is near
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;
 export const WATER_FRAG = `${ROW}
@@ -442,7 +442,7 @@ uniform sampler2D uWave; ${TANGENT_GLSL}
 /** The waves of the sea as the ground has them (fine and swell there), for the last of a river. xyz: height and slope. */
 vec3 tide(vec2 move, float a, float b, float n, float px, float mean) { float l = length(vec2(a, b)); mat2 m = mat2(a, -b, b, a) / n; vec3 q = textureLod(uWave, m * (faceAB * ${f(2 ** 18)} + move), log2(px * ${f(1 / METRE)} * l / n * 512.) - .25).rgb; return vec3(q.r - mean, (q.gb - .5) * mat2(a, -b, b, a) / l); }
 vec3 tides(vec2 move, float a, float b, float n, float by, float px, float mean) { float k = smoothstep(-.22, .22, by); return mix(tide(move, a, b, n, px, mean), tide(move + 977., a * .77 + b * .42, b * .77 - a * .42, n * 1.13, px, mean), k) / sqrt(k * k + (1. - k) * (1. - k)); }
-in vec3 vRel; in vec4 vRun; in vec4 vWide; in vec2 vMeet; flat in float vId; uniform int uMask; uniform vec2 uTemp;          // vMeet: half widths from the middle of the greater river that it runs into; metres to the sea
+in vec3 vRel; in vec4 vRun; in vec4 vWide; in vec2 vMeet; in vec2 vSides; flat in float vId; uniform int uMask; uniform vec2 uTemp;          // vMeet: half widths from the middle of the greater river that it runs into; metres to the sea
 void main() {
   float x = abs(vRun.y), seen = vWide.x, mpp = vWide.y, a = sat((seen - x) / mpp + .5), wide = smoothstep(.8, .2, mpp / vRun.z), half_ = vRun.z, e = abs(vMeet.x);     // wide: is there room for more than a line?
   // out in the sea its water thins out and is the sea's
@@ -450,6 +450,8 @@ void main() {
   if (vId > 96.5) { vec2 s = shoreAt(d, int(vId / 97.) - 1, dist); float w = max(length(vec2(dFdx(s.x), dFdy(s.x))), 1e-4), land = max(sat(.5 - s.x / w), smoothstep(past * .1, past * .4, vMeet.y) * step(vMeet.y, 5e4)); deep = (exp(s.y) - 1.) * 2. * sat(s.x * .8);
     open = land + (1. - land) * smoothstep(1., .1, length(vec2(min(vMeet.y, 0.) / past, x / seen))) * step(vMeet.y, 5e4) * wide; }          // over the sea its water thins out like smoke
   else if (vMeet.y < 0.) open = 0.;
+  // and further up, where the sea stands beside it between the opening banks (Land.firth): there its edge was a ruled line in the bay. vSides: how open, on the one side and the other
+  open = min(open, mix(1., smoothstep(1., .1, x / seen), mix(vSides.x, vSides.y, smoothstep(-.3, .3, vRun.y / seen)) * smoothstep(half_ * 12., half_ * 8., vMeet.y) * wide));
   float cover = a * vWide.z * vRun.w * open;
   // over the greater river it runs into the two are one water: as deep, here, as the deeper of the two
   float q = sat(1. - x * x / (half_ * half_)), q2 = sat(1. - e * e), big = smoothstep(.40, .12, length(vec2(dFdx(vMeet.x), dFdy(vMeet.x)))) * step(e, 8.), within = smoothstep(1.02, .90, e) * big; q = max(q, q2 * big); cover *= mix(1., smoothstep(.62, .97, e), big);

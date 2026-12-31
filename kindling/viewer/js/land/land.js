@@ -10,6 +10,8 @@ import { noise, clamp, smooth, hash } from './noise.js';
 
 const R_M = RADIUS_KM * 1000, KEEP = 3000, PAD = 900, FAR = 800;      // PAD: how far a place for a town without a river levels the hills around it; FAR: spacing in metres from which rivers no longer shape the ground
 const STRAY = 17;                                                      // metres that a river leans to one side and the other within some 600 m
+const SHORE = 2;                                                       // `only` of look: nothing but `coast`, without a look at any river's bed
+const KNOTS = 15, FIRTH = 7 + KNOTS * 4;                                // of the course round a mouth, and numbers kept of each (see firths)
 const BENDS = 1.05;                                                    // by how much of a turn chance moves the bends of a river
 const lie4 = new Float64Array(4), s4 = new Float64Array(6), v3 = new Float64Array(3), P = new Float64Array(12), FC = { r: -1, j: 0, u: 0, d: 0, half: 0, level: 0, tx: 0, ty: 0, tz: 0 };
 /** Level between two points of a course, t = 0..1, with the slopes a and b there: smooth, and never uphill. */
@@ -26,8 +28,8 @@ export class Land {
   constructor(grid, land, built = null) {
     this.grid = grid; this.key = land.key; const S = this.shape = built?.shape || buildShape(grid, land.z || land.height); this.rivers = built?.rivers || buildRivers(grid, S, land.z || land.height, land.down);
     this.fine = new Map(); this.window = null; this.waterNear = newWater();
-    if (built) return; const R = this.rivers, sp = R.spot, on = R.spotOn; for (let i = 0; i < sp.length; i += 3) if (on[i] >= 0) this.place(i);
-    R.lakeNear = around(grid, R.centre, R.lakes, 5, i => R.lakes[i + 3] * 2.6); R.near = { start: new Int32Array(R.start.length), list: new Int32Array(0) }; this.mouths(); this.dry();
+    if (built) return; const R = this.rivers, sp = R.spot, on = R.spotOn; R.brink = new Float64Array(R.n * 2); for (let i = 0; i < sp.length; i += 3) if (on[i] >= 0) this.place(i);
+    R.lakeNear = around(grid, R.centre, R.lakes, 5, i => R.lakes[i + 3] * 2.6); R.near = { start: new Int32Array(R.start.length), list: new Int32Array(0) }; R.firths = new Float64Array(0); R.firthNear = R.near; this.mouths(); this.firths(); this.dry();
     // places without a river: the hills are levelled there to the height the middle of the place has anyway
     const up = R.padUp = new Float64Array(sp.length / 3); for (let i = 0; i < sp.length; i += 3) if (on[i] < 0 && (sp[i] || sp[i + 1] || sp[i + 2])) up[i / 3] = Math.max(1.5, this.look(sp[i], sp[i + 1], sp[i + 2], 30, null)); R.near = around(grid, R.centre, sp, 3, i => on[i] < 0 ? PAD * METRE : 0); delete R.centre; delete R.risk; delete R.wide; delete R.pool;
   }
@@ -43,9 +45,34 @@ export class Land {
     }
   }
   /** Where the sea begins, for every last reach: up to there its line is drawn. */
-  mouths() { const R = this.rivers, e = {}; for (let r = 0; r < R.n; r++) if (R.end[r] === 2) for (let k = 1; k <= M; k++) { const o = (r * PER + k + 1) * 3, x = R.pts[o], y = R.pts[o + 1], z = R.pts[o + 2]; if (k < M && (lie(this.shape, cellAt(this.grid, x, y, z), x, y, z, 0, L4), L4[0] > .25)) continue; /* well inland, no need to look closely */ this.along(r, k, Q8); this.look(Q8[0], Q8[1], Q8[2], 0, null, e); if (e.coast < 0 || k === M) { R.mouth[r] = k; break; } } this.fine.clear(); }
+  mouths() { const R = this.rivers, e = {}; for (let r = 0; r < R.n; r++) if (R.end[r] === 2) for (let k = 1; k <= M; k++) { const o = (r * PER + k + 1) * 3, x = R.pts[o], y = R.pts[o + 1], z = R.pts[o + 2]; if (k < M && (lie(this.shape, cellAt(this.grid, x, y, z), x, y, z, 0, L4), L4[0] > .25)) continue; /* well inland, no need to look closely */ this.along(r, k, Q8); this.look(Q8[0], Q8[1], Q8[2], 0, null, e, SHORE); if (e.coast < 0 || k === M) { R.mouth[r] = k; break; } } this.fine.clear(); }
+  /** What `firth` needs to know of every mouth. All in metres from the point where the river comes to the shore: x y z of that point, how far it is felt, how wide its banks open on the one side and on the other,
+   *  by how much `coast` grows in a metre there, then the course round it: x y z and half width of KNOTS points.
+   *  brink: for every reach from where (u) and over how much of it (in u) its water comes down to the sea, 0 for one that lies there anyway. */
+  firths() {
+    const R = this.rivers, S = this.shape, all = [], e = {}; let plain = true; const at = (x, y, z, scale) => { const l = 1 / Math.sqrt(x * x + y * y + z * z); if (plain) { lie(S, cellAt(this.grid, x * l, y * l, z * l), x * l, y * l, z * l, scale, L4); return L4[0]; } this.look(x * l, y * l, z * l, scale, null, e, SHORE); return e.coast; }, by = (r, u) => { this.along(r, u, Q8); return at(Q8[0], Q8[1], Q8[2], 0); };
+    for (let r = 0; r < R.n; r++) {
+      if (R.end[r] !== 2) continue; let b = 0; for (plain = true; ;) { let a = R.mouth[r] - 1; b = R.mouth[r]; for (let k = 0; k < 9; k++) { const c = (a + b) / 2; if (by(r, c) < 0) b = c; else a = c; } if (!plain) break; const L = by(r, b); plain = false; if (L < 0 && by(r, b) === L) { plain = true; break; } }          // the bare shore will do, unless another river holds the land up here: `solid` in look
+      this.along(r, b, Q8); const x = Q8[0], y = Q8[1], z = Q8[2], half = Q8[7], id = R.cellOf[r], high = Q8[6];
+      const one = half * (3.4 + 3 * hash(id, 1, 57)), two = half * (3.4 + 3 * hash(id, 2, 57)), k = Math.max(one, two), far = k * 1.9 + half; if (high > .02) { R.brink[r * 2] = b - k * .6 / R.len[r] * M; R.brink[r * 2 + 1] = clamp(high * 16, 40, 1500) / R.len[r] * M; }          // the course knows the shore to some hundred metres only: here its water would still hang above the sea
+      const d = Math.max(k * .6, 15) * METRE, tx = Q8[3], ty = Q8[4], tz = Q8[5], nx = y * tz - z * ty, ny = z * tx - x * tz, nz = x * ty - y * tx;
+      const up = [-1, 0, 1].map(e => at(x - (tx - nx * e) * d, y - (ty - ny * e) * d, z - (tz - nz * e) * d, k)), g1 = up[1] - at(x + tx * d, y + ty * d, z + tz * d, k), g2 = up[2] - up[0], rise = clamp(Math.max(Math.sqrt(g1 * g1 + g2 * g2) / 2, up[0] * .8, up[1], up[2] * .8) / d / R_M, 1 / S.cellM, 12 / S.cellM);          // the steepest of what is seen from here: the land may rise at once and then lie flat
+      const o = all.length; all.push(x, y, z, far, one, two, rise); for (let i = 0; i < KNOTS; i++) { this.along(r, clamp(b + (.4 - i / (KNOTS - 1)) * 2 * far / R.len[r] * M, 0, M), Q8); all.push((Q8[0] - x) * R_M, (Q8[1] - y) * R_M, (Q8[2] - z) * R_M, Q8[7]); }
+    }
+    R.firths = Float64Array.from(all); R.firthNear = around(this.grid, R.centre, R.firths, FIRTH, i => R.firths[i + 3] * METRE);
+    for (let r = 0; r < R.n; r++) if (R.end[r] === 2) while (R.mouth[r] > 1) { this.along(r, R.mouth[r] - 1, Q8); this.look(Q8[0], Q8[1], Q8[2], 0, null, e, SHORE); if (e.coast >= 0) break; R.mouth[r]--; } this.fine.clear();
+  }
+  /** The shore round the mouths of rivers. A river of some width that simply runs into the sea has banks cut off with a ruler and square corners. So near a mouth sea and river are one water: the shore bends into
+   *  the bank, in a curve that leaves the one and comes to the other without a corner, whatever the angle between them; the two sides open differently far. Only `coast` is changed, so all that asks the land sees the same.
+   *  L: the coast here; i: the mouth. -> the coast with it. */
+  firth(i, x, y, z, L, scale) {
+    const F = this.rivers.firths, X = (x - F[i]) * R_M, Y = (y - F[i + 1]) * R_M, Z = (z - F[i + 2]) * R_M, far = F[i + 3], r2 = X * X + Y * Y + Z * Z; if (r2 >= far * far) return L; const one = F[i + 4], two = F[i + 5], rise = F[i + 6], most = one > two ? one : two, a = L / rise; if (a > most * 2.5 || a < -most) return L;
+    let best = 1e18, side = 0, half = 0; for (let k = 0, o = i + 7; k < KNOTS - 1; k++, o += 4) { const px = X - F[o], py = Y - F[o + 1], pz = Z - F[o + 2], bx = F[o + 4] - F[o], by = F[o + 5] - F[o + 1], bz = F[o + 6] - F[o + 2], l2 = bx * bx + by * by + bz * bz; if (!(l2 > 0)) continue; let t = (px * bx + py * by + pz * bz) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t; const cx = px - bx * t, cy = py - by * t, cz = pz - bz * t, d = cx * cx + cy * cy + cz * cz; if (d < best) { best = d; half = F[o + 3] + (F[o + 7] - F[o + 3]) * t; side = (x * (by * cz - bz * cy) + y * (bz * cx - bx * cz) + z * (bx * cy - by * cx)) / Math.sqrt(l2); } }
+    const k = one + (two - one) * smooth(-half, half, side), b = Math.abs(Math.sqrt(best) - half), gap = 1 - Math.abs(a - b) / k; if (b >= a && gap <= 0) return L;
+    const both = (a < b ? a : b) - (gap > 0 ? gap * gap * k * .25 : 0); return L - (a - both) * rise * smooth(k * 2.5, k, a) * smooth(far, far * .55, Math.sqrt(r2)) * (scale > 0 ? smooth(.5, 1.5, k / scale) : 1);
+  }
   /** The land without its rivers, lakes and places, in a quarter of the time: seen from orbit (points FAR metres apart or more) its heights are already the right ones. */
-  static bare(grid, land) { const n = 6 * (grid.n * PATCH) ** 2 + 1, none = () => ({ start: new Int32Array(n), list: new Int32Array(0) }), o = new Float64Array(0); return new Land(grid, land, { shape: buildShape(grid, land.z || land.height), rivers: { n: 0, ...none(), near: none(), lakeNear: none(), lakes: o, spot: o, spotOn: o, half: o, mouth: o } }); }
+  static bare(grid, land) { const n = 6 * (grid.n * PATCH) ** 2 + 1, none = () => ({ start: new Int32Array(n), list: new Int32Array(0) }), o = new Float64Array(0); return new Land(grid, land, { shape: buildShape(grid, land.z || land.height), rivers: { n: 0, ...none(), near: none(), lakeNear: none(), firthNear: none(), firths: o, lakes: o, spot: o, spotOn: o, half: o, mouth: o } }); }
   /** Everything worked out, to hand to another thread; Land.from(grid, pack) is quick. */
   pack() { return { key: this.key, shape: this.shape, rivers: this.rivers }; }
   static from(grid, p) { return new Land(grid, p, p); }
@@ -64,7 +91,7 @@ export class Land {
     x += (y * tz - z * ty) * side + tx * slip; const y0 = y, z0 = z; y += (z * tx - (x - (y0 * tz - z0 * ty) * side - tx * slip) * tz) * side + ty * slip; z += ((x - (y0 * tz - z0 * ty) * side - tx * slip) * ty - y0 * tx) * side + tz * slip;
     // a side stream turns into the line of the river it joins over its last few widths
     if (R.end[r] === 1) { const rest = (1 - s) * len, b2 = R.half[R.next[r] * (M + 1) + R.join[r]], L = 40 + b2 * 5 + R.half[r * (M + 1) + M] * 10; if (rest < L) { const q = 1 - rest / L, k2 = q * q * (3 - 2 * q); this.back(R.next[r], R.join[r], rest, P, scale); const x1 = P[0], y1 = P[1], z1 = P[2]; x += (x1 - x) * k2; y += (y1 - y) * k2; z += (z1 - z) * k2; } }
-    l = 1 / Math.sqrt(x * x + y * y + z * z); out[0] = x * l; out[1] = y * l; out[2] = z * l; out[3] = tx; out[4] = ty; out[5] = tz; out[6] = fallTo(R.level[j], R.level[j + 1], R.fall[j * 2 + 1], R.fall[j * 2 + 2], t); out[7] = R.half[j] + (R.half[j + 1] - R.half[j]) * t; return out;
+    l = 1 / Math.sqrt(x * x + y * y + z * z); out[0] = x * l; out[1] = y * l; out[2] = z * l; out[3] = tx; out[4] = ty; out[5] = tz; let lv = fallTo(R.level[j], R.level[j + 1], R.fall[j * 2 + 1], R.fall[j * 2 + 2], t); if (R.brink[r * 2 + 1] > 0) { const x = (R.brink[r * 2] - u) / R.brink[r * 2 + 1]; if (x < 1) lv *= x > 0 ? x * (2 - x) : 0; } out[6] = lv; out[7] = R.half[j] + (R.half[j + 1] - R.half[j]) * t; return out;
   }
   /** Where in its swinging the river is at u, in turns times 2 pi. Every half turn is moved by chance, so one bend is three times as long as the next. */
   phase(r, u) {
@@ -144,6 +171,7 @@ export class Land {
       for (let i = p0; i < p1; i++) { const j = Q.list[i], dx = R.spot[j] - x, dy = R.spot[j + 1] - y, dz = R.spot[j + 2] - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz) * R_M; if (d < PAD) { const st = 1 - smooth(110, 300, d); if (st > flat) flat = st; } }          // (of the grain of the ground alone)
       if (L < .5 && solid > 0) L += (.5 - L) * solid * (1 - away);
     }
+    for (let i = R.firthNear.start[patch], e = R.firthNear.start[patch + 1]; i < e; i++) L = this.firth(R.firthNear.list[i], x, y, z, L, scale);
     // ---- lakes: their shores rise and fall as a river's do
     let kind = L > 0 ? '' : 'sea', lakeBank = 1e9, lakeLevel = 0, deep = 0;
     if (L > 0) for (let a = k0; a < k1; a++) {
@@ -175,7 +203,7 @@ export class Land {
     if (extra) { extra.coast = L; extra.valley = valley; extra.rough = rough; }
     // ---- the bed itself
     FC.r = -1; FC.d = 1e9; let best = 1e9, sure = 900;                        // sure: no water of a river left out below is nearer than this
-    if (s1 > s0 && scale < 30) {
+    if (s1 > s0 && scale < 30 && only !== SHORE) {
       let cut = 1e9, dry = 1, bed = h;                                       // bed: the ground, nowhere below the banks
       for (let i = s0; i < s1; i++) {
         const j = list[i], r = j / M1 | 0, k = j - r * M1; if (k === M) continue; const b0 = half[j], b1 = half[j + 1], bm = b0 > b1 ? b0 : b1, o = (r * PER + k + 1) * 3, reach = (Math.max(amp[j], amp[j + 1]) * 1.55 + bm * 7 + 45 + STRAY) * METRE;
@@ -262,9 +290,9 @@ export class Land {
     const { grid } = this, N = grid.n * PATCH, out = new Uint8Array(6 * N * N), A = this.shape, B = old.shape, R = this.rivers, Q = old.rivers, C = grid.C, cell = new Uint8Array(C), off = (a, b, e) => Math.abs(a - b) > e;
     for (let c = 0; c < C; c++) if (off(A.coast[c], B.coast[c], 2e-4) || off(A.up[c], B.up[c], .02) || off(A.deep[c], B.deep[c], .1) || off(A.rough[c], B.rough[c], .05)) cell[c] = 1;
     const wide = new Uint8Array(C); for (let c = 0; c < C; c++) for (let i = A.start[c]; i < A.start[c + 1]; i++) if (cell[A.list[i]]) { wide[c] = 1; break; }
-    const same = (r, q) => { if (r.length !== q.length) return false; for (let i = 0; i < r.length; i++) { const a = r[i] * STRIDE, b = q[i] * STRIDE; for (let e = 0; e < STRIDE; e++) if (Math.abs(R.data[a + e] - Q.data[b + e]) > LITTLE[e]) return false; const g = r[i] / (M + 1) | 0, h = q[i] / (M + 1) | 0; if (Math.abs(R.amp[r[i]] - Q.amp[q[i]]) > .05 || Math.abs(R.room[r[i]] - Q.room[q[i]]) > .003 || Math.abs(R.waves[g] - Q.waves[h]) > 1e-9 || R.cellOf[g] !== Q.cellOf[h] || Math.abs(R.fall[r[i] * 2] - Q.fall[q[i] * 2]) > .02 || Math.abs(R.fall[r[i] * 2 + 1] - Q.fall[q[i] * 2 + 1]) > .02) return false; } return true; };
+    const same = (r, q) => { if (r.length !== q.length) return false; for (let i = 0; i < r.length; i++) { const a = r[i] * STRIDE, b = q[i] * STRIDE; for (let e = 0; e < STRIDE; e++) if (Math.abs(R.data[a + e] - Q.data[b + e]) > LITTLE[e]) return false; const g = r[i] / (M + 1) | 0, h = q[i] / (M + 1) | 0; if (Math.abs(R.amp[r[i]] - Q.amp[q[i]]) > .05 || Math.abs(R.room[r[i]] - Q.room[q[i]]) > .003 || Math.abs(R.waves[g] - Q.waves[h]) > 1e-9 || R.cellOf[g] !== Q.cellOf[h] || Math.abs(R.brink[g * 2] - Q.brink[h * 2]) > 1e-4 || Math.abs(R.brink[g * 2 + 1] - Q.brink[h * 2 + 1]) > 1e-4 || Math.abs(R.fall[r[i] * 2] - Q.fall[q[i] * 2]) > .02 || Math.abs(R.fall[r[i] * 2 + 1] - Q.fall[q[i] * 2 + 1]) > .02) return false; } return true; };
     const near = (L, i, a, G, j, b, k) => { const x = L.list.subarray(L.start[i], L.start[i + 1]), y = G.list.subarray(G.start[j], G.start[j + 1]); if (x.length !== y.length) return false; for (let e = 0; e < x.length; e++) for (let d = 0; d < k; d++) if (Math.abs(a[x[e] + d] - b[y[e] + d]) > (d < 3 ? 1e-9 : .004)) return false; return true; };
-    for (let p = 0; p < out.length; p++) { const f = Math.floor(p / (N * N)), j = Math.floor(p / N) % N, i = p % N, c = (f * grid.n + Math.floor(j / PATCH)) * grid.n + Math.floor(i / PATCH); if (wide[c] || !sameSlopes(A, B, f, i, j, PATCH) || !same(R.list.subarray(R.start[p], R.start[p + 1]), Q.list.subarray(Q.start[p], Q.start[p + 1])) || !near(R.near, p, R.spot, Q.near, p, Q.spot, 3) || R.near.start[p] < R.near.start[p + 1] && Math.abs(R.padUp[R.near.list[R.near.start[p]] / 3] - Q.padUp[Q.near.list[Q.near.start[p]] / 3]) > .02 || !near(R.lakeNear, p, R.lakes, Q.lakeNear, p, Q.lakes, 5)) out[p] = 1; }
+    for (let p = 0; p < out.length; p++) { const f = Math.floor(p / (N * N)), j = Math.floor(p / N) % N, i = p % N, c = (f * grid.n + Math.floor(j / PATCH)) * grid.n + Math.floor(i / PATCH); if (wide[c] || !sameSlopes(A, B, f, i, j, PATCH) || !same(R.list.subarray(R.start[p], R.start[p + 1]), Q.list.subarray(Q.start[p], Q.start[p + 1])) || !near(R.near, p, R.spot, Q.near, p, Q.spot, 3) || R.near.start[p] < R.near.start[p + 1] && Math.abs(R.padUp[R.near.list[R.near.start[p]] / 3] - Q.padUp[Q.near.list[Q.near.start[p]] / 3]) > .02 || !near(R.lakeNear, p, R.lakes, Q.lakeNear, p, Q.lakes, 5) || !near(R.firthNear, p, R.firths, Q.firthNear, p, Q.firths, FIRTH)) out[p] = 1; }
     return out;
   }
 }

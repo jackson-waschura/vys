@@ -1,11 +1,12 @@
 // Did water shape this land? What eyes found wrong with great rivers seen from orbit, with their mouths, and with level places on mountainsides. Plain Node, no browser.
-//   node tests/picture/land-grown.mjs [--only corners,mouths,rims] [recording folder...]          (left out: runs/tot and runs/fake)
-//   VIEWER=<folder of another viewer>: the same questions to other code. The land before this was mended fails `mouths` on runs/tot and runs/fake, and `corners` on runs/tot; `rims` it passes: that one only stands guard.
+//   node tests/picture/land-grown.mjs [--only corners,mouths,banks,rims] [recording folder...]          (left out: runs/tot and runs/fake)
+//   VIEWER=<folder of another viewer>: the same questions to other code. The land before this was mended fails `mouths` on runs/tot and runs/fake, and `corners` on runs/tot; before rivers opened into the sea `banks` failed everywhere; `rims` it passes: that one only stands guard.
 // Mountains like fur and egg-shaped pits have no number here: none was found that tells the old land from the new, one has to look.
 // Prints one line of JSON, and a line for all that is worse than allowed (LAWS, at the end).
 import fs from 'node:fs'; import zlib from 'node:zlib';
+import { createRequire } from 'node:module'; const need = createRequire(import.meta.url), { ruled } = need('./flaws-sabotage.js'), IMAGE = need('./image.js');
 const HOME = process.env.VIEWER ? new URL('file://' + process.env.VIEWER + '/') : new URL('../../viewer/', import.meta.url), at = f => new URL(f, HOME).href;
-const { Grid } = await import(at('js/grid.js')), { Land, M } = await import(at('js/land/index.js')), { lie, cellAt } = await import(at('js/land/shape.js'));
+const { Grid } = await import(at('js/grid.js')), { Land, M, newWater } = await import(at('js/land/index.js')), { lie, cellAt } = await import(at('js/land/shape.js'));
 const KM = 300000, DEG = Math.PI / 180, r2 = v => Math.round(v * 100) / 100, unit = v => { const l = Math.hypot(...v); return v.map(e => e / l); }, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) * KM;
 const step = (p, d, m) => unit([0, 1, 2].map(i => p[i] + d[i] * m / KM)), where = p => [Math.asin(p[2]) / DEG, Math.atan2(p[1], p[0]) / DEG].map(v => +v.toFixed(2)).join(','), grids = {};
 function read(dir) {
@@ -36,6 +37,15 @@ const PARTS = {
     for (let q = 0; q < R.n; q++) { if (R.end[q] === 2) o.mouths++; const end = R.end[q] === 2 ? R.mouth[q] : M; let run = 0; for (let u = 0; u <= end; u += .5) { L.along(q, u, Q); lie(L.shape, cellAt(r.G, Q[0], Q[1], Q[2]), Q[0], Q[1], Q[2], 0, l); if (l[0] < 0) run += R.len[q] / M / 2; } if (run < 700) continue; o.fingers++; o.km += run / 1000; if (o.at.length < 6) o.at.push(where([Q[0], Q[1], Q[2]])); }
     o.km = Math.round(o.km); return o;
   },
+  /** Banks cut off with a ruler: along the edge of the water, some six half widths round the mouth of every river over 12 m wide, corners between two edges that are each straight for one and two thirds of its half width. The exam asks the same of its pictures. */
+  banks(r, L) {
+    const R = L.rivers, Q = new Float64Array(8), S = 144, PER = 12, o = { mouths: 0, ruled: 0, at: [] }, w = newWater(); for (let q = 0; q < R.n; q++) {
+      if (R.end[q] !== 2) continue; L.along(q, R.mouth[q] - .5, Q); if (Q[7] < 6) continue; o.mouths++; const mpp = Q[7] / PER, a = new Uint8Array(S * S); let e = 0; const c = {}; let lo = R.mouth[q] - 1, hi = R.mouth[q]; for (let i = 0; i < 8; i++) { const u = (lo + hi) / 2; L.along(q, u, Q); L.look(Q[0], Q[1], Q[2], 0, null, c); if (c.coast < 0) hi = u; else lo = u; } L.along(q, hi, Q); const at = [Q[0], Q[1], Q[2]], [x, y] = round(at);
+      for (let j = 0; j < S; j++) for (let i = 0; i < S; i++, e++) { const d = unit([0, 1, 2].map(k => at[k] + (x[k] * (i - S / 2) - y[k] * (j - S / 2)) * mpp / KM)); L.wet(d[0], d[1], d[2], w); a[e] = w.kind ? 255 : 0; }
+      if (ruled({ W: S, H: S, a }, mpp, 20 * mpp, IMAGE).length) { o.ruled++; if (o.at.length < 6) o.at.push(where(at)); }
+    }
+    return o;
+  },
   /** Rings: the edge of a level place for a town, seen as a small crater on a mountainside. Ground that lies higher in at least 7 of 8 directions 500 m off, or lower in as many, by more than 25 m, and turns back within the next 500 m. */
   rims(r, L) {
     const R = L.rivers, o = { places: 0, rings: 0, at: [] }; for (let i = 0; i < R.spot.length; i += 9) { if (R.spotOn[i] >= 0 || !R.spot[i] && !R.spot[i + 1] || L.shape.rough[i / 9] < 150) continue; o.places++; const p = [...R.spot.subarray(i, i + 3)], [x, y] = round(p), H = m => Array.from({ length: 8 }, (_, a) => L.height(...step(p, [0, 1, 2].map(e => x[e] * Math.cos(a * Math.PI / 4) + y[e] * Math.sin(a * Math.PI / 4)), m), 80)), h = L.height(...p, 80), a = H(320), b = H(620), up = a.filter((v, k) => v - h > 20 && b[k] < v - 5).length, low = a.filter((v, k) => h - v > 20 && b[k] > v + 5).length; if (up > 4 || low > 4) { o.rings++; if (o.at.length < 6) o.at.push(where(p)); } }
@@ -47,6 +57,7 @@ for (const dir of args.length ? args : ['tot', 'fake'].map(n => new URL('../../r
 const LAWS = {
   corners: { 'great rivers draw two sides of a rectangle: more than one such corner on 5000 km': o => o.corners > o.km / 5000 + 1 },
   mouths: { 'land heaped up in the sea round rivers: more than 5 fingers on 1000 mouths': o => o.fingers > o.mouths * .005 },
+  banks: { 'river banks cut off with a ruler where they meet the sea: more than one mouth in 25': o => o.ruled > o.mouths / 25 },
   rims: { 'level places look like craters': o => o.rings > o.places * .02 },
 };
 const wrong = Object.entries(out).flatMap(([n, o]) => Object.entries(o).flatMap(([p, v]) => Object.entries(LAWS[p] || {}).filter(([, f]) => f(v)).map(([say]) => `FAIL ${n}, ${p}: ${say}`)));

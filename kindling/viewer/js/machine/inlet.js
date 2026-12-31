@@ -23,11 +23,11 @@ export function sheet(d, bank) {
 }
 
 const VERT = `in vec4 aWet; uniform vec3 uAt, uDown, uOut, uUpward; uniform vec4 uSpot, uTurn; uniform float uHalf, uPx, uDpr; uniform mat4 uShadowMat;
-out vec3 vRel, vIn, vShade; out vec4 vRun, vWide; out vec2 vMeet; flat out float vId;
+out vec3 vRel, vIn, vShade; out vec4 vRun, vWide; out vec2 vMeet, vSides; flat out float vId;
 void main() {
   vec3 p = position, rel = uAt + uDown * p.x + uUpward * p.y + uOut * p.z; float dist = length(rel); vIn = vec3(aWet.x, aWet.z, aWet.w);
   rel -= rel / dist * min(dist * .0015 + uTurn.z, dist * .02) * aWet.w;                                      // over the river as the river itself: a little before the ground
-  vRel = rel; vRun = vec4(p.x + uTurn.w, p.z, uHalf, aWet.y * uSpot.w); vWide = vec4(uHalf + 1., dist * uPx * 3e5 * uDpr, 1., 0.); vMeet = vec2(9., 1e6); vId = mod(uTurn.w, 97.);
+  vRel = rel; vRun = vec4(p.x + uTurn.w, p.z, uHalf, aWet.y * uSpot.w); vWide = vec4(uHalf + 1., dist * uPx * 3e5 * uDpr, 1., 0.); vMeet = vec2(9., 1e6); vSides = vec2(0.); vId = mod(uTurn.w, 97.);
   vShade = (uShadowMat * vec4(uSpot.x + uTurn.x * p.x + uTurn.y * p.z, uSpot.y + p.y, uSpot.z + uTurn.x * p.z - uTurn.y * p.x, 1.)).xyz * .5 + .5;
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
 }`;

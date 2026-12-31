@@ -7,7 +7,7 @@
 // The file: length of the JSON (uint32), the JSON, then three lists: x y z of all points in steps of 9 mm, as differences from where the last two
 // lead; the heights of the points of pieces in steps of 2 cm, as differences from the last (both in numbers of one to five bytes); their kinds.
 import { METRE } from './rivers.js';
-export const BOOK = 5;                                 // raised whenever roads.js finds other lines than before: an old book is then refused, and says so
+export const BOOK = 6;                                 // raised whenever roads.js finds other lines than before: an old book is then refused, and says so
 const METRES = 1 / METRE, STEP = 2 ** 25, HIGH = 50, KINDS = ['legs', 'detours', 'trails', 'pieces'];
 
 /** A name for a land by what it is made of, the same here and where the book was written. */
