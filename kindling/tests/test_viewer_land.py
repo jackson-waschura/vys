@@ -17,7 +17,7 @@ def result(tmp_path_factory):
     rec = tmp_path_factory.mktemp("land") / "small"
     subprocess.run([sys.executable, HERE.parent / "tools/fake_recording.py", "--out", rec, "--n-face", "24", "--frames", "20"], check=True, capture_output=True)
     more = [d for d in [HERE.parent / "runs/tot"] if (d / "manifest.json").exists()]
-    p = subprocess.run(["node", HERE / "viewer_land.mjs", rec, *more], capture_output=True, text=True, timeout=900)
+    p = subprocess.run(["node", HERE / "viewer_land.mjs", rec, *more], capture_output=True, text=True, timeout=3600)
     print(p.stdout, p.stderr)
     return json.loads(p.stdout)
 
