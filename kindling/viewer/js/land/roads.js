@@ -177,7 +177,7 @@ export class Roads {
   wind(a, b, far, shore) {
     const { land } = this, N = this.N * FINE * Math.max(1, Math.floor(36 / land.grid.n)) /* some 80 to 150 m apart on a coarser planet too */, room = far * 1.35 + 500, pts = new Map(), heap = new Heap(), { f, a: fa, b: fb } = faceCoords(a.x, a.y, a.z), i0 = clamp(Math.floor((fa + 1) * N / 2), 0, N - 1), j0 = clamp(Math.floor((fb + 1) * N / 2), 0, N - 1), g = 2 / N;
     // what is known of a point stays for the next trails, which mostly run over the same ground: `spots`, `ups`
-    const known = this.spots; if (known.size > 90000) known.clear(); if (this.ups.size > 300000) this.ups.clear();
+    const known = this.spots; if (known.size > 30000) known.clear(); if (this.ups.size > 90000) this.ups.clear();
     const point = id => {
       let p = pts.get(id); if (p !== undefined) return p; const F = Math.floor(id / (N * N)), i = id % N, j = Math.floor(id / N) % N; let s = known.get(id); if (!s) { dirs(F, -1 + (i + .5) * g, -1 + (j + .5) * g, v); s = { x: v[0], y: v[1], z: v[2], h: 0, bank: 0, wet: null, reach: -1, side: false, worn: 0 }; }
       if (dist(a, s) + dist(s, b) > room) p = null; else { if (s.wet === null) { fill(s); known.set(id, s); } else this.see(s); p = s.wet ? null : { x: s.x, y: s.y, z: s.z, h: s.h, bank: s.bank, reach: s.reach, side: s.side, worn: s.worn, F, i, j, id, g: Infinity, back: null, done: false }; } pts.set(id, p); return p; };

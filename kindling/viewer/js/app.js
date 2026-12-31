@@ -139,7 +139,7 @@ export class App {
     const clock = this.clock = new Clock(bus);
     clock.live = data.live; clock.step0 = data.step0; clock.stepsPerFrame = data.stepsPerFrame;
     clock.setLength(data.frames);
-    const source = this.land = new LandSource(grid), wet = newWater(); source.set(data.land(0)); if (data.manifest.roads) source.book(data.file(data.manifest.roads));
+    const source = this.land = new LandSource(grid, this.phone ? { keep: 24 } : {}), wet = newWater(); source.set(data.land(0)); if (data.manifest.roads) source.book(data.file(data.manifest.roads));
     const surface = this.surface = {
       metres: v => {
         const L = source.now, raw = this.view?.land;

@@ -9,7 +9,8 @@ import { roadsBy, layTown } from '../town.js';
 
 export class Work {
   constructor() { this.grid = null; this.land = null; this.roads = null; this.version = 0; this.before = null; this.pages = null; this.name = ''; }
-  has(version) { return this.version === version ? this.land : this.before?.version === version ? this.before.land : null; }
+  /** The land of a version. The one before is let go as soon as the page asks for the new one: it takes 30 MB. */
+  has(version) { if (this.version === version) { this.before = null; return this.land; } return this.before?.version === version ? this.before.land : null; }
   take(land, version) { this.before = this.land && { land: this.land, version: this.version }; this.land = land; this.version = version; }
   gridOf(n) { return this.grid?.n === n ? this.grid : this.grid = new Grid(n); }
   /** From the outlines alone: the whole planet for the first picture. */

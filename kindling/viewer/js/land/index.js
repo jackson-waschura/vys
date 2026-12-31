@@ -8,7 +8,7 @@
 // Everything about the land is asked of these; no layer works out its own. docs/CONTRACTS.md, "The land module", has examples.
 import { Land } from './land.js';
 import { PATCH } from './rivers.js';
-import { Work, buffers } from './worker.js';
+import { Work } from './worker.js';
 export { Land, newWater, M, METRE } from './land.js';
 export { seats } from './seats.js';
 export { wayAt, Roads, LAND, DECK, SEA } from './roads.js';
@@ -21,7 +21,8 @@ const heights = z => { const dry = Array.from(z).filter(v => v > 0).sort((a, b) 
 /** Are these the heights of another planet, and not of the same one after somebody has dug in it? Two planets have nothing to do with each other: their heights do not go together. */
 const other = (a, b) => { const n = a.length; if (n !== b.length) return true; let p = 0, q = 0; for (let i = 0; i < n; i++) { p += a[i]; q += b[i]; } p /= n; q /= n; let ab = 0, aa = 0, bb = 0; for (let i = 0; i < n; i++) { const x = a[i] - p, y = b[i] - q; ab += x * y; aa += x * x; bb += y * y; } return ab < .5 * Math.sqrt(aa * bb); };
 const ROADS = new Set(['way', 'fields', 'town']);                          // what only the builder can answer
-const bytes = r => { let n = 200; for (const b of buffers(r)) n += b.byteLength; return n; };
+/** About what an answer takes up: the plan of a town is a megabyte of small lists, and none of it in buffers. */
+const bytes = r => { const seen = new Set(); let n = 200; const go = o => { if (typeof o === 'number') n += 16; else if (ArrayBuffer.isView(o)) { n += 100; if (!seen.has(o.buffer)) { seen.add(o.buffer); n += o.buffer.byteLength; } } else if (o && typeof o === 'object') { n += 40; for (const k in o) go(o[k]); } }; go(r); return n; };
 const cores = () => typeof navigator !== 'undefined' && navigator.hardwareConcurrency || 2;
 
 export class LandSource {

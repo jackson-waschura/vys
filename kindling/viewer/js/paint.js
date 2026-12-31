@@ -48,7 +48,7 @@ vec4 painted(vec3 rel) {
     for (const l of this.levels) {
       const half = Math.min(1, l.i === 0 ? h0 : l.i === 1 ? h0 * 4.5 : Math.max(h0 * 24, 3500 * M)), f = rig.focus, w = f.dot(l.y), gx = f.dot(l.x) / w, gz = f.dot(l.z) / w, away = l.half ? Math.max(Math.abs(gx), Math.abs(gz)) / l.half : 9;
       const lost = l.half !== half || !(w > 0) || away > (l.i ? .3 : 1 - need * 1.12 / half * .9), old = l.version !== moving; l.want = half; if (!lost && !old) continue;
-      const r = lost ? 1000 - l.i : (now - l.at) / (l.i === 0 ? 45 : l.i === 1 ? 160 : 400); if (all) this.lay(l, half); else if (r > 1 && r > rank) { best = l; rank = r; } }
+      const r = lost ? 1000 - l.i : (now - l.at) / ((l.i === 0 ? 45 : l.i === 1 ? 160 : 400) * (this.ctx.app?.phone ? 2 : 1)) /* what grows or fades with the seasons may be a tenth of a second late on a phone: a level is up to ninety draws */; if (all) this.lay(l, half); else if (r > 1 && r > rank) { best = l; rank = r; } }
     if (best) this.lay(best, best.want);
     for (const l of this.levels) { if (!l.seen) continue; const i = l.i, r = groundRadius(l.up); U.uPaintC.value[i].set(l.y.x * r - E.x, l.y.y * r - E.y, l.y.z * r - E.z); U.uPaintX.value[i].copy(l.x); U.uPaintY.value[i].copy(l.y); U.uPaintZ.value[i].copy(l.z); U.uPaintR.value[i].set(l.half, r); U['uPaint' + i].value = l.rt.texture; }
     this.ready = this.levels.every(l => l.seen && l.half === l.want && l.version === this.version);

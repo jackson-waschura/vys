@@ -9,6 +9,7 @@
 //   broken   a module that never arrives, and a host that sends no CORS header to an opaque frame: is the failure readable?
 //   sim      a new planet simulated in the page, a god act, going back, then the recording again
 //   loss     the graphics context is taken away
+//   compare  start, memory, a ladder of heights over one town and scrubs, always the same, to lay two builds beside each other
 //   smooth   journeys with a slowed processor, counting per picture: our own time, triangles, bytes sent to the graphics chip,
 //            shaders built, garbage collected. Unless --draw 1, drawing calls are counted but not carried out, so that the
 //            time is that of the scripts and not of drawing in software. What a real graphics chip needs is not measured.
@@ -69,6 +70,18 @@ function meter(draw) {
   wrap('drawElementsInstanced', a => tri(a[0], a[1], a[4]), !draw); wrap('drawArraysInstanced', a => tri(a[0], a[2], a[3]), !draw);
   wrap('readPixels', () => c.read++); wrap('getBufferSubData', () => c.read++);
   wrap('linkProgram', a => { c.links++; });
+  // bytes the graphics chip has to keep, as far as the calls tell; `kept` is by what they are for
+  const kept = M.kept = { buffers: 0, textures: 0, targets: 0 }, held = new WeakMap(), hold = (kind, o, n, add) => { if (!o) return; const h = held.get(o) || { kind, n: 0, m: new Map() }; held.set(o, h); const was = h.n; if (add !== undefined) { h.m.set(add, n); h.n = [...h.m.values()].reduce((a, b) => a + b, 0); } else h.n = n; kept[kind] += h.n - was; };
+  const after = (name, f) => { const g = G[name]; G[name] = function (...a) { const r = g.apply(this, a); f(this, a); return r; }; }, forget = name => { const g = G[name]; G[name] = function (o) { const h = o && held.get(o); if (h) { kept[h.kind] -= h.n; held.delete(o); } return g.call(this, o); }; };
+  after('bufferData', (gl, a) => hold('buffers', gl.getParameter({ 34962: 34964, 34963: 34965, 35051: 35053, 35052: 35055, 35345: 35368, 36662: 36662, 36663: 36663 }[a[0]] || 34964), typeof a[1] === 'number' ? a[1] : a[4] ? a[4] * a[1].BYTES_PER_ELEMENT : a[1]?.byteLength || 0));
+  const texel = f => ({ 33321: 1, 33323: 2, 32856: 4, 35907: 4, 33325: 2, 33326: 4, 33327: 4, 33328: 8, 34842: 8, 34836: 16, 35898: 4, 33189: 2, 33190: 4, 36012: 4, 35056: 4, 36013: 8, 33330: 1, 32857: 4, 6403: 1, 6407: 3 }[f] || 4), on = (gl, t) => gl.getParameter({ 3553: 32873, 32879: 32874, 35866: 35869 }[t] || 34068), chain = (l, w, h, d, flat) => { let n = 0; for (let i = 0; i < l; i++) n += Math.max(1, w >> i) * Math.max(1, h >> i) * (flat ? d : Math.max(1, d >> i)); return n; };
+  after('texStorage2D', (gl, a) => hold('textures', on(gl, a[0]), chain(a[1], a[3], a[4], 1, true) * texel(a[2]) * (a[0] === 34067 ? 6 : 1)));
+  after('texStorage3D', (gl, a) => hold('textures', on(gl, a[0]), chain(a[1], a[3], a[4], a[5], a[0] === 35866) * texel(a[2])));
+  after('texImage2D', (gl, a) => { if (a.length >= 9) hold('textures', on(gl, a[0]), a[3] * a[4] * texel(a[2]), a[0] + ',' + a[1]); });
+  after('texImage3D', (gl, a) => hold('textures', on(gl, a[0]), a[3] * a[4] * a[5] * texel(a[2]), a[1]));
+  after('renderbufferStorage', (gl, a) => hold('targets', gl.getParameter(36007), a[2] * a[3] * texel(a[1])));
+  after('renderbufferStorageMultisample', (gl, a) => hold('targets', gl.getParameter(36007), a[3] * a[4] * texel(a[2]) * Math.max(1, a[1])));
+  for (const n of ['deleteBuffer', 'deleteTexture', 'deleteRenderbuffer']) forget(n);
   const show = G.shaderSource; G.shaderSource = function (sh, src) { if (/gl_FragColor|pc_fragColor|out vec4/.test(src) && !/gl_Position/.test(src)) M.links.push([Math.round(now()), M.tag, src.length, (src.match(/uniform \w+ (u[A-Z]\w+)/g) || []).slice(0, 9).map(x => x.split(' ').pop()).join()]); return show.call(this, sh, src); };
   // time the page waits for the graphics process
   for (const n of ['getProgramParameter', 'getShaderParameter', 'getProgramInfoLog', 'getShaderInfoLog', 'getError', 'checkFramebufferStatus', 'readPixels', 'compileShader', 'linkProgram', 'getActiveUniform', 'getActiveAttrib', 'getUniformLocation', 'clientWaitSync']) {
@@ -400,6 +413,37 @@ async function smooth(T) {
   T.check('no shader is built on the way', !links.some(l => l[1]), [...new Set(links.filter(l => l[1]).map(l => l[1]))].join(', '));
 }
 RUNS.smooth = [{ meter: true }, smooth];
+/** The same start and the same journeys for two builds, to lay beside each other: --only compare --tier N [--cell C --at FRAME] [--brake 4]. result.json has it all. */
+RUNS.compare = [{ meter: true }, async T => {
+  const { cdp } = T, brake = +(args.brake || 4), row = {}, MB = n => +(n / 1048576).toFixed(1);
+  const rss = () => { let s = 0; for (const d of fs.readdirSync('/proc')) { if (!/^\d+$/.test(d)) continue; try { const c = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8'); if (!c.includes('--type=renderer')) continue; let p = d, mine = false; for (let i = 0; i < 9 && p > 1; i++) { p = +/\nPPid:\t(\d+)/.exec(fs.readFileSync(`/proc/${p}/status`, 'utf8'))[1]; if (p === process.pid) mine = true; } if (mine) s = Math.max(s, +/\nPss: +(\d+)/.exec(fs.readFileSync(`/proc/${d}/smaps_rollup`, 'utf8'))[1] * 1024); } catch { /* gone */ } } return MB(s); };
+  const memory = async () => { await cdp.send('HeapProfiler.collectGarbage'); await wait(300); const h = await cdp.send('Runtime.getHeapUsage'), k = await T.f.evaluate(() => __meter.kept); return { process: rss(), heap: MB(h.usedSize), arrays: MB(h.backingStorageSize || 0), buffers: MB(k.buffers), textures: MB(k.textures), targets: MB(k.targets) }; };
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: brake });
+  await T.f.evaluate(() => { const S = window.__starts = {}, go = () => { const n = performance.now(); if (window.__klog?.started) S.picture ??= n; if (window.__kindling?.app?.loaded) S.loaded ??= n; if (window.__kindling?.ready?.()) S.ready ??= n; if (!S.ready) setTimeout(go, 20); }; go(); });
+  T.check('it starts', await T.until(() => window.__starts.ready)); const starts = await T.f.evaluate(() => window.__starts), asked = await T.f.evaluate(() => { const l = performance.getEntriesByType('resource'); return { files: l.length, KB: Math.round(l.reduce((s, e) => s + (e.decodedBodySize || 0), 0) / 1024) }; });
+  const slow = await T.f.evaluate(() => __meter.long.map(l => l[2])); T.R.start = { ...Object.fromEntries(Object.entries(starts).map(([k, v]) => [k, Math.round(v)])), ...asked, longest: Math.max(0, ...slow), blocked: slow.reduce((s, d) => s + d - 50, 0) }; console.log('start', JSON.stringify(T.R.start));
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }); await T.tapOn('.welcome button', 'beginning'); await wait(500); await T.tapOn('.tip button', 'skip');
+  await T.f.evaluate(q => window.__kindling.app.setQuality(q), +(args.tier || 1)); await wait(2500); T.R.memory = { start: await memory() };
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: brake });
+  const tag = t => T.f.evaluate(t => { __meter.tag = t; console.timeStamp('smooth ' + t); }, t), go = o => T.f.evaluate(o => window.__kindling.ctx.bus.emit('goto', o), o), cell = +(args.cell || 4360), at = +(args.at || 370);
+  await browser.startTracing(T.page, { path: path.join(out, 'trace.json'), categories: ['devtools.timeline', 'toplevel', 'disabled-by-default-v8.gc'] });
+  let shift = 0; if (args.profile) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 500 }); await cdp.send('Profiler.start'); shift = await T.f.evaluate(() => performance.now()); }
+  await tag('seek'); await T.f.evaluate(f => { const { clock } = window.__kindling.ctx; clock.pause(); clock.seek(f); }, at); await wait(3000);
+  for (const h of [900, 300, 100, 30, 10, 4, 1.2, .4, .12, .03]) { await tag(`to ${h} km`); await go({ cell, height_km: h, tilt: h < 5 ? .7 : 0 }); await wait(3500); await tag(`at ${h} km`); await wait(2000); }
+  T.R.memory.near = await memory();
+  await tag('up again'); await go({ cell, height_km: 900, tilt: 0 }); await wait(5000);
+  const box = await T.f.evaluate(() => { const r = document.querySelector('.weave').getBoundingClientRect(); return [r.x, r.y + r.height / 2, r.width]; }), X = s => [[box[0] + box[2] * s, box[1]]];
+  await tag('scrub from afar'); await T.slide(X(.05), X(.95), 60, 16); await T.slide(X(.95), X(.1), 60, 16); await tag('after it'); await wait(3000);
+  await go({ cell, height_km: 1.2, tilt: .7 }); await wait(5000); await tag('scrub near'); await T.slide(X(.5), X(.95), 100, 16); await tag('after that'); await wait(4000);
+  await tag('play near'); await T.f.evaluate(() => { const { bus } = window.__kindling.ctx; bus.emit('speed', 4); bus.emit('play'); }); await wait(6000); await T.f.evaluate(() => window.__kindling.ctx.bus.emit('pause'));
+  await tag('drag near'); for (let i = 0; i < 4; i++) await T.slide([[300, 330]], [[90, 350]], 14, 16); await wait(1500);
+  for (const c of [100, 3000, 7000, 9000, 12000]) { await tag('other places'); await go({ cell: c, height_km: 3, tilt: .5 }); await wait(4000); }
+  await tag('end'); await wait(200); T.R.memory.end = await memory();
+  const rows = await T.f.evaluate(() => __meter.rows); if (args.profile) blame((await cdp.send('Profiler.stop')).profile, shift, rows, +(args.over || 16));
+  await browser.stopTracing(); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }); const trace = traced(JSON.parse(fs.readFileSync(path.join(out, 'trace.json'), 'utf8')).traceEvents) || {}; fs.unlinkSync(path.join(out, 'trace.json'));
+  for (const t of [...new Set(rows.map(r => r.tag))]) { if (!t || t === 'end') continue; const R = rows.filter(r => r.tag === t).slice(1), { mid, worst, worstTask, tasks50, gcMs, gcWorst } = trace[t] || {}, m = a => a.toSorted((x, y) => x - y)[a.length >> 1]; row[t] = { pictures: R.length, mid, '95%': trace[t]?.['95%'], worst, 'over 16': trace[t]?.['over 16'], worstTask, tasks50, gcMs, gcWorst, calls: m(R.map(r => r.calls)), 'calls most': Math.max(...R.map(r => r.calls)), ktris: Math.round(m(R.map(r => r.tris)) / 1000), 'ktris most': Math.round(Math.max(...R.map(r => r.tris)) / 1000), 'KB most': Math.round(Math.max(...R.map(r => r.up)) / 1024), shaders: R.reduce((s, r) => s + r.links, 0) }; }
+  T.R.table = row; console.table(row); console.table(T.R.memory); await T.shot('end');
+}];
 // A planet grown in the page. The brake holds back only the page; the simulation has a thread of its own, which runs at this machine's speed.
 RUNS.grow = [{ meter: true }, async T => {
   await begin(T); await greet(T); await T.f.evaluate(() => { window.__kindling.ctx.data.send({ new: { seed: 4, causes: {} } }); });
