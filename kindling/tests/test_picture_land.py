@@ -40,3 +40,11 @@ def test_water_runs_and_is_crossed(part):
     p = subprocess.run(["node", ROOT / f"tests/picture/land-{part}.mjs", RUN], capture_output=True, text=True, timeout=600)
     print(p.stdout)
     assert p.returncode == 0, p.stdout + p.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None or not (RUN / "manifest.json").exists(), reason="needs Node and the recording runs/tot")
+def test_whole_land_hangs_together():
+    """Every road comes into its towns, every great river to the sea, every landing to the water, and no river turns back beside itself: tests/picture/land-whole.mjs."""
+    p = subprocess.run(["node", ROOT / "tests/picture/land-whole.mjs", RUN], capture_output=True, text=True, timeout=900)
+    print(p.stdout)
+    assert p.returncode == 0, p.stdout + p.stderr

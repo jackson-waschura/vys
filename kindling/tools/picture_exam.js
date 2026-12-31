@@ -2,6 +2,7 @@
 // look, by measuring flat masks, things, depths and colours of the real pictures. See also tests/picture/.
 //
 //   tools/look.sh node tools/picture_exam.js [--set fast|full] [--out dir] [--shard 1/2] [--minutes 8] [--only text] [--shim file]
+//        --only a,b: the jobs with a or b in their names, in that order; with a $ at its end only those that end so ('flaws/land$', not land-lines too)
 //        makes the pictures and judges them; run it again to go on where it stopped (what is done is kept in --out; --again forgets it)
 //        --books dir: roads found beforehand (dir/<recording>.bin, made NOW by tools/bake_roads.mjs --out): a crowded planet takes minutes to find its own, longer than a job waits
 //   node tools/picture_exam.js --table [--set ...] [--out dir] [--save file.json]    one table of everything done so far, worst cases with pictures
@@ -32,7 +33,7 @@ const PHONE = { W: 412, H: 915, dpr: 1 };
  *  B.go, B.take and B.page look, R.add(T.C.F(check, law, value, limit, unit, note), where, () => [pictures]) judges: more than the limit fails. See flaws-ui.js. */
 const FLAWS = fs.readdirSync(HERE).filter(f => /^flaws-.+\.js$/.test(f)).sort().flatMap(f => require(path.join(HERE, f)).jobs.map(j => ({ ...j, id: `flaws/${f.slice(6, -3)}/${j.name}` }))).concat(
   // or a plain Node script tests/picture/<whose>.mjs, for what can be judged without a browser: it says what is wrong and ends with a code other than 0
-  fs.readdirSync(HERE).filter(f => f.endsWith('.mjs')).sort().map(f => ({ id: `flaws/${f.slice(0, -4)}`, bare: true, run: async (_, R) => { const r = require('child_process').spawnSync(process.execPath, [path.join(HERE, f)], { encoding: 'utf8', timeout: 5400000, cwd: root }), l = ((r.stdout || '') + (r.stderr || '')).trim().split('\n'), plain = l.filter(x => /^FAIL/.test(x)), bad = plain.length ? plain : l.filter(x => /FAIL|wrong|Error/i.test(x)); R.add(C.F(`tests/picture/${f}`, 0, r.status === 0 ? 0 : 1, 0, 'scripts', (r.status === 0 ? l[l.length - 1] : bad.slice(0, 3).join(' | ') || l.slice(-2).join(' ')).slice(0, 500)), f); } })));
+  fs.readdirSync(HERE).filter(f => f.endsWith('.mjs')).sort().map(f => ({ id: `flaws/${f.slice(0, -4)}`, bare: true, run: async (_, R) => { const r = require('child_process').spawnSync(process.execPath, [path.join(HERE, f)], { encoding: 'utf8', timeout: 5400000, cwd: root, env: { ...process.env, ...(args.books ? { BOOKS: path.resolve(args.books) } : {}) } }), l = ((r.stdout || '') + (r.stderr || '')).trim().split('\n'), plain = l.filter(x => /^FAIL/.test(x)), bad = plain.length ? plain : l.filter(x => /FAIL|wrong|Error/i.test(x)); R.add(C.F(`tests/picture/${f}`, 0, r.status === 0 ? 0 : 1, 0, 'scripts', (r.status === 0 ? l[l.length - 1] : bad.slice(0, 3).join(' | ') || l.slice(-2).join(' ')).slice(0, 500)), f); } })));
 
 // ---- the browser ----
 async function browse(rec, view = PHONE, query = {}) {
@@ -92,7 +93,7 @@ async function jobs() {
   }
   if (!fast) job('grown/seed 7', 'grown', 'sim:', {}); if (fs.existsSync(path.join(root, 'tests/viewer_camera.mjs'))) job('camera', 'camera', '', {});
   for (const f of FLAWS) if (!f.full || !fast) if (f.bare || !f.rec || f.rec === 'sim:' || have(f.rec)) job(f.id, f.bare ? 'plain' : 'flaw', f.bare ? '' : f.rec || 'tot', { run: f.run, query: f.query }, f.view);
-  if (!args.only) return L; const want = args.only.split(','), rank = j => want.findIndex(o => j.id.includes(o)); return L.filter(j => rank(j) >= 0).sort((a, b) => rank(a) - rank(b));          // in the order in which they were asked for
+  if (!args.only) return L; const want = args.only.split(','), rank = j => want.findIndex(o => o.endsWith('$') ? j.id.endsWith(o.slice(0, -1)) : j.id.includes(o)); return L.filter(j => rank(j) >= 0).sort((a, b) => rank(a) - rank(b));          // in the order in which they were asked for
 }
 const where = p => p.uid !== undefined ? { site: p.uid } : { lat: p.lat, lon: p.lon };
 /** Places at the water are chosen from the recorded cells; the river as drawn may lie kilometres from there. The nearest real one, or the mouth stands in a meadow and nothing about mouths is judged. */

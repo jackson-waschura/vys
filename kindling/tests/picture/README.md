@@ -34,12 +34,12 @@ Everything that opens a browser belongs behind `tools/look.sh`. `pytest tests/te
 | 1 one place | two neighbouring heights, laid over each other: rivers, roads, coasts, houses, woods lie in one place; the same place reached by another way and at each quality; the map's mark on its town; one dot to the point against two | `ladder/`, `zoom/`, `route/`, `flaws/sabotage` |
 | 2 one size | the sizes in the lists are life-size and do not change with height; and what is drawn is as large as the lists say, from 120 m and from 2 km | `close/`, `zoom/`, `flaws/sabotage` |
 | 3 detail only refines | nothing larger than 3 px comes, goes or jumps from one height to the next; rivers and roads known from close by are there from afar; what is told is drawn, straight down and leaning | `ladder/`, `zoom/`, `flaws/sabotage` |
-| 4 one land | the drawn ground is the ground things stand on; rivers fall, lie below their banks and end in water; no seam at the edges of the cube | `close/`, `seam/`, `flaws/land*`, `flaws/globe*`, `flaws/ground` |
-| 5 water is respected | no road, field, house, tree or traveller in water; roads that meet a river, found by the land and judged by the masks; decks over the water, in line, dry at both ends; carts on roads; no house or tree in a road | `close/`, `flaws/flows*`, `flaws/sabotage` |
+| 4 one land | the drawn ground is the ground things stand on; rivers fall, lie below their banks and end in water; every road comes unbroken into its towns, every great river to the sea, no river turns back beside itself, on all planets of the newest rules that have a book (plain Node); no seam at the edges of the cube | `close/`, `seam/`, `flaws/land*`, `flaws/water`, `flaws/globe*`, `flaws/ground` |
+| 5 water is respected | no road, field, house, tree or traveller in water; roads that meet a river, found by the land and judged by the masks; decks over the water, in line, dry at both ends; carts on roads; no house or tree in a road; boats as large as told, afloat and never on land; jetties and landings at the water | `close/`, `flaws/flows*`, `flaws/sabotage`, `flaws/water`, `flaws/land-whole` |
 | 6 no special place | thousands of gestures without a browser; a thumb across each pole; straight on over each pole with the arrow key | `camera`, `pole/`, `flaws/sabotage` |
 | 7 land stays put | the same place in other years and seasons | `time/` |
 | 9 still fast | our own work for a picture, without the drawing, on this machine | `flaws/sabotage`, `flaws/region*` |
-| looks | no holes, no sparks, no flicker; towns shine at night; machines turn, carts go at a walk; names and signs do not lie on each other; words, cards and measures | `flaws/*` |
+| looks | no holes, no sparks, no flicker; towns shine at night; machines turn, carts go at a walk; names and signs do not lie on each other and do not blink while the map is moved slowly; the mouths of great rivers are round; words, cards and measures | `flaws/*` |
 
 Files: `checks.js` the judges, `image.js` pictures as numbers, `places.js` where to look, `page.js` the part inside the page, `flaws-*.js` and `*.mjs` a check for every flaw that eyes once found
 (picked up by themselves), `flaws-sabotage.js` those that were written because a fault from the table got past all the others, `selftest.js`, `sabotage.js`.
@@ -47,9 +47,10 @@ Files: `checks.js` the judges, `image.js` pictures as numbers, `places.js` where
 ## What is not checked
 
 - **A real phone.** Software rendering here has no precision limits of a phone's chip, no heat, no frame rate, no fingers. `our own work for a picture` counts script alone.
-- **The way between two pictures.** The exam's page fades nothing in: it draws the end of every change at once. One job looks at a page that lives like the owner's, three quiet seconds after arriving; what it shows *during* those seconds, or in a fast flight, nobody measures.
+- **Most of the way between two pictures.** The exam's page fades nothing in: it draws the end of every change at once. Three jobs look at a page that lives like the owner's: `the page of the owner` (three quiet seconds after arriving), `flaws/arrive` (a fast flight to a town
+  that was never seen, while its answers trickle in: does the river lie where it will stay, does what belongs to the water stand there) and `flaws/names` (the map moved slowly). Their clock is set by hand. How long the owner waits, and whether a flight looks smooth, nobody measures.
 - **Most of the planet.** The fast set stands at a dozen places of six planets, most of them at Brashiog. A fault of one particular mouth or pass is found only if a plain Node test walks the whole land (`land*.mjs`, `town.mjs`, `streets.mjs` do).
-- **Boats.** No picture of the fast set has one near enough.
+- **Boats** are judged on two crossings of two planets, by day, from above. Whether their wake or their way round a cape looks right is for eyes.
 - **Beauty.** Nothing here knows whether a wood is lovely. Look at the sheets.
 - Sound, the text of panels beyond their places, screens narrower than 360 points, other browsers.
 - Fixed numbers of one recording (`runs/tot`, moment 370) stand in `flaws-sabotage.js`: the depth of a footing, how much wider eaves are than walls. Who changes a house on purpose measures them again (`TELL=1` prints them).
@@ -60,11 +61,13 @@ Files: `checks.js` the judges, `image.js` pictures as numbers, `places.js` where
   looked at from above in the fast set, so nothing judged decks. The place called `mouth` lay in a meadow since rivers find their own way. Each check now says how much it needs to see.
 - The lists (`probe.items`) come from the same numbers as the picture, but not from the shaders: a fault in a shader shows in masks alone.
 - **Read why it failed.** `uphill` stood in this table as noticed by `land.mjs`. That script had failed for a reason of its own (it depends on the speed of the machine) and had not seen the fault at all. A failure counts only if the same check passes on the sound viewer and its words fit the fault.
+- **A check that never judged says nothing, and a self-test can hide it.** "River below its banks" read the height of the bank from a picture that holds the river alone. Its self-test handed it both in one, and all was well; on the real page it could not judge once.
+- **Ask whether the measure is what the eye sees.** A town in the snow was compared with a wide ring that held a river and deep shade; the corner of a mouth had to be straight as a ruler for 20 m, which a sharp corner on a ragged coast never is: it found one in four.
 - Whoever only looks where the program says a bridge is will never see the bridge that is missing.
 
 ## The faults, and who noticed
 
-38 faults, all noticed. Each was put into a copy by itself and tried with the jobs named with it in `sabotage.js` (the likeliest first, stopping at the first that noticed), not with the
+All noticed. Each was put into a copy by itself and tried with the jobs named with it in `sabotage.js` (the likeliest first, stopping at the first that noticed), not with the
 whole exam; what the sound viewer fails too does not count. The first six are what the owner saw on the phone. "Got past" names jobs that looked and did not notice: that is why `flaws-sabotage.js` exists.
 Numbers of houses, trees and roads that "steady" speaks of are pixels; "of it" are shares of 1.
 
@@ -91,8 +94,7 @@ Numbers of houses, trees and roads that "steady" speaks of are pixels; "of it" a
 | `pop-streets` | the streets of a town come at once at 1.6 km | steady road (`ladder/tot/Brashiog/quick/3`) | 161, at most 3 |  |
 | `pop-trees` | a tree ends 900 m from the eye, and no smear of wood takes its place | steady tree (`ladder/tot/Brashiog/quick/3`) | 108, at most 3 |  |
 | `far-roads-gone` | above 12 km no road is drawn | steady road (`ladder/tot/Brashiog/quick/2`) | 499, at most 3 |  |
-| `cube-edge` | each face of the cube is 5 % darker than the one before | no join between the faces (`flaws/ground/join`) | 7.72, at most 1.3 |  |
-| `sunk-ground` | the ground is drawn 2.5 m lower than things stand | drawn ground is real ground (`close/tot/mouth`) | 2.5, at most 1 |  |
+| `cube-edge` | each face of the cube is 5 % darker than the one before | `sunk-ground` | the ground is drawn 2.5 m lower than things stand | drawn ground is real ground (`close/tot/mouth`) | 2.5, at most 1 |  |
 | `floating` | houses float 1.5 m above the ground | houses stand as deep in the ground as they did (`flaws/sabotage/things are drawn as large as they are told`) | 1.53, at most 0.7 | both `close/` jobs and `flaws/near-4` |
 | `uphill` | the valleys of rivers climb and fall by 3 m on their way | the valley runs down with its river (`flaws/land-downhill`) | more than 5 of 100 banks over 3 m above the water; the sound land has 0.1 | `land.mjs`, `land-lines`, `land-rivers` |
 | `old-recordings` | a recording without `down` has no rivers | hardly a river was there to look at (`flaws/land-downhill`) | under 100 rivers asked; the sound land has 1282 | noticed before only by what follows from it: roads as steep as stairs (`land-lines`) |
@@ -108,26 +110,47 @@ Numbers of houses, trees and roads that "steady" speaks of are pixels; "of it" a
 | `slow-pictures` | every picture takes 40 ms of work | our own work for a picture (`flaws/sabotage/pictures are made in time`) | 42.7, at most 5 |  |
 | `dark-nights` | no lamp is lit in any town | a great town shines (`flaws/globe/night in a great town`) | 1.39, at most 1 |  |
 | `short-sight` | when the camera is tilted, trees and houses beyond 400 m are missing | drawn as far as told, leaning: house (`flaws/sabotage/leaning, all is drawn`) | 1, at most 0.12 | both `close/` jobs |
+| `huge-boats` | boats twice as large as they say | drawn size: boat (`flaws/water/boats on their way tot`) | 2.05, at most 1.25 |  |
+| `boats-ashore` | boats go on over land where the sea ends | boat in the water; on the ground: boat (`flaws/water/boats on their way tot`) | 1, at most 0.03; 10.8, at most 0.3 |  |
+| `no-boats` | no boat is ever drawn, and none is told of | boats are there to be judged (`flaws/water/boats on their way tot`) | 3 too few |  |
+| `high-water` | rivers are drawn 2 m above their level | river below its banks (`flaws/water/bridges and banks tot`) | 4.35, at most 0.36 |  |
+| `river-comes-late` | on coarse ground a river runs beside its bed, and jumps there after one has arrived | the river does not jump when a town is there already; what stands at the water stands there from the first (`flaws/arrive/arriving at Rhyniog`) | 34, at most 3; 11.5, at most 6 |  |
+| `flying-boats` | boats go 2 m above the water | boat at the surface; on the ground: boat (`flaws/water/boats on their way tot`) | 1.16, at most 0; 2, at most 0.3 | a first try, boats 2 m under the water, broke nothing: the height is held at the level of the sea |
+| `town-ablaze` | the lamps of a town make its ground as light as day | a town by night is no day of its own; night in a great town stays night (`flaws/globe/night in a great town`) | 1.77, at most 0.5; 144, at most 95 |  |
+| `bare-towns` | the streets, yards and gardens of a town are not painted | town from the country round it (`flaws/town/a town is found`) | 10.4, at most 1 |  |
+| `beaded-goods` | the line of goods changes its colour every few metres | a line of goods has one colour (`flaws/ui3/words-goods`) | 0.30, at most 0.04 |  |
+| `light-nights` | in the dark the land keeps two thirds of its daylight | night in a great town stays night (`flaws/globe/night in a great town`) | 127, at most 95 |  |
+| `seam-line` | a dark line two pixels wide lies where faces of the cube meet | no join between the faces; no line along a join (`flaws/ground/join`) | 4.76 and 6.76, at most 1.3 |  |
+| `emerald` | shallow water is green | shallow water is blue (`flaws/ground/bay`) | 42, at most 12 |  |
+| `sandy-snow` | snow is beige | snow looks like snow (`flaws/ground/white snow near`) | 27, at most 10 |  |
+| `grey-snow` | snow is as dark as wet stone | snow is bright (`flaws/ground/white snow near`) | 1.2, at most 1 |  |
+| `late-squares` | squares still being worked out when a god lifted the land are taken for the new land | squares show a land that is no more (`flaws/land`) | 14 to 18 squares in each of four runs, none | the same script while it counted squares as on their way that nobody waited for any more: one run in two |
+| `old-squares` | squares of the land before a god lifted it stay | squares show a land that is no more (`flaws/land`) | 302 squares, none |  |
+| `short-roads` | every road ends a few points before the town | a road does not come into its town (`flaws/land-whole`) | none is allowed |  |
+| `lost-piece` | one piece of every road is not drawn | a piece of a road is missing (`flaws/land-whole`) | none is allowed |  |
+| `short-rivers` | rivers end a kilometre before the sea | a great river ends in the open (`flaws/land-whole`) | none is allowed |  |
+| `inland-landings` | the landing stage for the sea stands up the road | a landing lies inland (`flaws/land-whole`) | none is allowed |  |
+| `dry-jetties` | the jetty of a town stands in the meadow | what belongs in the water stands on dry land (`flaws/land-whole`) | none is allowed |  |
 
 What this does not prove: that a fault of a kind nobody thought of is noticed, nor that a small one is. The faults here are plain to the eye; how small each may become before it gets past was not tried.
 
 ## The exam of the sound viewer
 
-The fast set, all 163 jobs, on the viewer of commit 69a1a07: 343 of 360 checks pass. It took several turns, and a few jobs were run again after their check was mended. The 17 that fail:
+The fast set, all 163 jobs, on the viewer of commit 69a1a07: 343 of 360 checks pass. It took several turns, and a few jobs were run again after their check was mended. The 17 that fail, with what has become of them since:
 
 | Check | How much, and what is allowed | Where |
 | --- | --- | --- |
-| a bank is cut off with a ruler at a mouth | 2 corners, none | the widest mouth of `tot`, 1.5 km: river and sea meet in square corners. Seen by eye too |
+| no bank is cut off with a ruler at a mouth | turns of 79 to 156 degrees at once, 70 | the check is new: 13 of the 18 mouths it looks at on `tot`, `denokene`, `citlixco2`, as sharp as canals. Seen by eye too |
 | told and drawn: works | 1 weir missing, none | `close/tot/Brashiog`, 120 m |
 | steady works, steady tree | 7 and 11 px, 3 | `ladder/tot/Brashiog/quick/3` and `quick/4` |
 | colour pop | 47, 34 | `quick/4`, 0.5 km |
 | night in a great town stays night | 108, 95 | Thishand, 1.2 km |
-| town from the country round it | 1.9, 1 | Lenorel, 4 km |
 | snow is bright | 1.3 x too dark, 1 | by Xaraptlan, 0.18 km |
 | no join between the faces | 1.315, 1.3 | 0 45, 30 km |
-| a line of goods has one colour | 0.049, 0.04 | Brashiog, 1.5 km |
 | `land-rivers`, `streets`, `town` | one law or two each | rivers side by side (denokene); streets side by side and a steep way; a path that goes round |
-| `land` | nothing was tried | its test of squares on their way depends on the speed of the machine and tries nothing now: the check is to be mended, not the land |
-| river below its banks; two of boats | never judged | no picture of the fast set shows what they need. `land-downhill` asks the first of the land itself; boats are not judged at all |
+| `land-whole` | a road leaps up or down; a river turns back beside itself | new. The road over the gorge on `molorel` at 37.256, 105.777 (24 m within 7 m); hairpins on `molorel` at 32.381, 132.026 and -47.260, 160.387, on `citlixco2` at -35.370, -138.479, on `slandezina2` at 27.844, 10.489 (151 to 169 degrees, 150 allowed; the other bends of seven planets stay under 140) |
 
-The mouth check was fitted while looking at real mouths: length and angle of a corner were changed until it found the one that eyes see, and rivers less than 24 m wide are not asked, because brooks that meet the sea at a corner failed too.
+Four of the 17 were faults of the check, not of the picture, found by looking: the town in the snow is plain to see (its hue steps by 13 to 22 all round its rim, 99 of 100 other places by less than 5), the line of goods had been read on its dark rim, the columns that were
+sharper than others by the join were glints on the waves elsewhere, and `land` depended on the speed of the machine. Each now measures the thing itself; no limit was raised. "River below its banks" and the checks of boats are judged now, and pass.
+
+The mouth check was fitted by looking at the pictures of 42 mouths of `tot`, `denokene` and `citlixco2`, nearly all of which are cut off square, and at 28 of a viewer in which they had been rounded: there 26 pass, and the two that fail have a sharp corner still. Rivers less than 24 m wide are not asked.
