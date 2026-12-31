@@ -4,6 +4,7 @@
 // Padded face layout: every face stored as (n+2) x (n+2) texels whose border ring repeats the neighbouring
 // faces, so plain bilinear filtering is seamless. `padIndex` maps padded texel -> cell.
 
+import * as exact from './exact.js';
 export const RADIUS_KM = 300;
 /** Every layer must place ground at groundRadius(height_m), or things will float or sink. */
 export const RELIEF = 2;
@@ -21,7 +22,7 @@ export const FACES = new Float64Array([
 
 /** Unit vector for equiangular face coordinates a, b in [-1, 1]. Writes out[o..o+2]. */
 export function dirs(face, a, b, out = new Float64Array(3), o = 0) {
-  const ta = Math.tan(a * Math.PI / 4), tb = Math.tan(b * Math.PI / 4), F = FACES, k = face * 9;
+  const ta = exact.tan(a * Math.PI / 4), tb = exact.tan(b * Math.PI / 4), F = FACES, k = face * 9;
   const x = F[k] + F[k + 3] * ta + F[k + 6] * tb;
   const y = F[k + 1] + F[k + 4] * ta + F[k + 7] * tb;
   const z = F[k + 2] + F[k + 5] * ta + F[k + 8] * tb;
@@ -41,8 +42,8 @@ export function faceCoords(x, y, z) {
   }
   const k = f * 9;
   fc.f = f;
-  fc.a = Math.atan((x * F[k + 3] + y * F[k + 4] + z * F[k + 5]) / best) * 4 / Math.PI;
-  fc.b = Math.atan((x * F[k + 6] + y * F[k + 7] + z * F[k + 8]) / best) * 4 / Math.PI;
+  fc.a = exact.atan((x * F[k + 3] + y * F[k + 4] + z * F[k + 5]) / best) * 4 / Math.PI;
+  fc.b = exact.atan((x * F[k + 6] + y * F[k + 7] + z * F[k + 8]) / best) * 4 / Math.PI;
   return fc;
 }
 

@@ -2,6 +2,7 @@
 // No three.js and no camera in here: the same land and the same town give the same places, whoever looks from wherever.
 //
 //   x along plan.X (east), z along plan.Z (south), y up, in metres as drawn (heights of the ground are drawn RELIEF times as high)
+import * as exact from '../exact.js';
 import { M, RELIEF, groundRadius } from '../grid.js';
 import { newWater } from '../land/land.js';
 
@@ -26,7 +27,7 @@ export function alike(a, b) {
   if (a === b || a !== a && b !== b) return true; if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false; if (ArrayBuffer.isView(a) || Array.isArray(a)) { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (!alike(a[i], b[i])) return false; return true; }
   for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (k !== 'cleared' && !alike(a[k], b[k])) return false; return true;
 }
-export const copies = k => Math.min(COPIES, Math.ceil(Math.log2(k + 1)));
+export const copies = k => Math.min(COPIES, Math.ceil(exact.log2(k + 1)));
 
 /** All the docks a town can ever have, worked out with its plan (town.js) in the land worker, so that trees and grass keep off them too: plan.docks. foot: FOOT of town.js. */
 export function* docks(land, uid, seat, plan, foot) { Site.foot ||= foot; const s = new Site(land, uid, seat, plan); for (let n = 0; n < DOCKS; n++) { yield* s.docking(n); yield; } return s.docks; }
@@ -71,7 +72,7 @@ export class Site {
   /** What every solid thing of the plan covers, whether it stands by now or not: turned boxes {x, z, c, s, u, v, cat, index, kind}. */
   solid() {
     if (this.things) return this.things; const L = this.things = [], F = Site.foot; if (this.plan) for (const [kind, x, z, yaw, size, , cat, index] of this.plan.items) {
-      const f = F?.[kind], g = GIRTH[kind]; if (!f && !g || kind === 'boat' || kind === 'jetty' || kind === 'weir') continue; const [a, b, c, d] = f || [-g, -g, g, g], C = Math.cos(yaw), S = Math.sin(yaw), k = size || 1, mx = (a + c) / 2 * k, mz = (b + d) / 2 * k; L.push({ x: x + C * mx + S * mz, z: z - S * mx + C * mz, c: C, s: S, u: (c - a) / 2 * k, v: (d - b) / 2 * k, cat, index, kind, door: d * k + .7, ox: x, oz: z });
+      const f = F?.[kind], g = GIRTH[kind]; if (!f && !g || kind === 'boat' || kind === 'jetty' || kind === 'weir') continue; const [a, b, c, d] = f || [-g, -g, g, g], C = exact.cos(yaw), S = exact.sin(yaw), k = size || 1, mx = (a + c) / 2 * k, mz = (b + d) / 2 * k; L.push({ x: x + C * mx + S * mz, z: z - S * mx + C * mz, c: C, s: S, u: (c - a) / 2 * k, v: (d - b) / 2 * k, cat, index, kind, door: d * k + .7, ox: x, oz: z });
     } return L;
   }
   /** Those that stand while so many of each category do, with whatever `more` there is in the way. */
@@ -115,7 +116,7 @@ export class Site {
   /** The nth place for a machine that needs no river: {x, z, yaw}. */
   yard(cat, n) {
     const w = this.plan?.works; if (w) { const l = w[cat]?.length > n && w[cat][n].level === undefined ? w[cat] : w[5], q = l?.[l === w[cat] ? n : n + (w[5].length >> 1)]; return q ? { x: q.x, z: q.z, yaw: q.yaw } : null; }
-    const Y = this.yards ||= []; for (let i = Y.length, tries = 0; Y.length < 24 && tries < 200; i++, tries++) { const a = i * 2.39996 + this.uid, r = 16 + 7 * Math.sqrt(i * 3), x = Math.cos(a) * r, z = Math.sin(a) * r, lo = this.bank(x, z); if (lo < 17 || Y.some(q => len(q.x - x, q.z - z) < 17)) continue; Y.push({ x, z, yaw: Math.atan2(-x, -z) }); }
+    const Y = this.yards ||= []; for (let i = Y.length, tries = 0; Y.length < 24 && tries < 200; i++, tries++) { const a = i * 2.39996 + this.uid, r = 16 + 7 * Math.sqrt(i * 3), x = exact.cos(a) * r, z = exact.sin(a) * r, lo = this.bank(x, z); if (lo < 17 || Y.some(q => len(q.x - x, q.z - z) < 17)) continue; Y.push({ x, z, yaw: exact.atan2(-x, -z) }); }
     return Y[(cat - 3) + n * 3] || null;
   }
 

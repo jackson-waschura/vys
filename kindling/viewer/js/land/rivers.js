@@ -4,6 +4,7 @@
 //
 // A reach has M+1 points some 400 m apart, its course; the bends between them, down to a few metres, are a formula of
 // the way along it (`along`), so a coarser line is simply fewer points of the very same one.
+import * as exact from '../exact.js';
 import { RADIUS_KM } from '../grid.js';
 import { lie, cellAt, bare } from './shape.js';
 import { buildRelief, carve, slopes, gullies } from './relief.js';
@@ -79,7 +80,7 @@ function nodes(grid, S, height, down) {
   for (let c = 0; c < C; c++) if (height[c] > 0 && down[c] !== c && from[c] < 0) { const o = c * 3, d = down[c] * 3, by = [0, 1, 2].map(e => node[d + e] - node[o + e]); let best = -1, t = 0; for (let k = 0; k <= 6; k++) { const x = node[o] + by[0] * k * .09, y = node[o + 1] + by[1] * k * .09, z = node[o + 2] + by[2] * k * .09, l = 1 / len3(x, y, z); lie(S, cellAt(grid, x * l, y * l, z * l), x * l, y * l, z * l, 900, out4); const h = Math.min(out4[1], out4[0] * 2000) - k * 3; if (h > best) { best = h; t = k * .09; } } for (let e = 0; e < 3; e++) node[o + e] += by[e] * t; }
   // nor does any river touch the shore before its mouth, or the coast would have to bulge round it: inland, as far as that takes, up to half a cell, springs further than others
   const shoreAt = (x, y, z) => { const l = 1 / len3(x, y, z); lie(S, cellAt(grid, x * l, y * l, z * l), x * l, y * l, z * l, 900, out4); return out4[0]; };
-  for (let c = 0; c < C; c++) if (height[c] > 0 && down[c] !== c) { const o = c * 3, most = from[c] < 0 ? .6 : .48; let L = shoreAt(node[o], node[o + 1], node[o + 2]); for (let k = 0; k < 7 && L < most; k++) { const x = node[o], y = node[o + 1], z = node[o + 2], ex = -y, ey = x, el = cell * .07 / (Math.hypot(ex, ey) || 1), nx = -z * x, ny = -z * y, nz = x * x + y * y, nl = cell * .07 / (len3(nx, ny, nz) || 1); let bx = x, by = y, bz = z; for (let a = 0; a < 8; a++) { const u = Math.cos(a * Math.PI / 4), v = Math.sin(a * Math.PI / 4), px = x + ex * el * u + nx * nl * v, py = y + ey * el * u + ny * nl * v, pz = z + nz * nl * v, q = shoreAt(px, py, pz); if (q > L) { L = q; bx = px; by = py; bz = pz; } } if (bx === x && by === y && bz === z) break; node[o] = bx; node[o + 1] = by; node[o + 2] = bz; } }
+  for (let c = 0; c < C; c++) if (height[c] > 0 && down[c] !== c) { const o = c * 3, most = from[c] < 0 ? .6 : .48; let L = shoreAt(node[o], node[o + 1], node[o + 2]); for (let k = 0; k < 7 && L < most; k++) { const x = node[o], y = node[o + 1], z = node[o + 2], ex = -y, ey = x, el = cell * .07 / (Math.hypot(ex, ey) || 1), nx = -z * x, ny = -z * y, nz = x * x + y * y, nl = cell * .07 / (len3(nx, ny, nz) || 1); let bx = x, by = y, bz = z; for (let a = 0; a < 8; a++) { const u = exact.cos(a * Math.PI / 4), v = exact.sin(a * Math.PI / 4), px = x + ex * el * u + nx * nl * v, py = y + ey * el * u + ny * nl * v, pz = z + nz * nl * v, q = shoreAt(px, py, pz); if (q > L) { L = q; bx = px; by = py; bz = pz; } } if (bx === x && by === y && bz === z) break; node[o] = bx; node[o + 1] = by; node[o + 2] = bz; } }
   for (let c = 0; c < C; c++) { const o = c * 3, l = 1 / len3(node[o], node[o + 1], node[o + 2]); node[o] *= l; node[o + 1] *= l; node[o + 2] *= l; }
   return { from, node, plainly, kind };
 }
@@ -168,7 +169,7 @@ export function buildRivers(grid, S, height, recorded) {
   /** How far round from the way on a place lies, seen from the river through cell d: above 0 left of its flow, below 0 right. */
   function sideOf(d, a) {
     // against the stem from above: angle between coming down it and the place asked about, measured to the way on
-    const f = from[d] * 3, o = d * 3, g = down[d] * 3, X = node[o], Y = node[o + 1], Z = node[o + 2], ang = p => { let x = node[p] - X, y = node[p + 1] - Y, z = node[p + 2] - Z; const ux = node[g] - X, uy = node[g + 1] - Y, uz = node[g + 2] - Z; return Math.atan2(X * (uy * z - uz * y) + Y * (uz * x - ux * z) + Z * (ux * y - uy * x), ux * x + uy * y + uz * z); };
+    const f = from[d] * 3, o = d * 3, g = down[d] * 3, X = node[o], Y = node[o + 1], Z = node[o + 2], ang = p => { let x = node[p] - X, y = node[p + 1] - Y, z = node[p + 2] - Z; const ux = node[g] - X, uy = node[g + 1] - Y, uz = node[g + 2] - Z; return exact.atan2(X * (uy * z - uz * y) + Y * (uz * x - ux * z) + Z * (ux * y - uy * x), ux * x + uy * y + uz * z); };
     const up = ang(f), me = ang(a), u = up < 0 ? up + 2 * Math.PI : up, m = me < 0 ? me + 2 * Math.PI : me; return m < u ? m + .001 : m - 2 * Math.PI - .001;
   }
   // the points before the first and after the last, as far off as the reach's own next point is: with the neighbour's own spacing a short reach would kink at the joint
@@ -222,7 +223,7 @@ export function buildRivers(grid, S, height, recorded) {
   if (!crossings) early();
   ghosts();
   // how high above the bottom of the country's great valleys a stream runs, in shares of a cell: a spring far up its slope, a great river at the very bottom. By size in rough steps, so that a little more water from far away moves nothing here
-  const above = new Float32Array(n * 2), highUp = km => km <= 0 ? .44 : .6 / (1 + 1.1 * Math.sqrt(2 ** (Math.round(2 * Math.log2(km / cellKm)) / 2))), cellKm = (S.cellM / 1000) ** 2; for (let r = 0; r < n; r++) { above[r * 2 + 1] = highUp(km2[cellOf[r]]); above[r * 2] = main[r] >= 0 ? highUp(km2[cellOf[main[r]]]) : .44; }
+  const above = new Float32Array(n * 2), highUp = km => km <= 0 ? .44 : .6 / (1 + 1.1 * Math.sqrt(exact.pow(2, Math.round(2 * exact.log2(km / cellKm)) / 2))), cellKm = (S.cellM / 1000) ** 2; for (let r = 0; r < n; r++) { above[r * 2 + 1] = highUp(km2[cellOf[r]]); above[r * 2] = main[r] >= 0 ? highUp(km2[cellOf[main[r]]]) : .44; }
   for (let r = 0; r < n; r++) if (end[r] >= 2) above[r * 2 + 1] = Math.min(above[r * 2 + 1], .05); else if (end[r] === 1) above[r * 2 + 1] = Math.min(above[r * 2 + 1], above[next[r] * 2] + .02);         // to the sea, a lake or a greater river it comes down
   buildRelief(grid, S, { pts, n, M, PER, above });
 
@@ -253,7 +254,7 @@ export function buildRivers(grid, S, height, recorded) {
   for (const c of order) { const r = reachOf[c]; if (r < 0) continue; const m = main[r], q1 = km2[c] * RAIN, q0 = (km2[c] - own[c]) * RAIN, qm = m >= 0 ? km2[cellOf[m]] * RAIN : 0; for (let k = 0; k <= M; k++) { const t = k / M, all = q0 + (q1 - q0) * t; const h = halfWidth(m < 0 ? all : qm + (all - qm) * smooth(0, .3, t)); half[r * N + k] = end[r] === 2 ? h * (1 + 1.1 * smooth(5, 0, mouth[r] - k) * smooth(5, 25, h)) : h; }  /* a great river opens towards the sea */ }
   const R = { n, down, km2, reachOf, cellOf: Int32Array.from(cellOf), main, next, end, join, mouth, pts, len, half, level, node, sink: Int32Array.from(sink), lakes, crossings };
   // how many bends to a reach: by its width in rough steps, so that a little more water from far away moves nothing here
-  R.waves = Float64Array.from({ length: n }, (_, r) => { const h = half[r * N + (M >> 1)], e = Math.log2(Math.max(h, 3)) + hash(cellOf[r], 3, 8); return len[r] / (25 * 2 ** (Math.floor(e) - hash(cellOf[r], 3, 8) + .5) * (.85 + .4 * hash(cellOf[r], 5, 2))); });
+  R.waves = Float64Array.from({ length: n }, (_, r) => { const h = half[r * N + (M >> 1)], e = exact.log2(Math.max(h, 3)) + hash(cellOf[r], 3, 8); return len[r] / (25 * exact.pow(2, Math.floor(e) - hash(cellOf[r], 3, 8) + .5) * (.85 + .4 * hash(cellOf[r], 5, 2))); });
   R.pool = pool; const close = neighbours(n, pts, cell); settle(grid, S, R, height, close); const floor = floors(grid, S, R); agree(R, S, close, floor, phi); swing(S, R, close, floor);
   // the numbers `look` reads again and again, side by side: see VAL in land.js
   const D = R.data = new Float64Array(n * N * STRIDE), wide = R.wide = new Float64Array(n * N);
@@ -285,7 +286,7 @@ export const STRIDE = 10;
 export function shoreOf(lakes, i, x, y, z, scale) {
   const r = lakes[i + 3], dx = x - lakes[i], dy = y - lakes[i + 1], dz = z - lakes[i + 2], l = Math.sqrt(dx * dx + dy * dy + dz * dz), d = l / r; if (d > 2.6) return 9; if (d < .05) return d - 1;
   const q = 1 / l, a = dx * q, b = dy * q, c = dz * q, X = lakes[i] / r, Y = lakes[i + 1] / r, Z = lakes[i + 2] / r, near = smooth(2.3, 1.1, d), m = r * R_M,      // longer one way than the other, each its own way; and what noise bends it is asked across the noise's own squares, or lakes would come out square
-    ex = Math.sin(X * 12.3), ey = Math.sin(Y * 12.3 + 1), ez = Math.sin(Z * 12.3 + 2), t = (a * ex + b * ey + c * ez) ** 2 / (ex * ex + ey * ey + ez * ez + 1e-9), A = .74 * a + .57 * b - .36 * c, B = -.31 * a + .76 * b + .57 * c, C = .6 * a - .31 * b + .74 * c;
+    ex = exact.sin(X * 12.3), ey = exact.sin(Y * 12.3 + 1), ez = exact.sin(Z * 12.3 + 2), t = (a * ex + b * ey + c * ez) ** 2 / (ex * ex + ey * ey + ez * ez + 1e-9), A = .74 * a + .57 * b - .36 * c, B = -.31 * a + .76 * b + .57 * c, C = .6 * a - .31 * b + .74 * c;
   let out = .5 * (.42 - t) + .33 * noise(X * 1.1 + A * 1.3, Y * 1.1 + B * 1.3, Z * 1.1 + C * 1.3) + .20 * noise(X * 2.7 + A * 2.9, Y * 2.7 + B * 2.9 + 4, Z * 2.7 + C * 2.9);
   if (near > 0) for (let f = 8, h = .07, k = 0; k < 3; k++, f *= 3, h *= .36) { const g = scale > 0 ? smooth(2, 5, m / f / scale) : 1; if (g <= 0) break; out += h * g * noise(X * f + A * f, Y * f + B * f, Z * f + C * f + k); }
   return d * (1 + near * out) - 1;
@@ -319,7 +320,7 @@ export function around(grid, centre, pts, stride, radius) {
 /** Which points of which rivers matter in each small square of the map (PATCH x PATCH of them to a cell). */
 function index(grid, R) {
   const { n: g } = grid, N = g * PATCH, { pts, n, wide } = R, size = Math.PI / 2 / N, start = R.start = new Int32Array(6 * N * N + 1), centre = new Float64Array(6 * N * N * 3);
-  { const tan = new Float64Array(N); for (let i = 0; i < N; i++) tan[i] = Math.tan((-1 + (i + .5) * 2 / N) * Math.PI / 4); const U = [[1, 0, 0, 0, 1, 0, 0, 0, 1], [-1, 0, 0, 0, -1, 0, 0, 0, 1], [0, 1, 0, -1, 0, 0, 0, 0, 1], [0, -1, 0, 1, 0, 0, 0, 0, 1], [0, 0, 1, 0, 1, 0, -1, 0, 0], [0, 0, -1, 0, 1, 0, 1, 0, 0]]; for (let f = 0, o = 0; f < 6; f++) for (let j = 0; j < N; j++) for (let i = 0; i < N; i++, o += 3) { const F = U[f], a = tan[i], b = tan[j], x = F[0] + F[3] * a + F[6] * b, y = F[1] + F[4] * a + F[7] * b, z = F[2] + F[5] * a + F[8] * b, l = 1 / Math.sqrt(x * x + y * y + z * z); centre[o] = x * l; centre[o + 1] = y * l; centre[o + 2] = z * l; } }
+  { const tan = new Float64Array(N); for (let i = 0; i < N; i++) tan[i] = exact.tan((-1 + (i + .5) * 2 / N) * Math.PI / 4); const U = [[1, 0, 0, 0, 1, 0, 0, 0, 1], [-1, 0, 0, 0, -1, 0, 0, 0, 1], [0, 1, 0, -1, 0, 0, 0, 0, 1], [0, -1, 0, 1, 0, 0, 0, 0, 1], [0, 0, 1, 0, 1, 0, -1, 0, 0], [0, 0, -1, 0, 1, 0, 1, 0, 0]]; for (let f = 0, o = 0; f < 6; f++) for (let j = 0; j < N; j++) for (let i = 0; i < N; i++, o += 3) { const F = U[f], a = tan[i], b = tan[j], x = F[0] + F[3] * a + F[6] * b, y = F[1] + F[4] * a + F[7] * b, z = F[2] + F[5] * a + F[8] * b, l = 1 / Math.sqrt(x * x + y * y + z * z); centre[o] = x * l; centre[o + 1] = y * l; centre[o + 2] = z * l; } }
   // from every point outwards over the neighbouring squares
   R.centre = centre; const stamp = new Int32Array(6 * N * N).fill(-1), stack = [], big = new Grid4(grid, N);
   const pairsP = [], pairsJ = [];
@@ -431,7 +432,7 @@ function settle(grid, S, R, height, close) {
       const some = dryAt(c, false); const onDry = far => { for (const p of some) { if (put.length === K) break; if (put.some(q => len3(q.x - p.x, q.y - p.y, q.z - p.z) * R_M < far)) continue; const i = c * K * 3 + put.length * 3; spot[i] = p.x; spot[i + 1] = p.y; spot[i + 2] = p.z; put.push(p); } }; onDry(1700); onDry(1150); onDry(800); byRiver(1000, true); onDry(600);
       // an islet too small for all that: round about the first place, where the land lies highest above the sea
       if (put.length && put.length < K) { const p = put[0], h = Math.hypot(p.x, p.y) || 1, ring = []; some.length = 0;
-        for (let t = 0; t < 24; t++) { const a = t * Math.PI / 6, d = (t < 12 ? 640 : 900) * METRE, u = Math.cos(a) * d, v = Math.sin(a) * d, x0 = p.x - p.y / h * u - p.x * p.z / h * v, y0 = p.y + p.x / h * u - p.y * p.z / h * v, z0 = p.z + h * v, l = 1 / len3(x0, y0, z0), q = { x: x0 * l, y: y0 * l, z: z0 * l, t }; lie(S, cellAt(grid, q.x, q.y, q.z), q.x, q.y, q.z, 200, out4); q.s = -out4[0]; if (out4[0] > 0 && !wet(q)) ring.push(q); }
+        for (let t = 0; t < 24; t++) { const a = t * Math.PI / 6, d = (t < 12 ? 640 : 900) * METRE, u = exact.cos(a) * d, v = exact.sin(a) * d, x0 = p.x - p.y / h * u - p.x * p.z / h * v, y0 = p.y + p.x / h * u - p.y * p.z / h * v, z0 = p.z + h * v, l = 1 / len3(x0, y0, z0), q = { x: x0 * l, y: y0 * l, z: z0 * l, t }; lie(S, cellAt(grid, q.x, q.y, q.z), q.x, q.y, q.z, 200, out4); q.s = -out4[0]; if (out4[0] > 0 && !wet(q)) ring.push(q); }
         some.push(...ring.sort((a, b) => a.s - b.s || a.t - b.t)); onDry(600); }
     }
     for (let i = put.length; i < K; i++) for (let e = 0; e < 3; e++) { spot[(c * K + i) * 3 + e] = put.length ? [put[0].x, put[0].y, put[0].z][e] : xyz[o + e]; }

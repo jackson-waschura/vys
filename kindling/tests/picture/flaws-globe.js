@@ -7,9 +7,10 @@ function tone({ W, H, a }, [x0, y0, x1, y1] = [6, 6, W - 6, H - 6]) { let s = 0,
  *  of 16 points so that the grain of the land cancels out and only what runs along the line is left. The weakest quarter of the stretches decides. */
 function standsOut({ W, H, a }, pts) {
   const v = [], get = (x, y) => { const o = (Math.round(y) * W + Math.round(x)) * 3; return [a[o], a[o + 1], a[o + 2]]; }, E = [-1.5, -.75, 0, .75, 1.5];
-  for (let s = 1; s + 16 < pts.length; s += 16) {
+  const L = pts.length < 12 ? 16 : Math.min(16, pts.length - 2);          // from high up a short river is one stretch
+  for (let s = 1; s + L < pts.length; s += L) {
     const on = E.map(() => [0, 0, 0]), off = [0, 0, 0]; let n = 0;
-    for (let i = s; i < s + 16; i++) { const [x, y] = pts[i], dx = pts[i + 1][0] - pts[i - 1][0], dy = pts[i + 1][1] - pts[i - 1][1], l = Math.hypot(dx, dy) || 1, nx = -dy / l, ny = dx / l; if (x < 9 || y < 9 || x > W - 9 || y > H - 9) continue; n++; const p = get(x + nx * 5, y + ny * 5), q = get(x - nx * 5, y - ny * 5); for (let k = 0; k < 3; k++) { off[k] += (p[k] + q[k]) / 2; E.forEach((e, m) => { on[m][k] += get(x + nx * e, y + ny * e)[k]; }); } }
+    for (let i = s; i < s + L; i++) { const [x, y] = pts[i], dx = pts[i + 1][0] - pts[i - 1][0], dy = pts[i + 1][1] - pts[i - 1][1], l = Math.hypot(dx, dy) || 1, nx = -dy / l, ny = dx / l; if (x < 9 || y < 9 || x > W - 9 || y > H - 9) continue; n++; const p = get(x + nx * 5, y + ny * 5), q = get(x - nx * 5, y - ny * 5); for (let k = 0; k < 3; k++) { off[k] += (p[k] + q[k]) / 2; E.forEach((e, m) => { on[m][k] += get(x + nx * e, y + ny * e)[k]; }); } }
     if (n > 5) v.push(Math.max(...on.map(c => Math.hypot(...c.map((t, k) => (t - off[k]) / n)))));
   }
   v.sort((x, y) => x - y); return v.length ? v[v.length >> 2] : NaN;
@@ -72,7 +73,8 @@ async function clouds(B, R, { C }) {
 }
 async function mouth(B, R, { C }) {
   await B.go({ frame: 372, lat: -56.413, lon: 67.889, km: .18, tilt: 0, heading: 0, hour: 14, overlay: null });
-  const P = await B.page.evaluate(() => { const { ctx } = window.__kindling, L = ctx.land.now, R = L.rivers, f = ctx.view.focus, q = new Float64Array(8); let best = 9, at = 0; for (let r = 0; r < R.n; r++) if (R.end[r] === 2) { L.along(r, R.mouth[r], q); const d = Math.hypot(q[0] - f.x, q[1] - f.y, q[2] - f.z); if (d < best) { best = d; at = r; } } const len = R.len[at] / 24, l = []; for (let m = -160; m <= 40; m += 2) { L.along(at, Math.min(24, R.mouth[at] + m / len), q); l.push([q[0], q[1], q[2]]); } L.along(at, R.mouth[at], q); return { lat: Math.asin(q[2]) * 57.29578, lon: Math.atan2(q[1], q[0]) * 57.29578, l }; });
+  const P = await B.page.evaluate(() => { const { ctx } = window.__kindling, L = ctx.land.now, R = L.rivers, f = ctx.view.focus, q = new Float64Array(8); let best = 9, at = 0; for (let r = 0; r < R.n; r++) if (R.end[r] === 2 && R.half[r * 25 + Math.floor(R.mouth[r])] > 6) { L.along(r, R.mouth[r], q);          // a river, no trickle
+      const d = Math.hypot(q[0] - f.x, q[1] - f.y, q[2] - f.z); if (d < best) { best = d; at = r; } } const len = R.len[at] / 24, l = []; for (let m = -160; m <= 40; m += 2) { L.along(at, Math.min(24, R.mouth[at] + m / len), q); l.push([q[0], q[1], q[2]]); } L.along(at, R.mouth[at], q); return { lat: Math.asin(q[2]) * 57.29578, lon: Math.atan2(q[1], q[0]) * 57.29578, l }; });
   await B.go({ lat: P.lat, lon: P.lon, km: .25, tilt: 0, heading: 0 }); const s = await B.take({ masks: ['river', 'sea'] }), px = await B.call('pixels', P.l), { W, H, a } = s.colour, c = px.filter(p => p && p[0] > 5 && p[1] > 5 && p[0] < W - 5 && p[1] < H - 5).map(p => { const v = [0, 0, 0]; for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) for (let k = 0; k < 3; k++) v[k] += a[((Math.round(p[1]) + y) * W + Math.round(p[0]) + x) * 3 + k] / 25; return v; }); let worst = 0; for (let i = 5; i < c.length; i++) worst = Math.max(worst, Math.hypot(...c[i].map((v, k) => v - c[i - 5][k])));
   R.add(C.F('river and sea are one water', 0, c.length > 30 ? worst : 999, 34, 'of 255 in 10 m', `down the middle of the river out to sea the colour changes by at most ${worst.toFixed(0)} in 10 m, ${c.length} points`), 'mouth by the ferry', () => [s.colour]);
 }

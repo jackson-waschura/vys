@@ -232,7 +232,7 @@ computed from the same numbers that go to the GPU. `mask(kind)` draws only that 
 processing, at its real place and opacity. Kinds: sea, river, road, bridge, cart, boat, person, house, works, tree, wood, field, machine,
 townmark, trade. It costs nothing when unused. Whoever owns a layer keeps this true.
 
-The exam is `tools/picture_exam.js` + `tests/picture/`. A flaw found by eye becomes a check there *before* it is fixed.
+The exam is `tools/picture_exam.js` + `tests/picture/`. Crowded planets want `--books <folder>` with `<recording>.bin` made NOW by `tools/bake_roads.mjs --out`, or it waits a minute for roads and says "never settled". A flaw found by eye becomes a check there *before* it is fixed.
 Browsers run through `tools/look.sh` (two slots), whole planets through `tools/heavy.sh` (two slots); the machine has 4 cores.
 
 A flaw found by eye gets a check in a file of its own, which the exam picks up by itself: `tests/picture/flaws-<whose>.js` for pictures (see `flaws-ui.js`), or a plain
@@ -241,6 +241,11 @@ Node script `tests/picture/<whose>.mjs` that ends with a code other than 0 when 
 **Measures** (`ui/measures.js`, legend in `ui/view.js`). Goods are lines along the ways, power a disc on each town, in the five colours and widths of the legend, on a scale that ends just above
 the most in the recording. The ground under them only turns pale and has no colours of its own for them. Seen from near by the disc of a town parts into pins, one on each machine with its kW,
 and the discs of towns shrink to them; the legend's last line says what the place in the middle has. Under Water rivers are the strongest thing on the map and the sea is flat and dark. The colours of temperature are in `shaders/heat.js`, once, for the globe and the legend.
+
+**Names** (`ui/marks.js`). `ui/place.js` finds each name a place beside its spot, the greatest town first; where none of twelve is free it stands off with a thin line. `ui/realms.js` works out whose colour lies where on the screen, by the globe's own rule
+(`DyeBake` in `shaders/globe-bake.js`; change both together; the swing of the lines and the wandering of the borders are read from the same noise), so that a people's name lies on its own land or on nobody's. `ui/coarse.js` reads shores and heights roughly for it and for `ui/globelet.js`, the little globe on the card while time is pulled.
+
+**Woods from on high.** From some 8 km up to 60 the edges of woods run out softly and open ground among them takes on their green, by the recorded share of forest: dark woods with pale hard-edged clearings looked like camouflage and hid the mountains (`flaws-rejoin-4.js`). There is as much wood in all as there are trees; only its edges are spread. A fine grain, 2 to 3 points of the picture wide at every height, keeps the country from looking like a carpet; anything wider shows as blots.
 
 ## The land module (`viewer/js/land/`): law 4
 
@@ -254,7 +259,7 @@ Water that comes to the drawn shore ends there; it does not run on along the bea
 
 **The book of roads** (`land/book.js`, written by `tools/bake_roads.mjs`, which `tools/build_artifact.py` calls; `roads` in the manifest). To find the roads of a crowded planet takes a phone many minutes; a recorded history has the same
 ones every time, so they are found once, when the page is put together: 1 to 2 MB. `Roads` looks into the book first and seeks only what is not in it. Its lands are known by what they are made of, and some heights are compared: a book
-of another land or of an older program is not used, with a warning. Recordings in `runs/` have none, so tests and the exam always see what the code does now. `node tests/viewer_book.mjs <packed recording> <roads.bin>` compares both ways.
+of another land or of an older program is not used, with a warning: whoever makes `roads.js` find other lines raises `BOOK` in `land/book.js`. **The land must be the same to the last digit in every engine**, or no book fits: whatever shapes the land, its rivers, roads, woods and towns takes its sines, logarithms and odd powers from `exact.js`, never from `Math` (`tests/viewer_exact.mjs`; the exam compares the land of a browser with that of Node). Until the book was numbered 4 every one was refused on phones. Recordings in `runs/` have none, so tests and the exam always see what the code does now. `node tests/viewer_book.mjs <packed recording> <roads.bin>` compares both ways.
 
 **The rule that makes zoom levels agree:** there is one function `height(dir, scale)`. `scale` is the distance in metres between the
 points you ask for; detail finer than that fades out, nothing else changes. It runs only on the CPU. The GPU is given its results as
@@ -412,7 +417,8 @@ between places; boats lying at a jetty are the town's), `trade`, `townmark`; als
 - *A road ends at the boards* of a landing stage: `line.gaps` in `ways.js` says from where to where, as `spec` and `landings` in layers/region.js build them. When the land is made anew, what goes on a road stays if its line is the same.
 - *Two roads side by side* (nearer than some 9 m) are drawn as one broad road until they fork; the lines themselves stay the land's.
 - *One line for all who go the same way* (`land/roads.js`): the way between two places of the net is found and worn smooth once (`arm`), a road that would creep along within 60 m of one that comes before it goes on that one until
-  they part (`stem`, `before`: decided by the net alone, never by who walks there), and only near a corner is the line bent for those who turn there. `tests/picture/roads-lines.mjs` counts sharp corners and twins.
+  they part (`stem`, `before`: decided by the net alone, never by who walks there; a town's ways to its landing places too), and only near a corner is the line bent for those who turn there. Where two pieces meet at an angle both are drawn round
+  over the joint (`meet`; remembered as pieces are, in the book too). All who land within 350 m of each other land at one place (`landing`). `tests/picture/roads-lines.mjs` counts sharp corners and twins.
 - *By night a road is ground* and has the ground's light: starlight and the pools round the towns, read from the globe's own uniforms (`uTown`, `uTownR`, `uTowns`, `uNightGlow`), not `light()`.
 - *A town not told of yet* (on a living planet its frame comes before `sites.json`) has no seat, and is not drawn until it has one: never in the middle of its cell.
 - *Goods on the map* are pale dashes moving along the line, never dots; every sign of an event is small (in pixels) and has its word beside it (`ctx.flows.signs`, `ui/marks.js`).

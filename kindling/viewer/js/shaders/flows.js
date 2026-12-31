@@ -64,7 +64,7 @@ void main() {
  *  place by the hour alone: nothing here is summed up while one looks on. Farther out there are half as many, faded over as one goes. */
 export const TRADE_VERT = lineVert('out vec2 vT; out vec3 vC; out float vDay, vInk; flat out vec3 vL;', `vT = vec2(Q.x * vFace, Q.y); vL = vec3(Q.w, R.zw); vC = mix(folkDye(R.x), folkDye(R.y), Q.z); vDay = dayAt(d); vInk = .5 + .55 * Q.y; half_ = 1.7 * px / M;`);
 export const TRADE_FRAG = white(`precision highp float; ${SMALL}${COVER}${FLAT} uniform float uTrade, uTime; uniform vec3 uStitch; in vec2 vQ, vT; in vec3 vC, vRel, vD; in float vS, vFace, vDay, vInk; flat in vec3 vL;       // vL: share of places taken there, back, seed
-float stitches(float period, float way, float share, float mpp) { float x = vS / period - way * (uTime / 6. + vL.z * 7.), i = floor(x), there = step(hash1(mod(i, 4096.) * 1.7 + vL.z * 57. + way * 3.), share), u = way * (x - i - .5) * period / mpp, k = sat((u + 6.) / 10.); return there * sat(5. - u) * sat(k * 2.) * sat(mix(.15, min(1., vInk + .15), k) + .5 - abs(vQ.x)); }
+float stitches(float period, float way, float share, float mpp) { float x = vS / period - way * (uTime / 6. + vL.z * 7.), i = floor(x), there = step(hash1(mod(i, 4096.) * 1.7 + vL.z * 57. + way * 3.), share), u = way * (x - i - .5) * period / mpp, k = sat((u + 9.) / 13.); return there * sat(5. - u) * sat(k * 2.) * sat(mix(.15, min(1., vInk + .15), k) + .5 - abs(vQ.x)); }
 void main() {
   float a = sat(vInk + .5 - abs(vQ.x)) * vT.x * uTrade * mix(.42, .85, vT.y), mpp = max(fwidth(vS), 1e-3); vec3 day = mix(vC * .42, vec3(.17,.12,.13), .35), night = mix(vC, vec3(1.,.72,.40), .5) * .45;
   vec4 ink = vec4(mix(night, day, vDay), mix(.35, 1., vDay)) * a;

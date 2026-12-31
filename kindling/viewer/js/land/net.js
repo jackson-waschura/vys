@@ -4,6 +4,7 @@
 // straight trunks along the net, side rivers like the rungs of a ladder, corners of a right angle. So here every basin
 // grows its rivers anew (`tree`), near the cells recorded for the great ones; and then all places are eased together: along a
 // river they pull straight, two rivers push each other apart, and none goes far from its own cell.
+import * as exact from '../exact.js';
 import { hash, noise, clamp, smooth } from './noise.js';
 
 /** For every cell the four over its corners: [the cell, and the two that lie on the other diagonal], -1 where three cells meet. Once per net. */
@@ -29,7 +30,7 @@ export function tree(grid, height, down, cells, order) {
   // how hard a cell is to cross: high ground beside low, the edge of the sea, and chance in patches of one, two and five cells
   for (let c = 0; c < C; c++) {
     if (!land(c)) continue; let lo = H[c], hi = lo, sea = 0; for (let k = 0; k < 8; k++) { const m = D8(c, k); if (m < 0) continue; if (!land(m)) { sea = 1; continue; } if (H[m] < lo) lo = H[m]; if (H[m] > hi) hi = H[m]; }
-    const o = c * 3, x = xyz[o] * q, y = xyz[o + 1] * q, z = xyz[o + 2] * q; uneven[c] = Math.exp(.6 * noise(x * .13 + 3, y * .13, z * .13 + 8) + .9 * noise(x * .31, y * .31 + 7, z * .31) + .5 * (hash(c, 3, 91) - .5)) * (1 + 2.5 * (H[c] - lo) / (hi - lo + 25)) * (1 + sea);
+    const o = c * 3, x = xyz[o] * q, y = xyz[o + 1] * q, z = xyz[o + 2] * q; uneven[c] = exact.exp(.6 * noise(x * .13 + 3, y * .13, z * .13 + 8) + .9 * noise(x * .31, y * .31 + 7, z * .31) + .5 * (hash(c, 3, 91) - .5)) * (1 + 2.5 * (H[c] - lo) / (hi - lo + 25)) * (1 + sea);
   }
   const E = [], less = (a, b) => a[0] < b[0] || a[0] === b[0] && (a[1] < b[1] || a[1] === b[1] && a[2] < b[2]);
   const put = e => { let i = E.length; E.push(e); while (i > 0) { const p = i - 1 >> 1; if (!less(e, E[p])) break; E[i] = E[p]; i = p; } E[i] = e; }, take = () => { const top = E[0], e = E.pop(); if (E.length) { let i = 0; for (;;) { let j = i * 2 + 1; if (j >= E.length) break; if (j + 1 < E.length && less(E[j + 1], E[j])) j++; if (!less(E[j], e)) break; E[i] = E[j]; i = j; } E[i] = e; } return top; };

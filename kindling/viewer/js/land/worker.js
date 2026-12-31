@@ -15,7 +15,7 @@ export class Work {
   /** From the outlines alone: the whole planet for the first picture. */
   early(q) { const L = Land.bare(this.gridOf(q.n), q.land), t = []; for (let f = 0; f < 6; f++) t.push(L.tile(f, 0, 0, 0, q.points)); return t; }
   /** changed: against the land built before, null for the first. */
-  build(q) { const grid = this.gridOf(q.n), old = this.land, land = new Land(grid, q.land), changed = old && old.grid === grid ? land.changed(old) : null; this.roads = new Roads(land, this.roads, changed); this.take(land, q.version); this.name = landName(q.land.height, q.land.down); this.look(); this.before = null; return { pack: land.pack(), changed }; }
+  build(q) { const grid = this.gridOf(q.n), old = this.land, land = new Land(grid, q.land), changed = old && old.grid === grid ? land.changed(old) : null; this.roads = new Roads(land, this.roads, changed); this.take(land, q.version); this.name = landName(q.land.height, q.land.down); const book = this.look(); this.before = null; return { pack: land.pack(), changed, book }; }
   /** A book of roads (book.js) has come: bytes. */
   book(q) { this.pages = new Book(q.bytes); return this.look(); }
   look() { return this.pages && this.roads ? this.roads.consult(this.pages, this.name) : -1; }

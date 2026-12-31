@@ -132,9 +132,9 @@ export class Squares {
    *  the way down to the sea, and tapering off upstream, so that the river people live by does not begin or end in the middle of a country. */
   ranks(land) {
     const R = land.rivers, n = R.n, L = LAST + 1, live = new Float32Array(n), a = new Float32Array(n), b = new Float32Array(n);
-    for (const i of this.towns()) { const r = R.spotOn[i * 3]; if (i >= 0 && r >= 0) live[r] = TOWN; }
-    for (let r = n - 1; r >= 0; r--) if (R.next[r] >= 0 && live[r] > live[R.next[r]]) live[R.next[r]] = live[r];         // mouths come first in the list
-    for (let r = 0; r < n; r++) { b[r] = Math.max(R.half[r * L + LAST], live[r], R.end[r] === 0 && R.next[r] >= 0 ? a[R.next[r]] : 0); a[r] = Math.max(R.half[r * L], live[r], b[r] * .6); }
+    for (const i of this.towns()) { const r = R.spotOn[i * 3]; if (i >= 0) for (let q = r, k = 0; q >= 0 && !live[q] && k < n; k++) { live[q] = TOWN; q = R.next[q]; } }          // all the way down
+    for (let r = 0; r < n; r++) a[r] = R.half[r * L]; for (let r = 0; r < n; r++) if (R.end[r] === 0 && R.next[r] >= 0) a[R.next[r]] = Math.max(a[R.next[r]], R.half[r * L + LAST]);          // a stretch begins no thinner than what flows into it
+    for (let more = true, k = 0; more && k < 40; k++) { more = false; for (let r = 0; r < n; r++) { const A = a[r], B = b[r]; b[r] = Math.max(R.half[r * L + LAST], live[r], R.end[r] === 0 && R.next[r] >= 0 ? a[R.next[r]] : 0); a[r] = Math.max(a[r], live[r], b[r] * .6); if (a[r] !== A || b[r] !== B) more = true; } }          // the list is not everywhere in the order of the water
     this.rank = { land, a, b };
   }
   rankAt(land, id, u) { if (this.rank?.land !== land) this.ranks(land); const { a, b } = this.rank, k = u / LAST; return a[id] + (b[id] - a[id]) * k; }

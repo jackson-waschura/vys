@@ -18,8 +18,8 @@ const QUAD = /* glsl */`out vec2 vUV; void main() { vUV = uv; gl_Position = vec4
 /** Baked-texture coordinate from face coordinates ab in [-1,1], and the reverse for the texel being drawn. */
 export const BAKED_GLSL = /* glsl */`
 vec2 bakedUV(vec2 ab, float res) { return ((ab + 1.) * .5 * (res - ${2 * PAD}.) + ${PAD}.) / res; }`;
-/** How many points more all round the scratch pictures of the dye have than the dye itself: its lines are bent by up to .035 of a radian, and what is looked up must be there past the edge of a face too, or a land is torn in two along it. */
-const wider = res => Math.ceil(.036 / (Math.PI / 2) * res) + 2;
+/** How many points more all round the scratch pictures of the dye have than the dye itself: its lines are bent by up to .035 of a radian, the borders between peoples by .05 more, and what is looked up must be there past the edge of a face too, or a land is torn in two along it. */
+const wider = res => Math.ceil(.088 / (Math.PI / 2) * res) + 2;
 const TEXEL = /* glsl */`
 in vec2 vUV; uniform float uFace, uRes;
 vec2 texelAB() { return (vUV * uRes - ${PAD}.) / (uRes - ${2 * PAD}.) * 2. - 1.; }`;
@@ -85,7 +85,9 @@ void main() {
   vec3 e = normalize(d + w - d * dot(d, w)), C = faceDir(uFace, vec2(0.)), t = faceDir(uFace, vec2(.2, 0.)), U = normalize(t - C * dot(t, C)); vec2 ab = atan(vec2(dot(e, U), dot(e, cross(C, U))) / dot(e, C)) * 1.2732395447;
   vec2 there = .5 + ab * .5 * (uRes - ${2 * PAD}.) / uWide; vec4 own = textureLod(uNet, there, 0.); float s = own.b * 2. + max(0., own.a * 2. - .42) * .9;          // what lies between the towns of a people is theirs too: no holes there
   float h = atan(own.g / max(own.b, 1e-4) * 2. - 1., own.r / max(own.b, 1e-4) * 2. - 1.) / 6.2831853;
-  gl_FragColor = vec4(whose(there, h), s / (.75 + s));
+  // where two peoples meet the border wanders: halfway between seats everywhere it was a figure of ruled lines, a diamond round a town among others. At the seats themselves it is as it was
+  vec3 b = (noise(d * 15. + 9.).xyz * .062 + noise(d * 27.).xyz * .030) * (1. - smoothstep(.16, .34, own.b)), g = normalize(e + b - e * dot(e, b)); vec2 cd = atan(vec2(dot(g, U), dot(g, cross(C, U))) / dot(g, C)) * 1.2732395447;
+  gl_FragColor = vec4(whose(.5 + cd * .5 * (uRes - ${2 * PAD}.) / uWide, h), s / (.75 + s));
 }`;
 
 const NET_FRAG = `${TEXEL}

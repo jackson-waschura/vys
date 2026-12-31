@@ -50,7 +50,7 @@ export class LandSource {
     if (!this.high || other(this.tall, land.height)) this.high = heights(land.height); this.tall = land.height;
     if (version === 1) this.send({ do: 'early', n, land, points: 128 }, 0, r => this.gaveEarly(r));
     this.send({ do: 'build', n, land, version }, 0, r => {
-      this.building = null; if (r) { this.record = record; const was = this.now, L = this.now = Land.from(this.grid, r.pack), { changed } = r; this.shown = version; this.gaveEarly(null);
+      this.building = null; if (r) { this.record = record; this.booked = r.book; const was = this.now, L = this.now = Land.from(this.grid, r.pack), { changed } = r; this.shown = version; this.gaveEarly(null);
         // what was finished and looks different now is thrown away; what is under way will be worked out again without anybody asking
         for (const [key, t] of this.asked) if (t.done && (!changed || !t.at || this.touched(changed, t.at))) this.drop(key, t); else if (t.done) renumber(t.r, was, L);
         for (const f of [...this.listeners]) try { f(L, changed); } catch (e) { console.error(e); } }

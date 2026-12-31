@@ -1,5 +1,6 @@
 // One land. How high the ground is, where the water is and where towns stand, from orbit down to a metre: every layer
 // asks here and none works it out for itself. See "The land module" in docs/CONTRACTS.md for how to use it.
+import * as exact from '../exact.js';
 import { Grid, dirs, faceCoords, FACES, RADIUS_KM } from '../grid.js';
 import { buildShape, cellAt, lie, hills, grain, climbIn } from './shape.js';
 import { buildRivers, around, shoreOf, M, PER, PATCH, STRIDE, METRE, wall, depthOf, bankOf, bankWide, halfWidth } from './rivers.js';
@@ -16,7 +17,7 @@ const fallTo = (l0, l1, a, b, t) => { const t2 = t * t, t3 = t2 * t, h = 3 * t2 
 /** The lesser of a and b, rounded where they are less than k apart and untouched where they are not. */
 const least = (a, b, k) => { const s = 1 - Math.abs(a - b) / k; return (a < b ? a : b) - (s > 0 ? s * s * k * .25 : 0); };
 /** How much of its bends a river shows where one of them, there and back, is as long as r points of the picture: a tooth of a few pixels is no bend. */
-const swung = r => r <= 4 ? 0 : 1 - (4 / r) ** 1.1 * smooth(22, 9, r);
+const swung = r => r <= 4 ? 0 : 1 - exact.pow(4 / r, 1.1) * smooth(22, 9, r);
 /** What `water` answers. kind: '' dry | 'sea' | 'lake' | 'river'. bank: metres to the water's edge, negative in the water. */
 export const newWater = () => ({ kind: '', bank: 1e9, half: 0, level: 0, reach: -1, u: 0, dir: new Float64Array(3), height: 0 });
 
@@ -59,7 +60,7 @@ export class Land {
     let tx = pts[o - 3] * da + pts[o] * db + pts[o + 3] * dc + pts[o + 6] * dd, ty = pts[o - 2] * da + pts[o + 1] * db + pts[o + 4] * dc + pts[o + 7] * dd, tz = pts[o - 1] * da + pts[o + 2] * db + pts[o + 5] * dc + pts[o + 8] * dd, l = 1 / Math.sqrt(tx * tx + ty * ty + tz * tz); tx *= l; ty *= l; tz *= l;
     // bends: a wide lazy one after two small quick ones, then none for a while, never two alike. pace: how quickly they follow each other here; quick ones are small, or they would be hairpins
     const id = R.cellOf[r], j = r * (M + 1) + k, n = R.waves[r], s = u / M, q = s * n, len = R.len[r], w = this.phase(r, u), p0 = (this.phase(r, u + .02) - this.phase(r, u - .02)) * M / (.25132741 * n), pace = (p0 + Math.sqrt(p0 * p0 + .04)) * .5, wild = clamp(.62 + .95 * noise(q * .31 + id * 3.1, id * .77, 5.5), .04, 1.15) * 2 / (pace + pace * pace + .15), ends = smooth(0, 1.1, q) * smooth(0, 1.1, n - q);
-    const A = (R.amp[j] + (R.amp[j + 1] - R.amp[j]) * t) * (scale ? swung(len / n / scale) : 1) * ends * 1.3 * wild / Math.sqrt(wild * wild + 1.69) * METRE, sn = Math.sin(w), at = s * len / 330, lean = STRAY * METRE * (scale ? swung(660 / scale) : 1) * smooth(0, .9, at) * smooth(0, .9, len / 330 - at) * noise(at + id * 1.37, 3.7, id * .71) /* longer and lazier than its bends: or a brook that is too steep for them would be a canal */, side = A * (.88 * sn + .3 * Math.sin(w * .437 + id)) + lean, slip = -A * Math.min(1, A * R_M * n * pace / len * 4) * .36 * Math.sin(2 * w);
+    const A = (R.amp[j] + (R.amp[j + 1] - R.amp[j]) * t) * (scale ? swung(len / n / scale) : 1) * ends * 1.3 * wild / Math.sqrt(wild * wild + 1.69) * METRE, sn = exact.sin(w), at = s * len / 330, lean = STRAY * METRE * (scale ? swung(660 / scale) : 1) * smooth(0, .9, at) * smooth(0, .9, len / 330 - at) * noise(at + id * 1.37, 3.7, id * .71) /* longer and lazier than its bends: or a brook that is too steep for them would be a canal */, side = A * (.88 * sn + .3 * exact.sin(w * .437 + id)) + lean, slip = -A * Math.min(1, A * R_M * n * pace / len * 4) * .36 * exact.sin(2 * w);
     x += (y * tz - z * ty) * side + tx * slip; const y0 = y, z0 = z; y += (z * tx - (x - (y0 * tz - z0 * ty) * side - tx * slip) * tz) * side + ty * slip; z += ((x - (y0 * tz - z0 * ty) * side - tx * slip) * ty - y0 * tx) * side + tz * slip;
     // a side stream turns into the line of the river it joins over its last few widths
     if (R.end[r] === 1) { const rest = (1 - s) * len, b2 = R.half[R.next[r] * (M + 1) + R.join[r]], L = 40 + b2 * 5 + R.half[r * (M + 1) + M] * 10; if (rest < L) { const q = 1 - rest / L, k2 = q * q * (3 - 2 * q); this.back(R.next[r], R.join[r], rest, P, scale); const x1 = P[0], y1 = P[1], z1 = P[2]; x += (x1 - x) * k2; y += (y1 - y) * k2; z += (z1 - z) * k2; } }
@@ -78,7 +79,7 @@ export class Land {
     for (let i = 0; i <= n; i++) { this.along(r, Math.min(M, i * step / full), Q8); p[i * 3] = Q8[0]; p[i * 3 + 1] = Q8[1]; p[i * 3 + 2] = Q8[2]; s[i * 2] = Q8[6]; s[i * 2 + 1] = Q8[7]; } return { n: n + 1, p, s };
   }
   /** Finest points between two points of the course; a power of two. */
-  steps(r) { const R = this.rivers, w = R.len[r] / R.waves[r], want = R.len[r] / M / Math.max(3.5, w / 22); return clamp(1 << Math.ceil(Math.log2(want)), 8, 256); }
+  steps(r) { const R = this.rivers, w = R.len[r] / R.waves[r], want = R.len[r] / M / Math.max(3.5, w / 22); return clamp(1 << Math.ceil(exact.log2(want)), 8, 256); }
   /** The finest line between course points k and k+1: x y z level half per point. Kept while it is in use. */
   piece(j) {
     let q = this.fine.get(j); if (q) return q; const r = Math.floor(j / (M + 1)), k = j - r * (M + 1), n = this.steps(r); q = new Float64Array((n + 1) * 5); for (let i = 0; i <= n; i++) { this.along(r, k + i / n, Q8); q[i * 5] = Q8[0]; q[i * 5 + 1] = Q8[1]; q[i * 5 + 2] = Q8[2]; q[i * 5 + 3] = Q8[6]; q[i * 5 + 4] = Q8[7]; }
@@ -225,10 +226,10 @@ export class Land {
     const R = this.rivers, N = this.grid.n * PATCH, W = 2 ** level, m = n + 3, D = [], A = [], start = [], ids = [], least = scale * .0015, G = FACES.subarray(face * 9, face * 9 + 9), rs = new Set();
     const s = N / W, a0 = Math.max(0, Math.floor(ti * s)), a1 = Math.min(N - 1, Math.ceil((ti + 1) * s) - 1), b0 = Math.max(0, Math.floor(tj * s)), b1 = Math.min(N - 1, Math.ceil((tj + 1) * s) - 1); if (R.n) { if (a1 - a0 > N / 2) for (let r = 0; r < R.n; r++) rs.add(r); else for (let y = b0; y <= b1; y++) for (let x = a0; x <= a1; x++) { const p = (face * N + y) * N + x; for (let i = R.start[p]; i < R.start[p + 1]; i++) rs.add(R.list[i] / (M + 1) | 0); } }
     // where a direction is in the square's own points: 0..n
-    const on = [0, 0], where = (x, y, z) => { const w = x * G[0] + y * G[1] + z * G[2]; if (w < .3) return false; on[0] = ((Math.atan((x * G[3] + y * G[4] + z * G[5]) / w) * 4 / Math.PI + 1) / 2 * W - ti) * n; on[1] = ((Math.atan((x * G[6] + y * G[7] + z * G[8]) / w) * 4 / Math.PI + 1) / 2 * W - tj) * n; return true; };
+    const on = [0, 0], where = (x, y, z) => { const w = x * G[0] + y * G[1] + z * G[2]; if (w < .3) return false; on[0] = ((exact.atan((x * G[3] + y * G[4] + z * G[5]) / w) * 4 / Math.PI + 1) / 2 * W - ti) * n; on[1] = ((exact.atan((x * G[6] + y * G[7] + z * G[8]) / w) * 4 / Math.PI + 1) / 2 * W - tj) * n; return true; };
     const ground = (u, v) => { const i = clamp(Math.floor(u), 0, n - 1), j = clamp(Math.floor(v), 0, n - 1), s = clamp(u - i, 0, 1), t = clamp(v - j, 0, 1), o = (j + 1) * m + i + 1; return s + t <= 1 ? h[o] + (h[o + 1] - h[o]) * s + (h[o + m] - h[o]) * t : h[o + m + 1] + (h[o + m] - h[o + m + 1]) * (1 - s) + (h[o + 1] - h[o + m + 1]) * (1 - t); };
     for (const r of [...rs].sort((a, b) => a - b)) {
-      if (R.half[r * (M + 1) + M] < least) continue; const full = this.steps(r), step = clamp(1 << Math.max(0, Math.floor(Math.log2(scale * .9 * M * full / R.len[r]))), 1, full), end = R.end[r] === 3 ? this.lakeEnd(r, scale) : R.end[r] === 2 ? R.mouth[r] : this.shoreUp(r, scale); let open = false, pu = 0, pv = 0, P = null;
+      if (R.half[r * (M + 1) + M] < least) continue; const full = this.steps(r), step = clamp(1 << Math.max(0, Math.floor(exact.log2(scale * .9 * M * full / R.len[r]))), 1, full), end = R.end[r] === 3 ? this.lakeEnd(r, scale) : R.end[r] === 2 ? R.mouth[r] : this.shoreUp(r, scale); let open = false, pu = 0, pv = 0, P = null;
       for (let i = 0; ; i++) {
         const u = Math.min(end, i * step / full); this.along(r, u, Q8, scale); const c = where(Q8[0], Q8[1], Q8[2]) ? [Q8[0], Q8[1], Q8[2], Q8[6], Q8[7], u] : null, cu = on[0], cv = on[1];
         if (c && P) {                                                       // the part of this stretch inside, with a point wherever it leaves a triangle

@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { coarse } from './coarse.js';
 import { hits, crosses, cut } from './place.js';
+import { shared } from '../shaders/globe-common.js';
 
 const STEP = 10, RIM = .32;
 /** How far the land of a town of so many people goes (radians), and how much its word counts: as in DyeBake.threads. */
@@ -12,8 +13,22 @@ export const reachOf = pop => { const big = Math.min(1, Math.log10(1 + pop) / 3.
 export const claim = (r2, weight) => { const q = r2 * 2.56, w = q < 1 ? Math.exp(-q * 3.2) * (1 - q) * weight * .5 : 0; return [w, r2 < 1 ? Math.exp(-r2 * 2.4) * (1 - r2) * (1 - r2) * weight * .25 : 0]; };
 export const inked = (near, wide) => Math.min(1, near) * 2 + Math.max(0, Math.min(1, wide) * 2 - .42) * .9 > RIM;
 
+/** The xyz of the shaders' noise(p) (NOISE_GLSL): out += amp * it. */
+function swing(img, x, y, z, amp, out) {
+  const n = img.width, m = n - 1, D = img.data; x = x * n / 16 - .5; y = y * n / 16 - .5; z = z * n / 16 - .5; const i = Math.floor(x), j = Math.floor(y), k = Math.floor(z), u = x - i, v = y - j, w = z - k;
+  for (let c = 0; c < 8; c++) { const o = (((k + (c >> 2)) & m) * n * n + ((j + (c >> 1 & 1)) & m) * n + ((i + (c & 1)) & m)) * 4, q = (c & 1 ? u : 1 - u) * (c & 2 ? v : 1 - v) * (c & 4 ? w : 1 - w) * amp; out.x += (D[o] / 127.5 - 1) * q; out.y += (D[o + 1] / 127.5 - 1) * q; out.z += (D[o + 2] / 127.5 - 1) * q; }
+}
+
 export function create(ctx) {
   const { rig, view } = ctx, C = coarse(ctx), v = new THREE.Vector3(), E = rig.eye; let W = 0, H = 0, own = new Int16Array(0), key = '';
+  const e1 = new THREE.Vector3(), g1 = new THREE.Vector3(), S = { near: 0, wide: 0, who: -1 };
+  const claims = (p, T) => { let most = 0; S.near = S.wide = 0; S.who = -1; for (const q of T) { const x = p.x - q[0], y = p.y - q[1], z = p.z - q[2], r2 = (x * x + y * y + z * z) / q[3]; if (r2 >= 1) continue; const [w, z2] = claim(r2, q[4]); S.near += w; S.wide += z2; if (w + z2 > most) { most = w + z2; S.who = q[5]; } } return S.who; };
+  /** Whose the place v is, or -1: the line round a land swings, and a border between two peoples wanders, both as in DyeBake. */
+  function whose(T) {
+    const N = shared(ctx).uniforms.uNoise.value.image, a = g1.set(0, 0, 0); swing(N, v.x * 9 + 5, v.y * 9 + 5, v.z * 9 + 5, .022, a); swing(N, v.x * 21, v.y * 21, v.z * 21, .0075, a); e1.copy(a).addScaledVector(v, 1 - v.dot(a)).normalize(); const mine = claims(e1, T); if (mine < 0 || !inked(S.near, S.wide)) return -1;
+    const t = Math.max(0, Math.min(1, (S.near - .16) / .18)), free = 1 - t * t * (3 - 2 * t); if (free <= 0) return mine; a.set(0, 0, 0); swing(N, v.x * 15 + 9, v.y * 15 + 9, v.z * 15 + 9, .062 * free, a); swing(N, v.x * 27, v.y * 27, v.z * 27, .030 * free, a);
+    a.addScaledVector(e1, 1 - e1.dot(a)).normalize(); const there = claims(a, T); return there < 0 ? mine : there;
+  }
   /** In steps. Fills `own`: -1 nobody's land, -2 not the planet, else the number of the people. towns: [{dir, pop, who}] */
   function* survey(towns, stamp) {
     const k = [stamp, view.w, view.h, C.of !== null, ...[E, rig.right, rig.up].flatMap(q => [q.x, q.y, q.z].map(x => x.toFixed(5))), rig.shift.x | 0, rig.shift.y | 0].join(); if (k === key) return; key = k;
@@ -23,8 +38,7 @@ export function create(ctx) {
     const e = E.clone(), R = rig.right.clone(), U = rig.up.clone(), B = rig.back.clone(), sx = rig.shift.x, sy = rig.shift.y, w0 = view.w / 2, h0 = view.h / 2;
     for (let j = 0; j < H; j++) { yield; for (let i = 0; i < W; i++) {
       const a = ((i + .5) * STEP - w0 - sx) * t, b = (h0 + sy - (j + .5) * STEP) * t, o = j * W + i; v.copy(B).multiplyScalar(-1).addScaledVector(R, a).addScaledVector(U, b).normalize(); const m = v.dot(e), D = m * m - c; if (D < 0 || m > 0) { own[o] = -2; continue; } v.multiplyScalar(-m - Math.sqrt(D)).add(e);
-      let near = 0, wide = 0, most = 0, who = -1; for (const q of T) { const x = v.x - q[0], y = v.y - q[1], z = v.z - q[2], r2 = (x * x + y * y + z * z) / q[3]; if (r2 >= 1) continue; const [w, z2] = claim(r2, q[4]); near += w; wide += z2; if (w + z2 > most) { most = w + z2; who = q[5]; } }
-      own[o] = who >= 0 && inked(near, wide) && (!dry || (C.read(v.x, v.y, v.z), C.coast > 0)) ? who : -1;
+      own[o] = !dry || (C.read(v.x, v.y, v.z), C.coast > 0) ? whose(T) : -1;
     } }
   }
   const at = (x, y) => { const i = Math.floor(x / STEP), j = Math.floor(y / STEP); return i < 0 || j < 0 || i >= W || j >= H ? -2 : own[j * W + i]; };

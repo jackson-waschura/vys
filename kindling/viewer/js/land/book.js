@@ -7,6 +7,7 @@
 // The file: length of the JSON (uint32), the JSON, then three lists: x y z of all points in steps of 9 mm, as differences from where the last two
 // lead; the heights of the points of pieces in steps of 2 cm, as differences from the last (both in numbers of one to five bytes); their kinds.
 import { METRE } from './rivers.js';
+export const BOOK = 4;                                 // raised whenever roads.js finds other lines than before: an old book is then refused, and says so
 const METRES = 1 / METRE, STEP = 2 ** 25, HIGH = 50, KINDS = ['legs', 'detours', 'trails', 'pieces'];
 
 /** A name for a land by what it is made of, the same here and where the book was written. */
@@ -17,7 +18,7 @@ export function landName(z, down) {
 
 /** lands: names. entries: {legs: [{key, l, in: [first, last, first, last..]}]..}, l as roads.js keeps it. -> Uint8Array */
 export function writeBook(lands, entries, check) {
-  const head = { v: 2, lands, check }, places = [], ups = [], kinds = []; const put = (out, n) => { let u = n < 0 ? -n * 2 - 1 : n * 2; while (u >= 128) { out.push(u % 128 + 128); u = Math.floor(u / 128); } out.push(u); };
+  const head = { v: BOOK, lands, check }, places = [], ups = [], kinds = []; const put = (out, n) => { let u = n < 0 ? -n * 2 - 1 : n * 2; while (u >= 128) { out.push(u % 128 + 128); u = Math.floor(u / 128); } out.push(u); };
   for (const k of KINDS) head[k] = entries[k].map(({ key, l, in: at }) => {
     if (k === 'legs' || k === 'detours') return [key, l.path, l.cost === Infinity ? null : +l.cost.toFixed(1), at]; const trail = k === 'trails', n = trail ? l.p ? l.p.length : 0 : l.n; const at0 = [0, 0, 0], go = [0, 0, 0]; let h = 0;
     for (let i = 0; i < n; i++) { const p = trail ? l.p[i] : { x: l.dir[i * 3], y: l.dir[i * 3 + 1], z: l.dir[i * 3 + 2] }, q = [p.x, p.y, p.z]; for (let d = 0; d < 3; d++) { const X = Math.round(q[d] * STEP), e = X - at0[d]; put(places, e - go[d]); at0[d] = X; go[d] = i ? e : 0; } if (!trail) { const H = Math.round(l.up[i] * HIGH); put(ups, H - h); h = H; kinds.push(l.kind[i]); } }
@@ -28,7 +29,7 @@ export function writeBook(lands, entries, check) {
 
 export class Book {
   constructor(bytes) {
-    this.bytes = bytes; const n = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + n))); if (head.v !== 2) throw new Error('a book of roads of another kind'); this.lands = head.lands; this.check = head.check; let at = 4 + n, up = at + head.sizes[0], kind = up + head.sizes[1];
+    this.bytes = bytes; const n = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + n))); if (head.v !== BOOK) throw new Error('a book of roads of another kind'); this.lands = head.lands; this.check = head.check; let at = 4 + n, up = at + head.sizes[0], kind = up + head.sizes[1];
     const skip = (at, n) => { while (n) if (bytes[at++] < 128) n--; return at; };
     for (const k of KINDS) { const M = this[k] = new Map(); for (const e of head[k]) { const r = { e, at, up, kind, l: null }, was = M.get(e[0]); if (was) was.push(r); else M.set(e[0], [r]); if (k === 'trails' || k === 'pieces') at = skip(at, e[1] * 3); if (k === 'pieces') { up = skip(up, e[1]); kind += e[1]; } } }
   }

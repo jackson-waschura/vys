@@ -1,0 +1,9 @@
+// The sines and logarithms of viewer/js/exact.js: right, and the same digits as when they were written, in whatever engine this runs. node tests/viewer_exact.mjs -> {off, digits, left}
+// left: places in the code that shapes the land and still asks Math for what every browser has its own answer to.
+import fs from 'node:fs'; import * as X from '../viewer/js/exact.js';
+const f = new Float64Array(1), u = new Uint32Array(f.buffer), hash = g => { let h = 0x811c9dc5; for (let i = 1; i < 40000; i++) { f[0] = g(i); h = Math.imul(h ^ u[0], 0x01000193); h = Math.imul(h ^ u[1], 0x01000193); } return h >>> 0; };
+const G = { sin: i => [i * .013 - 260], cos: i => [i * .013 - 260], tan: i => [i * 3.9e-5 - .78], atan: i => [i * .0009 - 18], atan2: i => [i * .01 - 200, 77 - i * .003], asin: i => [i * 5e-5 - 1], log: i => [i * .37], log2: i => [i * i * 1e-5], exp: i => [i * .001 - 20], pow: i => [i * .0004, 1.1 + (i % 7) * .4] };
+let off = 0; const digits = {}; for (const [n, a] of Object.entries(G)) { for (let i = 1; i < 40000; i++) { const x = X[n](...a(i)), y = Math[n](...a(i)); off = Math.max(off, Math.abs(x - y) / Math.max(1, Math.abs(y))); } digits[n] = hash(i => X[n](...a(i))); }
+digits.square = hash(i => (i * .000425) ** 2); digits.two = hash(i => 2 ** (i % 80 - 40)); for (let i = -40; i < 40; i++) if (X.log2(2 ** i) !== i) off = 1;
+const left = []; for (const p of [...fs.readdirSync(new URL('../viewer/js/land/', import.meta.url)).map(n => 'land/' + n), 'grid.js', 'town.js']) fs.readFileSync(new URL('../viewer/js/' + p, import.meta.url), 'utf8').split('\n').forEach((l, i) => { if (/Math\.(sin|cos|tan|atan2?|asin|acos|exp|log(2|10|1p)?|pow|cbrt|tanh|sinh)\(/.test(l) || /\*\* *(\d*\.\d+|[3-9])/.test(l)) left.push(`${p}:${i + 1}`); });
+console.log(JSON.stringify({ off, digits, left }));

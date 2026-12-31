@@ -129,7 +129,7 @@ export async function create(ctx) {
     const deep = Math.log(Math.max(h, .3)), up = THREE.MathUtils.smoothstep(6.2 - deep, 0, 3), step = still ? 1 : dt / .7; let n = 0;          // nothing at 400 km, all of it from some twenty on; less again where the town fills the picture and its windows light the streets themselves: a great town sooner and by more
     for (const l of held) {
       if (l.uid < 0) continue; l.on = l.gone ? Math.max(0, l.on - step) : Math.min(1, l.on + step); if (l.gone && !l.on) { l.uid = -1; continue; }
-      const a = l.d.distanceTo(f) * 300, last = ninth > 1e9 ? 1 : 1 - THREE.MathUtils.smoothstep(a, ninth * .72, ninth), wide = 210 + 14 * Math.sqrt(l.pop), over = Math.max(0, Math.log(wide / 380)), least = Math.min(.2, .5 * (380 / wide) ** 1.1), yields = least + (1 - least) * THREE.MathUtils.smoothstep(Math.log(Math.max(h, .3) * 1000 / wide), -.2 + over * 1.4, 2 + over * 1.5);
+      const a = l.d.distanceTo(f) * 300, last = ninth > 1e9 ? 1 : 1 - THREE.MathUtils.smoothstep(a, ninth * .72, ninth), wide = 210 + 14 * Math.sqrt(l.pop), over = Math.max(0, Math.log(wide / 380)), least = Math.min(.2, .5 * (380 / wide) ** 1.1), yields = least + (1 - least) * THREE.MathUtils.smoothstep(Math.log(Math.max(h, .3) * 1000 / wide), 1.7 + over, 4.3 + over);
       U8[n].set(l.d.x * l.r - E.x, l.d.y * l.r - E.y, l.d.z * l.r - E.z, up * yields * last * l.on * l.on * (3 - 2 * l.on) * Math.min(.88, .35 + .22 * Math.log10(1 + l.pop))); U.uTownR.value[n++].set(wide, Math.min(1, Math.max(0, Math.log10(1 + l.pw / Math.max(1, l.pop) * 10) / 2)));
     }
     U.uTowns.value = n;

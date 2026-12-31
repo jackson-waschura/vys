@@ -19,6 +19,7 @@ import { M, RELIEF, RADIUS_KM, groundRadius, faceCoords, dirs } from '../grid.js
 import { shared, snowLog } from '../shaders/globe-common.js';
 import { LandSource, seats } from '../land/index.js';
 import { Probe } from '../probe.js';
+import { coarse } from '../machine/landed.js';
 import { paintOf } from '../paint.js';
 import { hash } from '../land/noise.js';
 import { Cleared, homes, CAT, MAX, PAINT, KIND as ALL } from '../town.js';
@@ -209,7 +210,7 @@ export function create(ctx) {
     for (let i = 0; i < n; i++) {
       const c = cand[i]; let s = byUid.get(c.uid); const p = plan(c.uid, 5 + Math.max(0, c.near) * .5), w = plans.get(c.uid); if (w.wait || !source.now) waiting = true;
       if (!p) { if (s) release(s); continue; }
-      if (!s) { for (const x of slots) if (x.uid < 0) { s = x; break; } if (!s) continue; s.uid = c.uid; s.fade = shot() ? 1 : 0; s.recalled = -2; byUid.set(c.uid, s); s.plan = null; }
+      if (!s) { for (const x of slots) if (x.uid < 0) { s = x; break; } if (!s) continue; s.uid = c.uid; s.fade = shot() ? 1 : 0; s.landed = shot(); s.recalled = -2; byUid.set(c.uid, s); s.plan = null; }
       if (s.plan !== p) {
         s.plan = p; s.cell = c.cell; s.dir.copy(p.at.dir); s.X.copy(p.at.X); s.Z.copy(p.at.Z); s.up = p.at.up; dirty = true;
         const lat = Math.abs(s.dir.z), a = (lat < .5 ? Math.PI : 0) + (seedOf(c.uid, 3) - .5) * 1.4; s.wind[0] = Math.cos(a); s.wind[1] = Math.sin(a);
@@ -268,7 +269,8 @@ export function create(ctx) {
       hurt = Math.max(hurt, HARM[e.kind] * (.4 + .6 * e.mag) * Math.exp(-age / 7)); burnt = Math.max(burnt, (BURN[e.kind] || 0) * Math.exp(-age / 9));
     }
     const meals = Math.max(Math.exp(-((view.hour - 7.2) ** 2) / 1.6), Math.exp(-((view.hour - 18.4) ** 2) / 3));                 // hearths are fed in the morning and for the evening meal
-    s.fade = Math.min(1, s.fade + dt * 1.6); s.radius = P.far ? P.far[Math.min(MAX.home, Math.round(gone ? was * .6 : now))] : 60 + 12 * Math.sqrt(now); s.pop = pop; sh.folkColor(one(S.folk), rgb);
+    if (!s.landed) s.landed = !coarse(ctx.globe, s.dir.toArray());          // a town and its river come together: beside a coarse stand-in of the river its mills would stand on dry land
+    s.fade = s.landed ? Math.min(1, s.fade + dt * 1.6) : 0; s.radius = P.far ? P.far[Math.min(MAX.home, Math.round(gone ? was * .6 : now))] : 60 + 12 * Math.sqrt(now); s.pop = pop; sh.folkColor(one(S.folk), rgb);
     const R = groundRadius(s.up), w = (i, x, y, z, ww) => { const k = o + i * 4; rows[k] = x; rows[k + 1] = y; rows[k + 2] = z; rows[k + 3] = ww; }, hx = Math.fround(s.dir.x), hy = Math.fround(s.dir.y), hz = Math.fround(s.dir.z), ruinWorks = gone ? .35 : 1, room = k => P.works[k]?.length ?? 0;
     w(0, s.dir.x * R - E.x, s.dir.y * R - E.y, s.dir.z * R - E.z, s.fade); w(1, s.X.x, s.X.y, s.X.z, s.up); w(2, s.dir.x, s.dir.y, s.dir.z, smooth(0, 8, base) * (s.ended ? 1 - .7 * clamp((view.t - s.ended.end) / 240, 0, 1) : 1));
     w(3, base * cnt, Math.min(MAX.store, mixf(barns(whole(popA), fedA), barns(whole(popB), fedB), m)) * cnt, Math.min(room(2), works[0]) * ruinWorks, Math.min(room(3), works[1]) * ruinWorks);
@@ -482,19 +484,19 @@ export function create(ctx) {
   /** A way over the sea needs a landing at both its ends, straight on from where the road stops. */
   function landings(id, c, list) {
     let w = null; ctx.roads.each(r => { if (!w && r.way.crossings.some(q => q.id === id)) w = r.way; }); if (!w) return; const g = w.crossings.find(q => q.id === id); let a = 0; while (a < w.n - 1 && w.s[a] < g.s - .01) a++; let b = a; while (b < w.n - 1 && w.s[b] < g.s + g.length - .01) b++;
-    for (const [i, j, k] of [[a, a - 1, id], [b, b + 1, id + '>']]) { if (j < 0 || j >= w.n) continue; const D = w.dir, x = D[i * 3] - D[j * 3], y = D[i * 3 + 1] - D[j * 3 + 1], z = D[i * 3 + 2] - D[j * 3 + 2], l = span3(x, y, z); if (l > 0) list.push([k, { ...c, id: k, show: c.show, place: D.slice(i * 3, i * 3 + 3), dir: [x / l, y / l, z / l], back: Math.min(16, l / M), length: 0 }]); }
+    for (const [i, j, k] of [[a, a - 1, id], [b, b + 1, id + '>']]) { if (j < 0 || j >= w.n) continue; const D = w.dir, x = D[i * 3] - D[j * 3], y = D[i * 3 + 1] - D[j * 3 + 1], z = D[i * 3 + 2] - D[j * 3 + 2], l = span3(x, y, z); if (l > 0) list.push([k, { ...c, id: k, of: c, place: D.slice(i * 3, i * 3 + 3), dir: [x / l, y / l, z / l], back: Math.min(16, l / M), length: 0 }]); }
   }
   function bridges(dist) {
     const all = ctx.roads?.crossings, near = SPAN * 1.3; if (!all || dist * 1000 > near) { for (const b of spans.values()) b.mesh.visible = false; return; }
     if (spansAt !== ctx.roads.version || spansLand !== source.now || tick % 15 === 0) {
       spansAt = ctx.roads.version; if (spansLand !== source.now) { spansLand = source.now; for (const b of spans.values()) b.old = true; } let built = 0; const list = []; for (const [id, c] of all) { if (c.sea) landings(id, c, list); else list.push([id, c]); } const there = new Set(list.map(e => e[0]));
-      for (const [id, c] of list) { const [x, y, z] = c.place, away = span3(x - E.x, y - E.y, z - E.z) / M; let b = spans.get(id); if (away > near * 1.2 || b && !b.old && b.version === c.deck + c.length && Math.abs((ctx.roads.half?.(c.use ?? .5) ?? 2) - b.half) < .12 || !shot() && built) continue; built++; if (b) { group.remove(b.mesh); b.mesh.geometry.dispose(); b.mesh.material.dispose(); }
+      for (const [id, c] of list) { const [x, y, z] = c.place, away = span3(x - E.x, y - E.y, z - E.z) / M; let b = spans.get(id); if (away > near * 1.2 || b && !b.old && b.version === c.deck + c.length && Math.abs((ctx.roads.half?.(c.use ?? .5) ?? 2) - b.half) < .12 || !shot() && built) { if (b) b.c.of = c.of; continue; } built++; if (b) { group.remove(b.mesh); b.mesh.geometry.dispose(); b.mesh.material.dispose(); }
         const Y = new THREE.Vector3(x, y, z), X = new THREE.Vector3(...c.dir); X.addScaledVector(Y, -X.dot(Y)).normalize(); const Z = new THREE.Vector3().crossVectors(X, Y), ways = [], g = (ctx.roads.each(r => { if (r.way.crossings.some(q => q.id === id)) ways.push(r.way); }), span(spec(c, X, Y, Z, source.now, ways, ctx.roads.half?.(c.use ?? .5) ?? 2))), own = { uAt: { value: new THREE.Vector3() }, uX: { value: X }, uY: { value: Y }, uZ: { value: Z }, uDye: { value: new THREE.Vector3(.7, .4, .28) }, uKind: { value: new THREE.Vector4(seedOf(c.reach ?? 1, (c.u ?? 0) * 1e4), .5, 0, 10) } };
         const mesh = new THREE.Mesh(g, bridgeKind(own)); mesh.frustumCulled = false; mesh.renderOrder = 3; mesh.visible = false; group.add(mesh); if (masked !== null && masked !== 'bridge') mesh.layers.disableAll(); spans.set(id, { id, c, mesh, own, up: c.level, version: c.deck + c.length, cell: grid.locate(x, y, z), old: false, half: ctx.roads.half?.(c.use ?? .5) ?? 2 });
       }
       for (const [id, b] of spans) if (!there.has(id) || span3(b.c.place[0] - E.x, b.c.place[1] - E.y, b.c.place[2] - E.z) / M > near * 2) { group.remove(b.mesh); b.mesh.geometry.dispose(); b.mesh.material.dispose(); spans.delete(id); }
     }
-    for (const b of spans.values()) { const p = b.c.place, r = 1 + b.up * RELIEF * M; b.own.uAt.value.set(p[0] * r - E.x, p[1] * r - E.y, p[2] * r - E.z); b.own.uKind.value.z = snowy(byte('snow', b.cell)); b.own.uDye.value.set(b.c.use ?? .5, b.half, 0); b.mesh.visible = !(b.c.show < .3) && b.own.uAt.value.length() / M < near * 1.3; }
+    for (const b of spans.values()) { const p = b.c.place, r = 1 + b.up * RELIEF * M; b.own.uAt.value.set(p[0] * r - E.x, p[1] * r - E.y, p[2] * r - E.z); b.own.uKind.value.z = snowy(byte('snow', b.cell)); const c = b.c.of || b.c; b.own.uDye.value.set(c.use ?? .5, b.half, 0); b.mesh.visible = !(c.show < .3) && b.own.uAt.value.length() / M < near * 1.3; }
   }
   // ---- for others ----------------------------------------------------------------------------------------------------------------------------
   const seatOf = uid => { const n = places.get(uid); return n === undefined || !source.now ? null : source.now.seat(n); };

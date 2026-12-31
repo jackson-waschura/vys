@@ -2,6 +2,7 @@
 // noise is low, more of it the more forest there is; a single tree stands on a fixed net of places, if chance is below
 // the cover there. Seen from afar the finer part of the noise can not be made out: what is left of it is averaged by the
 // same formula, so the colour of a distant wood is the mean of the trees one finds in it.
+import * as exact from '../exact.js';
 import { dirs } from '../grid.js';
 import { noise, hash, clamp, smooth } from './noise.js';
 
@@ -12,12 +13,12 @@ export function grove(x, y, z, scale = 0) { let s = 0; for (let i = 0; i < 4; i+
 /** How soft the edge of a grove is when only things of `scale` metres are seen: pass it to `cover`. */
 export function soft(scale = 0) { let s = .15; if (scale > 0) for (const [l, a] of OCT) { const g = 1 - smooth(1, 3, l / scale); s += g * a * a; } return Math.sqrt(s); }
 /** Share of the ground under trees where the recording says `forest` (0..1) and the groves' noise is n. */
-export function cover(forest, n, softness) { if (forest <= 0) return 0; const s = 2 * Math.sin(Math.asin(clamp(forest, .001, .999) * 2 - 1) / 3), d = (2 * s / Math.sqrt(1 - s * s) - n) / softness, q = d / Math.sqrt(4 + d * d); return .5 + q * (.75 - .25 * q * q); }
+export function cover(forest, n, softness) { if (forest <= 0) return 0; const s = 2 * exact.sin(exact.asin(clamp(forest, .001, .999) * 2 - 1) / 3), d = (2 * s / Math.sqrt(1 - s * s) - n) / softness, q = d / Math.sqrt(4 + d * d); return .5 + q * (.75 - .25 * q * q); }
 /** The same for shaders: grove noise from a tile's blue channel is n = (b * 255. - 128.) / 42. */
 export const COVER_GLSL = `float woodCover(float forest, float n, float soft_) { if (forest <= 0.) return 0.; float s = 2. * sin(asin(clamp(forest, .001, .999) * 2. - 1.) / 3.), d = (2. * s / sqrt(1. - s * s) - n) / soft_, q = d / sqrt(4. + d * d); return .5 + q * (.75 - .25 * q * q); }`;
 
 /** From how much recorded forest on there is a tree at a place where the groves' noise is n and chance is c (0..1): `cover` read backwards. */
-function least(n, c, softness) { const q = 2 * Math.sin(Math.asin(clamp(c, 1e-6, 1 - 1e-6) * 2 - 1) / 3), t = n + 2 * q / Math.sqrt(1 - q * q) * softness, s = t / Math.sqrt(4 + t * t); return .5 + s * (.75 - .25 * s * s); }
+function least(n, c, softness) { const q = 2 * exact.sin(exact.asin(clamp(c, 1e-6, 1 - 1e-6) * 2 - 1) / 3), t = n + 2 * q / Math.sqrt(1 - q * q) * softness, s = t / Math.sqrt(4 + t * t); return .5 + s * (.75 - .25 * s * s); }
 
 const v = new Float64Array(3);
 /** Every place in the square (i, j) of 2^level x 2^level on a cube face where a tree can stand; level 8 to 13, 9 is some 900 m wide.
@@ -40,7 +41,7 @@ function younger(land, t) {
   for (let k = 0; k < t.n; k++) {
     const x = t.dir[k * 3], y = t.dir[k * 3 + 1], z = t.dir[k * 3 + 2], id = t.id[k], i = id % 32768, j = Math.floor(id / 32768) | 0, turn = hash(i, j, 51) * 6.2832, l = Math.sqrt(x * x + y * y) || 1e-9;
     for (let q = 0; q < 2; q++) {
-      const o = k * 2 + q, a = turn + q * (2.2 + 1.6 * hash(i, j, 52)), r = (5 + 2.6 * hash(i, j, 53 + q)) / K, e = Math.cos(a) * r, g = Math.sin(a) * r; let X = x - y / l * e - z * x / l * g, Y = y + x / l * e - z * y / l * g, Z = z + l * g; const f = 1 / Math.sqrt(X * X + Y * Y + Z * Z); X *= f; Y *= f; Z *= f;
+      const o = k * 2 + q, a = turn + q * (2.2 + 1.6 * hash(i, j, 52)), r = (5 + 2.6 * hash(i, j, 53 + q)) / K, e = exact.cos(a) * r, g = exact.sin(a) * r; let X = x - y / l * e - z * x / l * g, Y = y + x / l * e - z * y / l * g, Z = z + l * g; const f = 1 / Math.sqrt(X * X + Y * Y + Z * Z); X *= f; Y *= f; Z *= f;
       W = land.water(X, Y, Z, W); if (W.kind || W.bank < 7) continue; m.dir[o * 3] = X; m.dir[o * 3 + 1] = Y; m.dir[o * 3 + 2] = Z; m.up[o] = W.height; m.size[o] = .02 + .5 * hash(i, j, 55 + q) * (.4 + .6 * t.size[k]); m.least[o] = Math.min(.99, t.least[k] + .01 + .05 * hash(i, j, 57 + q));
     }
   }

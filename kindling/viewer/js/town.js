@@ -5,6 +5,7 @@
 //
 // Runs in the land's worker (`source.town`). No three.js, no drawing. docs/CONTRACTS.md, "Town plans", says how to use it.
 // Metres round the seat: x east, z south; yaw about y, 0 looks to +z; `up`: metres above the sea, as Land.height gives it.
+import * as exact from './exact.js';
 import { hash, noise, smooth } from './land/noise.js';
 import { newWater } from './land/land.js';
 import { grove } from './land/wood.js';
@@ -20,7 +21,7 @@ const WIDTH = { road: 5.2, lane: 3.6, path: 1.6 }, YARD = 8, R_M = 300000, Q = 1
 const { sin, cos, abs, min, max, hypot, floor, round, atan2, sqrt, PI } = Math, turnTo = a => a - 2 * PI * round(a / (2 * PI));
 
 /** How many homes stand for `pop` people: about one for every five or six in a village, fewer drawn in a city. */
-export const homes = pop => { const h = pop / 5.5; return pop <= 0 ? 0 : min(MAX.home, max(1, h / sqrt(1 + (h / 330) ** 1.3))); };
+export const homes = pop => { const h = pop / 5.5; return pop <= 0 ? 0 : min(MAX.home, max(1, h / sqrt(1 + exact.pow(h / 330, 1.3)))); };
 
 // ---- places --------------------------------------------------------------------------------------------------------------
 /** The axes of the frame at a place: east and south, and something steady at the very poles. */

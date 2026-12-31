@@ -3,6 +3,7 @@
 //
 // The slopes are kept on a net of points about 1.6 km apart, worked out once from the courses of the rivers. The gullies
 // are a formula of the place and of the way the ground falls there.
+import * as exact from '../exact.js';
 import { dirs, faceCoords, FACES, RADIUS_KM } from '../grid.js';
 import { lie, bare } from './shape.js';
 import { noise, clamp, smooth, hash } from './noise.js';
@@ -13,13 +14,13 @@ const v = new Float64Array(3), o4 = new Float64Array(4);
 /** pts, n, M, PER: the courses, as in rivers.js; above: how high each reach runs over the bottom of the great valleys at its two ends, in cells of distance from them. Between
  *  small streams there are only spurs, therefore, and the crests stand between the great rivers. Fills S.relief: `up` the rise of slopes and crests (m), `all` that and the recorded heights, for the way it falls. */
 export function buildRelief(grid, S, { pts, n, M, PER, above }) {
-  const K = grid.n * FINE, W = K + 1 + 2 * RIM, step = 2 / K, tan = new Float64Array(W), near = new Float32Array(6 * W * W).fill(9), up = new Float32Array(6 * W * W), all = new Float32Array(6 * W * W); for (let i = 0; i < W; i++) tan[i] = Math.tan((-1 + (i - RIM) * step) * Math.PI / 4);
+  const K = grid.n * FINE, W = K + 1 + 2 * RIM, step = 2 / K, tan = new Float64Array(W), near = new Float32Array(6 * W * W).fill(9), up = new Float32Array(6 * W * W), all = new Float32Array(6 * W * W); for (let i = 0; i < W; i++) tan[i] = exact.tan((-1 + (i - RIM) * step) * Math.PI / 4);
   // how far, in cells, every point of the net is from a river
   const far = WIDE * S.cell, q = 1 / S.cell, room = Math.ceil(WIDE * FINE * 1.45);
   for (let r = 0; r < n; r++) for (let k = 0; k < M; k++) {
     const p = (r * PER + k + 1) * 3, h0 = above[r * 2] + (above[r * 2 + 1] - above[r * 2]) * k / M, climb = clamp(1.1 - 2 * h0, .42, 1), x = pts[p], y = pts[p + 1], z = pts[p + 2], ex = pts[p + 3] - x, ey = pts[p + 4] - y, ez = pts[p + 5] - z, l2 = 1 / (ex * ex + ey * ey + ez * ez);
     for (let f = 0; f < 6; f++) {
-      const F = FACES, o = f * 9, w = x * F[o] + y * F[o + 1] + z * F[o + 2]; if (w < .45) continue; const a = (Math.atan((x * F[o + 3] + y * F[o + 4] + z * F[o + 5]) / w) * 4 / Math.PI + 1) / step + RIM, b = (Math.atan((x * F[o + 6] + y * F[o + 7] + z * F[o + 8]) / w) * 4 / Math.PI + 1) / step + RIM;
+      const F = FACES, o = f * 9, w = x * F[o] + y * F[o + 1] + z * F[o + 2]; if (w < .45) continue; const a = (exact.atan((x * F[o + 3] + y * F[o + 4] + z * F[o + 5]) / w) * 4 / Math.PI + 1) / step + RIM, b = (exact.atan((x * F[o + 6] + y * F[o + 7] + z * F[o + 8]) / w) * 4 / Math.PI + 1) / step + RIM;
       if (a < -room || b < -room || a > W + room || b > W + room) continue; const i0 = Math.max(0, Math.ceil(a - room)), i1 = Math.min(W - 1, Math.floor(a + room)), j0 = Math.max(0, Math.ceil(b - room)), j1 = Math.min(W - 1, Math.floor(b + room));
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const A = tan[i], B = tan[j], X = F[o] + F[o + 3] * A + F[o + 6] * B, Y = F[o + 1] + F[o + 4] * A + F[o + 7] * B, Z = F[o + 2] + F[o + 5] * A + F[o + 8] * B, l = 1 / Math.sqrt(X * X + Y * Y + Z * Z), px = X * l - x, py = Y * l - y, pz = Z * l - z;
@@ -36,11 +37,11 @@ export function buildRelief(grid, S, { pts, n, M, PER, above }) {
 /** Every river's valley, cut into that net before anything finer is laid on it: from the water the ground rises only so steeply, for as far as that takes. So a mountain above a deep river comes down to it as one slope,
  *  with gullies and spurs of its own. (Cut only close by, the valley was a trench of one width through whatever stood there, and round a spring a pit.) D, STRIDE: the numbers of the courses, see rivers.js. Changes S.relief. */
 export function carve(grid, S, { D, STRIDE, n, M, R }) {
-  const { K, W, up, all } = S.relief, step = 2 / K, tan = new Float64Array(W), top = new Float32Array(6 * W * W).fill(1e9), base = new Float32Array(6 * W * W), hold = new Float32Array(6 * W * W).fill(-1e9), room = 7, F = FACES; for (let i = 0; i < W; i++) tan[i] = Math.tan((-1 + (i - RIM) * step) * Math.PI / 4);
+  const { K, W, up, all } = S.relief, step = 2 / K, tan = new Float64Array(W), top = new Float32Array(6 * W * W).fill(1e9), base = new Float32Array(6 * W * W), hold = new Float32Array(6 * W * W).fill(-1e9), room = 7, F = FACES; for (let i = 0; i < W; i++) tan[i] = exact.tan((-1 + (i - RIM) * step) * Math.PI / 4);
   for (let r = 0; r < n; r++) for (let k = 0; k < M; k += 2) {
     const i = (r * (M + 1) + k) * STRIDE, e = i + 2 * STRIDE, x = D[i], y = D[i + 1], z = D[i + 2], ex = D[e] - x, ey = D[e + 1] - y, ez = D[e + 2] - z, l2 = 1 / (ex * ex + ey * ey + ez * ez || 1e-30);
     for (let f = 0; f < 6; f++) {
-      const o = f * 9, w = x * F[o] + y * F[o + 1] + z * F[o + 2]; if (w < .45) continue; const a = (Math.atan((x * F[o + 3] + y * F[o + 4] + z * F[o + 5]) / w) * 4 / Math.PI + 1) / step + RIM, b = (Math.atan((x * F[o + 6] + y * F[o + 7] + z * F[o + 8]) / w) * 4 / Math.PI + 1) / step + RIM; if (a < -room || b < -room || a > W + room || b > W + room) continue;
+      const o = f * 9, w = x * F[o] + y * F[o + 1] + z * F[o + 2]; if (w < .45) continue; const a = (exact.atan((x * F[o + 3] + y * F[o + 4] + z * F[o + 5]) / w) * 4 / Math.PI + 1) / step + RIM, b = (exact.atan((x * F[o + 6] + y * F[o + 7] + z * F[o + 8]) / w) * 4 / Math.PI + 1) / step + RIM; if (a < -room || b < -room || a > W + room || b > W + room) continue;
       const i0 = Math.max(0, Math.ceil(a - room)), i1 = Math.min(W - 1, Math.floor(a + room)), j0 = Math.max(0, Math.ceil(b - room)), j1 = Math.min(W - 1, Math.floor(b + room));
       for (let j = j0; j <= j1; j++) for (let c = i0; c <= i1; c++) {
         const A = tan[c], B = tan[j], X = F[o] + F[o + 3] * A + F[o + 6] * B, Y = F[o + 1] + F[o + 4] * A + F[o + 7] * B, Z = F[o + 2] + F[o + 5] * A + F[o + 8] * B, l = 1 / Math.sqrt(X * X + Y * Y + Z * Z), px = X * l - x, py = Y * l - y, pz = Z * l - z; let t = (px * ex + py * ey + pz * ez) * l2; t = t < 0 ? 0 : t > 1 ? 1 : t; const dx = px - ex * t, dy = py - ey * t, dz = pz - ez * t, d = Math.max(0, Math.sqrt(dx * dx + dy * dy + dz * dz) * R_M - D[i + 6]), w0 = D[i + 4] + (D[e + 4] - D[i + 4]) * t + 2, h = w0 + D[i + 7] * d * (.62 + d * 2.2e-5), at = (f * W + j) * W + c; if (h < top[at]) { top[at] = h; base[at] = w0; } const b_ = w0 + 6 - D[i + 7] * Math.max(0, d - 300) * .9; if (b_ > hold[at]) hold[at] = b_;
@@ -65,7 +66,7 @@ function rise(d, x, y, z, [, up, , rough]) {
 export function slopes(S, x, y, z, out) {
   const { K, W, up, all } = S.relief, rim = (RIM - 1.5) * 2 / K, { f, a, b } = faceCoords(x, y, z), top = Math.max(Math.abs(a), Math.abs(b)); out[0] = out[1] = out[2] = out[3] = out[4] = out[5] = 0;
   if (top < 1 - rim) { patch(f, a, b, 1); }
-  else { const F = FACES; let all_ = 0; for (let g = 0; g < 6; g++) { const o = g * 9, w = x * F[o] + y * F[o + 1] + z * F[o + 2]; if (w < .4) continue; const A = Math.atan((x * F[o + 3] + y * F[o + 4] + z * F[o + 5]) / w) * 4 / Math.PI, B = Math.atan((x * F[o + 6] + y * F[o + 7] + z * F[o + 8]) / w) * 4 / Math.PI, k = smooth(0, 2 * rim, 1 + rim - Math.max(Math.abs(A), Math.abs(B))); if (k > 0) { patch(g, A, B, k); all_ += k; } } const k = 1 / all_; out[0] *= k; out[1] *= k; out[2] *= k; out[3] *= k; out[4] *= k; out[5] *= k; }
+  else { const F = FACES; let all_ = 0; for (let g = 0; g < 6; g++) { const o = g * 9, w = x * F[o] + y * F[o + 1] + z * F[o + 2]; if (w < .4) continue; const A = exact.atan((x * F[o + 3] + y * F[o + 4] + z * F[o + 5]) / w) * 4 / Math.PI, B = exact.atan((x * F[o + 6] + y * F[o + 7] + z * F[o + 8]) / w) * 4 / Math.PI, k = smooth(0, 2 * rim, 1 + rim - Math.max(Math.abs(A), Math.abs(B))); if (k > 0) { patch(g, A, B, k); all_ += k; } } const k = 1 / all_; out[0] *= k; out[1] *= k; out[2] *= k; out[3] *= k; out[4] *= k; out[5] *= k; }
   return out;
   function patch(f, a, b, share) { const m_ = Math.PI / 2 / K * R_M;
     const u = (a + 1) * K / 2 + RIM, w = (b + 1) * K / 2 + RIM, i = Math.floor(u), j = Math.floor(w), s = u - i, t = w - j, o = (f * W + j) * W + i, s2 = s * s, s3 = s2 * s, t2 = t * t, t3 = t2 * t;
@@ -75,7 +76,7 @@ export function slopes(S, x, y, z, out) {
     let e = 0, gu = 0, gv = 0, curve = 0, uu2 = 0, uv2 = 0, vv2 = 0; for (let n = 0; n < 4; n++) { const q = o + (n - 1) * W - 1, h0 = all[q], h1 = all[q + 1], h2 = all[q + 2], h3 = all[q + 3], h = h0 * A[0] + h1 * A[1] + h2 * A[2] + h3 * A[3]; e += (up[q] * A[0] + up[q + 1] * A[1] + up[q + 2] * A[2] + up[q + 3] * A[3]) * B[n]; gu += (h0 * dA[0] + h1 * dA[1] + h2 * dA[2] + h3 * dA[3]) * B[n]; gv += h * dB[n]; vv2 += h * cB[n]; uu2 += (h0 * (1 - sr) + h1 * (3 * sr - 2) + h2 * (1 - 3 * sr) + h3 * sr) * B[n]; uv2 += (h0 * dA[0] + h1 * dA[1] + h2 * dA[2] + h3 * dA[3]) * dB[n]; }
     curve = uu2 + vv2; { const g2 = gu * gu + gv * gv; const over = uu2 * gv * gv - 2 * uv2 * gu * gv + vv2 * gu * gu, on = uv2 * (gu * gu - gv * gv) + (vv2 - uu2) * gu * gv; out[5] += Math.sqrt(over * over + on * on) / ((g2 + .01) * Math.sqrt(g2 + .01)) / m_ * share; }
     // the two directions of the face's net at this place, and the slope that climbs so much along each
-    const F = FACES, k = f * 9, P = Math.tan(a * Math.PI / 4), Q = Math.tan(b * Math.PI / 4), r = 1 / Math.sqrt(1 + P * P + Q * Q), du = (1 + P * P) * r, dv = (1 + Q * Q) * r, m = Math.PI / 2 / K * R_M;       // metres from one point to the next, before the bend of the globe
+    const F = FACES, k = f * 9, P = exact.tan(a * Math.PI / 4), Q = exact.tan(b * Math.PI / 4), r = 1 / Math.sqrt(1 + P * P + Q * Q), du = (1 + P * P) * r, dv = (1 + Q * Q) * r, m = Math.PI / 2 / K * R_M;       // metres from one point to the next, before the bend of the globe
     const p1 = du * (1 - P * P * r * r), p2 = -du * P * Q * r * r, p3 = -du * P * r * r, q1 = -dv * P * Q * r * r, q2 = dv * (1 - Q * Q * r * r), q3 = -dv * Q * r * r;          // tangents in the face's own axes: u, v, outwards
     const uu = p1 * p1 + p2 * p2 + p3 * p3, vv = q1 * q1 + q2 * q2 + q3 * q3, uv = p1 * q1 + p2 * q2 + p3 * q3, det = 1 / (uu * vv - uv * uv) / m, cu = (gu * vv - gv * uv) * det, cv = (gv * uu - gu * uv) * det, U = cu * p1 + cv * q1, V = cu * p2 + cv * q2, N = cu * p3 + cv * q3;
     out[0] += e * share; out[4] += curve / m * share; out[1] += (F[k + 3] * U + F[k + 6] * V + F[k] * N) * share; out[2] += (F[k + 4] * U + F[k + 7] * V + F[k + 1] * N) * share; out[3] += (F[k + 5] * U + F[k + 8] * V + F[k + 2] * N) * share;
