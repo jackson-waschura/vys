@@ -292,7 +292,7 @@ export class Data {
   }
 
   pump() {
-    const limit = !this.pictured ? 1 : this.workers.length > 1 ? 3 : 2;
+    const limit = !this.pictured || this.starting?.() ? 1 : this.workers.length > 1 ? 3 : 2;         // starting: set by the page, true while its own parts are still being fetched and built: they come first
     const wanted = j => j.kind !== 'chunk' || this.want.some(w => w.name === j.name);
     const now = performance.now();
     for (const w of this.want) {

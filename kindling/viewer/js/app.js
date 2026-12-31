@@ -132,7 +132,7 @@ export class App {
   }
 
   async open(url, opts) {
-    const { bus } = this, data = this.data = new Data(bus, this.opts);
+    const { bus } = this, data = this.data = new Data(bus, this.opts); data.starting = () => !this.loaded;
     await data.open(url, { frame: this.opts.frame, ...opts });
     if (this.closed) return null;
     const grid = this.grid = new Grid(data.n);
