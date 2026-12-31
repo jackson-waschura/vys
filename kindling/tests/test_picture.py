@@ -22,6 +22,12 @@ def test_every_check_can_pass_and_can_fail():
     assert [c for c in checks if not (c[1] and c[2])] == [], p.stderr
 
 
+def test_every_sabotage_still_fits_the_viewer():
+    """The faults that the exam is tested with (tests/picture/sabotage.js) are edits of the viewer; whoever changes such a line mends the edit."""
+    p = subprocess.run(["node", HERE / "picture/sabotage.js", "--check"], capture_output=True, text=True, timeout=100)
+    assert p.returncode == 0, p.stdout + p.stderr
+
+
 def test_places_cover_the_planet(tmp_path):
     subprocess.run([sys.executable, ROOT / "tools/fake_recording.py", "--out", tmp_path, "--n-face", "24", "--frames", "20"], check=True, capture_output=True)
     code = f"require({json.dumps(str(HERE / 'picture/places.js'))}).choose({json.dumps(str(tmp_path))}, {json.dumps(str(ROOT))}).then(l => console.log(JSON.stringify(l)))"

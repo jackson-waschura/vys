@@ -92,7 +92,7 @@ async function jobs() {
   }
   if (!fast) job('grown/seed 7', 'grown', 'sim:', {}); if (fs.existsSync(path.join(root, 'tests/viewer_camera.mjs'))) job('camera', 'camera', '', {});
   for (const f of FLAWS) if (!f.full || !fast) if (f.bare || !f.rec || f.rec === 'sim:' || have(f.rec)) job(f.id, f.bare ? 'plain' : 'flaw', f.bare ? '' : f.rec || 'tot', { run: f.run, query: f.query }, f.view);
-  return L.filter(j => !args.only || args.only.split(',').some(o => j.id.includes(o)));
+  if (!args.only) return L; const want = args.only.split(','), rank = j => want.findIndex(o => j.id.includes(o)); return L.filter(j => rank(j) >= 0).sort((a, b) => rank(a) - rank(b));          // in the order in which they were asked for
 }
 const where = p => p.uid !== undefined ? { site: p.uid } : { lat: p.lat, lon: p.lon };
 /** Stand over the place once, so that a town is where the viewer says it is; from then on use that spot. */
@@ -217,10 +217,10 @@ const done = j => fs.existsSync(file('done', j.id, '.json'));
 async function main() {
   if (args.sheet) return sheet(); let list = await jobs(); if (args.list) return list.forEach(j => say(done(j) ? 'done' : '    ', j.id)); if (args.table) return table(list);
   if (args.again) for (const j of list) fs.rmSync(file('done', j.id, '.json'), { force: true });
-  const [a, b] = String(args.shard || '1/1').split('/').map(Number), t0 = Date.now(), limit = (+args.minutes || 8) * 60000, group = j => `${j.rec} ${j.view.W} ${j.view.H} ${j.view.dpr} ${JSON.stringify(j.query || {})}`; let B = null, on = '', failed = 0;
+  const [a, b] = String(args.shard || '1/1').split('/').map(Number), t0 = Date.now(), limit = (+args.minutes || 8) * 60000, group = j => `${j.rec} ${j.view.W} ${j.view.H} ${j.view.dpr} ${JSON.stringify(j.query || {})}`; let B = null, on = '', failed = 0, over = false; process.once('SIGTERM', () => { over = true; });          // told to stop: the browser is closed by its own rule, and no other is opened
   const mine = list.filter((j, i) => i % b === a - 1 && !done(j));
-  try { for (const j of mine.sort((p, q) => !!BARE[p.kind] - !!BARE[q.kind])) {
-    if (Date.now() - t0 > limit) { say('time is up; run it again to go on'); break; }
+  try { for (const j of args.only ? mine : mine.sort((p, q) => !!BARE[p.kind] - !!BARE[q.kind])) {
+    if (over) break; if (Date.now() - t0 > limit) { say('time is up; run it again to go on'); break; }
     const t = Date.now(), R = new Report(j.id); if (j.kind === 'cross') { let ready = true; for (let i = 1; i <= j.parts; i++) if (!fs.existsSync(file('done', `ladder/${j.ladder}/${i}`, '.json'))) ready = false; if (!ready) continue; }
     else if (!BARE[j.kind] && (!B || on !== group(j))) { if (B) await B.close(); B = null; B = await browse(j.rec === 'sim:' ? 'sim:' : run(j.rec), j.view, { ...(j.rec === 'sim:' ? { seed: 7 } : {}), ...j.query }); on = group(j); }
     try { if (B && !BARE[j.kind]) { B.errors.length = 0; await B.call('weather', !['ladder', 'route', 'time'].includes(j.kind)); } await DO[j.kind](B, j, R); } catch (e) { failed++; say(`FAIL  ${j.id} broke off and is still to be done: ${String(e.stack || e).slice(0, 400)}`); if (B && !BARE[j.kind]) { await B.close().catch(() => {}); B = null; } continue; }
