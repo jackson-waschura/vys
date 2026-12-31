@@ -18,7 +18,7 @@ export const PAINT = { street: 0, yard: 1, field: 2, pit: 3, green: 4 };
 /** What a thing covers on the ground at size 1: least x, least z, most x, most z, before it is turned. The shapes of props.js keep within. */
 export const FOOT = { hut: [-3.5, -3.5, 3.5, 3.5], gable: [-5.4, -4.8, 3.6, 4.8], hip: [-4.6, -5.5, 7.2, 5.5], store: [-3.8, -4.5, 3.8, 5.8], hall: [-6.5, -9.7, 11.2, 9.7], shed: [-4, -3.2, 5.9, 3.2], mill: [-7.1, -4.6, 3.8, 4.6], windmill: [-3.4, -3.2, 3.4, 3.5], furnace: [-5.2, -3.3, 5.7, 4], headframe: [-2.6, -3, 7.7, 3], well: [-1.4, -1.1, 1.4, 1.1], stall: [-1.8, -1.2, 1.8, 1.5], stack: [-1.7, -1.7, 1.7, 1.7], pile: [-1.4, -.8, 1.4, .8], heap: [-4.4, -4.4, 4.4, 4.4], bush: [-1.1, -1.1, 1.1, 1.1] };
 const WIDTH = { road: 5.2, lane: 3.6, path: 1.6 }, YARD = 8, R_M = 300000, Q = 10, HALF = 66, SIDE = HALF * 2 + 1, EDGE = 640;       // Q: metres between the points of the survey
-const { sin, cos, abs, min, max, hypot, floor, round, atan2, sqrt, PI } = Math, turnTo = a => a - 2 * PI * round(a / (2 * PI));
+const { abs, min, max, floor, round, sqrt, PI } = Math, { sin, cos, atan2 } = exact, hypot = (a, b, c = 0) => sqrt(a * a + b * b + c * c), turnTo = a => a - 2 * PI * round(a / (2 * PI));
 
 /** How many homes stand for `pop` people: about one for every five or six in a village, fewer drawn in a city. */
 export const homes = pop => { const h = pop / 5.5; return pop <= 0 ? 0 : min(MAX.home, max(1, h / sqrt(1 + exact.pow(h / 330, 1.3)))); };
@@ -116,10 +116,24 @@ export function* roadsBy(roads, number) {
 /** The other places for towns round one: where this town's ground ends. */
 const neighbours = (land, number) => { const { nbr } = land.grid, c = floor(number / 3), P = land.rivers.spot, cells = new Set([c]); for (let q = 0; q < 4; q++) { const m = nbr[c * 4 + q]; cells.add(m); for (let r = 0; r < 4; r++) cells.add(nbr[m * 4 + r]); } const me = land.seat(number).dir, out = []; for (const m of cells) for (let k = 0; k < 3; k++) { const o = (m * 3 + k) * 3; if (m * 3 + k !== number && (P[o] || P[o + 1] || P[o + 2]) && hypot(P[o] - me[0], P[o + 1] - me[1], P[o + 2] - me[2]) * R_M < 1500) out.push(P.subarray(o, o + 3)); } return out; };
 
+/** Is there a street that runs beside others for more than 31 m, 4 to 9.5 m off, as the town is with some number of homes? The number of the youngest lane that has a part in it, or 0; two roads stay where they are. */
+function* strip(streets, born) {
+  const near = new Map(), COUNTS = [3, 8, 14, 25, 40, 60, 90, 120, 180, 260], run = COUNTS.map(() => 0), who = COUNTS.map(() => 0), key = (x, z) => floor(x / 16) * 4096 + floor(z / 16);
+  streets.forEach((s, k) => { for (let i = 1; i < s.pts.length; i++) { const a = s.pts[i - 1], b = s.pts[i]; for (let x = floor((min(a[0], b[0]) - 10) / 16); x <= (max(a[0], b[0]) + 10) / 16; x++) for (let z = floor((min(a[1], b[1]) - 10) / 16); z <= (max(a[1], b[1]) + 10) / 16; z++) { const q = x * 4096 + z, l = near.get(q); if (l) l.push([k, a, b]); else near.set(q, [[k, a, b]]); } } });
+  for (let k = 0; k < streets.length; k++) {
+    yield; run.fill(0); const { pts } = streets[k]; for (let i = 1; i < pts.length; i++) {
+      const [ax, az] = pts[i - 1], [bx, bz, , on] = pts[i], m = hypot(bx - ax, bz - az), n = Math.ceil(m / 3); for (let j = 1; j <= n; j++) {
+        const x = ax + (bx - ax) * j / n, z = az + (bz - az) * j / n, by = []; if (hypot(x, z) >= 16) for (const [o, a, b] of near.get(key(x, z)) || []) if (o !== k) { const dx = b[0] - a[0], dz = b[1] - a[1], t = max(0, min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz || 1))), d = hypot(a[0] + dx * t - x, a[1] + dz * t - z); if (d < 9.5) by.push([d, b[3], born[o]]); } if (!by.length) { run.fill(0); continue; }
+        for (let c = 0; c < COUNTS.length; c++) { let e = 99, w = 0; if (on < COUNTS[c]) for (const [d, from, b] of by) if (from < COUNTS[c] && d < e) { e = d; w = b; } if (e > 4 && e < 9.5) { if (!run[c]) who[c] = born[k]; run[c] += m / n; who[c] = max(who[c], w); if (run[c] > 31 && who[c]) return who[c]; } else run[c] = 0; }
+      }
+    }
+  } return 0;
+}
+
 /** The whole at once, in Node. */
 export function plan(land, number, uid, ways) { const g = layTown(land, number, uid, ways); for (;;) { const r = g.next(); if (r.done) return r.value; } }
-/** The same in small steps of well under a millisecond. ways: from `roadsBy`. null for a drowned town. */
-export function* layTown(land, number, uid, ways) {
+/** The same in small steps of well under a millisecond. ways: from `roadsBy`. null for a drowned town. without: lanes to leave out, by their number; only for itself, see `strip`. */
+export function* layTown(land, number, uid, ways, without = new Set()) {
   const seat = land.seat(number); if (!seat || seat.drowned) return null;
   const S = new Survey(land, seat, neighbours(land, number)), N = new Net(S), B = new Boxes(); let dice = 0; const R = () => hash(uid, dice++, 71), items = [], paint = [];
   yield* S.flood();
@@ -147,7 +161,7 @@ export function* layTown(land, number, uid, ways) {
   for (const { way, by } of ways) { const l = local(way); for (let i = 1; i < l.length; i++) if (min(hypot(l[i][0], l[i][1]), hypot(l[i - 1][0], l[i - 1][1])) < 700 && l[i][3] !== 2) B.add(along(l[i - 1][0], l[i - 1][1], l[i][0], l[i][1], 2.8, { by: true, road: !by })); yield; }
 
   // ---- lanes that feel their way: along the water, round the hill, to the next street ----------------------------------------
-  const limit = 290;
+  const limit = 290; let lanes = 0;
   function* grow(from, dir, length, o) {
     const at = [from], x0 = N.x[from], z0 = N.z[from], own = new Set([from]), bend = (R() - .5) * .16, wave = R() * 90; let x = x0, z = z0, joined = false, s = 0;
     for (; s < length; s += 8) {
@@ -163,7 +177,8 @@ export function* layTown(land, number, uid, ways) {
     for (let t = 0; t < 4; t++) { const p = at.map(n => [N.x[n], N.z[n]]); for (let i = 1; i < at.length - 1; i++) { N.x[at[i]] = (p[i - 1][0] + 2 * p[i][0] + p[i + 1][0]) / 4; N.z[at[i]] = (p[i - 1][1] + 2 * p[i][1] + p[i + 1][1]) / 4; } } yield; for (let i = 1; i < at.length - 1; i++) N.up[at[i]] = S.water(N.x[at[i]], N.z[at[i]]).height;
     // one that runs along beside another street with a strip of grass between the two is no use to anybody
     for (let i = 1, run = 0; i < at.length; i++) { const ax = N.x[at[i - 1]], az = N.z[at[i - 1]], dx = N.x[at[i]] - ax, dz = N.z[at[i]] - az, m = hypot(dx, dz), k = Math.ceil(m / 3); yield; for (let j = 1; j <= k; j++) { const X = ax + dx * j / k, Z = az + dz * j / k, e = hypot(X, Z) < 16 ? 0 : beside(X, Z)[1]; run = e > 4 && e < 9.5 ? run + m / k : 0; if (run > 31) { for (const n of own) if (n !== from) (N.gone ||= new Set()).add(n); return null; } } }
-    return N.street(at, 'lane', o);
+    if (without.has(++lanes)) { for (const n of own) if (n !== from) (N.gone ||= new Set()).add(n); return null; }
+    return N.street(at, 'lane', { ...o, born: lanes });
   }
   const leaves = [...N.next[0].map(([n]) => n)], heads = () => N.streets.filter(s => s.at[0] === 0).map(s => { const n = s.at[min(3, s.at.length - 1)]; return atan2(N.z[n], N.x[n]); });
   if (river) { land.along(seat.reach, seat.u, C); const a = atan2(C[3] * S.Z[0] + C[4] * S.Z[1] + C[5] * S.Z[2], C[3] * S.X[0] + C[4] * S.X[1] + C[5] * S.X[2]); for (const t of [a, a + PI]) if (heads().every(h => abs(turnTo(h - t)) > .75)) yield* grow(0, t, 250, { shore: true, order: 1 }); }
@@ -198,7 +213,8 @@ export function* layTown(land, number, uid, ways) {
       const l = hypot(shore.x, shore.z), n = max(2, round(l / 8)), at = [0]; for (let i = 1; i <= n; i++) { const t = (i / n) * (1 - 2 / l), w = sin(t * PI) * 2.5; at.push(N.add(shore.x * t - shore.z / l * w, shore.z * t + shore.x / l * w)); } const s = N.street(at, 'path', { landing: true }); N.trace(at); segments(s); lay('yard', shore.x - shore.u * 5, shore.z - shore.v * 5, atan2(shore.u, shore.v), 15, 8, CAT.home, 5);
       B.add(box(shore.x - shore.u * 4, shore.z - shore.v * 4, atan2(shore.u, shore.v), 7, 6, { square: true }));
       const yaw = atan2(-shore.v, shore.u), size = min(1, shore.half * .85 / 8.5); if (size > .5) { put('jetty', shore.x, shore.z, yaw, size, 1, CAT.home, 9, shore.level + .3); for (const f of [1, -1]) { const bx = shore.x + shore.u * 5 * size - shore.v * f * 2.6, bz = shore.z + shore.v * 5 * size + shore.u * f * 2.6, w = S.water(bx, bz); if (w.kind && w.bank < -1.2) put('boat', bx, bz, yaw + (R() - .5) * .16, .8 + R() * .2, 1, CAT.home, f > 0 ? 8 : 24, w.level); } }
-      for (const [k, a, b] of [['pile', 4.4, 4.6], ['stack', -4.7, 5.2]]) { const x = shore.x - shore.u * b - shore.v * a, z = shore.z - shore.v * b + shore.u * a, y = yaw + (R() - .5) * .6, size = .75 + R() * .15, q = boxOf(k, x, z, y, size); if (S.dry(x, z, 2.5) && !B.hit(q, .3, o => !o.square)) { B.add(q); put(k, x, z, y, size, 1, CAT.home, 5); } }      // washing and wood lie where the path meets the water
+      let laid = size > .5; for (const [k, a, b] of [['pile', 4.4, 4.6], ['stack', -4.7, 5.2]]) { const x = shore.x - shore.u * b - shore.v * a, z = shore.z - shore.v * b + shore.u * a, y = yaw + (R() - .5) * .6, size = .75 + R() * .15, q = boxOf(k, x, z, y, size); if (S.dry(x, z, 2.5) && !B.hit(q, .3, o => !o.square)) { B.add(q); put(k, x, z, y, size, 1, CAT.home, 5); laid = true; } }      // washing and wood lie where the path meets the water
+      for (const b of [5.5, 7, 8.4]) for (const a of [3, -3, 2.4, -2.4]) if (!laid) { const x = shore.x - shore.u * b - shore.v * a, z = shore.z - shore.v * b + shore.u * a, y = atan2(shore.u, shore.v) + PI / 2, q = boxOf('pile', x, z, y, .75); if (S.dry(x, z, 2) && !B.hit(q, .1, o => !o.square)) { B.add(q); put('pile', x, z, y, .75, 1, CAT.home, 5); laid = true; } }          // on an awkward bank something at least: no path ends at nothing
     }
   }
 
@@ -247,34 +263,52 @@ export function* layTown(land, number, uid, ways) {
   // It is laid the way people walk: the shortest to the hearth, across the open or on by what is trodden already. The yards that may come later are
   // chosen after it and keep off it. It begins well inside the yard, where the earth is bare.
   const IN = 6.2, TROD = .75, first = N.x.length, closed = new Set(), mine = w => o => !o.by && !o.street && !(o.work === w && o.yard);           // TROD: a metre on a street against one through the grass; first: places from here on are of paths, too narrow for a cart road; closed: places in a yard, for nobody else's path
+  const KING = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]], KNIGHT = [...KING, [-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]];          // to where a step goes: a wagon takes a slope aslant
   /** Cheapest way over the survey's points from a spot to the hearth: list of [x, z] and the place of the streets where it comes out. */
-  function* seek(x, z, me, half, from) {
-    const g = new Map(), back = new Map(), h = new Heap(), done = new Set(), key = (i, j) => j * SIDE + i, i0 = round(x / Q + HALF), j0 = round(z / Q + HALF), shut = mine(me), END = -1; let end = null, best = 1e9;
-    const join = (k, X, Z, c, r) => { N.around(X, Z, r, (m, d) => { const all = c + d + TROD * N.d[m]; if (all < best && !closed.has(m) && (half < 1.5 || m < first) && !N.deck[m] && N.next[m].length && N.d[m] < 1e8 && !B.hit(along(X, Z, N.x[m], N.z[m], half), 0, shut) && dry(X, Z, N.x[m], N.z[m], d)) { best = all; end = [k, m]; } }); };
+  function* seek(x, z, me, half, from, how) {
+    const g = new Map(), back = new Map(), h = new Heap(), done = new Set(), { trod, hill, wagon } = how, key = (i, j) => j * SIDE + i, i0 = round(x / Q + HALF), j0 = round(z / Q + HALF), shut = mine(me), END = -1; let end = null, best = 1e9;
+    const join = (k, X, Z, c, r) => { N.around(X, Z, r, (m, d) => { const all = c + d + trod(m); if (all < best && !closed.has(m) && (half < 1.5 || m < first) && !N.deck[m] && N.next[m].length && N.d[m] < 1e8 && !B.hit(along(X, Z, N.x[m], N.z[m], half), 0, shut) && dry(X, Z, N.x[m], N.z[m], d)) { best = all; end = [k, m]; } }); };
     const dry = (a, b, c, d, l) => { const n = Math.ceil(l / 5); for (let i = 1; i < n; i++) if (!S.dry(a + (c - a) * i / n, b + (d - b) * i / n, 7)) return false; return true; };
-    const step = (k, X, Z, c, I, J) => { const e = key(I, J), U = (I - HALF) * Q, V = (J - HALF) * Q; if (done.has(e) || I < 1 || J < 1 || I > SIDE - 2 || J > SIDE - 2 || hypot(U - me.x, V - me.z) < me.r + 1.6 || !S.dry(U, V, 8)) return; const l = hypot(U - X, V - Z), s = abs(S.high(U, V) - S.high(X, Z)) / l, d = c + l * (1 + (s / .08) ** 2 + .1 * hash(I, J, uid)); if (d < (g.get(e) ?? 1e9) && !B.hit(along(X, Z, U, V, half), 0, shut)) { g.set(e, d); back.set(e, k); h.push(d + hypot(U, V) * TROD, e); } };
+    const step = (k, X, Z, c, I, J) => { const e = key(I, J), U = (I - HALF) * Q, V = (J - HALF) * Q; if (done.has(e) || I < 1 || J < 1 || I > SIDE - 2 || J > SIDE - 2 || hypot(U - me.x, V - me.z) < me.r + 1.6 || !S.dry(U, V, 8)) return; const l = hypot(U - X, V - Z), s = abs(S.high(U, V) - S.high(X, Z)) / l, d = c + l * (1 + (s / hill) ** 2 + .1 * hash(I, J, uid) + (wagon ? tooSteep(s) : 0)); if (d < (g.get(e) ?? 1e9) && !B.hit(along(X, Z, U, V, half), 0, shut)) { g.set(e, d); back.set(e, k); h.push(d + hypot(U, V) * TROD, e); } };
     join(END, x, z, 0, from ? 14 : 34); yield; for (let a = -3; a <= 3; a++, yield) for (let b = -3; b <= 3; b++) if (hypot(a, b) < 3.2) step(END, x, z, 0, i0 + a, j0 + b);
-    for (let n = 0; h.size && n < 5000; n++) { if (n % 24 === 23) yield; const k = h.pop(); if (done.has(k)) continue; done.add(k); const i = k % SIDE, j = (k - i) / SIDE, X = (i - HALF) * Q, Z = (j - HALF) * Q, c = g.get(k); if (c + hypot(X, Z) * TROD > best) break; join(k, X, Z, c, 13); for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) if (a || b) step(k, X, Z, c, i + a, j + b); }
+    for (let n = 0; h.size && n < 5000; n++) { if (n % 24 === 23) yield; const k = h.pop(); if (done.has(k)) continue; done.add(k); const i = k % SIDE, j = (k - i) / SIDE, X = (i - HALF) * Q, Z = (j - HALF) * Q, c = g.get(k); if (c + hypot(X, Z) * TROD > best) break; join(k, X, Z, c, 13); for (const [a, b] of wagon ? KNIGHT : KING) step(k, X, Z, c, i + a, j + b); }
     if (!end) return null; const out = [[N.x[end[1]], N.z[end[1]]]]; for (let k = end[0]; k !== END; k = back.get(k)) { const i = k % SIDE; out.push([(i - HALF) * Q, ((k - i) / SIDE - HALF) * Q]); } out.push([x, z]); return { line: out.reverse(), place: end[1] };
   }
+  // How a way is looked for. trod: what it costs to go on to the hearth from a place of the streets; hill: the slope at which a metre through the grass counts double.
+  // Usually a street is a street, however it runs. But one that climbs the wall of the valley is no way for a wagon, and one that swings round half the town is none for anybody: where that is
+  // what comes out, the slope of the streets counts as that of the grass does, or a metre on them as much as any other, and a steeper meadow is taken for a shorter way.
+  const tooSteep = s => 400 * max(0, s - .22), climb = new Map([[0, 0]]), climbing = m => { let c = climb.get(m); if (c === undefined) { const a = N.from[m], l = hypot(N.x[m] - N.x[a], N.z[m] - N.z[a]) || 1e-6; climb.set(m, c = climbing(a) + l * TROD * (1 + ((N.up[m] - N.up[a]) / l / .08) ** 2 + tooSteep(abs(N.up[m] - N.up[a]) / l))); } return c; };
+  const usual = { trod: m => TROD * N.d[m], hill: .08 }, OTHERS = [{ trod: climbing, hill: .08 }, { trod: climbing, hill: .13 }, { trod: m => N.d[m], hill: .2 }];
   const soften = (l, most) => { const o = [l[0]]; for (let i = 1; i < l.length; i++) { const [a, b] = l[i - 1], [c, d] = l[i], k = min(.3, most / (hypot(c - a, d - b) || 1)); if (i > 1) o.push([a + (c - a) * k, b + (d - b) * k]); if (i < l.length - 1) o.push([c - (c - a) * k, d - (d - b) * k]); } o.push(l.at(-1)); return o; };
   /** Straight where one can walk straight. */
-  const taut = function* (l, me, half) {
-    const shut = mine(me), cost = (a, b) => { const d = hypot(b[0] - a[0], b[1] - a[1]), n = max(1, Math.ceil(d / 7)); let h = S.high(...a), c = 0; if (B.hit(along(...a, ...b, half), 0, shut)) return 1e6; for (let i = 1; i <= n; i++) { const x = a[0] + (b[0] - a[0]) * i / n, z = a[1] + (b[1] - a[1]) * i / n; if (!S.dry(x, z, 7)) return 1e6; const u = S.high(x, z); c += d / n * (1 + ((u - h) / (d / n) / .08) ** 2); h = u; } return c; };
+  const taut = function* (l, me, half, { hill, wagon }) {
+    const shut = mine(me), cost = (a, b) => { const d = hypot(b[0] - a[0], b[1] - a[1]), n = max(1, Math.ceil(d / 7)); let h = S.high(...a), c = 0; if (B.hit(along(...a, ...b, half), 0, shut)) return 1e6; for (let i = 1; i <= n; i++) { const x = a[0] + (b[0] - a[0]) * i / n, z = a[1] + (b[1] - a[1]) * i / n; if (!S.dry(x, z, 7)) return 1e6; const u = S.high(x, z); const s = abs(u - h) / (d / n); c += d / n * (1 + (s / hill) ** 2 + (wagon ? tooSteep(s) : 0)); h = u; } return c; };
     const best = [0], from = [0]; for (let j = 1; j < l.length; j++) { best[j] = best[j - 1] + cost(l[j - 1], l[j]) + 4; from[j] = j - 1; yield; for (let i = max(0, j - 14); i < j - 1; i++) { const c = best[i] + cost(l[i], l[j]) + 4; if (c < best[j]) { best[j] = c; from[j] = i; } if (i % 4 === 3) yield; } }
     const o = []; for (let j = l.length - 1; ; j = from[j]) { o.push(l[j]); if (!j) break; } o.reverse();
     // its corners wide and round, where there is room
-    for (const cut of [26, 12, 5]) { let q = o; for (let t = 0; t < 3; t++) q = soften(q, cut / (1 + t)); q = q.flatMap((p, i) => { if (!i) return [p]; const a = q[i - 1], n = max(1, round(hypot(p[0] - a[0], p[1] - a[1]) / 9)); return Array.from({ length: n }, (_, k) => [a[0] + (p[0] - a[0]) * (k + 1) / n, a[1] + (p[1] - a[1]) * (k + 1) / n]); }); let ok = true; for (let i = 1; i < q.length && ok; i++) { ok = S.dry(...q[i], 6) && !B.hit(along(...q[i - 1], ...q[i], half - .2), 0, shut); if (i % 6 === 5) yield; } if (ok) return q; } return o;
+    for (const cut of [26, 12, 5]) { let q = o; for (let t = 0; t < 3; t++) q = soften(q, cut / (1 + t)); q = q.flatMap((p, i) => { if (!i) return [p]; const a = q[i - 1], n = max(1, round(hypot(p[0] - a[0], p[1] - a[1]) / 9)); return Array.from({ length: n }, (_, k) => [a[0] + (p[0] - a[0]) * (k + 1) / n, a[1] + (p[1] - a[1]) * (k + 1) / n]); }); let ok = true; for (let i = 1; i < q.length && ok; i++) { ok = S.dry(...q[i], 6) && !B.hit(along(...q[i - 1], ...q[i], half - .2), 0, shut); if (i % 6 === 5) yield; } if (ok) return q; } return wagon ? o.flatMap((p, i) => { if (!i) return [p]; const a = o[i - 1], n = max(1, round(hypot(p[0] - a[0], p[1] - a[1]) / 9)); return Array.from({ length: n }, (_, k) => [a[0] + (p[0] - a[0]) * (k + 1) / n, a[1] + (p[1] - a[1]) * (k + 1) / n]); }) : o;          // a wagon's corners stay where they are when the line is smoothed
   };
   /** Where the line from a yard's middle outwards passes the distance r. */
   const leave = (l, w, r) => { for (let i = 1; i < l.length; i++) { const [a, b] = l[i - 1], [c, d] = l[i], p = hypot(a - w.x, b - w.z), q = hypot(c - w.x, d - w.z); if (q >= r) { const t = (r - p) / (q - p || 1); return [i, [a + (c - a) * t, b + (d - b) * t]]; } } return null; };
-  const find = function* (w, half, deep) { const r = yield* seek(...(deep ? w.gate : w.level === undefined ? [w.x, w.z] : [w.x + (w.gate[0] - w.x) * .56, w.z + (w.gate[1] - w.z) * .56]), w, half, deep); if (r && r.line.length > 2) r.line = yield* taut(r.line, w, half); return r; };
+  const find = function* (w, half, deep, how = usual) { const r = yield* seek(...(deep ? w.gate : w.level === undefined ? [w.x, w.z] : [w.x + (w.gate[0] - w.x) * .56, w.z + (w.gate[1] - w.z) * .56]), w, half, deep, how); if (r && r.line.length > 2) r.line = yield* taut(r.line, w, half, how); return r; };
   /** How steep a line is at its steepest, over some eight metres. */
   const steepest = l => { let h = null, m = 0, go = 0; for (let i = 0; i < l.length; i++) { const [x, z] = l[i], u = S.water(x, z).height, d = i ? hypot(x - l[i - 1][0], z - l[i - 1][1]) : 0, n = Math.ceil(d / 8); if (i) { let v = h; for (let k = 1; k <= n; k++) { const t = k / n, y = k === n ? u : S.water(l[i - 1][0] + (x - l[i - 1][0]) * t, l[i - 1][1] + (z - l[i - 1][1]) * t).height; go += d / n; if (go >= 5) { m = max(m, abs(y - v) / go); v = y; go = 0; } } } h = u; go = 0; } return m; };
-  /** From a yard to the streets. At the water it leaves by the land side: the bank is the dock's. */
+  /** What is wrong with a way, as it will be drawn: on over the streets to the hearth, its corners smoothed. 0 for nothing. It goes far round, from wherever it can be seen; or, for a wagon, it is steep somewhere or turns back at a point. */
+  const fault = ({ line, place }, wagon) => {
+    let p = [line[0]]; for (let i = 1; i < line.length - 1; i++) if (hypot(line[i][0] - p.at(-1)[0], line[i][1] - p.at(-1)[1]) > 4 && hypot(line[i][0] - line.at(-1)[0], line[i][1] - line.at(-1)[1]) > 3) p.push(line[i]); const own = p.length; for (let m = place; m >= 0; m = N.from[m]) p.push([N.x[m], N.z[m]]);
+    for (let t = 0; t < 3; t++) p = p.map((q, i) => i && i < p.length - 1 ? [(p[i - 1][0] + 2 * q[0] + p[i + 1][0]) / 4, (p[i - 1][1] + 2 * q[1] + p[i + 1][1]) / 4] : q);
+    const [x, z] = p[0]; let l = 0, far = 0, steep = 0, sharp = 0, u = wagon ? S.water(x, z).height : 0;
+    for (let i = 1; i < p.length; i++) {
+      const [a, b] = p[i - 1], [c, d] = p[i], k = hypot(c - a, d - b); l += k; if (l > 45 && i >= own && hypot(c, d) > 14) far = max(far, l / hypot(c - x, d - z));
+      if (wagon) { const v = S.water(c, d).height; if (k > 3) steep = max(steep, abs(v - u) / k); u = v; if (i <= own && i < p.length - 1) { const [e, f] = p[i + 1]; sharp = max(sharp, abs(turnTo(atan2(f - d, e - c) - atan2(d - b, c - a)))); } }
+    } return max(0, far - 1.7) + 4 * max(0, steep - .3) + max(0, sharp - 1.55);
+  };
+  /** The usual way, or where that is a bad one the best of the others. */
+  const good = function* (w, half, deep) { const k = deep && 1 - 16 / hypot(w.x - w.gate[0], w.z - w.gate[1]), inside = r => { if (deep) r.line.unshift([w.gate[0] + (w.x - w.gate[0]) * k, w.gate[1] + (w.z - w.gate[1]) * k]); return r; }; let r = yield* find(w, half, deep); if (!r) return r; let bad = fault(inside(r), deep); yield; for (const how of OTHERS) { if (!bad) break; const q = yield* find(w, half, deep, { ...how, wagon: deep }), b = q ? fault(inside(q), deep) : 1e9; yield; if (b < bad) { r = q; bad = b; } } r.bad = bad; return r; };
+  /** From a yard to the streets. At the water it leaves by the land side: the bank is the dock's. Where a street runs right by the yard, the way ends on it before it is out of the yard. */
   const link = function* (w, cat, index, kind, found = null) {
-    const half = WIDTH[kind] / 2 + .6, deep = cat === CAT.pit, r = found || (yield* find(w, half, deep)); if (!r) return; const { place } = r; let line = r.line;
-    if (deep) { const l = hypot(w.x - w.gate[0], w.z - w.gate[1]), k = 1 - 16 / l; line.unshift([w.gate[0] + (w.x - w.gate[0]) * k, w.gate[1] + (w.z - w.gate[1]) * k]); } else { const out = leave(line, w, YARD + 1), a = leave(line, w, IN); if (!out || !a) return; w.gate = out[1]; line = [a[1], out[1], ...line.slice(out[0])]; }
+    const half = WIDTH[kind] / 2 + .6, deep = cat === CAT.pit, r = found || (yield* good(w, half, deep)); if (!r) return; const { place } = r; let line = r.line;
+    if (!deep) { const a = leave(line, w, IN), out = leave(line, w, YARD + 1) || [line.length, line.at(-1)]; if (!a) return; w.gate = out[1]; line = [a[1], out[1], ...line.slice(out[0])]; }
     const shut = mine(w), at = [N.add(...line[0])]; for (let i = 1; i < line.length - 1; i++) if (i === 1 || hypot(line[i][0] - N.x[at.at(-1)], line[i][1] - N.z[at.at(-1)]) > 4 && hypot(line[i][0] - line.at(-1)[0], line[i][1] - line.at(-1)[1]) > 3 || B.hit(along(N.x[at.at(-1)], N.z[at.at(-1)], ...line[i + 1], half - .3), 0, shut)) at.push(N.add(...line[i])); at.push(place);
     at.reverse(); N.trace(at); if (!deep) closed.add(at.at(-1)).add(at.at(-2)); const s = N.street(at, kind, { cat, index, trail: true, work: w }); segments(s); yield;
   };
@@ -282,7 +316,8 @@ export function* layTown(land, number, uid, ways) {
   yield* linkAll(2);
   // sheds and furnaces stand by the streets; what smokes keeps farther from the hearth, and to one side
   const smoke = R() * 2 * PI, wish = function* (cat, kind, first, step, most, side) {
-    const cost = (p, i) => abs(p.d - first - i * step) + 14 * p.lie + side * (1 - cos(atan2(p.z, p.x) - smoke)) + (p.order === 0 ? 8 : 0), off = new Set();
+    if (side) for (let i = 0; i < fronts.length; i++) { const p = fronts[i]; p.lee = side * (1 - cos(atan2(p.z, p.x) - smoke)); if (i % 400 === 399) yield; }
+    const cost = (p, i) => abs(p.d - first - i * step) + 14 * p.lie + (side && p.lee) + (p.order === 0 ? 8 : 0), off = new Set();
     for (let i = 0, tries = 0; i < most && tries < 260; tries++) { yield; let best = null, bs = 1e9; for (const p of fronts) if (!off.has(p)) { const c = cost(p, i); if (c < bs) { bs = c; best = p; } } if (!best) break; off.add(best); yield; const e = best.half + 1.2 + YARD, w = site(cat, best.x + best.nx * e, best.z + best.nz * e, facing(best.nx, best.nz), kind, 9); if (w) i++; }
   };
   yield* wish(CAT.crew, 'shed', 44, 26, MAX.crew, 0); yield* wish(CAT.fire, 'furnace', 82, 22, MAX.fire, 40); if (!works[2].length) { yield* wish(CAT.water, 'shed', 60, 26, 3, 0); yield* linkAll(2); } yield* linkAll(5); yield* linkAll(4);
@@ -293,13 +328,17 @@ export function* layTown(land, number, uid, ways) {
   }
   // the pit, up the slope and well away from the hearth
   // the ore wagon must get there: of the good places the first with level ground for the winding gear and a way that is not steep
-  let pit = null; const pits = []; for (let i = 0; i < 64; i++) { yield; const a = R() * 2 * PI, d = 255 + R() * 110, x = cos(a) * d, z = sin(a) * d; if (!S.dry(x, z, 55) || ![0, 1, 2, 3, 4, 5].every(k => S.dry(x + cos(k * PI / 3) * 44, z + sin(k * PI / 3) * 44, 16))) continue; const g = S.slope(x, z, 30).g, s = S.high(x, z) - g * 60 - 400 * max(0, g - .1) + 3 * R(); if (!hard(box(x, z, 0, 46, 46)) && !hard(box(x, z, PI / 4, 46, 46))) { const l = hypot(x, z); pits.push({ s, x, z, r: 42, gate: [x * (1 - 40 / l), z * (1 - 40 / l)] }); } }
-  pits.sort((a, b) => b.s - a.s); let way = null, worst = 1e9;
-  for (const least of [2, 1]) if (!pit) for (const p of pits.slice(0, 20)) {
-    const h = atan2(-p.z, -p.x), gear = []; let bg = 1e9; for (const a of [0, .5, -.5, 1, -1]) { const u = cos(h + a), v = sin(h + a), g = abs(S.high(p.x + u * 42, p.z + v * 42) - S.high(p.x + u * 16, p.z + v * 16)) + abs(a) * 1.5; if (g < bg) { bg = g; p.gate = [p.x + u * 40, p.z + v * 40]; } } const lane = p.lane = along(p.x, p.z, ...p.gate, 2);          // in by the side where it climbs least
-    for (const [size, turn, r, a0] of [[1, 0, 30, .7], [.85, 1, 33, -1.6]]) for (const a of [0, .25, -.25, .5, -.5, .8, -.8, 1.1]) { const x = p.x + cos(h + a0 + a) * r, z = p.z + sin(h + a0 + a) * r, up = S.floor(boxOf('headframe', x, z, h + turn, size), 7, 1.5); if (up === up && !meets(boxOf('headframe', x, z, h + turn, size), lane, .5) && !gear.some(g => hypot(g[0] - x, g[1] - z) < 16)) { gear.push([x, z, h + turn, size, up]); break; } } yield;
-    if (gear.length < least) continue; const boxes = [0, PI / 4].map(t => box(p.x, p.z, t, 40, 40, { work: p, yard: true })), r = yield* find(p, WIDTH.lane / 2 + .6, true); if (!r) continue; const g = steepest([[(p.x * 24 + p.gate[0] * 16) / 40, (p.z * 24 + p.gate[1] * 16) / 40], ...r.line]); yield;
-    if (g < worst) { worst = g; pit = p; way = r; pit.gear = gear; pit.boxes = boxes; } if (g < .2) break;
+  let pit = null, pits = []; const spotAt = (a, d, luck) => { const x = cos(a) * d, z = sin(a) * d; if (!S.dry(x, z, 55) || ![0, 1, 2, 3, 4, 5].every(k => S.dry(x + cos(k * PI / 3) * 44, z + sin(k * PI / 3) * 44, 16))) return; const g = S.slope(x, z, 30).g, s = S.high(x, z) - g * 60 - 400 * max(0, g - .1) + 3 * luck(); if (!hard(box(x, z, 0, 46, 46)) && !hard(box(x, z, PI / 4, 46, 46))) { const l = hypot(x, z); pits.push({ s, x, z, r: 42, gate: [x * (1 - 40 / l), z * (1 - 40 / l)] }); } }; for (let i = 0; i < 64; i++) { yield; const a = R() * 2 * PI; spotAt(a, 255 + R() * 110, R); }
+  let way = null, worst = 1e9; for (const least of [2, 1, 0]) {
+    // no good way to any of them: all round once more, at other spots, and there two of the winding gear or one
+    if (least ? pit : !pit || !way.bad) continue; if (!least) { pits = []; for (let i = 0; i < 128; i++) { yield; spotAt(hash(uid, i, 96) * 2 * PI, 240 + 135 * hash(uid, i, 97), () => hash(uid, i, 98)); } } pits.sort((a, b) => b.s - a.s);
+    for (let i = 0; i < pits.length && (i < 20 || way?.bad); i++) {
+      const p = pits[i]; if (!least && !way.bad) break;
+      const h = atan2(-p.z, -p.x), gear = []; let bg = 1e9; for (const a of [0, .5, -.5, 1, -1]) { const u = cos(h + a), v = sin(h + a), g = abs(S.high(p.x + u * 42, p.z + v * 42) - S.high(p.x + u * 16, p.z + v * 16)) + abs(a) * 1.5; if (g < bg) { bg = g; p.gate = [p.x + u * 40, p.z + v * 40]; } } const lane = p.lane = along(p.x, p.z, ...p.gate, 2);          // in by the side where it climbs least
+      for (const [size, turn, r, a0] of [[1, 0, 30, .7], [.85, 1, 33, -1.6]]) for (const a of [0, .25, -.25, .5, -.5, .8, -.8, 1.1]) { const x = p.x + cos(h + a0 + a) * r, z = p.z + sin(h + a0 + a) * r, up = S.floor(boxOf('headframe', x, z, h + turn, size), 7, 1.5); if (up === up && !meets(boxOf('headframe', x, z, h + turn, size), lane, .5) && !gear.some(g => hypot(g[0] - x, g[1] - z) < 16)) { gear.push([x, z, h + turn, size, up]); break; } } yield;
+      if (gear.length < (least || 1)) continue; const boxes = [0, PI / 4].map(t => box(p.x, p.z, t, 40, 40, { work: p, yard: true })), r = yield* good(p, WIDTH.lane / 2 + .6, true); if (!r) continue; const g = r.bad + steepest(r.line); yield;
+      if (g < worst) { worst = g; pit = p; way = r; pit.gear = gear; pit.boxes = boxes; } if (g < .2) break;
+    }
   }
   if (pit) {
     const { gear, lane } = pit; delete pit.lane; for (const b of pit.boxes) B.add(b); delete pit.gear; delete pit.boxes; delete pit.s; for (let i = 0; i < 3; i++) lay('pit', pit.x + (R() - .5) * 5 * i, pit.z + (R() - .5) * 5 * i, R() * PI, 42 + i * 14, 36 + i * 11, CAT.pit, i);
@@ -318,7 +357,7 @@ export function* layTown(land, number, uid, ways) {
   // A street goes as far as the last house needs it. There it narrows and turns to the door as a path: no street ends in the grass. want: homes a place needs;
   // `on` of a stretch: the first house beyond it; `go`, the fifth number of a point: from how many homes on another street goes on from there, so that it need not narrow.
   yield; const D = N.d, order = Array.from(D.keys()).sort((a, b) => D[b] - D[a]), want = new Float64Array(D.length).fill(1e9); for (const [p, n] of needs) want[p] = min(want[p], n); for (const a of order) if (N.from[a] >= 0) want[N.from[a]] = min(want[N.from[a]], want[a]); yield;
-  const through = (a, b) => N.from[b] === a ? want[b] : N.from[a] === b ? want[a] : max(want[a], want[b]) + 8, on = (a, b) => { const v = min(through(a, b), used.get(edge(a, b)) ?? 1e9); return v > 1e8 ? 1e9 : v; }, streets = [];
+  const through = (a, b) => N.from[b] === a ? want[b] : N.from[a] === b ? want[a] : max(want[a], want[b]) + 8, on = (a, b) => { const v = min(through(a, b), used.get(edge(a, b)) ?? 1e9); return v > 1e8 ? 1e9 : v; }, streets = [], born = [];
   const pt = (n, o) => [N.x[n], N.z[n], N.up[n], o], APART = 6;
   /** One piece of street, its places from the hearth's end outwards. */
   const runOut = function* (s, at) {
@@ -331,11 +370,14 @@ export function* layTown(land, number, uid, ways) {
     }
     // where it can end, and the places between, but none so near before an end that it had no room to narrow
     const m = [...l.filter((p, i) => !i || i === l.length - 1 || !ends.some(e => p.s < e.s && e.s - p.s < APART - .5 || p.s >= e.s && p.s - e.s < 3) || others(p.n, at[i - 1], at[i + 1]) < 1e8), ...ends].sort((a, b) => a.s - b.s); for (let i = m.length - 2; i > 0; i--) m[i].o = min(m[i].o, m[i + 1].o); while (m.length && m.at(-1).o > 1e8) m.pop(); if (m.length < 2) return;
-    streets.push({ kind: s.kind, cat: s.cat, width: WIDTH[s.kind], pts: m.map((p, i) => { const q = spot(p.s); return [q[0], q[1], p.n === undefined ? S.water(q[0], q[1]).height : q[2], p.o, p.n === undefined ? 1e9 : others(p.n, i ? at[at.indexOf(p.n) - 1] : -1, at[at.indexOf(p.n) + 1])]; }) });
+    born.push(s.born ?? 0); streets.push({ kind: s.kind, cat: s.cat, width: WIDTH[s.kind], pts: m.map((p, i) => { const q = spot(p.s); return [q[0], q[1], p.n === undefined ? S.water(q[0], q[1]).height : q[2], p.o, p.n === undefined ? 1e9 : others(p.n, i ? at[at.indexOf(p.n) - 1] : -1, at[at.indexOf(p.n) + 1])]; }) });
   };
   /** From how many homes on some other street than the one from a to b leaves this place. */
   const others = (p, a, b) => { let v = 1e9; for (const [c] of N.next[p]) if (c !== a && c !== b && c < first) v = min(v, N.from[p] === c ? want[p] : N.from[c] === p || D[p] <= D[c] ? on(p, c) : through(p, c)); return v; };
   for (const s of N.streets) { if (s.trail || s.landing) continue; let run = null, way = 0; const flush = function* () { if (run) yield* runOut(s, way < 0 ? run.reverse() : run); run = null; }; for (let i = 1; i < s.at.length; i++) { const a = s.at[i - 1], b = s.at[i], w = N.from[b] === a ? 1 : N.from[a] === b ? -1 : D[a] < D[b] ? 2 : -2; if (on(a, b) > 1e8) { yield* flush(); continue; } if (run && (w !== way || abs(w) === 2)) yield* flush(); way = w; (run ||= [a]).push(b); } yield* flush(); }
+  // Only now is it known which streets are seen together, and so where two run side by side with a strip of grass between: a third that came between or across may not be there until later, and one that has a new
+  // neighbour on each stretch had none for long when they were laid. Then the youngest lane of them was one too many, and the town is laid without it. Rare: one town in forty.
+  const spare = yield* strip(streets, born); if (spare && without.size < 8) return yield* layTown(land, number, uid, ways, new Set([...without, spare]));
   for (const [h, i] of gardens) {
     yield; const c = cos(h.yaw), s = sin(h.yaw), deep = 9 + R() * 7, wide = h.b.u * 2 + 1.5 + R() * 2.5; for (const d of [deep, 6]) { const o = -(h.b.v + .9 + d / 2), x = h.b.x + s * o, z = h.b.z + c * o, b = box(x, z, h.yaw, wide / 2, d / 2); if (hard(b, .3) || !S.dry(x, z, 9)) continue; B.add({ ...b, house: i, home: true, green: true }); lay('green', x, z, h.yaw, wide, d, CAT.home, i); break; }
     const u = R(), k = u < .22 ? 'pile' : u < .4 ? 'stack' : u < .7 ? 'bush' : null, e = (R() < .5 ? 1 : -1) * (h.b.u + 2.2), g = (R() - .5) * 3, x = h.b.x + c * e + s * g, z = h.b.z - s * e + c * g; if (k) { const y = R() * 6, z1 = .75 + R() * .3, b = boxOf(k, x, z, y, z1); if (!hard(b, .5) && S.dry(x, z, 6)) { B.add({ ...b, house: i + 2, home: true }); put(k, x, z, y, z1, .85 + R() * .3, CAT.home, i + 2); } }

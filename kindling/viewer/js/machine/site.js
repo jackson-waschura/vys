@@ -14,7 +14,7 @@ export const MANY = 12, COPIES = 3;
 /** Thrown by `y` and `bank` when they have to look at new ground after the time `site.until`. */
 export const LATER = new Error('later');
 const HALF = 512, SIDE = 32, ROW = 2 * HALF / SIDE, SPAN = 9, BACK = 11;
-const len = Math.hypot, cl = (x, a, b) => x < a ? a : x > b ? b : x;
+const len = (a, b, c = 0) => Math.sqrt(a * a + b * b + c * c), cl = (x, a, b) => x < a ? a : x > b ? b : x;
 
 /** What stands in a town, in an order that hardly changes from year to year: by design, first ones before seconds. kinds: [{d: design, k: how many, sort}]; river: is there one? */
 export function wanted(kinds, river) {
