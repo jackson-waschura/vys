@@ -157,13 +157,13 @@ export function create(ctx) {
     if (now - wroteAt > (still ? 0 : 160)) { wroteAt = now; write(); } for (const m of order) if (m.tag?.word) m.tag.word.style.transform = `translate(${(m.x + m.tag.dx).toFixed(1)}px, ${(m.y - 9).toFixed(1)}px)`;
     for (const [uid, y] of yards) if (!y.near) { for (const m of y.list) if (m.word) { m.word.remove(); m.word = null; } if (yards.size > 12) yards.delete(uid); }
   }
-  // the figures beside the pins, where there is room: the strongest first, and never on another pin or figure
+  // the figures beside the pins, where there is room: the strongest first, and never on another pin or figure. One that is there stays; a new one, or one that changes sides, needs 6 px to spare
   const words = h('div', { 'aria-hidden': 'true' }), taken = [], none = []; ctx.ui.root.prepend(words);
   function write() {
     taken.length = 0; for (const y of yards.values()) for (const m of y.list) m.live = false; for (const m of order) taken.push([m.x - m.R - 1, m.y - m.R - 1, m.x + m.R + 1, m.y + m.R + 1, m]);
     for (const m of order) {
-      const g = m.tag; if (!g) continue; let ok = 0; g.live = true; const text = m.dim ? '0 kW' : said('power', m.v).join(' '), w = text.length * 7.6 + 6;
-      if (m.said && power.uShow.value > .5) for (const dx of g.dx > 0 || !g.dx ? [m.R + 5, -m.R - 5 - w] : [-m.R - 5 - w, m.R + 5]) { const b = [m.x + dx, m.y - 9, m.x + dx + w, m.y + 9, m]; if (b[0] < 4 || b[2] > view.w - 4 || taken.some(q => q[4] !== m && q[0] < b[2] && q[2] > b[0] && q[1] < b[3] && q[3] > b[1])) continue; ok = dx; taken.push(b); break; }
+      const g = m.tag; if (!g) continue; let ok = 0; g.live = true; const text = m.dim ? '0 kW' : said('power', m.v).join(' '), w = text.length * 7.6 + 6, on = !still && !!g.word?.classList.contains('on');
+      if (m.said && power.uShow.value > .5) for (const dx of g.dx > 0 || !g.dx ? [m.R + 5, -m.R - 5 - w] : [-m.R - 5 - w, m.R + 5]) { const b = [m.x + dx, m.y - 9, m.x + dx + w, m.y + 9, m], p = still || on && dx > 0 === g.dx > 0 ? 0 : 6; if (b[0] < 4 + p || b[2] > view.w - 4 - p || taken.some(q => q[4] !== m && q[0] < b[2] + p && q[2] > b[0] - p && q[1] < b[3] + p && q[3] > b[1] - p)) continue; ok = dx; taken.push(b); break; }
       if (ok) { if (!g.word) words.append(g.word = h('div.name.watts', text)); else if (g.word.textContent !== text) g.word.textContent = text; g.dx = ok; g.word.classList.add('on'); } else g.word?.classList.remove('on');
     }
     for (const y of yards.values()) for (const m of y.list) if (!m.live) m.word?.classList.remove('on');

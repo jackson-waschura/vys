@@ -1,12 +1,12 @@
 // Names on the map while the hand moves it slowly: they go along with their towns and do not blink. Picked up by tools/picture_exam.js.
 // The pages of the other jobs are set to `shot`, where every picture is laid out anew and nothing is remembered; so this one is opened as the owner opens it. The names keep time by performance.now():
-// that is set by hand here, 33 ms for a picture, or a slow machine would see other names than a quick one.
+// that is set by hand here, 33 ms for a picture, or a slow machine would see other names than a quick one. It never runs backwards from one journey to the next: the names would wait for it and nothing would be laid.
 const { beats } = require('./flaws-ui.js');
 /** Move the map so many pixels in each picture, for so many pictures. Of every name: when it was on, and where its town was. */
 const pan = (B, dx, dy, n) => B.page.evaluate(async ([dx, dy, n]) => {
-  const { ctx } = window.__kindling, X = window.__exam, g = ctx.rig, real = performance.now.bind(performance); let t = real(); performance.now = () => t; const out = {}, at = {}, ids = new Map(); try {
+  const { ctx } = window.__kindling, X = window.__exam, g = ctx.rig, real = performance.now.bind(performance); let t = Math.max(real(), window.__late || 0); performance.now = () => t; const out = {}, at = {}, ids = new Map(); try {
     const step = (x, y) => { const m = X.cam().mpp / 3e5; g.focus.addScaledVector(g.right, x * m).addScaledVector(g.up.clone().addScaledVector(g.focus, -g.up.dot(g.focus)).normalize(), y * m).normalize(); const f = g.fwd; f.addScaledVector(g.focus, -f.dot(g.focus)).normalize(); };
-    for (let i = -60; i < n; i++) { if (i >= 0) step(dx, dy); t += 33; X.idle(33); if (i % 20 === 0) await new Promise(f => setTimeout(f, 0)); if (i < 0) continue;
+    for (let i = -60; i < n; i++) { if (i >= 0) step(dx, dy); window.__late = t += 33; X.idle(33); if (i % 20 === 0) await new Promise(f => setTimeout(f, 0)); if (i < 0) continue;
       for (const e of document.querySelectorAll('.name')) { if (!e.classList.contains('on')) continue; if (!ids.has(e)) ids.set(e, ids.size); const k = e.textContent + '#' + ids.get(e);          // two floods are two signs, not one that leaps
          const b = e.getBoundingClientRect(); (out[k] ||= []).push([i, Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height)]); }
       for (const q of ctx.flows.towns) if (q.seen) (at[q.name || ctx.data.sites[q.uid]?.name] ||= []).push([i, Math.round(q.x), Math.round(q.y)]); } } finally { delete performance.now; }
@@ -35,5 +35,6 @@ const slowly = places => async (B, R, { C }) => {
 };
 module.exports = { judge, pan, jobs: [
   { name: 'names while panning tot', rec: 'tot', query: { shot: null, bare: null }, run: slowly([['Brashiog', { site: 2, frame: 370 }, [900, 200, 45]], ['Lenorel', { site: 9, frame: 370 }, [90]]]) },
+  { name: 'names while panning denokene', rec: 'denokene', query: { shot: null, bare: null }, run: slowly([['site 1', { site: 1, frame: 440 }, [900, 250]]]) },
   { name: 'names while panning khumavel', rec: 'khumavel', query: { shot: null, bare: null }, run: slowly([['site 124', { site: 124, frame: 480 }, [700, 150]]]) },
 ] };

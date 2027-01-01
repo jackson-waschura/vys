@@ -39,7 +39,7 @@ Everything that opens a browser belongs behind `tools/look.sh`. `pytest tests/te
 | 6 no special place | thousands of gestures without a browser; a thumb across each pole; straight on over each pole with the arrow key | `camera`, `pole/`, `flaws/sabotage` |
 | 7 land stays put | the same place in other years and seasons | `time/` |
 | 9 still fast | our own work for a picture, without the drawing, on this machine | `flaws/sabotage`, `flaws/region*` |
-| looks | no holes, no sparks, no flicker; towns shine at night; machines turn, carts go at a walk; names and signs do not lie on each other and do not blink while the map is moved slowly; the mouths of great rivers are round; words, cards and measures | `flaws/*` |
+| looks | no holes, no sparks, no flicker; towns shine at night; machines turn, carts go at a walk; names and signs do not lie on each other, do not blink, do not leap and do not drift off their ground while the map is slid, widened, shrunk, turned, or time runs, on a phone and on a desk, and the same view shows nearly the same names by every way; the mouths of great rivers are round; words, cards and measures | `flaws/*` |
 
 Files: `checks.js` the judges, `image.js` pictures as numbers, `places.js` where to look, `page.js` the part inside the page, `flaws-*.js` and `*.mjs` a check for every flaw that eyes once found
 (picked up by themselves), `flaws-sabotage.js` those that were written because a fault from the table got past all the others, `selftest.js`, `sabotage.js`.
@@ -48,7 +48,7 @@ Files: `checks.js` the judges, `image.js` pictures as numbers, `places.js` where
 
 - **A real phone.** Software rendering here has no precision limits of a phone's chip, no heat, no frame rate, no fingers. `our own work for a picture` counts script alone.
 - **Most of the way between two pictures.** The exam's page fades nothing in: it draws the end of every change at once. Three jobs look at a page that lives like the owner's: `the page of the owner` (three quiet seconds after arriving), `flaws/arrive` (a fast flight to a town
-  that was never seen, while its answers trickle in: does the river lie where it will stay, does what belongs to the water stand there) and `flaws/names` (the map moved slowly). Their clock is set by hand. How long the owner waits, and whether a flight looks smooth, nobody measures.
+  that was never seen, while its answers trickle in: does the river lie where it will stay, does what belongs to the water stand there) and `flaws/names`, `flaws/names-2` (the map moved in every way; `names-move.mjs` does the same with made-up countries, without a browser). Their clock is set by hand. How long the owner waits, and whether a flight looks smooth, nobody measures.
 - **Most of the planet.** The fast set stands at a dozen places of six planets, most of them at Brashiog. A fault of one particular mouth or pass is found only if a plain Node test walks the whole land (`land*.mjs`, `town.mjs`, `streets.mjs` do).
 - **Boats** are judged on two crossings of two planets, by day, from above. Whether their wake or their way round a cape looks right is for eyes.
 - **Beauty.** Nothing here knows whether a wood is lovely. Look at the sheets.
@@ -154,3 +154,10 @@ Four of the 17 were faults of the check, not of the picture, found by looking: t
 sharper than others by the join were glints on the waves elsewhere, and `land` depended on the speed of the machine. Each now measures the thing itself; no limit was raised. "River below its banks" and the checks of boats are judged now, and pass.
 
 The mouth check was fitted by looking at the pictures of 42 mouths of `tot`, `denokene` and `citlixco2`, nearly all of which are cut off square, and at 28 of a viewer in which they had been rounded: there 26 pass, and the two that fail have a sharp corner still. Rivers less than 24 m wide are not asked.
+| `restless-names` | a name goes wherever there is room at the moment, and comes back when there is again | a name does not blink while the map moves slowly (`flaws/names/names while panning khumavel`) | 3 times one name, at most 1; 30 blinks in all where the sound viewer has none | |
+| `leaping-signs` | what changes sides is moved over and does not come up anew | names and signs move with the ground (`flaws/names-2/names while moving khumavel`) | 16 leaps of up to 70 px, at most 0 | |
+| `lagging-names`, `tiny-names` | names follow their ground late; letters of 12 px | names and signs move with the ground; names are large enough (both `flaws/names-2/names while moving khumavel`) | 448 leaps, at most 0; 12 px, at least 13 | |
+| `names-without-room`, `names-on-names`, `first-come` | no room to spare is asked; names do not mind each other; the greater does not come first | `names-move.mjs`, without a browser | 16, 25 and 16 laws broken, at most 0 | |
+| `nameless-capital` | the greatest town goes without its name as long as the map moves | the three greatest nameless on the way (`names-move.mjs`) | 13 % of a climb, at most 5 | |
+
+`names-move.mjs` is fitted to the made-up countries of its one seed (11). With the seeds 99, 1234 and 3 the same sound viewer breaks 5, 2 and 6 of its limits, most of them narrowly (the greatest nameless for 6 to 7 % of a climb where 5 are allowed; 24 to 27 names gone and back at once when the map is moved by fits and starts). The faults above break 6 and more on seed 11. A small change for the worse can pass it, and a harmless one can fail it.
