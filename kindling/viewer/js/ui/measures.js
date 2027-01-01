@@ -154,19 +154,25 @@ export function create(ctx) {
     order.length = 0; for (let i = 0; i < nm; i++) { const p = marks[i]; order.push(p); for (let j = 0; j < i; j++) { const q = marks[j], in_ = p.R + q.R + 1 - Math.hypot(p.x - q.x, p.y - q.y); if (in_ > 0) { const o = smooth(0, .3, in_ / Math.min(p.R, q.R)) * Math.min(1, 1.4 * Math.min(p.a, q.a)); p.open = Math.max(p.open, o); q.open = Math.max(q.open, o); } } }
     order.sort((a, b) => b.R - a.R);                            // the small ones lie on the great ones
     discs.n = 0; discs.room(nm); const a = discs.a; for (const m of order) { const o = discs.n++ * 8; a[o] = m.rel.x; a[o + 1] = m.rel.y; a[o + 2] = m.rel.z; a[o + 3] = m.R; a[o + 4] = m.tag && m.dim ? -1 : stepOf(m.v, top.power); a[o + 5] = m.a; a[o + 6] = m.lift; a[o + 7] = m.open; } discs.done();
-    if (now - wroteAt > (still ? 0 : 160)) { wroteAt = now; write(); } for (const m of order) if (m.tag?.word) m.tag.word.style.transform = `translate(${(m.x + m.tag.dx).toFixed(1)}px, ${(m.y - 9).toFixed(1)}px)`;
+    if (now - wroteAt > (still ? 0 : 160)) { wroteAt = now; write(); }
+    for (const m of order) { const g = m.tag; if (!g?.word) continue; put(g.word, m, g.dx); if (g.fresh && !--g.fresh) g.word.classList.add('on'); if (g.left) put(g.left, m, g.was); }
+    for (let i = leaving.length; i--;) if (now - leaving[i].at > 400) { const { el, g } = leaving[i]; el.remove(); if (g.left === el) g.left = null; leaving.splice(i, 1); }
     for (const [uid, y] of yards) if (!y.near) { for (const m of y.list) if (m.word) { m.word.remove(); m.word = null; } if (yards.size > 12) yards.delete(uid); }
   }
   // the figures beside the pins, where there is room: the strongest first, and never on another pin or figure. One that is there stays; a new one, or one that changes sides, needs 6 px to spare
-  const words = h('div', { 'aria-hidden': 'true' }), taken = [], none = []; ctx.ui.root.prepend(words);
+  const words = h('div', { 'aria-hidden': 'true' }), taken = [], none = [], leaving = [], put = (el, m, dx) => { el.style.transform = `translate(${(m.x + dx).toFixed(1)}px, ${(m.y - 9).toFixed(1)}px)`; }; ctx.ui.root.prepend(words);
+  /** It changes sides: what is seen fades where it is, and a new one comes up on the other side. */
+  const over = g => { g.left?.remove(); g.left = g.word; g.was = g.dx; leaving.push({ el: g.left, g, at: performance.now() }); g.word = g.left.cloneNode(true); g.word.classList.remove('on'); g.left.classList.remove('on'); words.append(g.word); g.fresh = 2; };
+  let lastWrite = 0;
   function write() {
+    const now = performance.now(), dt = (now - lastWrite) / 1000; lastWrite = now; for (const m of order) if (m.tag) { const g = m.tag; g.vx = dt < .5 && g.wrote ? (m.x - g.lx) / dt : 0; g.lx = m.x; g.wrote = true; }          // and it must still have its room in 1.2 s
     taken.length = 0; for (const y of yards.values()) for (const m of y.list) m.live = false; for (const m of order) taken.push([m.x - m.R - 1, m.y - m.R - 1, m.x + m.R + 1, m.y + m.R + 1, m]);
     for (const m of order) {
-      const g = m.tag; if (!g) continue; let ok = 0; g.live = true; const text = m.dim ? '0 kW' : said('power', m.v).join(' '), w = text.length * 7.6 + 6, on = !still && !!g.word?.classList.contains('on');
-      if (m.said && power.uShow.value > .5) for (const dx of g.dx > 0 || !g.dx ? [m.R + 5, -m.R - 5 - w] : [-m.R - 5 - w, m.R + 5]) { const b = [m.x + dx, m.y - 9, m.x + dx + w, m.y + 9, m], p = still || on && dx > 0 === g.dx > 0 ? 0 : 6; if (b[0] < 4 + p || b[2] > view.w - 4 - p || taken.some(q => q[4] !== m && q[0] < b[2] + p && q[2] > b[0] - p && q[1] < b[3] + p && q[3] > b[1] - p)) continue; ok = dx; taken.push(b); break; }
-      if (ok) { if (!g.word) words.append(g.word = h('div.name.watts', text)); else if (g.word.textContent !== text) g.word.textContent = text; g.dx = ok; g.word.classList.add('on'); } else g.word?.classList.remove('on');
+      const g = m.tag; if (!g) continue; let ok = 0; g.live = true; const text = m.dim ? '0 kW' : said('power', m.v).join(' '), w = text.length * 7.6 + 6, on = !still && !!g.word && (g.fresh > 0 || g.word.classList.contains('on'));
+      if (m.said && power.uShow.value > .5) for (const dx of g.dx > 0 || !g.dx ? [m.R + 5, -m.R - 5 - w] : [-m.R - 5 - w, m.R + 5]) { const b = [m.x + dx, m.y - 9, m.x + dx + w, m.y + 9, m], p = still || on && dx > 0 === g.dx > 0 ? 0 : 6; if (b[0] < 4 + p || b[2] > view.w - 4 - p || p && !still && (b[0] + g.vx * 1.2 < 4 || b[2] + g.vx * 1.2 > view.w - 4) || taken.some(q => q[4] !== m && q[0] < b[2] + p && q[2] > b[0] - p && q[1] < b[3] + p && q[3] > b[1] - p)) continue; ok = dx; taken.push(b); break; }
+      if (ok) { if (!g.word) { words.append(g.word = h('div.name.watts', text)); g.word.dataset.pin = g.name; } else { if (on && ok > 0 !== g.dx > 0) over(g); if (g.word.textContent !== text) g.word.textContent = text; } g.dx = ok; if (!g.fresh) g.word.classList.add('on'); } else if (g.word) { g.fresh = 0; g.word.classList.remove('on'); }
     }
-    for (const y of yards.values()) for (const m of y.list) if (!m.live) m.word?.classList.remove('on');
+    for (const y of yards.values()) for (const m of y.list) if (!m.live && m.word) { m.fresh = 0; m.word.classList.remove('on'); }
   }
 
   // ---- for the legend and the exam ----------------------------------------------------------------------------------------------------
