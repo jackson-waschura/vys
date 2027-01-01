@@ -12,7 +12,7 @@ function read(dir) {
   return { G, height, z, down, key: path, sites: JSON.parse(fs.readFileSync(dir + '/sites.json')) };
 }
 function ask(r) {
-  const L = new Land(r.G, r), R = L.rivers, N = M + 1, q = new Float64Array(8), w = newWater(), o = { rivers: 0, points: 0, climbs: 0, climb: 0, told: 0, under: 0, high: 0, stretches: 0, up: 0, at: {} }, note = (k, p, v) => { const l = o.at[k] ||= []; l.push([where(p), r2(v)]); l.sort((a, b) => b[1] - a[1]); l.length = Math.min(l.length, 6); };
+  const L = new Land(r.G, r), R = L.rivers, N = M + 1, q = new Float64Array(8), w = newWater(), o = { rivers: 0, points: 0, climbs: 0, climb: 0, told: 0, under: 0, high: 0, dug: 0, edges: 0, stretches: 0, up: 0, at: {} }, note = (k, p, v) => { const l = o.at[k] ||= []; l.push([where(p), r2(v)]); l.sort((a, b) => b[1] - a[1]); l.length = Math.min(l.length, 6); };
   const step = Math.max(1, Math.round(R.n / 1500)); let bank = [];
   for (let z = 0; z < R.n; z += step) {
     const end = R.end[z] >= 2 ? R.mouth[z] - 1.5 : M - 1.5; let low = 1e9, floor = 1e9; if (end < 6) continue; o.rivers++;
@@ -26,13 +26,17 @@ function ask(r) {
       if (u > 2) { o.stretches++; const d = Math.abs(g - floor); if (d > 1.2) { o.up++; note('up', p, d); } } floor = g;
     }
   }
+  // the very edge of the water, a metre from it, three metres up the river from each point of its course: there the next stretch, lower already, had dug the bank away, and no place between the points showed it
+  for (let z = 0; z < R.n; z += step) { const end = R.end[z] >= 2 ? R.mouth[z] : M; for (let k = 1; k <= M; k++) { const u = k - 3 / R.len[z] * M; if (u < .1 || u > end - .1) continue; L.along(z, u, q); const p = [q[0], q[1], q[2]], s = [p[1] * q[5] - p[2] * q[4], p[2] * q[3] - p[0] * q[5], p[0] * q[4] - p[1] * q[3]], up = q[6], half = q[7];
+    for (const side of [1, -1]) { const b = unit(p.map((e, i) => e + s[i] * side * (half + 1) / KM)); L.water(...b, w); if (w.kind) continue; o.edges++; const g = L.height(...b) - up; if (g < -.1) { o.dug++; note('dug', p, -g); } } } }
+  o.dug = r2(o.dug / o.edges * 100);
   bank.sort((a, b) => a - b); o.bank = [.01, .1, .5, .9, .99].map(f => r2(bank[Math.floor(f * bank.length)])); o.high = r2(o.high / o.points * 100); o.under = r2(o.under / o.points * 100); o.up = r2(o.up / o.stretches * 100); return o;
 }
 const args = process.argv.slice(2), out = {}; for (const dir of args.length ? args : [new URL('../../runs/tot', import.meta.url).pathname]) { const t = Date.now(), n = dir.split('/').filter(Boolean).pop(); out[n] = ask(read(dir)); console.error(n, JSON.stringify(out[n]), Date.now() - t, 'ms'); }
 // "Enough" first: a planet without rivers has nothing to say about them
 const LAWS = {
   'hardly a river was there to look at': o => o.rivers < 100, 'water climbs': o => o.climbs > 0, 'the land tells another level than the river has': o => !(o.told < .1),
-  'the valley does not run down with its river: more than 5 of 100 banks stand over 3 m above the water': o => o.high > 5, 'banks lie under the water: more than 1 of 100': o => o.under > 1,
+  'the valley does not run down with its river: more than 5 of 100 banks stand over 3 m above the water': o => o.high > 5, 'banks lie under the water: more than 1 of 100': o => o.under > 1, 'banks are dug away where one stretch of a river becomes the next: more than half of one in 100': o => !(o.dug <= .5),
 };
 const wrong = Object.entries(out).flatMap(([n, o]) => Object.entries(LAWS).filter(([, f]) => f(o)).map(([say]) => `FAIL ${n}: ${say}`));
 console.log(JSON.stringify(out)); if (wrong.length) console.log(wrong.join('\n')); process.exit(wrong.length ? 1 : 0);
