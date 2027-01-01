@@ -193,12 +193,13 @@ const survey = () => {
   for (let y = 20; y < innerHeight; y += 30) for (let x = 15; x < innerWidth; x += 30) { n++; if (document.elementFromPoint(x, y)?.id === 'view') free++; }
   return { small: [...new Set(small)], spill: [...new Set(spill)].slice(0, 6), tiny: [...new Set(tiny)].slice(0, 6), free: free / n, wide: document.documentElement.scrollWidth - innerWidth };
 };
+// `freeAtLeast`: how much of the screen must be planet. Left out for the two cards that fill a phone by design (welcome, a new planet): no claim is better than one that cannot fail.
 async function look(T, where, freeAtLeast) {
   const s = await T.f.evaluate(survey);
   T.check(`${where}: controls are 44 px or more`, !s.small.length, s.small.slice(0, 8).join(', '));
   T.check(`${where}: nothing spills sideways`, !s.spill.length && s.wide <= 0, s.spill.join(', '));
   T.check(`${where}: no text under 13 px`, !s.tiny.length, s.tiny.join(', '));
-  T.check(`${where}: planet still in reach`, s.free >= freeAtLeast, `${Math.round(s.free * 100)} % of the screen is planet`);
+  if (freeAtLeast) T.check(`${where}: planet still in reach`, s.free >= freeAtLeast, `${Math.round(s.free * 100)} % of the screen is planet`);
 }
 async function begin(T) {
   const t = Date.now(), said = new Set();
@@ -217,7 +218,7 @@ async function begin(T) {
 /** The first visit shows a welcome, and after it a tour. Look at it, then send it away the way a thumb would. */
 async function greet(T) {
   if (await T.until(() => document.querySelector('.welcome'), null, 5000)) {
-    await wait(400); await T.shot('welcome'); await look(T, 'welcome', 0);
+    await wait(400); await T.shot('welcome'); await look(T, 'welcome');
     const w = await T.f.evaluate(() => { const c = document.querySelector('.welcome'), box = s => c.querySelector(s).getBoundingClientRect(), [t, p, b] = ['h1', 'p.lead', 'button'].map(box), s = c.querySelector('.scroll'), m = window.__kindling.ctx.data.manifest;
       return { gap: Math.round(Math.min(p.top - t.bottom, b.top - p.bottom)), top: s.scrollTop, seen: +getComputedStyle(c.querySelector('p.lead')).opacity, text: c.querySelector('p.lead').textContent, want: m.planet_text || 'A new planet.' }; });
     T.check('welcome: title, words and button stand clear of each other, from the top', w.gap >= 4 && w.top === 0 && w.seen === 1 && w.text === w.want, `${w.gap} px between them, scrolled ${w.top} px, "${w.text.slice(0, 40)}"`);
@@ -327,7 +328,7 @@ const RUNS = {
     await begin(T);
     await greet(T); await T.f.evaluate(() => { window.__said = []; });
     if (await T.tapOn('.dock nav button', 'planet')) {
-      await wait(900); await T.shot('planet'); await T.tapOn('.pane button', 'another planet'); await wait(1200); await T.shot('causes'); await look(T, 'a new planet', 0);
+      await wait(900); await T.shot('planet'); await T.tapOn('.pane button', 'another planet'); await wait(1200); await T.shot('causes'); await look(T, 'a new planet');
       T.check('there is a button that grows it', await T.tapOn('.pane .commit button', 'grow this'));
       if (!T.check('it leads to a simulated planet', await T.until(() => window.__kindling.ctx.data.sim, null, 30000))) await T.f.evaluate(() => { window.__kindling.ctx.data.send({ new: { seed: 4, causes: {} } }); });
     } else await T.f.evaluate(() => { window.__kindling.ctx.data.send({ new: { seed: 4, causes: {} } }); });
