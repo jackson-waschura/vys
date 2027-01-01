@@ -162,7 +162,7 @@ export async function create(ctx) {
         const [a, b] = ends, d = item.dir; let l = 0, w = 0; for (let i = 0; i < 3; i++) { d[i] = a[i] + b[i]; l += d[i] * d[i]; w += (a[i] - b[i]) ** 2; } l = 1 / Math.sqrt(l); for (let i = 0; i < 3; i++) d[i] *= l; const o = p * PT * 4; item.id = `${R[o + 11]}/${R[o + 7].toFixed(0)}/${d[0].toFixed(7)}/${d[1].toFixed(7)}/${d[2].toFixed(7)}`; item.size[0] = Math.sqrt(w) / M; item.size[2] = R[o + 3] * 2; visit(item);
       }
     } });
-  function show() { const on = squares.count > 0; mesh.visible = on && (masked === null || masked === 'sea' || masked === 'wood' || paint.shows(masked)); water.visible = on && squares.segs > 0 && (masked === null || masked === 'river'); }
+  function show() { const on = squares.count > 0; mesh.visible = on && (masked === null || masked === 'sea' || masked === 'river' || masked === 'wood' || paint.shows(masked)); water.visible = on && squares.segs > 0 && (masked === null || masked === 'river'); }
 
   // The stand-in globe stays up until this one can be drawn whole: shaders built in the background, the first squares there.
   const pause = ms => new Promise(ok => setTimeout(ok, ms)), began = performance.now();

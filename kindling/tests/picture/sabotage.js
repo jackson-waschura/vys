@@ -37,6 +37,8 @@ const LIST = [
   // ---- detail only refines ----
   { name: 'pop-streets', what: 'the streets of a town come at once at 1.6 km', edits: [[REGION, 'paint.update(view, shot());\n    },', 'streetMesh.scale.setScalar(1); if ((dist < 1.6) !== !!U.near) { U.near = dist < 1.6; paint.touch(); } streetMesh.visible &&= dist < 1.6; paint.update(view, shot());\n    },']], jobs: ['quick/3'] },
   { name: 'pop-trees', what: 'a tree ends 900 m from the eye, and no smear of wood takes its place', edits: [[RS, 'if (away < e * .93 || away > g * 1.12) return;', 'if (away > 900. || away < e * .93 || away > g * 1.12) return;']], jobs: ['far woods stand', 'quick/3'] },
+  { name: 'near-river-gone', what: 'within 270 m of the eye no river is drawn', edits: [[GS, SEEN, `if (dist < 270. * \${f(M)}) { gl_Position = vec4(2., 2., 2., 1.); return; } ${SEEN}`]], jobs: ['Brashiog/quick/4', 'close/tot/mouth'] },
+  { name: 'near-wood-gone', what: 'within 270 m of the eye the ground forgets its woods', edits: [[GS, 'wood = woodCover(forest, grove, loose) * ground, stand', 'wood = woodCover(forest, grove, loose) * ground * step(270., length(vRel) * ${f(1 / M)}), stand']], jobs: ['Brashiog/quick/4'] },
   { name: 'far-roads-gone', what: 'above 12 km no road is drawn', edits: [[FLOWS, 'if (strength < .004) continue; if (q.alive', 'if (strength < .004 || dist > 12) continue; if (q.alive']], jobs: ['zoom/', 'quick/2', 'quick/1'] },
   // ---- one land ----
   { name: 'cube-edge', what: 'each face of the cube is 5 % darker than the one before', edits: [[GS, 'c = air(c, dist, ndv, nl);', 'c = air(c, dist, ndv, nl) * (1. - .05 * vFace);']], jobs: ['ground/join', 'seam/', 'globe-3/seam', 'globe/edges'] },

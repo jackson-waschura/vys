@@ -339,5 +339,7 @@ ${head} docks();${f.slice(at + head.length)}` });
   /** rel: the machine's place from the eye, X, Q: along the river and towards it, unit vectors of the planet each divided by the length of a metre; d: its dock. */
   add(rel, X, Q, d, there) { if (!this.mesh || this.k >= DOCKS || there <= 0) return; const L = this.list, o = this.k++ * 4; L[o].set(rel.x, rel.y, rel.z, there); L[o + 1].set(X.x, X.y, X.z, d.xs); L[o + 2].set(Q.x, Q.y, Q.z, -d.back); L[o + 3].set(d.xe, d.qa, d.out, d.flare); }
   end() { if (!this.mesh) return; this.n.value = this.k; const m = this.k ? this.mat : this.base; if (this.mesh.material !== m) this.mesh.material = m; }
+  /** While one kind of thing is shown alone (probe.js) the ground is whole: a dock is no gap in a wood. */
+  aside(on) { this.n.value = on ? 0 : this.k; }
   dispose() { if (!this.mesh) return; this.mesh.material = this.base; this.mat.dispose(); }
 }

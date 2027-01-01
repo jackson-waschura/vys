@@ -10,6 +10,13 @@ module.exports = { jobs: [
       if (n > 1500) R.add(C.F('trees have other colours from afar', 3, sum / n, 9, 'of 255, in the mean', `${n} pixels within crowns`), who, () => got.map(s => s.colour)); R.add(C.F('trees have another outline from afar', 3, 1 - same / (one + two - same), .30, 'of their pixels', `${one} pixels of trees as cards, ${two} as things, ${same} both`), who, () => got.map(s => s.masks.tree)); }
     await B.go({ quality: 0 });
   } })),
+  // in the cold a crown thins out. A half-bare one was a full thin crown on its card and next to nothing as a solid thing, so it vanished at once on the way down. From one spot both must show the same: means over 9 x 9 pixels, for single twigs differ.
+  // The old cards gave .0176 here, those that dwindle as the solid trees do .0046
+  { name: 'a half-bare tree is the near one', rec: 'inv7', run: async (B, R, { C, I }) => {
+    const got = []; for (const quality of [0, 3]) { await B.go({ lat: -58.250207, lon: -178.039865, frame: 480, km: .26084, tilt: 0, heading: 0, hour: 11, quality }); got.push(await B.take({ masks: ['tree'] })); } await B.go({ quality: 0 });
+    const [P, Q] = got.map(s => I.blur(s.masks.tree, 4).a), { W, H } = got[0].cam; let n = 0, off = 0; for (let y = 60; y < H - 60; y++) for (let x = 20; x < W - 20; x++) { const a = P[y * W + x], b = Q[y * W + x]; if (Math.max(a, b) < 40) continue; n++; if (Math.abs(a - b) > 80) off++; }
+    R.add(C.F('a thinning crown is there only from afar, or only from near', 3, n > 1500 ? off / n : 1, .01, 'of where trees are', `${off} of ${n} pixels`), 'by the river town', () => got.flatMap(s => [s.colour, s.masks.tree]));
+  } },
   { name: 'no crown over the eye', rec: 'khumavel', run: async (B, R, { C }) => {
     for (const [who, at] of [['Zoztlan', { site: 3, frame: 470, km: .02, tilt: 78, heading: 30 }], ['Zoztlan, the other way', { site: 3, frame: 470, km: .025, tilt: 70, heading: 210 }]]) { await B.go({ hour: 10, ...at }); const s = await B.take({ masks: ['tree'] }), { W, H } = s.cam, m = s.masks.tree.a; let n = 0, all = 0; for (let y = H >> 1; y < H; y++) for (let x = 0; x < W; x++) { all++; if (m[y * W + x] > 60) n++; }
       R.add(C.F('trees right before the eye', 0, n / all, .22, 'of the lower half of the picture', `${(n / all * 100).toFixed(0)}% of it`), who, () => [s.colour]); }

@@ -224,7 +224,7 @@ export function create(ctx) {
       for (const m of machines) { const a = m.there; if (a <= 0) continue; const c = m.m.core; site.at(m.cx, m.cz, dir); seen.id = `${uid}:${m.name}`; seen.what = m.dock ? 'water mill, machine ' + m.design.id : `${m.kind} machine ${m.design.id}`; seen.up = m.dock ? 0 : m.y - height(m.cx, m.cz); seen.size[0] = c.hi[0] - c.lo[0]; seen.size[1] = c.hi[1] - Math.min(0, c.lo[1]); seen.size[2] = c.hi[2] - c.lo[2]; seen.yaw = Math.atan2(m.c, m.s); seen.alpha = a; visit(seen); }
     },
     mask(kind) { masked = kind; if (yard) dressed(); } });
-  function dressed() { const on = masked === null; yard.u.uWhite.value = on ? 0 : 1; group.visible = !!W && (on || masked === 'machine' || ctx.probe.masked === 'person');              // the people are in this group
+  function dressed() { const on = masked === null; if (cut?.mesh) cut.aside(!on); yard.u.uWhite.value = on ? 0 : 1; group.visible = !!W && (on || masked === 'machine' || ctx.probe.masked === 'person');              // the people are in this group
      ground.mesh.visible = puffs.mesh.visible = on; for (const p of parts) p.mesh.visible = p.all.length > 0 && (on || masked === 'machine'); for (const m of machines) if (m.pit) { m.pit.mesh.visible = on && m.there > 0; if (m.wet) m.wet.mesh.visible = m.pit.mesh.visible; } }
 
   // ---- every frame -------------------------------------------------------------------------------------------------------

@@ -421,6 +421,8 @@ ${SEASON_GLSL}
 uniform vec3 uEye; uniform float uTime, uNow; uniform vec4 uThin;            // uThin.zw: metres from the eye where solid trees become cards, each at a place of its own between them
 /** How bare a broad tree is: all leaves are gone when it freezes. */
 float bareOf(float seed, float needle, float temp) { return needle > .5 ? 0. : smoothstep(1.6, .1, temp + (fract(seed * 43.) - .5) * 6.); }
+/** What of a crown is still drawn when it is so bare: it dwindles about its middle (0, 4.6, 0) and goes. The solid tree and its card use the same, or a crown vanishes where one becomes the other. */
+float leafy(float bare) { return 1. - smoothstep(.35, .75, bare); }
 const vec3 TWIG = vec3(.400,.335,.300);
 /** z: of the direction of the place. The mean of it is also in shaders/globe-surface.js, for woods seen from afar. */
 vec3 leafOf(float seed, float needle, float z, vec4 F0, vec4 F1) {
@@ -465,7 +467,7 @@ void main() {
   float gone = !bough && aPart.x > 8.5 && aPart.x < 9.5 ? bare : 0.; if (gone > .75) { gl_Position = vec4(2., 2., 2., 1.); return; }          // its boughs are drawn one by one (boughs() in props.js) and the crown dwindles among them as the leaves fall; the cards farther off are pictures of the same
   float yaw = seed * 6.2832, c = cos(yaw), n = sin(yaw), leaf = step(8.5, aPart.x) * step(aPart.x, 9.5); vec3 p = position, nn = normal; float wide = mix(.86, 1.16, fract(seed * 5.3));
   float high = p.y; if (aTo.w > 1.5) { float k = smoothstep(uThin.x * .40, uThin.x * .95, away); p = mix(p, aTo.xyz, k); high = p.y; if (needle < .5 && aTo.w < 2.5) nn = normalize(mix(nn, normalize(aTo.xyz - vec3(0., 3.6, 0.)), k)); }          // a finer crown grows out of the plainer one
-  p = mix(p, vec3(0., 4.6, 0.), gone); p.xz *= wide; vFade *= 1. - smoothstep(.35, .75, gone);
+  p = mix(p, vec3(0., 4.6, 0.), gone); p.xz *= wide; vFade *= leafy(gone);
   p.xz += vec2(sin(uTime * 1.1 + seed * 40.), cos(uTime * .9 + seed * 30.)) * p.y * p.y * .0032;
   p.xz = mat2(c, -n, n, c) * p.xz; nn.xz = mat2(c, -n, n, c) * nn.xz;
   vec3 X = normalize(abs(d.z) < .99 ? vec3(-d.y, d.x, 0.) : vec3(0., -d.z, d.y)), Z = cross(X, d);
@@ -485,7 +487,7 @@ void main() {
 /** The same trees farther off: a triangle each, that faces the eye and shows a picture of the solid one (cards.js). Its rows are those of the square they belong to, which lie in the graphics chip already: nothing is gathered for them. */
 export const CARD_VERT = `${WHITE}${VMATH}${TREE_SHARED}${TALL}${TREE_ATTR}
 uniform vec3 uAt; uniform float uBorn, uPxM; uniform vec4 uSide, uCardBox[${2 * RISES}]; uniform vec2 uCardWide, uCardTile;
-out vec2 vQ; out vec3 vRel; flat out vec3 vD, vCol, vR, vV, vK; flat out vec4 vW; flat out float vFade, vBlur;          // vK: which direction, how steep, how small the picture
+out vec2 vQ; out vec3 vRel; flat out vec3 vD, vCol, vR, vV, vK; flat out vec4 vW; flat out float vFade, vBlur, vMid, vLeaf;          // vK: which direction, how steep, how small the picture; vMid: how high in it the middle of the crown is
 void main() {
   gl_Position = vec4(2., 2., 2., 1.); vec3 rel0 = uAt + aT.xyz, d = normalize(uEye + rel0), root = rel0 + d * (aT.w * RELIEF * M); float dist = length(root), away = dist / M, young = step(.9999, aU.w), seed = fract(aU.x * 7.13 + aU.y * 3.7), own = fract(seed * 7.7), e = lies(own, young), g = ends(own, young);
   if (away < e * .93 || away > g * 1.12) return; vec4 F1 = field(1, d); float vis = grown(aU.y, F1.r); if (vis <= .01) return;
@@ -498,15 +500,21 @@ void main() {
   float rise = asin(se) * ${f((RISES - 1) * 2 / Math.PI)}; int r = min(int(rise), ${RISES - 2}), o = needle > .5 ? ${RISES} : 0; vec4 b0 = uCardBox[o + r], b1 = uCardBox[o + r + 1]; vec2 box = mix(b0.xy, b1.xy, rise - float(r)) * mix(1., wide, se * se); float w = needle > .5 ? uCardWide.y : uCardWide.x;
   int k = int(position.x + .5); float tip = abs(b0.w); vec2 p = k == 2 ? vec2(0., tip + .02) : vec2(k == 0 ? -b0.z : b0.z, -.02); if (b0.w < 0.) p.y = 1. - p.y;
   vec3 at = root + (R * (p.x * w * wide) + U * mix(box.x, box.y, p.y)) * (s * M); at *= 1. - (w * ce + .7 * mix(${f(BROAD)}, ${f(FIR)}, needle) * se) * s * M / dist;          // nearer to the eye, as its crown is: or its lower rim is in the ground and, seen from above, all of it lies at the height of its foot, where the coarser ground by a stream covered it
-  vQ = p; vRel = at; vD = d; vR = R; vV = V; vCol = leafOf(seed, needle, d.z, F0, F1); vW = vec4(whiteAt(d, aT.w), seed, needle, bare); vBlur = px * mix(1., 1.8, se);
+  vMid = (4.6 * ce - box.x) / (box.y - box.x); vLeaf = leafy(bare); vQ = p; vRel = at; vD = d; vR = R; vV = V; vCol = leafOf(seed, needle, d.z, F0, F1); vW = vec4(whiteAt(d, aT.w), seed, needle, bare); vBlur = px * mix(1., 1.8, se);
   vK = vec3(turn, rise, clamp(log2(px * min(uCardTile.y * .9 / (box.y - box.x), uCardTile.x * .44 / (w * wide))) - .2, 0., 3.7));
   gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * at, 1.);
 }`;
 export const CARD_FRAG = `precision highp float; ${MATH}${LIGHT_GLSL}${FADE_GLSL}${TREE_LIGHT}${CARDS_GLSL}
-in vec2 vQ; in vec3 vRel; flat in vec3 vD, vCol, vR, vV, vK; flat in vec4 vW; flat in float vFade, vBlur; uniform float uAlone;
+in vec2 vQ; in vec3 vRel; flat in vec3 vD, vCol, vR, vV, vK; flat in vec4 vW; flat in float vFade, vBlur, vMid, vLeaf; uniform float uAlone;
 void main() {
   if (abs(vQ.x) > 1.03 || vQ.y < -.015 || vQ.y > 1.015) discard;
-  float bare = vW.w; vec4 c = vec4(0.); if (bare < .99) c = cardAt(vQ, vK.x, vK.y, vW.z, vK.z); if (bare > .01) c = mix(c, cardAt(vQ, vK.x, vK.y, 2., vK.z), bare); if (c.a < .02) discard;
+  float bare = vW.w; vec4 c = vec4(0.);
+  if (bare < .01) c = cardAt(vQ, vK.x, vK.y, vW.z, vK.z);
+  else {          // the boughs, and before them what is left of the crown (its own picture made smaller, without the stem)
+    vec4 b = cardAt(vQ, vK.x, vK.y, 2., vK.z); if (vLeaf > 0.) { vec2 m = vec2(0., vMid), q = m + (vQ - m) / (1. - bare); if (abs(q.x) < 1.03 && q.y > -.015 && q.y < 1.015) { c = cardAt(q, vK.x, vK.y, 0., min(3.7, vK.z - log2(1. - bare))); c *= vLeaf * smoothstep(.06, .14, c.z / max(c.a, 1e-3)); } }
+    c += b * (1. - c.a);
+  }
+  if (c.a < .02) discard;
   vec2 n = c.xy / c.a * 2. - 1.; float h = c.z / c.a, trunk = smoothstep(.14, .06, h), a = c.a; h = max(.1, (h - .2) * 1.25);
 #ifndef SOFT
   if (bare < .01) a = step(.5, a);

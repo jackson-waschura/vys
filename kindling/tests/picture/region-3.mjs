@@ -19,7 +19,8 @@ for (const [k, w, d] of [['hut', 5.2, 5.2], ['gable', 6, 8.4], ['hip', 7.6, 9.6]
 }
 // without its leaves a tree has boughs
 { const T = P.boughs ? tris(P.boughs()) : []; let x = 0, y = 0; for (const t of T) for (let q = 0; q < 9; q += 3) { x = Math.max(x, Math.hypot(t.p[q], t.p[q + 2])); y = Math.max(y, t.p[q + 1]); } say('a bare tree has boughs', T.length > 40 && T.length < 130, `${T.length} branches`); say('its boughs fill the crown it had', x > 2 && x < 3.4 && y > 6 && y < 7.9, `${x.toFixed(1)} m out, ${y.toFixed(1)} m up; the crown 2.7 and 7.4`); }
-say('bare crowns are seen through', /bool bough = /.test(G.TREE_VERT) && /cardAt\(vQ, vK.x, vK.y, 2., vK.z\), bare/.test(G.CARD_FRAG || ''), 'near by its boughs, farther off a picture of them');
+say('bare crowns are seen through', /bool bough = /.test(G.TREE_VERT) && /cardAt\(vQ, vK.x, vK.y, 2., vK.z\)/.test(G.CARD_FRAG || ''), 'near by its boughs, farther off a picture of them');
+say('a half-bare crown is the same near and far', /vFade \*= leafy\(gone\)/.test(G.TREE_VERT) && /vLeaf = leafy\(bare\)/.test(G.CARD_VERT || '') && /\(vQ - m\) \/ \(1. - bare\)/.test(G.CARD_FRAG || ''), 'both dwindle about the same middle and fade by the same rule');
 // the farmer's year goes by the calendar that the panel shows
 if (Season.phaseOf) { const q = [.02, .27, .52, .77].map(y => { const p = Season.phaseOf(y * 52, {}); return (p + Math.PI) % (2 * Math.PI) - Math.PI; }); say('sown in spring, ripe towards autumn, bare in winter', q[0] < -.9 && Math.abs(q[1]) < .8 && q[2] > .7 && q[2] < 1.6 && Math.abs(q[3]) > 2.3, q.map(v => v.toFixed(2)).join(', ')); } else say('sown in spring, ripe towards autumn, bare in winter', false, 'crops ripen by how warm it is');
 // roofs and trees end their snow where the ground ends its own: the same words in both shaders

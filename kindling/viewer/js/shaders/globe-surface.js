@@ -152,7 +152,7 @@ void main() {
   float dist = length(vRel), fw = dist * uPx, ndv = sat(dot(d, V)), h = vLand.x, off = vLand.y; mpp = fw * ${f(1 / M)} / sqrt(max(ndv, .12));          // seen from the side a pixel covers more ground
   // the shore: where the ground dips under the water. One pixel soft; its line has been cut by the squares themselves
   float shoreW = max(length(vec2(dFdx(off), dFdy(off))), 1e-4), ground = sat(.5 - off / shoreW), edge = abs(off) / shoreW, wet = (exp(vLand.w) - 1.) * 2. * sat(off * .8);
-  if (uMask == 1) { gl_FragColor = vec4(vec3(1. - ground), 1.); return; }
+  if (uMask == 1 || uMask == 2) { gl_FragColor = vec4(vec3(uMask == 1 ? 1. - ground : 0.), 1.); return; }          // 2: rivers, which hills hide
   vec3 T1, T2; faceTangents(vFace, d, T1, T2);
   vec3 slope = T1 * vSlope.x + T2 * vSlope.y; float steep = length(slope), valley = vWood.z, bend = vWood.w, K = ${f(1 / M)};
   vec3 at = d * K;                                                                               // metres from the middle of the planet: good to some centimetres; vHere to less than one, but starts again every 1024 m

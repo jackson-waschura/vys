@@ -48,9 +48,17 @@
   };
   const STEP = X.step = 4;
   /** For every fourth pixel, where the same spot of ground lies in the picture taken from pose A. NaN where it is out of it. */
+  const grounds = new WeakMap(), leans = C => { const e = C.eye, a = C.axes, l = Math.hypot(...e); return (e[0] * a[8] + e[1] * a[9] + e[2] * a[10]) / l < .995; };
+  /** Aslant, over the brow of a hill, that spot is not to be known: the hill hid it, or a metre up or down is many pixels there. So it is asked of the ground as it was drawn (depths, metres): NaN too where
+   *  that puts the spot more than a pixel elsewhere, or where the older picture had something nearer in its place. */
+  const unsure = (A, C, i, j, p, q) => {
+    const now = grounds.get(C), old = grounds.get(A); if (!now || !old) return false; const d = now[Math.min(C.H - 1, j) * C.W + Math.min(C.W - 1, i)], a = C.axes, r = [0, 0, 0]; if (!d) return true;
+    ray(C, i, j, v); const k = d * M / -(v.x * a[8] + v.y * a[9] + v.z * a[10]); project(A, C.eye[0] + v.x * k, C.eye[1] + v.y * k, C.eye[2] + v.z * k, r); if (Math.hypot(r[0] - q[0], r[1] - q[1]) > 1) return true;
+    const x = Math.floor(q[0]), y = Math.floor(q[1]); let far = 0; for (let f = -1; f < 2; f++) for (let e = -1; e < 2; e++) if (x + e >= 0 && y + f >= 0 && x + e < A.W && y + f < A.H) far = Math.max(far, old[(y + f) * A.W + x + e]); return far > 0 && q[2] / M > far * 1.02 + 3;
+  };
   X.warp = (A, C = X.cam()) => {
     const gw = Math.floor(C.W / STEP) + 1, gh = Math.floor(C.H / STEP) + 1, out = new Float32Array(gw * gh * 2).fill(NaN), p = new T.Vector3(), q = [0, 0, 0];
-    for (let j = 0, o = 0; j < gh; j++) for (let i = 0; i < gw; i++, o += 2) { if (!hit(C, i * STEP, j * STEP, p)) continue; project(A, p.x, p.y, p.z, q); if (q[2] <= 0) continue; const e = A.eye; if (p.x * e[0] + p.y * e[1] + p.z * e[2] < p.lengthSq()) continue; out[o] = q[0]; out[o + 1] = q[1]; }
+    for (let j = 0, o = 0; j < gh; j++) for (let i = 0; i < gw; i++, o += 2) { if (!hit(C, i * STEP, j * STEP, p)) continue; project(A, p.x, p.y, p.z, q); if (q[2] <= 0) continue; const e = A.eye; if (p.x * e[0] + p.y * e[1] + p.z * e[2] < p.lengthSq() || unsure(A, C, i * STEP, j * STEP, p, q)) continue; out[o] = q[0]; out[o + 1] = q[1]; }
     return out;
   };
   const read = () => { const W = R.domElement.width, H = R.domElement.height, a = new Uint8Array(W * H * 4); R.setRenderTarget(null); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a); return a; };
@@ -107,6 +115,7 @@
     const C = X.cam(), parts = [], head = { cam: C, parts: [], compass: X.compass(C), K: P()?.K?.() }, add = (name, a, extra) => { head.parts.push({ name, type: a.constructor.name, length: a.length, ...extra }); parts.push(new Uint8Array(a.buffer, a.byteOffset, a.byteLength)); };
     if (o.colour !== false) add('colour', X.colour());
     for (const k of o.masks || []) add(k, X.mask(k));
+    if ((o.keep || o.warps) && leans(C)) grounds.set(C, X.depth('sea'));
     for (const [name, id] of Object.entries(o.warps || {})) { const A = X.poses.get(id); if (A) add('warp:' + name, X.warp(A, C)); }
     for (const k of o.heights || []) { const h = X.heights(k === 'all' ? null : k); add('heights:' + k, h.a, { gw: h.gw, gh: h.gh, every: h.every }); }
     if (o.nudge) add('nudge', X.nudge(o.nudge)); if (o.holes) add('holes', X.holes());
