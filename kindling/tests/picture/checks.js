@@ -30,6 +30,8 @@ function steady(kind, was, is, warp, mpp, { tol = LIMIT.shift, jump = LIMIT.jump
   const other = worst.how === 'appears' ? A : is, far = inside(other, v => v < 64), at = Math.round(worst.b.y) * W + Math.round(worst.b.x), off = far.a[at], moved = off < 1e5;
   return F(`steady ${kind}`, 3, across(worst.b), LIMIT.blob, 'px', `${kind} ${worst.how} at once, ${across(worst.b)} px (${dist(across(worst.b) * mpp)}) long${moved ? `; the nearest ${kind} is ${off.toFixed(0)} px (${dist(off * mpp)}) away` : ''}`, { box: px(worst.b), how: worst.how, metres: across(worst.b) * mpp, off: moved ? off * mpp : null, area: worst.n });
 }
+/** What is left to be seen of a mask under what is drawn over it. The masks of sea and wood are those of the ground, and tell nothing of a river that covers it: when the bed under its water came, sea "appeared" where nothing changed in the picture. */
+const uncovered = (m, over) => over ? { W: m.W, H: m.H, a: m.a.map((v, i) => v * (255 - over.a[i]) / 255) } : m;
 /** Tall things lean outward in a picture taken from nearby, and lean differently one step closer: pixels to allow for that. */
 const TALL = { house: 8, works: 14, machine: 6, tree: 17, bridge: 2 };
 const lean = (kind, cam, tilt) => LIMIT.shift + Math.min(26, .15 * cam.H / 2 * (TALL[kind] || 0) / Math.max(20, cam.dist * 1000) * (tilt ? 3 : 1));
@@ -214,4 +216,4 @@ function seam(I, pairs) { const step = l => { const d = []; for (const [p, q] of
 /** Pixel of a world point in a kept camera; null when behind the planet or the eye. */
 function project(C, p) { const x = p.x - C.eye[0], y = p.y - C.eye[1], z = p.z - C.eye[2], a = C.axes, q = C.proj, X = a[0] * x + a[1] * y + a[2] * z, Y = a[4] * x + a[5] * y + a[6] * z, Z = a[8] * x + a[9] * y + a[10] * z; if (Z >= 0 || p.x * C.eye[0] + p.y * C.eye[1] + p.z * C.eye[2] < p.x * p.x + p.y * p.y + p.z * p.z) return null; return [((q[0] * X + q[8] * Z) / -Z * .5 + .5) * C.W, (.5 - (q[5] * Y + q[9] * Z) / -Z * .5) * C.H]; }
 
-module.exports = { told, steady, lean, pops, same, jumps, seen, width, thickness, constant, lifelike, dry, decks, deckHigh, standing, groundTrue, banks, boats, descends, apart, roadClear, fieldClear, riverEnds, ends, onRoad, grows, flicker, holes, sparks, seam, project, F, LIMIT, LAND, REAL, STEP, median, quant, dist };
+module.exports = { told, steady, uncovered, lean, pops, same, jumps, seen, width, thickness, constant, lifelike, dry, decks, deckHigh, standing, groundTrue, banks, boats, descends, apart, roadClear, fieldClear, riverEnds, ends, onRoad, grows, flicker, holes, sparks, seam, project, F, LIMIT, LAND, REAL, STEP, median, quant, dist };

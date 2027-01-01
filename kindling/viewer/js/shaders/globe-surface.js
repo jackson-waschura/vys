@@ -451,7 +451,8 @@ void main() {
     open = land + (1. - land) * smoothstep(1., .1, length(vec2(min(vMeet.y, 0.) / past, x / seen))) * step(vMeet.y, 5e4) * wide; }          // over the sea its water thins out like smoke
   else if (vMeet.y < 0.) open = 0.;
   // and further up, where the sea stands beside it between the opening banks (Land.firth): there its edge was a ruled line in the bay. vSides: how open, on the one side and the other
-  open = min(open, mix(1., smoothstep(1., .1, x / seen), mix(vSides.x, vSides.y, smoothstep(-.3, .3, vRun.y / seen)) * smoothstep(half_ * 12., half_ * 8., vMeet.y) * wide));
+  float side = mix(vSides.x, vSides.y, smoothstep(-.3, .3, vRun.y / seen)) * smoothstep(half_ * 12., half_ * 7., vMeet.y) * wide, flank = side * smoothstep(.1, .8, x / seen);
+  open = min(open, mix(1., smoothstep(1., .1, x / seen), side)); salt = 1. - (1. - salt) * (1. - flank);          // and what is left of it there is sea in all but name
   float cover = a * vWide.z * vRun.w * open;
   // over the greater river it runs into the two are one water: as deep, here, as the deeper of the two
   float q = sat(1. - x * x / (half_ * half_)), q2 = sat(1. - e * e), big = smoothstep(.40, .12, length(vec2(dFdx(vMeet.x), dFdy(vMeet.x)))) * step(e, 8.), within = smoothstep(1.02, .90, e) * big; q = max(q, q2 * big); cover *= mix(1., smoothstep(.62, .97, e), big);
@@ -469,14 +470,14 @@ void main() {
     if (px < 40.) { q_ = tides(vec2(t * 2.2, t), 3., 4., 2048., w4 + w3 * .5, px, mean) * smoothstep(13., 5., px) * calm * mix(.6, 1., wind); g_ += q_.yz * .95; m *= 1. + q_.x * .46 * dim; }
     if (px < 500.) { q_ = tides(vec2(t * 3., t), 12., 5., 36000., w2 + w3 * .6, px, mean) * smoothstep(500., 90., px) * mix(.5, 1., wind); g_ += q_.yz * .98; m *= 1. + q_.x * .50 * min(dim, 2.); }
     q_ = tide(vec2(0.), 5., -12., 340000., px, mean) * smoothstep(2500., 700., px); g_ += q_.yz * .45; m *= (1. + q_.x * .20 * dim) * (1. - (wind - .62) * .20 * dim * smoothstep(400., 60., px));
-    vec3 T1, T2; faceTangents(faceOf, d, T1, T2); Gs = (T1 * g_.x + T2 * g_.y) * salt; col = mix(col, seaBase(max(deep, 9. * q), d) * m, salt); }          // as deep as the sea before it and with its waves, so that nobody can say where the one ends
+    vec3 T1, T2; faceTangents(faceOf, d, T1, T2); Gs = (T1 * g_.x + T2 * g_.y) * salt; col = mix(col, seaBase(max(deep, mix(9. * q, 6. * q * q, flank)), d) * m, salt); }          // as deep as the sea before it and with its waves, so that nobody can say where the one ends
 
   col = mix(col, mix(vec3(.440,.650,.800), vec3(.545,.730,.850), wide) * (1. + (wide > 0. ? noise(vec3(vRun.x * .021, vRun.y * .11, mod(vId, 97.))).w * .14 * wide : 0.)), ice);          // ice is blue beside snow and pale beside a wood, and the same from every height: a beige band was taken for a road
   bool wetMap = int(uOver.x + .5) == 2; if (wetMap) cover = mix(cover, max(cover, a * vRun.w * open * smoothstep(.02, .30, vWide.z)), uOver.y);          // on the map of water the rivers are drawn at their strongest
   if (uOver.y > 0.) col = mix(col, wetMap ? vec3(.035,.150,.400) : mix(vec3(.16,.33,.44), pale(col, 0.) * .86, wide), uOver.y);          // under a measure too the rivers are what one finds one's way by
-  vec3 lamp = lampDir(d), N = normalize(d + G - Gs); float lit = dot(N, lamp) / max(.25, dot(d, lamp)); vec3 c = col * (.46 + .56 * clamp(lit, 0., 1.75)) * mix(warmth(nl), waterLight(nl), salt); c = mix(c, mirrored(nl), pow(1. - ndv, 4.) * .62 * max(day, .30) * salt * (1. - uOver.y));
+  vec3 lamp = lampDir(d), N = normalize(d + G - Gs); float lit = dot(N, lamp) / max(.25, dot(d, lamp)); vec3 c = col * (.46 + .56 * pow(clamp(lit, 0., 1.75), mix(1., 1.15, salt))) * mix(warmth(nl), waterLight(nl), salt); c = mix(c, mirrored(nl), pow(1. - ndv, 4.) * .62 * max(day, .30) * salt * (1. - uOver.y));
   vec3 Hs = normalize(uSunDir + V); if (dot(G, G) > 0.) c += max(0., pow(sat(dot(normalize(d + G * 1.6), Hs)), 90.) - pow(sat(dot(d, Hs)), 90.)) * .30 * day * (1. - ice) * wide;          // glints of single waves only: the mirrored sun itself lay over half a river as a pale stain that moved with the eye
-  c = mix(starlight(mix(col, vec3(.72,.92,1.), .70), lit), c, day); float alpha = cover * mix(1., mix(.62, .96, smoothstep(0., .5, q)), smoothstep(.5, .1, mpp));           // by night water is what shines
+  c = mix(mix(starlight(mix(col, vec3(.72,.92,1.), .70), lit), starlight(col, lit) * 1.32, salt), c, day); float alpha = cover * mix(1., mix(.62, .96, smoothstep(0., .5, q)), smoothstep(.5, .1, mpp));           // by night water is what shines, the last of a river as the sea does
   // the bank just above the water is wet
   if (vWide.w > 0.) { float w = sat(1. - (x - seen) / vWide.w) * (1. - a) * .34 * vWide.z * vRun.w * open * smoothstep(0., 12., vMeet.y) * smoothstep(.95, 1.15, e); vec3 mud = vec3(.36,.29,.21) * (.4 + .6 * day); c = mix(mud, c, alpha / max(alpha + w * (1. - alpha), 1e-4)); alpha += w * (1. - alpha); }
   if (alpha < .004) discard; gl_FragColor = vec4(air(c, dist, ndv, nl), alpha);

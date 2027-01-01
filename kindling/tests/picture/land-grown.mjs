@@ -4,7 +4,16 @@
 // Mountains like fur and egg-shaped pits have no number here: none was found that tells the old land from the new, one has to look.
 // Prints one line of JSON, and a line for all that is worse than allowed (LAWS, at the end).
 import fs from 'node:fs'; import zlib from 'node:zlib';
-import { createRequire } from 'node:module'; const need = createRequire(import.meta.url), { ruled } = need('./flaws-sabotage.js'), IMAGE = need('./image.js');
+import { createRequire } from 'node:module'; const IMAGE = createRequire(import.meta.url)('./image.js');
+/** Along the edge of the water: sharp corners between two stretches that are each as straight as a ruler for `arm` metres. */
+function ruled(wet, mpp, arm, I) {
+  const { W, H } = wet, on = (x, y) => x >= 0 && y >= 0 && x < W && y < H && wet.a[y * W + x] >= 128, L = Math.round(arm / mpp), out = [], seen = new Uint8Array(W * H), D = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+  for (const g of I.regions(wet, v => v >= 128).list) { if (g.n < 400) continue; let x = -1, y = -1; for (let j = g.y0; j <= g.y1 && x < 0; j++) for (let i = g.x0; i <= g.x1; i++) if (on(i, j)) { x = i; y = j; break; }
+    const l = [], x0 = x, y0 = y; let d = 0; for (let n = 0; n < 9000; n++) { if (!seen[y * W + x]) seen[y * W + x] = 1; l.push([x, y]); let k = 0; for (; k < 8; k++) { const q = (d + 5 + k) % 8; if (on(x + D[q][0], y + D[q][1])) { d = q; x += D[q][0]; y += D[q][1]; break; } } if (k === 8 || n > 4 && x === x0 && y === y0) break; }
+    for (let i = L; i < l.length - L; i++) { const [c, a, b] = [l[i], l[i - L], l[i + L]]; if ([a, b, c].some(p => p[0] < 6 || p[1] < 6 || p[0] > W - 7 || p[1] > H - 7)) continue; const u = [a[0] - c[0], a[1] - c[1]], v = [b[0] - c[0], b[1] - c[1]], p = Math.hypot(...u), q = Math.hypot(...v); if (p < L * .8 || q < L * .8) continue; const turn = 180 - Math.acos(Math.max(-1, Math.min(1, (u[0] * v[0] + u[1] * v[1]) / p / q))) * 180 / Math.PI; if (turn < 60 || turn > 125) continue;
+      let bend = 0; for (let k = 1; k < L; k++) { const s = l[i - k], t = l[i + k]; bend = Math.max(bend, Math.abs((s[0] - c[0]) * u[1] - (s[1] - c[1]) * u[0]) / p, Math.abs((t[0] - c[0]) * v[1] - (t[1] - c[1]) * v[0]) / q); } if (bend < 1.6 && !out.some(o => Math.hypot(o.x - c[0], o.y - c[1]) < L)) out.push({ x: c[0], y: c[1], turn }); } }
+  return out;
+}
 const HOME = process.env.VIEWER ? new URL('file://' + process.env.VIEWER + '/') : new URL('../../viewer/', import.meta.url), at = f => new URL(f, HOME).href;
 const { Grid } = await import(at('js/grid.js')), { Land, M, newWater } = await import(at('js/land/index.js')), { lie, cellAt } = await import(at('js/land/shape.js'));
 const KM = 300000, DEG = Math.PI / 180, r2 = v => Math.round(v * 100) / 100, unit = v => { const l = Math.hypot(...v); return v.map(e => e / l); }, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) * KM;
@@ -37,7 +46,7 @@ const PARTS = {
     for (let q = 0; q < R.n; q++) { if (R.end[q] === 2) o.mouths++; const end = R.end[q] === 2 ? R.mouth[q] : M; let run = 0; for (let u = 0; u <= end; u += .5) { L.along(q, u, Q); lie(L.shape, cellAt(r.G, Q[0], Q[1], Q[2]), Q[0], Q[1], Q[2], 0, l); if (l[0] < 0) run += R.len[q] / M / 2; } if (run < 700) continue; o.fingers++; o.km += run / 1000; if (o.at.length < 6) o.at.push(where([Q[0], Q[1], Q[2]])); }
     o.km = Math.round(o.km); return o;
   },
-  /** Banks cut off with a ruler: along the edge of the water, some six half widths round the mouth of every river over 12 m wide, corners between two edges that are each straight for one and two thirds of its half width. The exam asks the same of its pictures. */
+  /** Banks cut off with a ruler: along the edge of the water, some six half widths round the mouth of every river over 12 m wide, corners between two edges that are each straight for one and two thirds of its half width. The exam asks its pictures in another way (corners in flaws-sabotage.js). */
   banks(r, L) {
     const R = L.rivers, Q = new Float64Array(8), S = 144, PER = 12, o = { mouths: 0, ruled: 0, at: [] }, w = newWater(); for (let q = 0; q < R.n; q++) {
       if (R.end[q] !== 2) continue; L.along(q, R.mouth[q] - .5, Q); if (Q[7] < 6) continue; o.mouths++; const mpp = Q[7] / PER, a = new Uint8Array(S * S); let e = 0; const c = {}; let lo = R.mouth[q] - 1, hi = R.mouth[q]; for (let i = 0; i < 8; i++) { const u = (lo + hi) / 2; L.along(q, u, Q); L.look(Q[0], Q[1], Q[2], 0, null, c); if (c.coast < 0) hi = u; else lo = u; } L.along(q, hi, Q); const at = [Q[0], Q[1], Q[2]], [x, y] = round(at);

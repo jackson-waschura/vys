@@ -103,8 +103,8 @@ export class Squares {
     const R = this.source.now?.rivers, lakes = R?.lakes, near = []; if (lakes) for (let i = 0; i < lakes.length; i += 5) if (span3(lakes[i] - cx, lakes[i + 1] - cy, lakes[i + 2] - cz) < lakes[i + 3] * 1.5 + 1.2 / L) near.push(i); t.lakes = near; t.shore = near.length > 0;
     for (let v = 1; v <= G; v++) for (let u = 1; u <= G; u++, p += 4) {
       const o = v * m + u, k = o * 3, x = D[k], y = D[k + 1], z = D[k + 2], e = h[o], dry = e > 0 || q.coast[o] > .3; let wet = -e, lake = 0; for (const i of near) { const s = shoreOf(lakes, i, x, y, z, q.scale), off = s * lakes[i + 3] / M / q.scale; if (s < .3) wet = lakes[i + 4] - e; if (Math.abs(off) < OFF && off < 0 === wet > 0 && dry) lake = -off || -1e-5; }
-      const r = 1 + Math.max(0, e + Math.max(0, wet)) * RELIEF * M; P[p] = x * r - cx; P[p + 1] = y * r - cy; P[p + 2] = z * r - cz; const off = lake ? lake : near.length && wet > 0 && dry && (e > 0 || wet > -e) ? OFF : shoreline(h, q.coast, o, inland); if (off > -OFF + .5 || e < 0) t.shore = true;          // a bed below the sea: its river may be the sea's already
-      P[p + 3] = wetPack(off, wet > 0 ? Math.log1p(wet * .5) : e < 400 * q.scale / 100 ? beside(h, o) : 0);
+      const r = 1 + Math.max(0, e + Math.max(0, wet)) * RELIEF * M; P[p] = x * r - cx; P[p + 1] = y * r - cy; P[p + 2] = z * r - cz; const off = lake ? lake : near.length && wet > 0 && dry && (e > 0 || wet > -e) ? OFF : e < 0 && q.bank?.[o] > 0 && open(h, o) ? Math.max(shoreline(h, q.coast, o, inland), Math.min(OFF, q.bank[o] / q.scale)) : shoreline(h, q.coast, o, inland); if (off > -OFF + .5 || e < 0) t.shore = true;          // a bed below the sea: its river may be the sea's already
+      P[p + 3] = wetPack(off, wet > 0 ? Math.log1p((e < 0 && wet === -e && q.deep ? q.deep[o] : wet) * .5) : e < 400 * q.scale / 100 ? beside(h, o, q.deep) : 0);
       // rise per run towards higher ground, over all eight neighbours, or sharp ridges get teeth; along the two tangents of the face (`faceTangents` in the shaders)
       // At a shore only what lies on land counts, also for the points in the water beside it: with the bottom of the sea in it every point there would be a cliff of its own, and the shore a saw
       const mixed = shore(h, o), e1 = h[o + 1], e2 = h[o - 1], e3 = h[o + m], e4 = h[o - m], c1 = h[o + 1 + m], c2 = h[o - 1 + m], c3 = h[o + 1 - m], c4_ = h[o - 1 - m],
@@ -126,7 +126,7 @@ export class Squares {
   /** How open the sea stands beside a river at its two edges, near its mouth: 0 a bank, 1 open water; whole steps of 1/255 for the side that a points away from and, behind the point, the side it points to.
    *  Asked of the land at the river's own points, so that two squares say the same where one ribbon goes over into the other. left: metres to the sea. */
   beside(land, x, y, z, ax, ay, az, half, left) {
-    if (left > half * 12 || left < -half * 2.5 - 14) return 0; const e = {}, d = half * 1.15 * M, side = k => { const px = x + ax * d * k, py = y + ay * d * k, pz = z + az * d * k, l = 1 / span3(px, py, pz); land.look(px * l, py * l, pz * l, 0, null, e); const g = clamp(-e.coast * land.shape.cellM * .5 / (half * .08), 0, 1); return g * g * (3 - 2 * g); };
+    if (left > half * 12 || left < -half * 2.5 - 14) return 0; const e = {}, d = half * 1.04 * M, side = k => { const px = x + ax * d * k, py = y + ay * d * k, pz = z + az * d * k, l = 1 / span3(px, py, pz); land.look(px * l, py * l, pz * l, 0, null, e); const g = clamp(-e.coast * land.shape.cellM * .5 / (half * .04), 0, 1); return g * g * (3 - 2 * g); };
     return Math.round(side(-1) * 255) + side(1) * .99;
   }
   /** How far along its last reach a river meets the sea: the land knows it to some hundred metres, this to one. */
@@ -167,10 +167,10 @@ export class Squares {
         if (Math.abs(off) > .2) side_ = Math.sign(off); const far = d / M / w > 6; cut.set(p, far ? [9 * side_, 0, 0, 0] : [off, e[0] / w, e[1] / w, e[2] / w]); if (far) break;
       } if (cut.size) { const from = Math.min(...cut.keys()); for (let p = from - 1; p >= a; p--) cut.set(p, [9 * side_, 0, 0, 0]); } }
       const R = land.rivers, id = reach[k], len = R.len[id], spring = R.main[id] < 0 && !this.fromLake(land, id), sea = R.end[id] === 2 ? this.shore(land, id) : 1e9;
-      // leave out points that hardly bend the line, sideways or up and down; near the sea none further apart than the river is wide (its banks open there, see `beside`), and never across the middle of the square
+      // leave out points that hardly bend the line, sideways or up and down; near the sea none further apart than a quarter of the river's width (its banks open there, see `beside`, and with fewer points each level saw them open elsewhere), and never across the middle of the square
       const keep = [a]; for (let from = a; from < b - 1;) {
         let to = from + 1; const q0 = quad(from);
-        far: while (to < b - 1 && quad(to) === q0 && to - from < 40 && !((sea - A[to * 4 + 3]) * len / 24 < most * 13 && (A[to * 4 + 7] - A[from * 4 + 3]) * len / 24 > most * 2) && !(Math.abs(cut.get(to + 1)?.[0] ?? 9) < 9)) { const e = to + 1, ex = X(e, 0) - X(from, 0), ey = X(e, 1) - X(from, 1), ez = X(e, 2) - X(from, 2), l2 = ex * ex + ey * ey + ez * ez; for (let p = from + 1; p < e; p++) { const px = X(p, 0) - X(from, 0), py = X(p, 1) - X(from, 1), pz = X(p, 2) - X(from, 2), s = clamp((px * ex + py * ey + pz * ez) / l2, 0, 1), dx = px - ex * s, dy = py - ey * s, dz = pz - ez * s; if ((dx * dx + dy * dy + dz * dz) / M / M > side || Math.abs(A[p * 4] - A[from * 4] - (A[e * 4] - A[from * 4]) * s) > high) break far; } to = e; }
+        far: while (to < b - 1 && quad(to) === q0 && to - from < 40 && !((sea - A[to * 4 + 3]) * len / 24 < most * 13 && (A[to * 4 + 7] - A[from * 4 + 3]) * len / 24 > most * .5) && !(Math.abs(cut.get(to + 1)?.[0] ?? 9) < 9)) { const e = to + 1, ex = X(e, 0) - X(from, 0), ey = X(e, 1) - X(from, 1), ez = X(e, 2) - X(from, 2), l2 = ex * ex + ey * ey + ez * ez; for (let p = from + 1; p < e; p++) { const px = X(p, 0) - X(from, 0), py = X(p, 1) - X(from, 1), pz = X(p, 2) - X(from, 2), s = clamp((px * ex + py * ey + pz * ez) / l2, 0, 1), dx = px - ex * s, dy = py - ey * s, dz = pz - ez * s; if ((dx * dx + dy * dy + dz * dz) / M / M > side || Math.abs(A[p * 4] - A[from * 4] - (A[e * 4] - A[from * 4]) * s) > high) break far; } to = e; }
         keep.push(to); from = to;
       }
       const step = Math.max(8, sc) * 24 / len;
@@ -275,8 +275,10 @@ function shore(h, o) {
   let a = 0, b = 0, na = 0, nb = 0; for (let k = -1; k <= 1; k++) for (let d = -1; d < 1; d++) { let p = h[o + k * m + d], q = h[o + k * m + d + 1]; if (p >= 0 && q >= 0) { a += q - p; na++; } p = h[o + d * m + k]; q = h[o + d * m + m + k]; if (p >= 0 && q >= 0) { b += q - p; nb++; } }
   RISE[0] = na ? a / na : 0; RISE[1] = nb ? b / nb : 0; return true;
 }
+/** Is there nothing but water round a point? */
+function open(h, o) { for (let v = -m; v <= m; v += m) for (let u = -1; u <= 1; u++) if (h[o + v + u] >= 0) return false; return true; }
 /** How deep the sea is beside a point on land, on its logarithm: so the shallows end along the shore and not along the triangles. */
-function beside(h, o) { let s = 0, n = 0; for (let v = -m; v <= m; v += m) for (let u = -1; u <= 1; u++) { const e = h[o + v + u]; if (e < 0) { s += Math.log1p(e * -.5); n++; } } return n ? s / n : 0; }
+function beside(h, o, deep) { let s = 0, n = 0; for (let v = -m; v <= m; v += m) for (let u = -1; u <= 1; u++) { const e = h[o + v + u]; if (e < 0) { s += Math.log1p((deep ? deep[o + v + u] : -e) * .5); n++; } } return n ? s / n : 0; }
 const FREE = [9, 0, 0, 0], kid = new Float64Array(3), ab = [0, 0], Q = new Float64Array(8);
 function middle(f, a, b, out) { const F = f * 9, s = Math.tan(a * QUARTER), w = Math.tan(b * QUARTER), x = FACES[F] + FACES[F + 3] * s + FACES[F + 6] * w, y = FACES[F + 1] + FACES[F + 4] * s + FACES[F + 7] * w, z = FACES[F + 2] + FACES[F + 5] * s + FACES[F + 8] * w, l = 1 / Math.sqrt(x * x + y * y + z * z); out[0] = x * l; out[1] = y * l; out[2] = z * l; }
 function faceOn(f, x, y, z) { const F = f * 9, w = x * FACES[F] + y * FACES[F + 1] + z * FACES[F + 2]; ab[0] = Math.atan((x * FACES[F + 3] + y * FACES[F + 4] + z * FACES[F + 5]) / w) / QUARTER; ab[1] = Math.atan((x * FACES[F + 6] + y * FACES[F + 7] + z * FACES[F + 8]) / w) / QUARTER; return ab; }

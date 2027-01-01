@@ -10,10 +10,12 @@ const REACH = 1.55;                           // how far a stamp reaches, in cel
 const PUSH = [[.40, .25], [.93, .11], [2.1, .055], [4.9, .030]];         // [steps per cell, cells] : what frays the coasts
 const w = new Float64Array(3);
 
-/** out[0..2] = the place d, in cells, pushed about. scale: metres below which detail is left out. */
-function pushed(S, x, y, z, scale, out) {
+/** out[0..2] = the place d, in cells, pushed about. scale: metres below which detail is left out.
+ *  drawn: for a net of points that is drawn, detail stays until the points lie further apart than half its waves are long. The finest fraying, some 400 m of coast, came all at once between two nets where it can be seen: capes grew a head.
+ *  What is built (rivers, relief) asks without it and must go on doing so: another shore at 900 m, and rivers would run elsewhere. */
+function pushed(S, x, y, z, scale, out, drawn = false) {
   const k = 1 / S.cell; x *= k; y *= k; z *= k; w[0] = w[1] = w[2] = 0;
-  for (let i = 0; i < 4; i++) { const f = PUSH[i][0], a = scale > 0 ? smooth(2, 4, S.cellM / f / scale) : 1; if (a <= 0) break; push3(x * f + 17.3 * i, y * f + 5.1, z * f - 8.7 * i, PUSH[i][1] * a * 1.5, w); }
+  for (let i = 0; i < 4; i++) { const f = PUSH[i][0], a = scale > 0 ? drawn ? smooth(1.3, 2.1, S.cellM / f / scale) : smooth(2, 4, S.cellM / f / scale) : 1; if (a <= 0) break; push3(x * f + 17.3 * i, y * f + 5.1, z * f - 8.7 * i, PUSH[i][1] * a * 1.5, w); }
   out[0] = x + w[0]; out[1] = y + w[1]; out[2] = z + w[2];
 }
 
@@ -59,8 +61,8 @@ export function cellAt(grid, x, y, z) { const n = grid.n, { f, a, b } = faceCoor
 
 const q3 = new Float64Array(3);
 /** out: [coast (0 = the shore, about 1 far inland, -1 far out), hills m, sea depth m, roughness m] */
-export function lie(S, c, x, y, z, scale, out) {
-  pushed(S, x, y, z, scale, q3); const { at, list, start, coast, up, deep, rough } = S, X = q3[0], Y = q3[1], Z = q3[2];
+export function lie(S, c, x, y, z, scale, out, drawn = false) {
+  pushed(S, x, y, z, scale, q3, drawn); const { at, list, start, coast, up, deep, rough } = S, X = q3[0], Y = q3[1], Z = q3[2];
   let t = 0, a = 0, b = 0, d = 0, r = 0;
   for (let i = start[c], e = start[c + 1]; i < e; i++) {
     const m = list[i], o = m * 3, dx = at[o] - X, dy = at[o + 1] - Y, dz = at[o + 2] - Z, l = dx * dx + dy * dy + dz * dz; if (l >= REACH * REACH) continue;

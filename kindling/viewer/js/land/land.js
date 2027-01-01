@@ -137,7 +137,7 @@ export class Land {
 
   look(x, y, z, scale, wat, extra = null, only = false) {
     const { grid, shape: S, rivers: R } = this, n = grid.n, fc = faceCoords(x, y, z), f = fc.f, fa = (fc.a + 1) * n / 2, fb = (fc.b + 1) * n / 2, ci = clamp(Math.floor(fa), 0, n - 1), cj = clamp(Math.floor(fb), 0, n - 1), N = n * PATCH, patch = f * N * N + clamp(Math.floor(fb * PATCH), 0, N - 1) * N + clamp(Math.floor(fa * PATCH), 0, N - 1);
-    lie(S, f * n * n + cj * n + ci, x, y, z, scale, lie4); let L = lie4[0]; const rough = lie4[3];
+    lie(S, f * n * n + cj * n + ci, x, y, z, scale, lie4, only !== SHORE); let L = lie4[0]; const rough = lie4[3];
     // The valleys. Beside a river the ground is just above its water, on a floor of some width; from there the hills may rise,
     // or fall away, only so steeply. So every river lies in a valley as deep as it needs, and never on a dam. Seen from afar the floor
     // is at least as wide as two points of the net, so that it neither flickers nor hides the river.
@@ -200,7 +200,7 @@ export class Land {
       if (deep >= 0 && deep < .45 && lakeBank < 1e8) h = Math.max(h, lakeLevel + .06 + Math.min(.5, lakeBank * .02) - 12 * smooth(.32, .45, deep));          // nothing beside a lake lies lower than its water
       if (deep < 0 && lakeBank < 1e8) { h = lakeLevel - 14 * Math.min(1, -deep * 3); kind = 'lake'; }
     } else { h = -(lie4[2] + 3) * -L / (-L + .22) * 1.22; }
-    if (extra) { extra.coast = L; extra.valley = valley; extra.rough = rough; }
+    if (extra) { extra.coast = L; extra.valley = valley; extra.rough = rough; extra.deep = extra.bank = 0; } const sea = h < 0 ? -h : 0;
     // ---- the bed itself
     FC.r = -1; FC.d = 1e9; let best = 1e9, sure = 900;                        // sure: no water of a river left out below is nearer than this
     if (s1 > s0 && scale < 30 && only !== SHORE) {
@@ -218,6 +218,12 @@ export class Land {
         if (edge < slope) { const p = edge < 0 ? lv - depthOf(hw) * (1 - (d / hw) ** 2) * (L > 0 ? 1 : smooth(-.12, 0, L)) : lv + Math.max(bank, h - lv) * smooth(0, slope, edge); if (p < cut) cut = p; if (1 - show < dry) dry = 1 - show; }
       }
       if (kind !== 'lake') { if (cut < bed && (L > 0 || cut < 0)) bed += (cut - bed) * (1 - dry); h = bed; }
+      // Where sea and river are one water: how far it is to a true bank, and how deep the water is to look. By `coast` and the bed alone the bare shore, which runs on through the river's mouth, and the river's own edge out in the open water
+      // were drawn as shores, with sand and surf along them, and a steep sea floor beside the shallow river as a step in the blue
+      if (extra && best < 1e8 && (L < 0 || h < 0 && L < .5)) {
+        const hw = FC.half, near = smooth(hw * 6 + 40, hw, best) * smooth(1.3, .3, scale / hw), out = Math.max(0, -L * S.cellM * .5), bank = out + Math.max(0, -best), a = bank * .035;
+        extra.bank = bank * near; extra.deep = sea + (Math.max(a / (1 + a / 5), Math.min(sea, 3 + .15 * Math.max(0, best) + .5 * Math.max(0, out - hw * .6))) - sea) * near;
+      }
     }
     if (wat) {
       wat.height = h; wat.reach = -1; wat.u = 0; wat.half = 0; wat.dir[0] = wat.dir[1] = wat.dir[2] = 0; wat.level = 0; wat.coast = L;
@@ -237,15 +243,15 @@ export class Land {
   // ---- for the picture ---------------------------------------------------------------------------------------------------
   /** A square of ground for drawing: (n+1) x (n+1) corners of the square (i, j) of 2^level x 2^level on a cube face, and one
    *  row more all round, so m = n + 3 to a side; corner (u, v) is at (v + 1) * m + u + 1. Squares of one level meet exactly.
-   *  h: metres, Float32. coast: how far inland, 0 on the shore, below 0 at sea, about 1 half a cell off. rgba: r shore (128 = the line, 255 = half a cell inland), g water of rivers and lakes (0..255 of this
+   *  h: metres, Float32. coast: how far inland, 0 on the shore, below 0 at sea, about 1 half a cell off. deep: metres of water to show where h is below 0, bank: metres to the true bank where river and sea are one, else 0 (see look). rgba: r shore (128 = the line, 255 = half a cell inland), g water of rivers and lakes (0..255 of this
    *  point's surroundings), b groves (see wood.js), a valley floor (0 hills .. 255 meadow by the water). */
   tile(face, level, i, j, n = 64) {
-    const m = n + 3, h = new Float32Array(m * m), coast = new Float32Array(m * m), rgba = new Uint8Array(m * m * 4), step = 2 / (2 ** level * n), a0 = -1 + i * 2 / 2 ** level, b0 = -1 + j * 2 / 2 ** level, scale = step * this.shape.cellM * this.grid.n / 2, wat = newWater(), e = {}; let lo = 1e9, hi = -1e9; dirs(face, a0 + step * n / 2, b0 + step * n / 2, v3); if (level > 6) this.window = { x: v3[0], y: v3[1], z: v3[2], r: scale * n * METRE, lists: new Map() };
+    const m = n + 3, h = new Float32Array(m * m), coast = new Float32Array(m * m), deep = new Float32Array(m * m), bank = new Float32Array(m * m), rgba = new Uint8Array(m * m * 4), step = 2 / (2 ** level * n), a0 = -1 + i * 2 / 2 ** level, b0 = -1 + j * 2 / 2 ** level, scale = step * this.shape.cellM * this.grid.n / 2, wat = newWater(), e = {}; let lo = 1e9, hi = -1e9; dirs(face, a0 + step * n / 2, b0 + step * n / 2, v3); if (level > 6) this.window = { x: v3[0], y: v3[1], z: v3[2], r: scale * n * METRE, lists: new Map() };
     for (let v = -1, o = 0; v <= n + 1; v++) for (let u = -1; u <= n + 1; u++, o++) {
       dirs(face, a0 + u * step, b0 + v * step, v3); const x = v3[0], y = v3[1], z = v3[2], q = h[o] = this.look(x, y, z, scale, wat, e); if (q < lo) lo = q; if (q > hi) hi = q;
-      coast[o] = e.coast; rgba[o * 4] = clamp(Math.round(128 + e.coast * 254), 0, 255); rgba[o * 4 + 1] = wat.kind === 'sea' || wat.bank > scale && wat.kind === '' ? 0 : Math.round(255 * clamp(.5 - wat.bank / scale, 0, 1)); rgba[o * 4 + 2] = clamp(Math.round(128 + grove(x, y, z, scale) * 42), 0, 255); rgba[o * 4 + 3] = Math.round(255 * e.valley);
+      coast[o] = e.coast; deep[o] = q < 0 ? e.deep || -q : 0; bank[o] = e.bank; rgba[o * 4] = clamp(Math.round(128 + e.coast * 254), 0, 255); rgba[o * 4 + 1] = wat.kind === 'sea' || wat.bank > scale && wat.kind === '' ? 0 : Math.round(255 * clamp(.5 - wat.bank / scale, 0, 1)); rgba[o * 4 + 2] = clamp(Math.round(128 + grove(x, y, z, scale) * 42), 0, 255); rgba[o * 4 + 3] = Math.round(255 * e.valley);
     }
-    this.window = null; return { face, level, i, j, n, m, h, coast, rgba, scale, lo, hi, rivers: this.streams(face, level, i, j, n, scale, h) };
+    this.window = null; return { face, level, i, j, n, m, h, coast, deep, bank, rgba, scale, lo, hi, rivers: this.streams(face, level, i, j, n, scale, h) };
   }
   /** The rivers of one square as lines that lie on that very square: cut off at its edges, where the neighbour's go on; with as
    *  many points as its scale is worth; and never under it, because `up` is the water's level or the drawn ground, whichever is higher.
