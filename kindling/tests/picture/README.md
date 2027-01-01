@@ -87,7 +87,7 @@ Numbers of houses, trees and roads that "steady" speaks of are pixels; "of it" a
 | `road-drift` | from above 2 km roads lie 60 m to one side | steady road (`ladder/tot/Brashiog/quick/3`) | 189, at most 3 |  |
 | `coarse-coast` | the shore of coarse ground lies two points further inland | steady sea (`ladder/tot/Brashiog/quick/1`) | 59, at most 3 |  |
 | `trees-1.6` | trees 1.6 times as large as they say | trees have other colours from afar (`flaws/region-4/a far tree is the near one, citlixco2`) | 10.1, at most 9 |  |
-| `houses-1.5` | houses half as large again as they say | houses stand on the ground (`flaws/sabotage/things are drawn as large as they are told`) | 1.09, at most 0.7 | both `close/` jobs |
+| `houses-1.5` | houses half as large again as they say | roofs are as high above the ground as told (`flaws/sabotage/things are drawn as large as they are told`) | 3.37, at most 0.7 | both `close/` jobs |
 | `giants` | people 2.6 m tall | drawn as large as told: person across (`flaws/sabotage/things are drawn as large as they are told`) | 1.53, at most 1.2 |  |
 | `wide-roads` | roads twice as wide | country roads are drawn as wide as told (`flaws/sabotage/no tree in a road`) | 2.34, at most 1.25 | `one road until it forks`; `close/` noticed loose ends only |
 | `machine-1.4` | machines 1.4 times as large as the workshop has them | told and drawn: machine (`close/tot/Brashiog`) | 3, at most 0 |  |
@@ -95,7 +95,7 @@ Numbers of houses, trees and roads that "steady" speaks of are pixels; "of it" a
 | `pop-trees` | a tree ends 900 m from the eye, and no smear of wood takes its place | steady tree (`ladder/tot/Brashiog/quick/3`) | 108, at most 3 |  |
 | `far-roads-gone` | above 12 km no road is drawn | steady road (`ladder/tot/Brashiog/quick/2`) | 499, at most 3 |  |
 | `cube-edge` | each face of the cube is 5 % darker than the one before | `sunk-ground` | the ground is drawn 2.5 m lower than things stand | drawn ground is real ground (`close/tot/mouth`) | 2.5, at most 1 |  |
-| `floating` | houses float 1.5 m above the ground | houses stand on the ground (`flaws/sabotage/things are drawn as large as they are told`) | 1.53, at most 0.7 | both `close/` jobs and `flaws/near-4` |
+| `floating` | houses float 1.5 m above the ground | roofs are as high above the ground as told (`flaws/sabotage/things are drawn as large as they are told`) | 1.36, at most 0.7 | both `close/` jobs and `flaws/near-4` |
 | `uphill` | the valleys of rivers climb and fall by 3 m on their way | the valley runs down with its river (`flaws/land-downhill`) | more than 5 of 100 banks over 3 m above the water; the sound land has 0.1 | `land.mjs`, `land-lines`, `land-rivers` |
 | `old-recordings` | a recording without `down` has no rivers | hardly a river was there to look at (`flaws/land-downhill`) | under 100 rivers asked; the sound land has 1282 | noticed before only by what follows from it: roads as steep as stairs (`land-lines`) |
 | `low-deck` | bridges lie 1 m under the water | deck above water (`flaws/sabotage/bridges from above`) | 2.16, at most -0.2 |  |
