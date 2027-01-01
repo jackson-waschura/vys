@@ -43,7 +43,7 @@ async function sizes(B, R, { C, I }) {
   await set(B, { dpr: 1 }); for (const [k, l] of Object.entries(got)) { const v = median(l), near = got[k.split(',')[0]], right = k.includes(',') ? near?.length > 4 ? median(near) : NaN : SIZE[k]; tell('size', k, l.length, v.toFixed(3)); if (l.length >= (FEW.has(k) ? 2 : 5) && right > 0) R.add(C.F(`drawn as large as told: ${k}`, 2, Math.max(v / right, right / v), 1.2, 'x', `the middle one of ${l.length} is drawn ${v.toFixed(2)} times what the list says; ${right.toFixed(2)} is right`), 'two towns'); }
 }
 // the lists tell of walls and trunks to the tip; eaves, arms and tools reach further, and a crown is thin at its top
-const ROOF = 0, FOOT = 0;          // the ground hides the footing in a mask, as it does in the picture: a house is seen from the ground up, and one that hangs in the air from higher
+const ROOF = .87 /* the ridge above the walls */, FOOT = 0;          // the ground hides the footing in a mask, as it does in the picture: a house is seen from the ground up, and one that hangs in the air from higher
 const SIZE = { 'house across': 1.25, 'person across': 1.8, 'tree across': 1, 'machine across': 1, 'house high': 1.2, 'tree high': .74, 'machine high': .97, 'person high': .9, 'ground under houses': 1.05, 'road across': .94 }, MUST = ['house across', 'person across', 'tree high', 'person high', 'house across, from 2 km', 'tree across, from 2 km', 'ground under houses', 'road across'], FEW = new Set(['ground under houses', 'road across']);          // one number for each town
 /** Something turns at the machines, and what turns does not jump. */
 async function turning(B, R, { C }) {
