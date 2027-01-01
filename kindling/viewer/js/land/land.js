@@ -11,7 +11,7 @@ import { noise, clamp, smooth, hash } from './noise.js';
 const R_M = RADIUS_KM * 1000, KEEP = 3000, PAD = 900, FAR = 800;      // PAD: how far a place for a town without a river levels the hills around it; FAR: spacing in metres from which rivers no longer shape the ground
 const STRAY = 17;                                                      // metres that a river leans to one side and the other within some 600 m
 const SHORE = 2;                                                       // `only` of look: nothing but `coast`, without a look at any river's bed
-const KNOTS = 15, FIRTH = 7 + KNOTS * 4;                                // of the course round a mouth, and numbers kept of each (see firths)
+const KNOTS = 25, FIRTH = 7 + KNOTS * 4;                                // of the course round a mouth, and numbers kept of each (see firths)
 const BENDS = 1.05;                                                    // by how much of a turn chance moves the bends of a river
 const lie4 = new Float64Array(4), s4 = new Float64Array(6), v3 = new Float64Array(3), P = new Float64Array(12), FC = { r: -1, j: 0, u: 0, d: 0, half: 0, level: 0, tx: 0, ty: 0, tz: 0 };
 /** Level between two points of a course, t = 0..1, with the slopes a and b there: smooth, and never uphill. */
@@ -68,8 +68,8 @@ export class Land {
   firth(i, x, y, z, L, scale) {
     const F = this.rivers.firths, X = (x - F[i]) * R_M, Y = (y - F[i + 1]) * R_M, Z = (z - F[i + 2]) * R_M, far = F[i + 3], r2 = X * X + Y * Y + Z * Z; if (r2 >= far * far) return L; const one = F[i + 4], two = F[i + 5], rise = F[i + 6], most = one > two ? one : two, a = L / rise; if (a > most * 2.5 || a < -most) return L;
     let best = 1e18, side = 0, half = 0; for (let k = 0, o = i + 7; k < KNOTS - 1; k++, o += 4) { const px = X - F[o], py = Y - F[o + 1], pz = Z - F[o + 2], bx = F[o + 4] - F[o], by = F[o + 5] - F[o + 1], bz = F[o + 6] - F[o + 2], l2 = bx * bx + by * by + bz * bz; if (!(l2 > 0)) continue; let t = (px * bx + py * by + pz * bz) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t; const cx = px - bx * t, cy = py - by * t, cz = pz - bz * t, d = cx * cx + cy * cy + cz * cz; if (d < best) { best = d; half = F[o + 3] + (F[o + 7] - F[o + 3]) * t; side = (x * (by * cz - bz * cy) + y * (bz * cx - bx * cz) + z * (bx * cy - by * cx)) / Math.sqrt(l2); } }
-    const k = one + (two - one) * smooth(-half, half, side), b = Math.abs(Math.sqrt(best) - half), gap = 1 - Math.abs(a - b) / k; if (b >= a && gap <= 0) return L;
-    const both = (a < b ? a : b) - (gap > 0 ? gap * gap * k * .25 : 0); return L - (a - both) * rise * smooth(k * 2.5, k, a) * smooth(far, far * .55, Math.sqrt(r2)) * (scale > 0 ? smooth(.5, 1.5, k / scale) : 1);
+    const r = Math.sqrt(r2), k0 = one + (two - one) * smooth(-half, half, side), k = k0 * (1 - .8 * smooth(far * .5, far * .95, r)) /* the curve grows small with the way from the mouth, and only then is left out: fading the whole of it cut the bank at a corner where a river runs beside the shore */, b = Math.abs(Math.sqrt(best) - half), gap = 1 - Math.abs(a - b) / k; if (b >= a && gap <= 0) return L;
+    const both = (a < b ? a : b) - (gap > 0 ? gap * gap * k * .25 : 0); return L - (a - both) * rise * smooth(k0 * 2.5, k0, a) * smooth(far, far * .8, r) * (scale > 0 ? smooth(.5, 1.5, k0 / scale) : 1);
   }
   /** The land without its rivers, lakes and places, in a quarter of the time: seen from orbit (points FAR metres apart or more) its heights are already the right ones. */
   static bare(grid, land) { const n = 6 * (grid.n * PATCH) ** 2 + 1, none = () => ({ start: new Int32Array(n), list: new Int32Array(0) }), o = new Float64Array(0); return new Land(grid, land, { shape: buildShape(grid, land.z || land.height), rivers: { n: 0, ...none(), near: none(), lakeNear: none(), firthNear: none(), firths: o, lakes: o, spot: o, spotOn: o, half: o, mouth: o } }); }

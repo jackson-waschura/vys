@@ -146,10 +146,17 @@ export class Squares {
   /** The height drawn at (u, v), in points, of a square: on its triangles. */
   on(t, u, v) { const h = t.h, i = clamp(Math.floor(u), 0, N - 1), j = clamp(Math.floor(v), 0, N - 1), s = clamp(u - i, 0, 1), w = clamp(v - j, 0, 1), o = (j + 1) * m + i + 1; return s + w <= 1 ? h[o] + (h[o + 1] - h[o]) * s + (h[o + m] - h[o]) * w : h[o + m + 1] + (h[o + m] - h[o + m + 1]) * (1 - s) + (h[o + 1] - h[o + m + 1]) * (1 - w); }
   /** How open the sea stands beside a river at its two edges, near its mouth: 0 a bank, 1 open water; whole steps of 1/255 for the side that a points away from and, behind the point, the side it points to.
-   *  Asked of the land at the river's own points, so that two squares say the same where one ribbon goes over into the other. left: metres to the sea. */
-  beside(land, x, y, z, ax, ay, az, half, left) {
-    if (left > half * 12 || left < -half * 2.5 - 14) return 0; const e = {}, d = half * 1.04 * M, side = k => { const px = x + ax * d * k, py = y + ay * d * k, pz = z + az * d * k, l = 1 / span3(px, py, pz); land.look(px * l, py * l, pz * l, 0, null, e); const g = clamp(-e.coast * land.shape.cellM * .5 / (half * .04), 0, 1); return g * g * (3 - 2 * g); };
-    return Math.round(side(-1) * 255) + side(1) * .99;
+   *  Asked at places every half of its half width, counted from the sea and so the same for every level and every square, and averaged along the river: asked only where a level has its points it
+   *  jumped with every new level. half: of the river at the sea; left: metres to the sea. */
+  beside(land, id, sea, half, left) {
+    if (left > half * 12 || left < -half * 2.5 - 14) return 0; const len = land.rivers.len[id], known = land.opened ||= new Map(), step = half * .5, at = left / step; let one = 0, two = 0, all = 0;
+    for (let j = Math.ceil(at - 3); j <= at + 3; j++) { const w = (1 - ((j - at) / 3) ** 2) ** 2, key = id * 1024 + j + 512; let o = known.get(key); if (o === undefined) known.set(key, o = this.edges(land, id, clamp(sea - j * step / len * 24, 0, LAST))); one += o[0] * w; two += o[1] * w; all += w; }
+    return Math.round(one / all * 255) + two / all * .99;
+  }
+  /** The two edges of river id at u: is there open water beyond them? */
+  edges(land, id, u) {
+    land.along(id, u, Q); const [x, y, z, tx, ty, tz, half] = [Q[0], Q[1], Q[2], Q[3], Q[4], Q[5], Q[7]], ax = y * tz - z * ty, ay = z * tx - x * tz, az = x * ty - y * tx, d = half * 1.04 * M / (span3(ax, ay, az) || 1), e = {};
+    return [-1, 1].map(k => { const px = x + ax * d * k, py = y + ay * d * k, pz = z + az * d * k, l = 1 / span3(px, py, pz); land.look(px * l, py * l, pz * l, 0, null, e); const g = clamp(-e.coast * land.shape.cellM * .5 / (half * .04), 0, 1); return g * g * (3 - 2 * g); });
   }
   /** How far along its last reach a river meets the sea: the land knows it to some hundred metres, this to one. */
   shore(land, r) {
@@ -188,7 +195,7 @@ export class Squares {
         let d = 9, w = 1, off = 0; const c = land.rivers.join[reach[k]], e = [0, 0, 0]; for (let g = -32; g <= 24; g++) { land.along(into, clamp(c + g / 32, 0, LAST), Q); const n = span3(X(p, 0) - Q[0], X(p, 1) - Q[1], X(p, 2) - Q[2]); if (n >= d) continue; d = n; w = Q[7]; let nx = Q[1] * Q[5] - Q[2] * Q[4], ny = Q[2] * Q[3] - Q[0] * Q[5], nz = Q[0] * Q[4] - Q[1] * Q[3]; const l = 1 / (span3(nx, ny, nz) || 1); e[0] = nx * l; e[1] = ny * l; e[2] = nz * l; off = ((X(p, 0) - Q[0]) * e[0] + (X(p, 1) - Q[1]) * e[1] + (X(p, 2) - Q[2]) * e[2]) / M / w; }
         if (Math.abs(off) > .2) side_ = Math.sign(off); const far = d / M / w > 6; cut.set(p, far ? [9 * side_, 0, 0, 0] : [off, e[0] / w, e[1] / w, e[2] / w]); if (far) break;
       } if (cut.size) { const from = Math.min(...cut.keys()); for (let p = from - 1; p >= a; p--) cut.set(p, [9 * side_, 0, 0, 0]); } }
-      const R = land.rivers, id = reach[k], len = R.len[id], spring = R.main[id] < 0 && !this.fromLake(land, id), sea = R.end[id] === 2 ? this.shore(land, id) : 1e9;
+      const R = land.rivers, id = reach[k], len = R.len[id], spring = R.main[id] < 0 && !this.fromLake(land, id), sea = R.end[id] === 2 ? this.shore(land, id) : 1e9, atSea = sea > 1e8 ? 0 : (land.along(id, Math.min(sea, LAST), Q), Q[7]);
       // leave out points that hardly bend the line, sideways or up and down; near the sea none further apart than a quarter of the river's width (its banks open there, see `beside`, and with fewer points each level saw them open elsewhere), and never across the middle of the square
       const keep = [a]; for (let from = a; from < b - 1;) {
         let to = from + 1; const q0 = quad(from);
@@ -201,7 +208,7 @@ export class Squares {
         this.onward(land, id, u + step, Q); let tx = Q[0], ty = Q[1], tz = Q[2]; this.onward(land, id, u - step, Q); tx -= Q[0]; ty -= Q[1]; tz -= Q[2];         // the way it runs, the same number of metres up and down the stream: taken from the points beside it, two points a hand apart faced different ways and the bands between them folded over each other, a dark hair across the river
         let ax = y * tz - z * ty, ay = z * tx - x * tz, az = x * ty - y * tx; const l = 1 / (span3(ax, ay, az) || 1);
         if ((sea - u) * len / 24 < half * 12.5 + 70) t.shore = true;          // the water takes on the colour of the sea from here down (`salt` in WATER_FRAG): so in every square, or it changed in one line across the river where a square without a shore ends
-        const sides = half > sc * .1 ? this.beside(land, x, y, z, ax * l, ay * l, az * l, half, (sea - u) * len / 24) : 0;
+        const sides = half > sc * .1 ? this.beside(land, id, sea, atSea, (sea - u) * len / 24) : 0;
         const above = t.up ? Math.max(A[p * 4 + 2], this.on(t.up, (t.i & 1) * N / 2 + uv[(p - a) * 2] / 2, (t.j & 1) * N / 2 + uv[(p - a) * 2 + 1] / 2)) : up; const j = cut.get(p) || FREE;
         out.push(x * rr - t.c[0], y * rr - t.c[1], z * rr - t.c[2], half, ax * l, ay * l, az * l, u * len / 24, above - up, sides, sea > 1e8 ? 1e5 : u <= sea ? (sea - u) * len / 24 : -(half * 2.5 + 14) * (u - sea) / Math.max(1e-6, Math.min(R.mouth[id] - sea, (half * 2.5 + 14) / len * 24)), R.cellOf[id], this.rankAt(land, id, u), j[0], j[1] * ax * l + j[2] * ay * l + j[3] * az * l, run);
         if (i < keep.length - 1) (Math.abs((cut.get(e) || FREE)[0]) < 9 ? late : seg).push(total + i, quad(p));

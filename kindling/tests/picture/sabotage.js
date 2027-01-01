@@ -5,7 +5,7 @@
 //   tools/look.sh node tests/picture/sabotage.js --run <name,name|all> --clean <out of an exam of the sound viewer> [--out folder] [--books folder] [--wide] [--first] [--only jobs]
 //        breaks a copy, runs the jobs named with it, and prints what fails there that did not fail on the sound viewer. Results stay in --out/results.json.
 //        --first: stop at the first job that notices. --wide: all jobs, not only those named with it.
-// `edits`: [file under viewer/js, text that occurs there exactly once, text to put there]. `jobs`: where it ought to show, as --only takes them.
+// `edits`: [file under viewer/js, text that occurs there exactly once, text to put there]. `jobs`: where it ought to show, as --only takes them; `full`: the same in the full set, run after them.
 // When the program changes and an entry no longer fits, mend the entry: do not delete it.
 const fs = require('fs'), path = require('path'), { spawn } = require('child_process'), root = path.resolve(__dirname, '../..');
 const REGION = 'layers/region.js', FLOWS = 'layers/flows.js', RS = 'shaders/region.js', FS_ = 'shaders/flows.js', GS = 'shaders/globe-surface.js', SQ = 'layers/squares.js', CAM = 'camera.js', ROADS = 'land/roads.js', MACH = 'layers/machines.js';
@@ -27,7 +27,7 @@ const LIST = [
   { name: 'visit-order', what: 'a town is turned by how many towns were visited before it', edits: [[REGION, 's.X.copy(p.at.X); s.Z.copy(p.at.Z);', 's.X.copy(p.at.X); s.Z.copy(p.at.Z); { const a = (tick % 7) * .02; s.X.multiplyScalar(Math.cos(a)).addScaledVector(p.at.Z, Math.sin(a)); s.Z.multiplyScalar(Math.cos(a)).addScaledVector(p.at.X, -Math.sin(a)); }']], jobs: ['route/', 'time/'] },
   { name: 'mark-off', what: 'the ink spot of a town lies in the middle of its cell, not on the town', edits: [[FLOWS, 'q.dir.set(p.x, p.y, p.z); q.up = p.up; towns.push(q);', '{ const c = t.at(r, S.cell) * 3; q.dir.set(grid.xyz[c], grid.xyz[c + 1], grid.xyz[c + 2]); } q.up = p.up; towns.push(q);']], jobs: ['the mark lies', 'a town keeps its lamps'] },
   { name: 'road-drift', what: 'from above 2 km roads lie 60 m to one side', edits: [[FS_, 'vQ = vec2(side * wide / px, wide / px); vRel = rel; gl_Position', 'rel += flat_ * 60. * M * step(2000. * M, dist); vQ = vec2(side * wide / px, wide / px); vRel = rel; gl_Position']], jobs: ['quick/3', 'one road until'] },
-  { name: 'coarse-coast', what: 'the shore of coarse ground lies two points further inland', edits: [[SQ, 'shoreline(h, q.coast, o, inland); if (off', 'shoreline(h, q.coast, o, inland) + (t.level < 8 ? 2 : 0); if (off']], jobs: ['globe/mouth', 'ground/shore', 'close/tot/mouth', 'quick/1'] },
+  { name: 'coarse-coast', what: 'the shore of coarse ground lies two points further inland', edits: [[SQ, 'shoreline(h, q.coast, o, inland); if (off', 'shoreline(h, q.coast, o, inland) + (t.level < 8 ? 2 : 0); if (off']], jobs: ['globe/mouth', 'ground/shore', 'close/tot/mouth', 'quick/1'], full: ['ladder/tot/mouth/straight/2'] },
   // ---- one size ----
   { name: 'trees-1.6', what: 'trees 1.6 times as large as they say', edits: [[RS, TREE, TREE.replace('mix(.35, 1., vis);', 'mix(.35, 1., vis) * 1.6;')], [RS, CARD, CARD + ' * 1.6']], jobs: ['a far tree', 'close/tot/mouth', 'drawn as large', 'quick/4'] },
   { name: 'houses-1.5', what: 'houses half as large again as they say', edits: [[RS, PUT, PUT.replace('+ (t.X', '+ 1.5 * (t.X')]], jobs: ['drawn as large'] },
@@ -106,10 +106,13 @@ async function main() {
   } else if (has('make')) { const s = LIST.find(s => s.name === arg('make')); make(s, path.resolve(process.argv[process.argv.indexOf('--make') + 2])); } else if (has('run')) {
     const want = arg('run'), out = path.resolve(arg('out', path.join(require('os').tmpdir(), 'kindling-sabotage'))), res = path.join(out, 'results.json'); fs.mkdirSync(out, { recursive: true });
     for (const s of want === 'all' ? LIST : LIST.filter(s => want.split(',').includes(s.name))) {
-      const at = path.join(out, s.name); make(s, path.join(at, 'copy')); const t = Date.now(), only = arg('only', has('wide') ? null : s.jobs.join(','));
+      const at = path.join(out, s.name); make(s, path.join(at, 'copy')); const t = Date.now(), one = arg('only'), runs = one || has('wide') ? [[arg('set', 'fast'), one]] : [['fast', s.jobs.join(',')], ...(s.full ? [['full', s.full.join(',')]] : [])];
       const log = fs.openSync(path.join(at, 'log'), 'w'), done = path.join(at, 'out/done'), clean = path.resolve(arg('clean')); fs.rmSync(path.join(at, 'out'), { recursive: true, force: true });
-      const p = spawn(process.execPath, [path.join(at, 'copy/tools/picture_exam.js'), '--minutes', '600', '--out', path.join(at, 'out'), ...(only ? ['--only', only] : []), ...(arg('books') ? ['--books', path.resolve(arg('books'))] : [])], { cwd: path.join(at, 'copy'), stdio: ['ignore', log, log] });
-      const watch = has('first') && setInterval(() => { if (fs.existsSync(done) && news(clean, path.join(at, 'out')).length) p.kill('SIGTERM'); }, 2000); await new Promise(ok => p.on('close', ok)); clearInterval(watch); fs.closeSync(log);
+      let p; const watch = has('first') && setInterval(() => { if (fs.existsSync(done) && news(clean, path.join(at, 'out')).length) p?.kill('SIGTERM'); }, 2000);
+      // some faults show only on the way down in the long exam: `full` names its jobs for them
+      for (const [set, only] of runs) { if (p?.signalCode) break;
+        p = spawn(process.execPath, [path.join(at, 'copy/tools/picture_exam.js'), '--minutes', '600', '--set', set, '--out', path.join(at, 'out'), ...(only ? ['--only', only] : []), ...(arg('books') ? ['--books', path.resolve(arg('books'))] : [])], { cwd: path.join(at, 'copy'), stdio: ['ignore', log, log] }); await new Promise(ok => p.on('close', ok)); }
+      clearInterval(watch); fs.closeSync(log);
       const l = news(clean, path.join(at, 'out')), looked = fs.existsSync(done) ? fs.readdirSync(done).map(f => f.replace('.json', '')) : [], all = fs.existsSync(res) ? JSON.parse(fs.readFileSync(res)) : {}; all[s.name] = { what: s.what, minutes: +((Date.now() - t) / 60000).toFixed(1), looked, caught: l }; fs.writeFileSync(res, JSON.stringify(all, null, 1)); fs.rmSync(path.join(at, 'copy'), { recursive: true, force: true });
       console.log(`${l.length ? 'caught ' : 'MISSED '} ${s.name} (${all[s.name].minutes} min, ${looked.length} jobs): ${l.map(f => `${f.job.replace('.json', '')}: ${f.check} ${f.value}/${f.limit}`).slice(0, 8).join('; ')}`);
     }
