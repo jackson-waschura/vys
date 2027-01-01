@@ -44,22 +44,25 @@ export function create(ctx) {
       ['.dock nav button:nth-child(1)', 'The story', 'Everything that happened, in order. Press an event and you are taken there just before it happens.'],
       ['.dock nav button:nth-child(2)', 'Ask why', touch ? 'Tap anything on the planet: a settlement, a person, a machine, bare ground. You will see how it came to be.' : 'Click anything on the planet: a settlement, a person, a machine, bare ground. You will see how it came to be.']];
     let i = 0;
-    const end = () => { tip?.remove(); tip = null; memory.set('toured', '1'); removeEventListener('resize', place); stopTour = () => {}; };
+    const end = () => { tip?.remove(); tip = null; memory.set('toured', '1'); removeEventListener('resize', place); off(); stopTour = () => {}; };
     const place = () => {
-      if (!tip) return;
+      if (!tip) return; tip.hidden = false;
       const t = steps[i][0] && ctx.ui.root.querySelector(steps[i][0]), r = t?.getBoundingClientRect(), b = tip.getBoundingClientRect();
       const x = r ? Math.min(innerWidth - b.width - 12, Math.max(12, r.left + r.width / 2 - b.width / 2)) : (innerWidth - b.width) / 2, y = r ? r.top - b.height - 18 : innerHeight * .56;
       tip.style.left = x + 'px'; tip.style.top = Math.max(12, y) + 'px'; tip.classList.toggle('free', !r);
       if (r) tip.style.setProperty('--ax', Math.min(b.width - 18, Math.max(18, r.left + r.width / 2 - x)) + 'px');
+      // never over what somebody is reading: on a phone it waits until the sheet is closed, on a wide screen while a panel lies where it would stand
+      const c = tip.getBoundingClientRect(), under = id => { const q = D.panels.get(id).el.getBoundingClientRect(); return q.left < c.right + 20 && q.right > c.left - 20 && q.top < c.bottom + 20 && q.bottom > c.top - 20; };
+      tip.hidden = D.mode === 'wide' ? D.shown.some(under) : D.shown.length > 0;
     };
     const show = () => {
       const [, t, s] = steps[i], last = i === steps.length - 1;
       tip?.remove();
       const next = h('button.btn', { onclick: () => { if (last) end(); else { i++; show(); } } }, last ? 'Done' : 'Next');
       tip = h('div.tip', { role: 'dialog', 'aria-label': t }, h('h2', { style: 'font-size:var(--t1)' }, t), h('p', { style: 'margin-top:4px' }, s), h('div.row', last ? h('span') : h('button.btn.quiet', { onclick: end }, 'Skip'), next));
-      ctx.ui.root.append(tip); place(); next.focus({ preventScroll: true });
+      ctx.ui.root.append(tip); place(); if (!tip.hidden) next.focus({ preventScroll: true });
     };
-    stopTour = end; addEventListener('resize', place); show();
+    const off = bus.on('desk', place); stopTour = end; addEventListener('resize', place); show();
   }
   const q = new URLSearchParams(location.search);
   const offs = [bus.on('tour', tour)];

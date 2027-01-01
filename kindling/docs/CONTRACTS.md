@@ -490,7 +490,7 @@ height; nothing grows with the camera. The colour of woods from afar is the glob
   vec4 p = painted(rel);            // rel: this spot relative to the eye, in planet radii. p.rgb colour with its strength multiplied in, p.a strength: 0 where nothing is painted
   col = col * (1. - p.a) + p.rgb;   // after snow and dye, before the light: the snow on fields and roofs is in it already
   ```
-  `uPaintOnly` is 1 while the probe shows one kind that is painted (`paint.shows(kind)`): then the ground is drawn as white times `p.a`. At most one of the three is painted anew in a picture; which spot lies where is worked out
+  `uPaintOnly` is 1 while the probe shows one kind that is painted (`paint.shows(kind)`): then the ground is drawn as white times `p.a`. At most one of the three is painted anew in a picture, and one of more than 40 drawing calls over several pictures, on a spare canvas that takes its place when finished; which spot lies where is worked out
   from two floats a number, exact to millimetres. A painter in it uses `CLOTH_GLSL` (`onCloth`) and `paint.brush`.
 - **What is seen from where.** Which trees, houses and bridges there are never depends on the quality, only how they are drawn: houses stand up to 3.6 km from the eye (farther on better phones) and dissolve into their painted
   roofs from 2.3 km; trees are solid up to some 230 m from the eye (900 m on the best; young ones up to .7 of that), then *cards*: one triangle a tree that faces the eye (`CARD_VERT`) and shows a picture of the solid one. `cards.js` draws those pictures

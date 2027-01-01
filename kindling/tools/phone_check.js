@@ -1,7 +1,7 @@
 // Opens a folder made by tools/build_artifact.py the way a phone would inside claude.ai, and drives it with real touches.
 //
-//   node tools/phone_check.js <built folder> [--out dir] [--only same,opaque,broken,sim,loss,smooth,memory] [--timeout S] [--slow KBPS]
-//        [--brake 4] [--draw 1] [--profile 1] [--tier 0..3]    for `smooth`: how many times slower the page's processor is made, whether to
+//   node tools/phone_check.js <built folder> [--out dir] [--only same,opaque,broken,sim,loss,calls,smooth,memory] [--timeout S] [--slow KBPS]
+//        [--size 410x850] [--brake 4] [--draw 1] [--profile 1] [--tier 0..3]    for `smooth`: how many times slower the page's processor is made, whether to
 //                                               really draw, and whether to list which functions the late pictures spent their time in
 //
 //   same     iframe sandbox="allow-scripts allow-same-origin": loading, drag, pinch, tilt, tap, scrub, every panel, report
@@ -10,6 +10,7 @@
 //   sim      a new planet simulated in the page, a god act, going back, then the recording again
 //   loss     the graphics context is taken away
 //   compare  start, memory, a ladder of heights over one town and scrubs, always the same, to lay two builds beside each other
+//   calls    the busiest single picture over woods and towns at many heights, by a way that is the same each time: never more than 150 drawing calls
 //   memory   the same round over and over, [--laps 12] of some 40 seconds: to towns, down to the street, through all of time. What is still
 //            held after a clean-up must not go on growing once every cache is full. --plant 1 adds a leak, and then it has to fail
 //   smooth   journeys with a slowed processor, counting per picture: our own time, triangles, bytes sent to the graphics chip,
@@ -25,7 +26,7 @@ for (let i = 2; i < process.argv.length; i++) { const a = process.argv[i]; if (a
 const dir = path.resolve(args._[0] || '.'), out = path.resolve(args.out || 'phone_check'), LIMIT = (args.timeout || 90) * 1000;
 if (!fs.existsSync(path.join(dir, 'index.html'))) { console.error('usage: node tools/phone_check.js <built folder> [--out dir]'); process.exit(2); }
 fs.mkdirSync(out, { recursive: true });
-const W = 410, H = 850;
+const [W, H] = (args.size || '410x850').split('x').map(Number);
 const CDN = 'https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com';
 const CSP = `default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: ${CDN}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com ${CDN}; `
   + `font-src 'self' data: https://fonts.gstatic.com ${CDN}; img-src 'self' data: blob:; media-src data: blob:; connect-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; object-src 'none'`;
@@ -226,10 +227,22 @@ async function greet(T) {
     T.check('pinching on a panel does not magnify the page', await T.page.evaluate(() => visualViewport.scale) === 1);
     await T.tapOn('.welcome button', 'beginning');
     T.check('the welcome goes away', await T.until(() => !document.querySelector('.welcome'), null, 4000));
-    if (await T.until(() => document.querySelector('.tip'), null, 4000)) { await wait(400); await T.shot('tour'); await T.tapOn('.tip button', 'skip'); }
+    if (await T.until(() => document.querySelector('.tip'), null, 4000)) { await wait(400); await T.shot('tour'); await hints(T); await T.tapOn('.tip button', 'skip'); }
     await T.f.evaluate(() => { const { clock } = window.__kindling.ctx; clock.pause(); clock.seek(0); });
     await T.settle(); await wait(500);
   }
+}
+/** The tour goes on while somebody opens a sheet: its card has to wait, and come back afterwards. Ends with the card in the picture. */
+async function hints(T) {
+  const now = () => T.f.evaluate(() => { const see = s => { const e = document.querySelector(s), r = e?.getBoundingClientRect(); return r && r.width && r.height && getComputedStyle(e).visibility !== 'hidden' ? r : null; }, a = see('.tip'), b = see('.sheet'), n = (p, q, r, s) => Math.max(0, Math.min(q, s) - Math.max(p, r));
+    return { card: !!a, sheet: !!b, text: document.querySelector('.tip h2')?.textContent, over: a && b ? Math.round(n(a.left, a.right, b.left, b.right) * n(a.top, a.bottom, b.top, b.bottom)) : 0 }; });
+  const nav = async i => { const p = await T.f.evaluate(i => { const r = document.querySelectorAll('.dock nav button')[i].getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }, i); await T.tap(...p); await wait(700); };
+  const bad = [], count = await T.f.evaluate(() => document.querySelectorAll('.dock nav button').length); let text = '';
+  for (const step of [0, 1]) {
+    if (step) { await T.tapOn('.tip button', 'next'); await wait(400); } text = (await now()).text;
+    for (let i = 0; i < count; i++) { await nav(i); const a = await now(); if (i === 0) await T.shot(`hint-${step}-sheet`); if (!a.sheet) bad.push(`"${text}": sheet ${i + 1} did not open`); if (a.over) bad.push(`"${text}" lies over ${a.over} square px of sheet ${i + 1}`); await nav(i); const b = await now(); if (b.sheet || !b.card || b.text !== text) bad.push(`"${text}" did not come back after sheet ${i + 1}`); }
+  }
+  await T.shot('hint-after'); T.check('a hint never lies over an open sheet, and comes back when it is closed', !bad.length, bad.slice(0, 4).join('; '));
 }
 async function gestures(T) {
   const { check } = T, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -360,6 +373,8 @@ const RUNS = {
 };
 
 /** Journeys on a slowed processor. Limits hold for the scripts alone and are loose; the table is what to read. */
+/** Every picture of a journey by itself, not their mean: what comes now and then, as the painting of the ground, comes on top of all the rest. */
+const CALLS = 150, calls = (T, rows) => { const R = rows.filter(r => r.tag && r.tag !== 'end'), top = R.reduce((a, r) => r.calls > a.calls ? r : a, { calls: 0 }); T.check(`no picture takes more than ${CALLS} drawing calls`, R.length > 100 && top.calls <= CALLS, `most ${top.calls}, "${top.tag}"; ${R.filter(r => r.calls > CALLS).length} of ${R.length} pictures over`); };
 async function smooth(T) {
   const { cdp, page, f: _ } = T, brake = +(args.brake || 4), tag = async t => { await T.f.evaluate(t => { __meter.tag = t; console.timeStamp('smooth ' + t); }, t); };
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: brake });
@@ -418,9 +433,21 @@ async function smooth(T) {
   T.R.first = first; T.R.table = table; T.R.long = long; T.R.links = links; T.R.rows = rows.map(r => [r.tag, Math.round(r.at), +r.gap.toFixed(1), +r.work.toFixed(1), r.up, r.links, Math.round(r.gl), Math.round(r.tris)]);
   console.log('first picture', JSON.stringify(first), 'scrub', JSON.stringify(T.R.scrub), 'at 64', JSON.stringify(T.R.play), 'shaders built after the start', links.filter(l => l[1]).length);
   const limit = 2.3 * 1024; T.check('no picture sends more than 2 MB', Object.values(table).every(r => r['KB worst'] <= limit), Object.entries(table).filter(([, r]) => r['KB worst'] > limit).map(([t, r]) => `${t} ${r['KB worst']} KB`).join(', '));
-  T.check('no shader is built on the way', !links.some(l => l[1]), [...new Set(links.filter(l => l[1]).map(l => l[1]))].join(', '));
+  calls(T, rows); T.check('no shader is built on the way', !links.some(l => l[1]), [...new Set(links.filter(l => l[1]).map(l => l[1]))].join(', '));
 }
 RUNS.smooth = [{ meter: true }, smooth];
+/** The most that one picture can take, by a way that is the same each time: over woods and towns, height by height, every square of trees there, and every level of the painted ground painted anew while the view turns. */
+RUNS.calls = [{ meter: true }, async T => {
+  await begin(T); await T.tapOn('.welcome button', 'beginning'); if (await T.until(() => document.querySelector('.tip'), null, 4000)) await T.tapOn('.tip button', 'skip');
+  await T.f.evaluate(f => { const { app, ctx } = window.__kindling; app.setQuality(1); app.opts.adaptive = false; ctx.clock.pause(); ctx.clock.seek(f); }, +(args.at || 370)); await wait(2500); const table = [];
+  const towns = await T.f.evaluate(() => { const { a } = window.__kindling.app.view, { S } = window.__kindling.ctx.data, l = []; for (let r = 0; r < a.sites.n; r++) l.push([a.sites.at(r, S.cell), a.sites.at(r, S.pop)]); return l.sort((x, y) => y[1] - x[1]).map(x => x[0]); }), first = +(args.cell || 4360);
+  for (const cell of [first, ...towns.filter(c => c !== first).slice(0, 2)]) for (const tilt of [.2, .7]) for (const h of [6, 4, 3, 2.2, 1.2]) {
+    const tag = `cell ${cell}, ${h} km, tilt ${tilt}`; await T.f.evaluate(o => window.__kindling.ctx.bus.emit('goto', o), { cell, height_km: h, tilt }); await wait(600); await T.settle(); await T.until(() => window.__kindling.ctx.region.ready(), null, 20000);
+    await T.f.evaluate(t => { __meter.tag = t; const { paint } = window.__kindling.ctx; let n = 0; window.__again = setInterval(() => { paint.touch(); if (++n > 24) clearInterval(window.__again); }, 100); }, tag);
+    await T.slide([[300, 330]], [[230, 335]], 10, 30); await wait(2300); await T.f.evaluate(() => { clearInterval(window.__again); __meter.tag = ''; }); const R = (await T.f.evaluate(() => __meter.rows)).filter(r => r.tag === tag); table.push({ place: tag, pictures: R.length, 'calls most': Math.max(...R.map(r => r.calls)) });
+  }
+  console.table(table); T.R.table = table; calls(T, await T.f.evaluate(() => __meter.rows));
+}];
 /** The same start and the same journeys for two builds, to lay beside each other: --only compare --tier N [--cell C --at FRAME] [--brake 4]. result.json has it all. */
 RUNS.compare = [{ meter: true }, async T => {
   const { cdp } = T, brake = +(args.brake || 4), row = {}, MB = n => +(n / 1048576).toFixed(1);
@@ -449,7 +476,7 @@ RUNS.compare = [{ meter: true }, async T => {
   const rows = await T.f.evaluate(() => __meter.rows); if (args.profile) blame((await cdp.send('Profiler.stop')).profile, shift, rows, +(args.over || 16));
   await browser.stopTracing(); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }); const trace = traced(JSON.parse(fs.readFileSync(path.join(out, 'trace.json'), 'utf8')).traceEvents) || {}; fs.unlinkSync(path.join(out, 'trace.json'));
   for (const t of [...new Set(rows.map(r => r.tag))]) { if (!t || t === 'end') continue; const R = rows.filter(r => r.tag === t).slice(1), { mid, worst, worstTask, tasks50, gcMs, gcWorst } = trace[t] || {}, m = a => a.toSorted((x, y) => x - y)[a.length >> 1]; row[t] = { pictures: R.length, mid, '95%': trace[t]?.['95%'], worst, 'over 16': trace[t]?.['over 16'], worstTask, tasks50, gcMs, gcWorst, calls: m(R.map(r => r.calls)), 'calls most': Math.max(...R.map(r => r.calls)), ktris: Math.round(m(R.map(r => r.tris)) / 1000), 'ktris most': Math.round(Math.max(...R.map(r => r.tris)) / 1000), 'KB most': Math.round(Math.max(...R.map(r => r.up)) / 1024), shaders: R.reduce((s, r) => s + r.links, 0) }; }
-  T.R.table = row; console.table(row); console.table(T.R.memory); await T.shot('end');
+  T.R.table = row; console.table(row); console.table(T.R.memory); calls(T, rows); await T.shot('end');
 }];
 // Does what is kept go on growing? Counted after a clean-up, so what lies about until the browser takes it away is not in it.
 RUNS.memory = [{ meter: true }, async T => {
@@ -486,7 +513,7 @@ RUNS.grow = [{ meter: true }, async T => {
 
 (async () => {
   browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
-  const only = (args.only || 'same,opaque,broken,nocors,sim,loss').split(',');
+  const only = (args.only || 'same,opaque,broken,nocors,sim,loss,calls').split(',');
   for (const n of only) await run(n, ...RUNS[n]);
   await browser.close();
   fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify(results, null, 1));
