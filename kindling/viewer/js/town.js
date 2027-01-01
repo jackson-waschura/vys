@@ -79,6 +79,8 @@ class Survey {
     let lo = 1e9, hi = -1e9; for (const [p, q] of CORNERS) { const X = b.x + b.c * b.u * p + b.s * b.v * q, Z = b.z - b.s * b.u * p + b.c * b.v * q; if (!this.dry(X, Z, m)) return NaN; const h = this.high(X, Z); lo = min(lo, h); hi = max(hi, h); } if (m >= 7 && hi - lo > most + .4) return NaN;              // close to a river the survey's points lie on its bed
     lo = 1e9; hi = -1e9; for (const [p, q] of CORNERS) { const h = this.water(b.x + b.c * b.u * p + b.s * b.v * q, b.z - b.s * b.u * p + b.c * b.v * q).height; lo = min(lo, h); hi = max(hi, h); } return hi - lo > most ? NaN : lo + min(hi - lo, .45);
   }
+  /** Does the ground at a thing's own middle lie above its floor? The middle of a winding tower is the tower, at one end of its outline: on a slope it stood a metre deep in the ground. */
+  sunk(x, z, floor) { return this.water(x, z).height - floor > .14; }
 }
 const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0]];
 
@@ -110,7 +112,17 @@ export function* roadsBy(roads, number) {
   for (const q of roads.beside(c)) { const l = roads.leg(hub, roads.hub(q)).path; if (l) legs.push(l[0] === hub ? l : [...l].reverse()); yield; }
   for (const l of legs) { lay(l, me !== hub); yield; }
   for (let k = 1; k < 3; k++) if (me === hub) { const o = (hub - S + k) * 3, P = land.rivers.spot; if (P[o] || P[o + 1] || P[o + 2]) { const s = hub + k; if (hypot(P[o] - A.x, P[o + 1] - A.y, P[o + 2] - A.z) * R_M < 2500) { const l = line(roads.leg(hub, s).path); yield; if (l) lay(l, false); yield; } } }
-  for (let i = 0; i < legs.length; i++) for (let j = i + 1; j < legs.length; j++) { const l = roads.unloop(roads.join([...legs[i]].reverse(), legs[j])); yield; if (!l.includes(me)) lay(l, true); yield; }
+  for (let i = 0; i < legs.length; i++) for (let j = i + 1; j < legs.length; j++) { const l = roads.unloop(roads.join([...legs[i]].reverse(), legs[j])); yield; lay(l, true); /* also if it comes through the very place: who only passes cuts the corner there */ yield; }
+  // those that go on from here, or through the first place, to another town of this cell
+  for (let k = 0; k < 3; k++) { const o = (floor(number / 3) * 3 + k) * 3, P = land.rivers.spot, s = S + c * 3 + k; if (s === hub || me !== hub && s !== me || !P[o] && !P[o + 1] && !P[o + 2] || hypot(P[o] - A.x, P[o + 1] - A.y, P[o + 2] - A.z) * R_M > 5500) continue; const p = roads.leg(hub, s).path; yield; if (!p) continue; const l = p[0] === hub ? p : [...p].reverse(); for (const k of legs) { const q = roads.unloop(roads.join([...k].reverse(), l)); yield; lay(q, true); yield; } }
+  // a road from a cell beside this to another may come by without ever going for the middle of this one; and one that goes on past a place close by, from here or through here, runs otherwise than one that ends there
+  const ring = roads.beside(c), from = (q, w) => { const a = roads.hub(q), l = roads.leg(a, roads.hub(w)).path; return l && (l[0] === a ? l : [...l].reverse()); }, seen = new Set(), both = (k, l) => roads.unloop(roads.join([...k].reverse(), l));
+  for (const q of ring) for (const w of roads.beside(q)) { const k = min(q, w) + '-' + max(q, w), a = roads.spotOf(roads.hub(q)), b = roads.spotOf(roads.hub(w)); if (w === c || seen.has(k) || hypot(a.x - A.x, a.y - A.y, a.z - A.z) + hypot(b.x - A.x, b.y - A.y, b.z - A.z) > 1.8 * hypot(a.x - b.x, a.y - b.y, a.z - b.z)) continue; seen.add(k); const l = from(q, w); yield; if (l) lay(l, true); yield; }
+  for (const q of ring) {
+    if (far(roads.hub(q)) > 5500) continue; const on = [], here = from(q, c); for (const w of roads.beside(q)) { const l = w !== c && from(q, w); if (l) on.push(l); yield; } const into = here ? [here] : [];
+    if (here) for (const l of legs) if (l[l.length - 1] !== here[0]) { into.push(both([...here].reverse(), l)); yield; }          // from there through here and on
+    for (const k of into) for (const l of on) { const p = both(k, l); yield; lay(p, true); yield; } for (let i = 0; i < on.length; i++) for (let j = i + 1; j < on.length; j++) { const p = both(on[i], on[j]); yield; lay(p, true); yield; }
+  }
   return out;
 }
 
@@ -238,7 +250,7 @@ export function* layTown(land, number, uid, ways, without = new Set()) {
   const site = (cat, x, z, yaw, kind, m, o = {}) => {
     const yard = ring(x, z, YARD + .6).map(b => ({ ...b, yard: true })), c = cos(yaw), s = sin(yaw), f = FOOT[kind]; if (yard.some(b => hard(b)) || hypot(x, z) < SQ + YARD + 2) return null; const up = S.floor(flat(x, z), m, 2.2); if (up !== up) return null;
     for (const side of R() < .5 ? [1, -1] : [-1, 1]) {
-      const size = .94 + R() * .12, e = side > 0 ? YARD + 1.2 - f[0] * size : -YARD - 1.2 - f[2] * size, back = o.fore === undefined ? YARD - 1 - f[3] * size - 1 : o.fore, a = o.turn ? yaw + o.turn : yaw, X = x + c * e + s * back, Z = z - s * e + c * back, b = boxOf(kind, X, Z, a, size), h = S.floor(b, m); if (h !== h || hard(b, .5)) continue;
+      const size = .94 + R() * .12, e = side > 0 ? YARD + 1.2 - f[0] * size : -YARD - 1.2 - f[2] * size, back = o.fore === undefined ? YARD - 1 - f[3] * size - 1 : o.fore, a = o.turn ? yaw + o.turn : yaw, X = x + c * e + s * back, Z = z - s * e + c * back, b = boxOf(kind, X, Z, a, size), h = S.floor(b, m); if (h !== h || hard(b, .5) || S.sunk(X, Z, h)) continue;
       const i = works[cat].length, w = { x, z, yaw, up: S.water(x, z).height, r: YARD, i, gate: [x + s * (YARD + 1), z + c * (YARD + 1)] }; works[cat].push(w); for (const q of yard) B.add({ ...q, work: w }); B.add({ ...b, work: w }); put(kind, X, Z, a, size, .94 + R() * .14, cat, i, h); lay('yard', x, z, yaw, 18, 17, cat, i); return w;
     } return null;
   };
@@ -336,7 +348,7 @@ export function* layTown(land, number, uid, ways, without = new Set()) {
     for (let i = 0; i < pits.length && (i < 20 || way?.bad); i++) {
       const p = pits[i]; if (!least && !way.bad) break;
       const h = atan2(-p.z, -p.x), gear = []; let bg = 1e9; for (const a of [0, .5, -.5, 1, -1]) { const u = cos(h + a), v = sin(h + a), g = abs(S.high(p.x + u * 42, p.z + v * 42) - S.high(p.x + u * 16, p.z + v * 16)) + abs(a) * 1.5; if (g < bg) { bg = g; p.gate = [p.x + u * 40, p.z + v * 40]; } } const lane = p.lane = along(p.x, p.z, ...p.gate, 2);          // in by the side where it climbs least
-      for (const [size, turn, r, a0] of [[1, 0, 30, .7], [.85, 1, 33, -1.6]]) for (const a of [0, .25, -.25, .5, -.5, .8, -.8, 1.1]) { const x = p.x + cos(h + a0 + a) * r, z = p.z + sin(h + a0 + a) * r, up = S.floor(boxOf('headframe', x, z, h + turn, size), 7, 1.5); if (up === up && !meets(boxOf('headframe', x, z, h + turn, size), lane, .5) && !gear.some(g => hypot(g[0] - x, g[1] - z) < 16)) { gear.push([x, z, h + turn, size, up]); break; } } yield;
+      for (const [size, turn, r, a0] of [[1, 0, 30, .7], [.85, 1, 33, -1.6]]) for (const a of [0, .25, -.25, .5, -.5, .8, -.8, 1.1, .12, -.12, .38, -.38, .65, -.65, .95, -.95, 1.25]) { const x = p.x + cos(h + a0 + a) * r, z = p.z + sin(h + a0 + a) * r, up = S.floor(boxOf('headframe', x, z, h + turn, size), 7, 1.5); if (up === up && !S.sunk(x, z, up) && !meets(boxOf('headframe', x, z, h + turn, size), lane, .5) && !gear.some(g => hypot(g[0] - x, g[1] - z) < 16)) { gear.push([x, z, h + turn, size, up]); break; } } yield;
       if (gear.length < (least || 1)) continue; const boxes = [0, PI / 4].map(t => box(p.x, p.z, t, 40, 40, { work: p, yard: true })), r = yield* good(p, WIDTH.lane / 2 + .6, true); if (!r) continue; const g = r.bad + steepest(r.line); yield;
       if (g < worst) { worst = g; pit = p; way = r; pit.gear = gear; pit.boxes = boxes; } if (g < .2) break;
     }

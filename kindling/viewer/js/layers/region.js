@@ -41,7 +41,7 @@ const TIER = [
   { towns: 40, house: 3600, stand: 230, full: 100 }, { towns: 60, house: 4600, stand: 230, full: 110 },
   { towns: 80, house: 6000, stand: 230, full: 110 }, { towns: 96, house: 8000, stand: 900, full: 400 }], SPAN = 6000, TUFTS = 2200, WILD = 105 * Math.sqrt(TUFTS / 1600) ** .5, WILD_STEP = Math.sqrt(Math.PI * (WILD * 1.25) ** 2 / TUFTS);     // metres: bridges go at the same distance on every phone; how far off tufts and stones are seen, and how far apart they are
 // how far a shape reaches from its middle and how tall it is (for its shadow; negative: none), seen from above: length along x, along z, what roof (see ROOF_FRAG; -1 none), and which kind it is to the probe
-const BODY = {
+export const BODY = {
   hut: [3, 4.6, 7, 7, 2, 1], gable: [4.1, 5.6, 7.2, 9.6, 0, 1], hip: [4.9, 6, 9, 11, 1, 1], store: [3.9, 7.4, 7.6, 9, 1, 1], hall: [7.4, 11, 13, 19.4, 1, 1], shed: [3.8, 3.2, 8, 6.4, 1, 2], mill: [4.6, 6.6, 8.2, 9.2, 0, 2], windmill: [3, 11, 5.4, 5.4, 2, 2],
   furnace: [2.6, 9, 4.8, 4.8, 3, 2], headframe: [2.4, 9, 5, 5, 6, 2], well: [1.2, 1.9, 2.4, 2, 0, 0], stall: [1.7, 2, 3.6, 2.7, 0, 0], stack: [1.5, 1.9, 3.2, 3.2, 4, 0], pile: [1.3, 1, 2.8, 1.5, 6, 0], boat: [1.6, 0, 5.4, 1.5, -1, 0], weir: [1, -1, 1, 4, -1, 2], jetty: [4.5, 0, 9, 2.2, -1, 0], heap: [3.6, 1.9, 8, 8, 5, 0], bush: [1.1, 1.2, 2.2, 2.2, -1, 0] };
 const TYPE = { ...PAINT, square: PAINT.yard };
@@ -55,6 +55,14 @@ const seedOf = (a, b, c = 0) => hash(a | 0, b | 0, c | 0);
 
 /** What moves a machine: 'water' | 'wind' | 'fire' | 'crew', as the workshop has it. */
 export const kindOf = sortOf;
+/** Where a town lies: where its plan was laid, and nowhere else. Roads, water and machines are where the land of the plan has them. */
+export const seated = plan => ({ dir: new THREE.Vector3(...plan.dir), X: new THREE.Vector3(...plan.X), Z: new THREE.Vector3(...plan.Z), up: plan.up });
+/** Keeps the plan of a town up to date: p {seat, land, wait, plan}, asked again when the land changed; gives the one there is. The land may change before the answer comes, and the answer is
+ *  then of the new land, where the place for the town may be some metres off: nothing learnt on asking may go with it, or the whole town stands beside its roads, water and machines. */
+export function asked(p, source, uid, urgency, ready) {
+  if (p.land !== source.shown) { const wait = p.wait = source.town(p.seat, uid, urgency); p.land = source.shown; wait.then(r => { if (p.wait !== wait) return; p.wait = null; if (r && r !== p.plan) { ready(r, uid); p.plan = r; } else if (!r) p.plan = null; }); } else if (p.wait) source.town(p.seat, uid, urgency);
+  return p.plan;
+}
 
 /** What a crossing needs built: metres along its own axes from the level of the water, heights as they are drawn. */
 export function spec(c, X, Y, Z, land, ways, half) {
@@ -151,22 +159,21 @@ export function create(ctx) {
   function plan(uid, urgency) {
     let p = plans.get(uid); if (!p) plans.set(uid, p = { seat: places.get(uid), land: null, wait: null, plan: null });
     p.used = tick; if (p.seat === undefined || !source.now) return null;
-    if (p.land !== source.shown) { const at = source.now.seat(p.seat), wait = p.wait = source.town(p.seat, uid, urgency); p.land = source.shown; wait.then(r => { if (p.wait !== wait) return; p.wait = null; if (r && r !== p.plan) { ready(r, uid, at); p.plan = r; } else if (!r) p.plan = null; }); } else if (p.wait) source.town(p.seat, uid, urgency);
-    return p.plan;
+    return asked(p, source, uid, urgency, ready);
   }
   /** What stands where in a town. Only made for one so near that its trees or grass are asked for: it is as large as all the rest of the plan. */
   const clearedOf = p => p.cleared ||= new Cleared(p);
   /** From a plan to rows for the buffers. The fourth place of each is left for the town's slot. */
-  function ready(p, uid, seat) {
-    const X = p.X, Z = p.Z; p.no = ++laid; p.at = { dir: new THREE.Vector3(...seat.dir), X: new THREE.Vector3(...X), Z: new THREE.Vector3(...Z), up: seat.up };
+  function ready(p, uid) {
+    p.no = ++laid; p.at = seated(p);
     p.by = new Map(); p.flat = []; p.glow = []; p.smoke = []; let i = 0;
     for (const [k, x, z, yaw, size, height, cat, index, seed, up] of p.items) {
-      const b = BODY[k], c = cat + (LIGHT.has(k) ? .25 : hasRuin(k) ? 0 : .05), high = up - seat.up, row = [x, z, yaw, 0, size, height, c, index, seed, high, b[0], b[1]]; i++; let list = p.by.get(k); if (!list) p.by.set(k, list = []); list.push(row);
+      const b = BODY[k], c = cat + (LIGHT.has(k) ? .25 : hasRuin(k) ? 0 : .05), high = up - p.up, row = [x, z, yaw, 0, size, height, c, index, seed, high, b[0], b[1]]; i++; let list = p.by.get(k); if (!list) p.by.set(k, list = []); list.push(row);
       const r = Math.max(size, .4), dx = k === 'mill' ? -3 * r : 0; if (b[1] > 0) p.flat.push([x + Math.cos(yaw) * dx, z - Math.sin(yaw) * dx, yaw, 0, b[2] * r, b[3] * r, c, index, seed, b[1] * height, b[4] < 0 ? -1 : b[4] + (b[5] ? 0 : .3), b[0] * r]); if (b[1] > 2.5 && b[5]) p.glow.push(row);
       const f = FLUE[k]; if (f && (k !== 'hut' && k !== 'gable' && k !== 'hip' || seedOf(uid, i, 9) < .42)) p.smoke.push([...row, ...f]);
     }
-    for (const [k, x, z, yaw, size, height, cat, index, seed, up] of p.idle || []) { const b = BODY[k], c = cat + .5; let list = p.by.get(k); if (!list) p.by.set(k, list = []); list.push([x, z, yaw, 0, size, height, c, index, seed, up - seat.up, b[0], b[1]]); p.flat.push([x, z, yaw, 0, b[2] * size, b[3] * size, c, index, seed, b[1] * height, b[4] + .3, b[0] * size]); }          // in a yard while no machine is
-    p.tall = tallOnes(p.items.filter(i => !LIGHT.has(i[0])), seat.up, k => BODY[k]?.[1] || 0);
+    for (const [k, x, z, yaw, size, height, cat, index, seed, up] of p.idle || []) { const b = BODY[k], c = cat + .5; let list = p.by.get(k); if (!list) p.by.set(k, list = []); list.push([x, z, yaw, 0, size, height, c, index, seed, up - p.up, b[0], b[1]]); p.flat.push([x, z, yaw, 0, b[2] * size, b[3] * size, c, index, seed, b[1] * height, b[4] + .3, b[0] * size]); }          // in a yard while no machine is
+    p.tall = tallOnes(p.items.filter(i => !LIGHT.has(i[0])), p.up, k => BODY[k]?.[1] || 0);
     p.ground = [[0, 0, seedOf(uid, 5) * 6, 0, 1, 1, 0, 0, seedOf(uid, 6), 1e9, CLEARED, 0]];
     for (const [k, x, z, , size, , cat, index, seed] of p.items) { const b = BODY[k]; if (LIGHT.has(k) || b[1] <= 0 || k === 'jetty') continue; const wide = 2 * (7 + b[0] * Math.max(size, .4) * 2.1); p.ground.push([x, z, seed * 6.3, 0, wide, wide, cat, index, seed, 1e9, TRODDEN, 0]); }
     const type = t => typeof t === 'number' ? t : TYPE[t] ?? PAINT.yard;
