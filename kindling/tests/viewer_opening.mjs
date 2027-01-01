@@ -1,0 +1,22 @@
+// An opening put before the squares as the page does it, then the land: node viewer_opening.mjs <recording> <opening.bin>. Prints one line of JSON; test_viewer_opening.py says what is allowed.
+import fs from 'node:fs'; import path from 'node:path'; import zlib from 'node:zlib'; import { register } from 'node:module';
+register('data:text/javascript,' + encodeURIComponent(`export const resolve = (s, c, next) => s === 'three' ? { url: ${JSON.stringify(new URL('../viewer/vendor/three.module.js', import.meta.url).href)}, shortCircuit: true } : next(s, c);`));
+const { Squares } = await import('../viewer/js/layers/squares.js'), { LandSource, seats } = await import('../viewer/js/land/index.js'), { Grid } = await import('../viewer/js/grid.js'), { decodeLand } = await import('../viewer/js/worker.js'), { landName } = await import('../viewer/js/land/book.js');
+const [dir, file] = process.argv.slice(2), plain = b => b[0] === 0x1f ? zlib.gunzipSync(b) : b, read = f => plain(fs.readFileSync(path.join(dir, f))), man = JSON.parse(read('manifest.json')), grid = new Grid(man.n_face), rec = decodeLand(new Uint8Array(read(man.land[0].path)), 6 * man.n_face ** 2), S = seats(JSON.parse(read(man.sites || 'sites.json')));
+const good = new Uint8Array(plain(fs.readFileSync(file))), wait = async (f, ms = 60000) => { for (const t = Date.now(); !f();) { if (Date.now() - t > ms) throw new Error('waited in vain for ' + f); await new Promise(r => setTimeout(r, 5)); } }, heard = []; console.warn = s => heard.push(String(s));
+/** The file with one height changed, as if the program had learnt to make another land since. */
+const wrong = () => { const b = good.slice(), n = new DataView(b.buffer).getUint32(0, true), h = JSON.parse(new TextDecoder().decode(b.subarray(4, 4 + n))); let o = 4 + n; for (const [k, c, len] of h.names) { if (k === 'h') { b[o + len + 700] ^= 1; break; } o += len * { f: 4, i: 4, d: 8, b: 1 }[c]; } return b; };
+async function go(bytes) {
+  heard.length = 0; const source = new LandSource(grid, { workers: 0 }), asked = []; const tile = source.tile.bind(source); source.tile = (...a) => { asked.push(a); return tile(...a); };
+  // there are no workers here: the land waits until the first squares are up, as it does on a phone
+  let start = null; const send = source.send.bind(source); source.send = (q, h, done) => q.do === 'build' && !start ? void (start = () => send(q, h, done)) : send(q, h, done);
+  source.set(rec); if (bytes) source.open(Promise.resolve(bytes)); const q = new Squares(source, { slots: 128, points: 64, towns: () => S.values() }), snap = () => ({ P: q.P.slice(0, 96 * 33 * 33 * 4), A: q.A.slice(0, 96 * 33 * 33 * 4), R: q.R.slice() });
+  await wait(() => q.map.size === 96); const early = !source.now, first = snap(), version = q.version, at = seat => { const s = (source.now || source.opened)?.seat(seat); return s ? [...s.dir] : null; }, towns = [...S.values()].map(at);
+  start(); await wait(() => source.settled && q.based); for (let i = 0; i < 400; i++) { q.take(64); if (!q.wanted.size && !source.waiting) break; await new Promise(r => setTimeout(r, 10)); }
+  await wait(() => !source.waiting); q.take(200); const last = snap(), differ = k => { let n = 0; for (let i = 0; i < first[k].length; i++) if (!Object.is(first[k][i], last[k][i])) n++; return n; };
+  // every square and all its rivers, wherever in the tables they came to lie
+  const all = Object.fromEntries([...q.map.values()].map(t => [t.key, [...q.P.subarray(t.slot * 4356, t.slot * 4356 + 4356), ...q.A.subarray(t.slot * 4356, t.slot * 4356 + 4356), ...(t.at < 0 ? [] : q.R.subarray(t.at * 16, (t.at + t.n) * 16)), ...(t.segs || []), t.joins, t.wide, t.lo, t.hi, +!!t.shore, t.err, ...t.c]]));
+  const out = { opened: !!source.opened, early, asked: asked.length, taken: q.version - version, moved: differ('P') + differ('A') + differ('R'), towns: towns.filter((d, i) => !d || d.some((v, k) => v !== at([...S.values()][i])[k])).length, stale: [...q.map.values()].filter(t => t.stale).length, heard: [...heard], all }; q.dispose(); source.dispose(); return out;
+}
+const a = await go(good), b = await go(null), c = await go(wrong()); let off = 0; for (const k in b.all) for (const o of [a, c]) if (o.all[k].length !== b.all[k].length || o.all[k].some((v, i) => !Object.is(v, b.all[k][i]))) off++;
+for (const o of [a, b, c]) delete o.all; console.log(JSON.stringify({ good: a, none: b, wrong: c, off })); process.exit(0);

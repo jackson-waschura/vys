@@ -116,7 +116,9 @@ export class App {
     r.outputColorSpace = THREE.SRGBColorSpace;
     r.toneMapping = THREE.NoToneMapping;          // the palette is chosen by eye; do not bend it
     r.info.autoReset = false;
-    r.debug.onShaderError = (gl, program, vs, fs) => this.shaderError(gl, program, vs, fs);
+    // three.js would ask every new shader for its notes, and each time the page stands still until the graphics chip has answered. Here a shader is asked once, when it is known
+    // to be built, and only whether it works (`judge`); its two halves are kept until then, or there would be nothing left to say what is wrong with it
+    r.debug.onShaderError = (gl, program, vs, fs) => this.shaderError(gl, program, vs, fs); r.debug.checkShaderErrors = false; { const gl = r.getContext(), let_ = gl.deleteShader.bind(gl); gl.deleteShader = () => {}; this.halves = p => { let_(p.vertexShader); let_(p.fragmentShader); }; } this.untried = []; this.newest = -1;
     if (this.opts.quality === null) this.opts.quality = this.phone ? 0 : guessQuality(r);
     this.opts.tier = this.tiers[this.opts.quality];
     this.governor = new Governor({ quality: this.opts.quality, most: this.phone ? 2 : this.opts.quality });
@@ -139,7 +141,7 @@ export class App {
     const clock = this.clock = new Clock(bus);
     clock.live = data.live; clock.step0 = data.step0; clock.stepsPerFrame = data.stepsPerFrame;
     clock.setLength(data.frames);
-    const source = this.land = new LandSource(grid, this.phone ? { keep: 24 } : {}), wet = newWater(); source.set(data.land(0)); if (data.manifest.roads) source.book(data.file(data.manifest.roads));
+    const source = this.land = new LandSource(grid, this.phone ? { keep: 24 } : {}), wet = newWater(); source.set(data.land(0)); if (data.manifest.opening) source.open(data.file(data.manifest.opening)); if (data.manifest.roads) source.book(data.file(data.manifest.roads));
     const surface = this.surface = {
       metres: v => {
         const L = source.now, raw = this.view?.land;
@@ -165,7 +167,7 @@ export class App {
     this.chores = new Map(); this.starved = 0;
     // the heart of a town, where the land has it; the middle of its cell only until there is a land
     let places = null; bus.on('data', e => { if (e.name === 'sites') places = null; });
-    this.ctx.home = (site, out) => { const s = data.sites[site]; if (!s) return null; const at = source.now?.seat((places?.has(+site) ? places : places = seats(data.sites)).get(+site)); return at ? out.set(at.dir[0], at.dir[1], at.dir[2]) : grid.dir(s.cell, out); };
+    this.ctx.home = (site, out) => { const s = data.sites[site]; if (!s) return null; const at = (source.now || source.opened)?.seat((places?.has(+site) ? places : places = seats(data.sites)).get(+site)); return at ? out.set(at.dir[0], at.dir[1], at.dir[2]) : grid.dir(s.cell, out); };
     this.ctx.chore = (key, steps) => {
       if (this.opts.shot) { for (const it = steps(); !it.next().done;); return; }
       const c = this.chores.get(key); if (c?.run) c.then = steps; else this.chores.set(key, { steps, run: null, then: null });
@@ -338,6 +340,12 @@ export class App {
     this.canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); if (!this.closed) { this.stop(); bus.emit('contextlost'); } });
   }
 
+  /** Shaders built since the last picture: do they work? */
+  judge() {
+    const all = this.renderer.info.programs, gl = this.renderer.getContext(); if (!all) return; let last = this.newest; for (const p of all) if (p.id > this.newest) { this.untried.push(p); last = Math.max(last, p.id); } this.newest = last;
+    for (let i = this.untried.length; i--;) { const p = this.untried[i]; if (p.program && !p.isReady()) continue; this.untried.splice(i, 1); if (p.program && !gl.getProgramParameter(p.program, gl.LINK_STATUS) && !gl.isContextLost()) this.renderer.debug.onShaderError(gl, p.program, p.vertexShader, p.fragmentShader); this.halves(p); }
+  }
+
   /** A shader this graphics chip refuses. Everything it said goes to the log; if the globe is hit, the plain one steps in. */
   shaderError(gl, program, vs, fs) {
     const say = (sh, what) => {
@@ -508,7 +516,7 @@ export class App {
     this.renderer.info.reset();
     this.chipClock.begin();
     this.renderer.render(this.scene, this.camera);
-    this.chipClock.end();
+    this.chipClock.end(); this.judge();
     if (this.chores.size) { const spare = 9 - (performance.now() - t0); if (spare > 1.5 || ++this.starved > 3) { this.starved = 0; this.work(Math.min(4, Math.max(2, spare))); } }
     if (this.cold && !rig.dragging && !rig.flight && performance.now() - t0 < 8) { this.cold.length || this.gather ? this.heat() : this.cold = null; }
     this.frames++;

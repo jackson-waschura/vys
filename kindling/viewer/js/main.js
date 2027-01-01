@@ -31,9 +31,9 @@ function fail(e) {
 }
 
 // ---- the last view, for a page whose address may not carry it ----
-const KEY = 'kindling.view';
+const KEY = 'kindling.view'; let last = '';
 const kept = { get() { try { const v = JSON.parse(localStorage.getItem(KEY)); localStorage.removeItem(KEY); return v || {}; } catch { return {}; } },
-  set(v) { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch { /* not allowed here; the page works without */ } } };
+  set(v) { const s = JSON.stringify(v); if (s === last) return; last = s; try { localStorage.setItem(KEY, s); } catch { /* not allowed here; the page works without */ } } };
 
 if (log) log.begun = true;
 let app = null, timer = 0, lost = [], home = null, left = {};          // left: where the recording was when a planet of one's own took over

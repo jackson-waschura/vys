@@ -33,7 +33,9 @@ export class Squares {
     this.list = new Array(rows); this.quad = new Int8Array(rows); this.count = 0;                  // what is drawn: a square, and which quarter of it (-1: all)
     this.seg = new Float32Array(120000); this.segs = 0; this.sum = -1; this.segVersion = 0; this.tight = 1;
     this.off = source.on((land, changed) => this.changed(changed)); this.t0 = null; this.missing = 0; this.lowest = this.lending = 99;
-    source.early.then(six => { if (six && !this.gone) this.early(six); });
+    // the squares of an opening (land/opening.js) are what the land will give; without one, or while it is long in coming, those cut from the outlines
+    const opening = source.opening || Promise.resolve(null); opening.then(o => { if (o) this.open(o); });
+    Promise.race([opening, new Promise(done => setTimeout(done, 2500))]).then(o => { if (!o) source.early.then(six => { if (six && !this.gone && !source.opened) this.early(six); }); });
   }
   array(data, w, h, layers, type) {
     const t = new THREE.DataArrayTexture(data, w, h, layers); Object.assign(t, { type, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false, unpackAlignment: 4, colorSpace: THREE.NoColorSpace, needsUpdate: true }); return t;
@@ -47,25 +49,38 @@ export class Squares {
       this.put({ face: q.face, level: BASE, i, j, h, coast, rgba, lo, hi, scale: spacing(BASE), rivers: null }, true);
     }
   }
+  /** The finished coarse squares of an opening, some at a time: more as long as the globe waits for them, few once it is on show. */
+  async open(o) {
+    const most = this.map.size < 96 ? 24 : 6; for (let k = 0, t = performance.now(); k < o.count; k++) { if (this.gone || this.based) return; this.put(o.tile(k)); if (performance.now() - t > most) { await new Promise(next => setTimeout(next)); t = performance.now(); } }
+  }
+  /** Is what an opening said true of the land? Three of its squares made again by the land's own worker; if one is different, all are asked for anew. */
+  prove() {
+    const its = this.source.shown, open = [...this.map.values()].filter(t => t.open); if (!open.length) return;
+    for (const t of [open[0], open[open.length >> 1], open[open.length - 1]]) this.source.tile(t.face, t.level, t.i, t.j, N, 30).then(q => {
+      if (!q || this.gone || this.source.shown !== its || !t.open || t.stale || q.h.every((v, i) => v === t.h[i])) return; console.warn('the opening does not fit this land: its squares are made anew'); this.stir = true;
+      for (const o of this.map.values()) if (o.open && !o.stale) { o.stale = true; this.want(o.face, BASE, o.i, o.j, 1); }
+    });
+  }
   changed(changed) {
-    // what has come but not been taken in yet is of the land before: away with it, where that looked different, and asked for again
+    this.stir = true; this.shores = null; // what has come but not been taken in yet is of the land before: away with it, where that looked different, and asked for again
     this.come = this.come.filter(e => { if (!this.source.touched(changed, e.q)) return true; this.wanted.delete(e.k); if (e.keep) this.want(e.q.face, BASE, e.q.i, e.q.j, 1); return false; });
-    for (const t of this.map.values()) if (this.source.touched(changed, t)) { t.stale = true; if (t.level === BASE) this.want(t.face, BASE, t.i, t.j, 1); }
-    if (!this.based) { this.based = true; for (let f = 0; f < 6; f++) for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) this.want(f, BASE, i, j, 1); }
+    for (const t of this.map.values()) if ((this.based || !t.open) && this.source.touched(changed, t)) {          // at the first land the squares of an opening are right already
+      t.stale = true; if (t.level === BASE) this.want(t.face, BASE, t.i, t.j, 1); }
+    if (!this.based) { this.based = true; for (let f = 0; f < 6; f++) for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) if (!this.map.get(keyOf(f, BASE, i, j))?.open) this.want(f, BASE, i, j, 1); this.prove(); }
   }
 
   // ---- fetching ------------------------------------------------------------------------------------------------------
   want(f, l, i, j, urgency) {
     const k = keyOf(f, l, i, j), w = this.wanted.get(k); if (w) { w.tick = this.tick; if (!w.q && Math.abs(w.urgency - urgency) > 1) { w.urgency = urgency; this.source.tile(f, l, i, j, N, urgency); } return; }
     if (!this.source.now) return; const p = this.source.tile(f, l, i, j, N, urgency), e = { p, tick: this.tick, urgency, keep: l === BASE }; this.wanted.set(k, e);
-    p.then(q => { if (this.gone || this.wanted.get(k) !== e) return; if (q) { e.q = q; e.k = k; this.come.push(e); } else this.wanted.delete(k); });
+    p.then(q => { if (this.gone || this.wanted.get(k) !== e) return; if (q) { e.q = q; e.k = k; this.come.push(e); } else { this.wanted.delete(k); this.stir = true; } });
   }
-  /** Take in what has come, at most `most` squares; the coarse ones first. */
-  take(most) {
-    for (const [k, w] of this.wanted) if (!w.keep && !w.q && this.tick - w.tick > 40) { this.wanted.delete(k); this.source.forget(w.p); }
+  /** Take in what has come, at most `most` squares, and none more after `ms`; the coarse ones first. */
+  take(most, ms = Infinity) {
+    const until = performance.now() + ms; this.old = 0; for (const [k, w] of this.wanted) if (!w.keep && !w.q && w.tick < this.tick - 1) { if (this.tick - w.tick > 40) { this.wanted.delete(k); this.source.forget(w.p); } else this.old++; }
     if (this.come.length > 1) this.come.sort((a, b) => a.q.level - b.q.level); let n = 0;
-    for (let i = 0; i < this.come.length && n < most;) { const e = this.come[i], q = e.q; if (q.level > BASE && !this.map.has(keyOf(q.face, q.level - 1, q.i >> 1, q.j >> 1)) && this.tick - e.tick <= 40) { i++; continue; }          // it waits for its coarser one
-      this.come.splice(i, 1); this.wanted.delete(e.k); if (this.put(q)) n++; }
+    for (let i = 0; i < this.come.length && n < most && (!n || performance.now() < until);) { const e = this.come[i], q = e.q; if (q.level > BASE && !this.map.has(keyOf(q.face, q.level - 1, q.i >> 1, q.j >> 1)) && this.tick - e.tick <= 40) { i++; continue; }          // it waits for its coarser one
+      this.come.splice(i, 1); this.wanted.delete(e.k); this.stir = true; if (this.put(q)) n++; }
     return n;
   }
   slot() {
@@ -81,10 +96,10 @@ export class Squares {
     t.up = up; if (up) up.kids[t.q] = t; if (first) for (let k = 0; k < 4; k++) { const c = this.map.get(keyOf(t.face, t.level + 1, t.i * 2 + (k & 1), t.j * 2 + (k >> 1))); if (c) { c.up = t; t.kids[k] = c; } } const o = t.slot * G * G * 4, size = G * G * 4, ease = !first && !this.still && !t.bare && t.drawn > this.tick - 3;
     if (ease) t.from = { P: this.P.slice(o, o + size), A: Float32Array.from(this.A.subarray(o, o + size), THREE.DataUtils.fromHalfFloat) };
     // lo goes down to its rivers: a coarse square stands high above a deep valley that it can not show, and with the eye down there it was held to be out of sight, and all the ground went
-    this.fill(t, q); t.stale = false; t.bare = bare; t.lo = q.lo; t.hi = q.hi; if (q.rivers) { const A = q.rivers.data; for (let p = 2; p < A.length; p += 4) if (A[p] - 9 < t.lo) t.lo = A[p] - 9; } t.h = q.h; t.scale = spacing(t.level); t.err = up ? this.apart(t, up) : 0;
+    this.fill(t, q); t.stale = false; t.bare = bare; t.open = !!q.laid; t.lo = q.lo; t.hi = q.hi; if (q.rivers) { const A = q.rivers.data; for (let p = 2; p < A.length; p += 4) if (A[p] - 9 < t.lo) t.lo = A[p] - 9; } t.h = q.h; t.scale = spacing(t.level); t.err = up ? this.apart(t, up) : 0;
     if (ease) { t.to = { P: this.P.slice(o, o + size), A: Float32Array.from(this.A.subarray(o, o + size), THREE.DataUtils.fromHalfFloat) }; t.since = 0; this.easing.add(t); this.blend(t, 0); } else { t.from = t.to = null; this.easing.delete(t); }
     this.pos.addLayerUpdate(t.slot); this.att.addLayerUpdate(t.slot); this.pos.needsUpdate = this.att.needsUpdate = true;
-    this.give(t); if (q.rivers) this.streams(t, q.rivers); t.wetAt = first ? 1 : t.wetAt && t.n ? .0 : 0; this.version++; this.fresh++; this.sum = -1; return true;
+    this.give(t); if (q.laid) this.lay(t, q.laid); else if (q.rivers) this.streams(t, q.rivers); t.wetAt = first ? 1 : t.wetAt && t.n ? .0 : 0; this.version++; this.fresh++; this.sum = -1; this.stir = true; return true;
   }
   /** By how many metres the edge of a square lies off the coarser one there: so far down its skirt must hang, or a steep slope tears open. */
   apart(t, up) { let e = 0; const I = (t.i & 1) * N / 2, J = (t.j & 1) * N / 2; for (let k = 0; k <= N; k++) for (const [u, v] of [[k, 0], [k, N], [0, k], [N, k]]) { const d = Math.abs(Math.max(0, t.h[(v + 1) * m + u + 1]) - Math.max(0, this.on(up, I + u / 2, J + v / 2))); if (d > e) e = d; } return e; }
@@ -100,7 +115,7 @@ export class Squares {
     for (let v = 0, o = 0; v < m; v++) for (let u = 0; u < m; u++, o += 3) { const s = X[u], w = Y[v], x = f0 + u0 * s + v0 * w, y = f1 + u1 * s + v1 * w, z = f2 + u2 * s + v2 * w, l = 1 / Math.sqrt(x * x + y * y + z * z); D[o] = x * l; D[o + 1] = y * l; D[o + 2] = z * l; }
     const mid = ((1 + N / 2) * m + 1 + N / 2) * 3, cx = t.c[0] = D[mid], cy = t.c[1] = D[mid + 1], cz = t.c[2] = D[mid + 2], P = this.P, A = this.A, S = 1 / spacing(t.level), inland = 2 * this.source.grid.n / L / N; let p = t.slot * G * G * 4;
     // lakes that reach into this square: their water stands above the bed that the land gives
-    const R = this.source.now?.rivers, lakes = R?.lakes, near = []; if (lakes) for (let i = 0; i < lakes.length; i += 5) if (span3(lakes[i] - cx, lakes[i + 1] - cy, lakes[i + 2] - cz) < lakes[i + 3] * 1.5 + 1.2 / L) near.push(i); t.lakes = near; t.shore = near.length > 0;
+    const lakes = this.lakes, near = []; if (lakes) for (let i = 0; i < lakes.length; i += 5) if (span3(lakes[i] - cx, lakes[i + 1] - cy, lakes[i + 2] - cz) < lakes[i + 3] * 1.5 + 1.2 / L) near.push(i); t.lakes = near; t.shore = near.length > 0;
     for (let v = 1; v <= G; v++) for (let u = 1; u <= G; u++, p += 4) {
       const o = v * m + u, k = o * 3, x = D[k], y = D[k + 1], z = D[k + 2], e = h[o], dry = e > 0 || q.coast[o] > .3; let wet = -e, lake = 0; for (const i of near) { const s = shoreOf(lakes, i, x, y, z, q.scale), off = s * lakes[i + 3] / M / q.scale; if (s < .3) wet = lakes[i + 4] - e; if (Math.abs(off) < OFF && off < 0 === wet > 0 && dry) lake = -off || -1e-5; }
       const r = 1 + Math.max(0, e + Math.max(0, wet)) * RELIEF * M; P[p] = x * r - cx; P[p + 1] = y * r - cy; P[p + 2] = z * r - cz; const off = lake ? lake : near.length && wet > 0 && dry && (e > 0 || wet > -e) ? OFF : e < 0 && q.bank?.[o] > 0 && open(h, o) ? Math.max(shoreline(h, q.coast, o, inland), Math.min(OFF, q.bank[o] / q.scale)) : shoreline(h, q.coast, o, inland); if (off > -OFF + .5 || e < 0) t.shore = true;          // a bed below the sea: its river may be the sea's already
@@ -120,6 +135,13 @@ export class Squares {
   alloc(n) { for (let i = 0; i < this.room.length; i++) { const r = this.room[i]; if (r[1] < n) continue; const at = r[0]; r[0] += n; r[1] -= n; if (!r[1]) this.room.splice(i, 1); return at; } return -1; }
   give(t) {
     if (t.at < 0) return; let i = 0; const r = this.room, a = t.at, n = t.n; while (i < r.length && r[i][0] < a) i++; r.splice(i, 0, [a, n]); if (r[i + 1] && a + n === r[i + 1][0]) { r[i][1] += r[i + 1][1]; r.splice(i + 1, 1); } if (i && r[i - 1][0] + r[i - 1][1] === a) { r[i - 1][1] += r[i][1]; r.splice(i, 1); } t.at = -1; t.n = 0; t.segs = null; t.wide = 0;
+  }
+  /** x y z radius level of every lake, as far as anything is known of the land yet. */
+  get lakes() { return this.source.now ? this.source.now.rivers.lakes : this.source.opened?.lakes; }
+  /** Rivers that `streams` laid out before, into the table. */
+  lay(t, { R, segs, joins, wide, shore }) {
+    t.wide = wide; if (shore) t.shore = true; const n = R.length / PT / 4, at = n ? this.alloc(n) : -1; if (at < 0) return; t.at = at; t.n = n; t.joins = joins; t.segs = segs; this.R.set(R, at * PT * 4);
+    for (let l = Math.floor(at / PTS); l <= Math.floor((at + n - 1) / PTS); l++) this.river.addLayerUpdate(l); this.river.needsUpdate = true;
   }
   /** The height drawn at (u, v), in points, of a square: on its triangles. */
   on(t, u, v) { const h = t.h, i = clamp(Math.floor(u), 0, N - 1), j = clamp(Math.floor(v), 0, N - 1), s = clamp(u - i, 0, 1), w = clamp(v - j, 0, 1), o = (j + 1) * m + i + 1; return s + w <= 1 ? h[o] + (h[o + 1] - h[o]) * s + (h[o + m] - h[o]) * w : h[o + m + 1] + (h[o + m] - h[o + m + 1]) * (1 - s) + (h[o + 1] - h[o + m + 1]) * (1 - w); }
@@ -194,7 +216,7 @@ export class Squares {
   /** eye: camera in planet radii; see(x, y, z, r, middle, half its angle, top, corners, slack): may a ball around a point relative to the eye be seen?; near: distances
    *  below which a level is split. still: everything at once, for pictures of tests. */
   choose(eye, see, near, dt, still) {
-    this.tick++; this.still = still; this.eye = eye; this.see = see; this.near = near; this.dt = dt; this.count = 0; this.held = 0; this.lowest = this.lending; this.lending = 99; this.missing = 0; this.fading = 0; this.L = 1 / Math.sqrt(eye.x * eye.x + eye.y * eye.y + eye.z * eye.z);
+    this.tick++; this.still = still; this.eye = eye; this.see = see; this.near = near; this.dt = dt; this.count = 0; this.held = 0; this.lowest = this.lending; this.lending = 99; this.missing = 0; this.fading = this.wetting = 0; this.L = 1 / Math.sqrt(eye.x * eye.x + eye.y * eye.y + eye.z * eye.z);
     // From which share of its distance a square goes over to the coarser one. Its finer neighbour ends on this square's own shape, so along their edge, at most the finer
     // distance (half of this one) and a square's breadth away, it must still have that shape: earlier, and the ground tears open there
     this.from = clamp(.51 + .53 * 2 * HALF / 2 ** 6 / (near[6] * this.tight), .52, .95);
@@ -202,8 +224,10 @@ export class Squares {
     // room for all of them, always: with too many wanted the far ones are drawn coarser
     const full = (this.held + 96) / this.slots; if (full > .94) this.tight *= .94; else if (full < .8 && this.tight < 1) this.tight = Math.min(1, this.tight * 1.004);
     if (this.count) { this.table.needsUpdate = true; }
-    this.lines();
+    this.lines(); this.stir = false;
   }
+  /** Would `choose` find for the same view what it found last? Nothing came, went or changed since, and nothing is on its way into the picture. What is asked for stays asked for: `tick` counts choices, not pictures. */
+  get steady() { return !this.stir && !this.old && !this.easing.size && !this.fading && !this.wetting && !(this.tight < 1 && this.held + 96 < this.slots * .8) && (this.held + 96) / this.slots <= .94; }
   /** Could any of it be in the picture? Its rivers count too: they are wider than the squares their middle runs through. a: its bottom, or the eye if that is lower yet, in a hollow the square is too coarse to know of. */
   seen(f, level, i, j, c, lo, hi, t = null, q = -1) { const pad = t ? t.wide : 0, half = HALF / 2 ** level, b = 1 + Math.max(0, hi) * RELIEF * M, a = Math.min(1 + Math.max(0, lo) * RELIEF * M, Math.max(1, 1 / this.L)), mid = (a + b) / 2, E = this.eye, x = c[0] * mid - E.x, y = c[1] * mid - E.y, z = c[2] * mid - E.z, r = span3(half * mid, (b - a) / 2, 0); this.dist = Math.max(0, span3(x, y, z) - r); return this.see(x, y, z, r + pad, c, half + pad, b, t ? this.corners(t, q) : null, r * half * .5 + (b - a) + pad); }
   /** Its four corners, or those of a quarter of it, from the eye. */
@@ -228,7 +252,7 @@ export class Squares {
     I[o] = c[0] - E.x; I[o + 1] = c[1] - E.y; I[o + 2] = c[2] - E.z; I[o + 3] = t.slot;
     if (up) { I[o + 4] = up.c[0] - E.x; I[o + 5] = up.c[1] - E.y; I[o + 6] = up.c[2] - E.z; I[o + 7] = up.slot; I[o + 8] = near * this.from; I[o + 9] = near * .985; I[o + 10] = q < 0 ? t.born * t.born * (3 - 2 * t.born) : -1; I[o + 11] = q < 0 ? t.q : q; }
     else { I[o + 4] = I[o]; I[o + 5] = I[o + 1]; I[o + 6] = I[o + 2]; I[o + 7] = t.slot; I[o + 8] = 1e6; I[o + 9] = 2e6; I[o + 10] = 1; I[o + 11] = -1; }
-    if (q < 0 && t.wetAt < 1) t.wetAt = this.still ? 1 : Math.min(1, t.wetAt + this.dt / .9);
+    if (q < 0 && t.wetAt < 1) this.wetting++, t.wetAt = this.still ? 1 : Math.min(1, t.wetAt + this.dt / .9);
     I[o + 12] = -1 + i * 2 / L; I[o + 13] = -1 + j * 2 / L; I[o + 14] = 2 / L; I[o + 15] = t.face; for (let k = 0; k < 3; k++) I[o + 16 + k] = (c[k] / M) % 1024; I[o + 19] = Math.max(Math.PI / 2 / L / N * .8, this.hem(t) * 1.3 * RELIEF * M); I[o + 20] = c[0]; I[o + 21] = c[1]; I[o + 22] = c[2]; I[o + 23] = t.wetAt + (t.shore ? 2 : 0);
     this.list[this.count] = t; this.quad[this.count++] = q;
   }
@@ -254,12 +278,12 @@ export class Squares {
   up(x, y, z) {
     const { f, a, b } = faceCoords(x, y, z), l = 1 << BASE, u = (a + 1) / 2, v = (b + 1) / 2; let t = this.map.get(keyOf(f, BASE, clamp(Math.floor(u * l), 0, l - 1), clamp(Math.floor(v * l), 0, l - 1))); if (!t) return NaN;
     for (;;) { const L = 2 ** (t.level + 1), q = (clamp(Math.floor(u * L), 0, L - 1) & 1) + 2 * (clamp(Math.floor(v * L), 0, L - 1) & 1), k = t.kids[q]; if (!k || k.drawn < this.tick - 1) break; t = k; }
-    const L = 2 ** t.level, U = (u * L - t.i) * N, V = (v * L - t.j) * N, R = this.source.now?.rivers; let h = this.on(t, U, V);
+    const L = 2 ** t.level, U = (u * L - t.i) * N, V = (v * L - t.j) * N, lakes = this.lakes; let h = this.on(t, U, V);
     if (t.up && t.lent !== this.tick && this.near) {                          // half way over to the coarser square, as VERT in shaders/globe-surface.js has it (`turning`)
       const E = this.eye, r = 1 + h * RELIEF * M, n = this.near[t.level - 1] * this.tight, k = Math.max(clamp((Math.hypot(x * r - E.x, y * r - E.y, z * r - E.z) / n - this.from) / (.985 - this.from), 0, 1), 1 - t.born * t.born * (3 - 2 * t.born));
       if (k > 0) h += (this.on(t.up, (U + (t.i & 1) * N) / 2, (V + (t.j & 1) * N) / 2) - h) * k;
     }
-    for (const i of t.lakes) if (R && shoreOf(R.lakes, i, x, y, z, t.scale) < 0 && R.lakes[i + 4] > h) return R.lakes[i + 4]; return Math.max(0, h);
+    for (const i of t.lakes) if (lakes && shoreOf(lakes, i, x, y, z, t.scale) < 0 && lakes[i + 4] > h) return lakes[i + 4]; return Math.max(0, h);
   }
   dispose() { this.gone = true; this.off(); for (const w of this.wanted.values()) this.source.forget(w.p); for (const t of [this.pos, this.att, this.river, this.table]) t.dispose(); this.map.clear(); }
 }

@@ -258,7 +258,7 @@ export function create(ctx) {
   const at4 = [0, 0, 0, 0];
 
   // ---- layer ----------------------------------------------------------------------------------------------------------------
-  function gone() { crowd?.dispose(); crowd = null; folk = []; seats = []; epoch = -1; uid = -1; tags.forEach(hide); ctx.crew = null; site = null; }
+  function gone() { crowd?.dispose(); crowd = null; folk = []; seats = []; epoch = -1; uid = -1; tags.forEach(hide); ctx.crew = null; site = plan = frameRef = null; mills = []; homes = []; fields = []; walls = []; }          // all of it: a yard knows its land, and that is 32 MB
   /** The land here is another now. Whoever stands or walks where it is still dry and free stays there and goes on from it; the others fade away and come again where they would be. */
   function stay(p, W) {
     const by = W.shift, q = p.path?.[p.leg], deck = q && (p.from[2] !== null || q[2] !== null); v.set(p.x, p.y, p.z).applyMatrix4(by); const y = v.y; p.x = v.x; p.z = v.z; p.yaw += Math.atan2(-by.elements[2], by.elements[0]);

@@ -32,23 +32,22 @@ function noiseVolume() {
     s = (s + 0x6d2b79f5) | 0;
     g[i * 3] = r * Math.cos(a); g[i * 3 + 1] = r * Math.sin(a); g[i * 3 + 2] = z;
   }
-  const v = new Float32Array(n * n * n), at = [0, 1, 2, 3].map(i => (i + .5) / S), fade = at.map(t => t * t * t * (t * (t * 6 - 15) + 10));
-  for (let z = 0, o = 0; z < n; z++) for (let y = 0; y < n; y++) for (let x = 0; x < n; x++, o++) {
-    const X = x >> 2, Y = y >> 2, Z = z >> 2, fx = at[x & 3], fy = at[y & 3], fz = at[z & 3], u = fade[x & 3], w = fade[y & 3], t = fade[z & 3];
-    let sum = 0;
+  // for each of the 64 places in a cell and each of its 8 corners: the way there, and what that corner counts
+  const v = new Float32Array(n * n * n), W = new Float64Array(S * S * S * 32), to = Int32Array.from({ length: S * S * S }, (_, p) => ((p >> 4) * n + (p >> 2 & 3)) * n + (p & 3)), at = [0, 1, 2, 3].map(i => (i + .5) / S), fade = at.map(t => t * t * t * (t * (t * 6 - 15) + 10));
+  for (let p = 0, o = 0; p < S * S * S; p++) for (let c = 0; c < 8; c++, o += 4) { const x = p & 3, y = p >> 2 & 3, z = p >> 4, i = c & 1, j = c >> 1 & 1, k = c >> 2; W[o] = at[x] - i; W[o + 1] = at[y] - j; W[o + 2] = at[z] - k; W[o + 3] = (i ? fade[x] : 1 - fade[x]) * (j ? fade[y] : 1 - fade[y]) * (k ? fade[z] : 1 - fade[z]); }
+  for (let Z = 0; Z < L; Z++) for (let Y = 0; Y < L; Y++) for (let X = 0; X < L; X++) {
+    const first = (Z * n + Y) * n * S + X * S;
     for (let c = 0; c < 8; c++) {
-      const i = c & 1, j = c >> 1 & 1, k = c >> 2, q = (((Z + k) & 15) * 256 + ((Y + j) & 15) * 16 + ((X + i) & 15)) * 3;
-      sum += (g[q] * (fx - i) + g[q + 1] * (fy - j) + g[q + 2] * (fz - k)) * (i ? u : 1 - u) * (j ? w : 1 - w) * (k ? t : 1 - t);
+      const q = (((Z + (c >> 2)) & 15) * 256 + ((Y + (c >> 1 & 1)) & 15) * 16 + ((X + (c & 1)) & 15)) * 3, a = g[q], b = g[q + 1], d = g[q + 2];
+      for (let p = 0, o = c * 4; p < 64; p++, o += 32) v[first + to[p]] += (a * W[o] + b * W[o + 1] + d * W[o + 2]) * W[o + 3];
     }
-    v[o] = sum;
   }
-  const m = n - 1, b = x => Math.max(0, Math.min(255, Math.round(x * 255)));
-  for (let z = 0, o = 0; z < n; z++) for (let y = 0; y < n; y++) for (let x = 0; x < n; x++, o += 4) {
-    const i = (a, b2, c) => v[(c & m) * n * n + (b2 & m) * n + (a & m)];
-    out[o] = b(.5 + (i(x + 1, y, z) - i(x - 1, y, z)) * .5 * S / 4);        // gradient per lattice step, /4
-    out[o + 1] = b(.5 + (i(x, y + 1, z) - i(x, y - 1, z)) * .5 * S / 4);
-    out[o + 2] = b(.5 + (i(x, y, z + 1) - i(x, y, z - 1)) * .5 * S / 4);
-    out[o + 3] = b(.5 + v[o >> 2] * .62);
+  const m = n - 1, b = x => x <= 0 ? 0 : x >= 1 ? 255 : x * 255 + .5 | 0;
+  for (let z = 0, o = 0; z < n; z++) for (let y = 0; y < n; y++) for (let x = 0, r = (z * n + y) * n, y1 = (z * n + (y + 1 & m)) * n, y0 = (z * n + (y - 1 & m)) * n, z1 = ((z + 1 & m) * n + y) * n, z0 = ((z - 1 & m) * n + y) * n; x < n; x++, o += 4) {
+    out[o] = b(.5 + (v[r + (x + 1 & m)] - v[r + (x - 1 & m)]) * .5 * S / 4);        // gradient per lattice step, /4
+    out[o + 1] = b(.5 + (v[y1 + x] - v[y0 + x]) * .5 * S / 4);
+    out[o + 2] = b(.5 + (v[z1 + x] - v[z0 + x]) * .5 * S / 4);
+    out[o + 3] = b(.5 + v[r + x] * .62);
   }
   const t = new THREE.Data3DTexture(out, n, n, n);
   t.format = THREE.RGBAFormat; t.type = THREE.UnsignedByteType;
@@ -88,12 +87,12 @@ export const snowLog = data => { const [s, o] = remap(data, 'snow'); return b =>
 /** The share itself, 0..1. */
 export const snowOf = data => { const f = snowLog(data); return b => { const x = Math.min(1, Math.max(0, (f(b) - .10) / .22)); return x * x * (3 - 2 * x); }; };
 
+/** The air of a planet, for `uAir`: how thick, how it bends light, its sun and how harsh that is. Denser air scatters more and thicker; a dim or harsh sun tints it. */
+export const airOf = data => { const c = data.manifest.causes || {}, air = c.air ?? 1.2, sun = c.sun ?? 1, uv = c.uv ?? .1; return new THREE.Vector4(Math.min(1.7, .35 + .55 * air), Math.max(.55, Math.min(1.8, 1.25 - (air - 1.2) * .22)), sun, uv); };
 /** Things drawn by one module and read by another. Whoever asks first makes it. */
 export function shared(ctx) {
   if (ctx.app.cloth) return ctx.app.cloth;
   const c = ctx.data.manifest.causes || {}, day = Math.min(1.6, Math.max(.35, 24 / (c.day_hours || 24)));
-  // denser air scatters more and thicker; a dim or harsh sun tints it
-  const air = c.air ?? 1.2, sun = c.sun ?? 1, uv = c.uv ?? .1;
   const m = ['snow', 'people', 'power', 'flowgoods'].map(n => remap(ctx.data, n));
   const u = {
     uMapS: { value: new THREE.Vector4(...m.map(x => x[0])) }, uMapO: { value: new THREE.Vector4(...m.map(x => x[1])) },
@@ -102,7 +101,7 @@ export function shared(ctx) {
     uCloudLat: { value: 0 },
     uTown: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) }, uTownR: { value: Array.from({ length: 8 }, () => new THREE.Vector2(1, 0)) }, uTowns: { value: 0 }, uNightGlow: { value: 1.25 },          // the light the towns near by give at night (layers/globe.js, lamps)
     uSunDir: { value: ctx.view.sun },
-    uAir: { value: new THREE.Vector4(Math.min(1.7, .35 + .55 * air), Math.max(.55, Math.min(1.8, 1.25 - (air - 1.2) * .22)), sun, uv) }
+    uAir: { value: airOf(ctx.data) }
   };
   return ctx.app.cloth = { uniforms: u, folkColor, folkCss };
 }

@@ -10,13 +10,23 @@ const TILE = [96, 128], PAD = 6;
 /** From each height: [lowest, highest point on the picture, half the width of the bottom of the triangle, how high its tip is (below 0: it stands on its tip)], heights in the shape's own metres, the triangle in
  *  shares of the box; it holds the tree seen from this height and from the next. Broad trees in leaf and bare ones share theirs. wide: half the width of the box. */
 export function outlines(points) {
-  const rows = [], wide = Math.max(...points.map(p => Math.hypot(p[0], p[2]))) * 1.01, seen = [];
+  let wide = 0; for (const p of points) wide = Math.max(wide, Math.hypot(p[0], p[2])); wide *= 1.01;
+  // Only points with nothing above them that is farther out can touch a side of the triangle, and of some hundred thousand they are a few dozen. edge[r]: those of a height, from the top and from the bottom, as x, y, x, y ...
+  const rows = [], n = points.length * TURNS, X = new Float64Array(n), Y = new Float64Array(n), edge = [];
   for (let r = 0; r < RISES; r++) {
-    const e = r / (RISES - 1) * Math.PI / 2, c = Math.cos(e), s = Math.sin(e), at = []; for (let k = 0; k < TURNS; k++) { const a = k / TURNS * 2 * Math.PI, hx = Math.sin(a), hz = Math.cos(a); for (const [x, y, z] of points) at.push([(x * hz - z * hx) / wide, y * c - (x * hx + z * hz) * s]); }
-    let lo = 1e9, hi = -1e9; for (const [, y] of at) { lo = Math.min(lo, y); hi = Math.max(hi, y); } const h = hi - lo; seen.push(at.map(([x, y]) => [Math.abs(x) + .02, (y - lo) / h])); rows.push([lo, hi, 0, 0]);
+    const e = r / (RISES - 1) * Math.PI / 2, c = Math.cos(e), s = Math.sin(e); let lo = 1e9, hi = -1e9, o = 0;
+    for (let k = 0; k < TURNS; k++) { const a = k / TURNS * 2 * Math.PI, hx = Math.sin(a), hz = Math.cos(a); for (const [x, y, z] of points) { X[o] = Math.abs((x * hz - z * hx) / wide) + .02; const v = Y[o++] = y * c - (x * hx + z * hz) * s; if (v < lo) lo = v; if (v > hi) hi = v; } }
+    const h = hi - lo; for (let i = 0; i < n; i++) Y[i] = (Y[i] - lo) / h; edge.push([rim(X, Y, false), rim(X, Y, true)]); rows.push([lo, hi, 0, 0]);
   }
-  rows.forEach((row, r) => { const at = seen[r].concat(seen[Math.min(RISES - 1, r + 1)]); let best = 1e9; for (const turn of [false, true]) for (let tip = 1.04; tip < 4; tip += .04) { let w = 0; for (const [x, y] of at) { const u = turn ? 1 - y : y; w = Math.max(w, x * (tip + .02) / (tip - u)); } if (w * tip < best) { best = w * tip; row[2] = w; row[3] = turn ? -tip : tip; } } });
+  rows.forEach((row, r) => { let best = 1e9; for (const turn of [false, true]) { const near = [edge[r][+turn], edge[Math.min(RISES - 1, r + 1)][+turn]]; for (let tip = 1.04; tip < 4; tip += .04) { let w = 0; for (const at of near) for (let i = 0; i < at.length; i += 2) w = Math.max(w, at[i] * (tip + .02) / (tip - at[i + 1])); if (w * tip < best) { best = w * tip; row[2] = w; row[3] = turn ? -tip : tip; } } } });
   return { rows, wide };
+}
+/** The points that no other one hides: none is both as far out and as high (turn: as low, and heights are counted from the top). */
+function rim(X, Y, turn) {
+  const B = 1024, far = new Float64Array(B + 2).fill(-1), n = X.length, up = turn ? i => 1 - Y[i] : i => Y[i]; for (let i = 0; i < n; i++) { const b = Math.floor(up(i) * B); if (X[i] > far[b]) far[b] = X[i]; }
+  for (let b = B; b >= 0; b--) far[b] = Math.max(far[b], far[b + 1]);
+  const keep = []; for (let i = 0; i < n; i++) if (X[i] >= far[Math.floor(up(i) * B) + 1]) keep.push(i);          // what is lower than a whole step and nearer in is out at once
+  keep.sort((a, b) => up(b) - up(a) || X[b] - X[a]); const out = []; let most = -1; for (const i of keep) if (X[i] > most) { most = X[i]; out.push(X[i], up(i)); } return out;
 }
 const corners = (...shapes) => { const out = new Map(); for (const g of shapes) { const p = g.attributes.position.array; for (let i = 0; i < p.length; i += 3) { const q = [p[i], Math.max(0, p[i + 1]), p[i + 2]]; out.set(q.map(v => v.toFixed(2)).join(), q); } } return [...out.values()]; };
 

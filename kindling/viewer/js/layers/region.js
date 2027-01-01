@@ -146,12 +146,12 @@ export function create(ctx) {
 
   // ---- plans ---------------------------------------------------------------------------------------------------------------
   // A plan takes a megabyte. Those not on screen are kept for coming back, a few of them: one more is made again in the worker within a second
-  let laid = 0; const SPARE = ctx.app.phone ? 16 : 120, plans = new Map();             // uid -> {seat, land: asked for in this land, wait: promise, plan: the finished one, kept until a newer is there}
+  let laid = 0; const SPARE = ctx.app.phone ? 16 : 120, plans = new Map();             // uid -> {seat, land: the number of the land it was asked for in (`source.shown`; whoever keeps a land itself keeps 32 MB of it alive), wait: promise, plan: the finished one, kept until a newer is there}
   /** The plan of a town, or null while it is on its way. Asks again when the land changed; until the answer comes the old one stands. */
   function plan(uid, urgency) {
     let p = plans.get(uid); if (!p) plans.set(uid, p = { seat: places.get(uid), land: null, wait: null, plan: null });
     p.used = tick; if (p.seat === undefined || !source.now) return null;
-    if (p.land !== source.now) { const land = p.land = source.now, wait = p.wait = source.town(p.seat, uid, urgency); wait.then(r => { if (p.wait !== wait) return; p.wait = null; if (r && r !== p.plan) { ready(r, uid, land.seat(p.seat)); p.plan = r; } else if (!r) p.plan = null; }); } else if (p.wait) source.town(p.seat, uid, urgency);
+    if (p.land !== source.shown) { const at = source.now.seat(p.seat), wait = p.wait = source.town(p.seat, uid, urgency); p.land = source.shown; wait.then(r => { if (p.wait !== wait) return; p.wait = null; if (r && r !== p.plan) { ready(r, uid, at); p.plan = r; } else if (!r) p.plan = null; }); } else if (p.wait) source.town(p.seat, uid, urgency);
     return p.plan;
   }
   /** What stands where in a town. Only made for one so near that its trees or grass are asked for: it is as large as all the rest of the plan. */
@@ -189,7 +189,7 @@ export function create(ctx) {
   /** Does anybody live in this cell now? */
   function settled(cell) { const t = view.a.sites; for (let r = 0; r < t.n; r++) if (t.rows[r * t.stride + S.cell] === cell) return true; return false; }
   /** Where a town really stands: up to 8 km from the middle of its cell. How near it is must be measured to there, or whole towns lose their houses. */
-  const homesAt = new Map(), standsAt = (uid, cell) => { let h = homesAt.get(uid); if (!h || h.land !== source.now) { const at = source.now?.seat(places.get(uid))?.dir, o = cell * 3; homesAt.set(uid, h = { land: source.now, x: at ? at[0] : grid.xyz[o], y: at ? at[1] : grid.xyz[o + 1], z: at ? at[2] : grid.xyz[o + 2] }); } return h; };
+  const homesAt = new Map(), standsAt = (uid, cell) => { let h = homesAt.get(uid); if (!h || h.land !== source.shown) { const at = source.now?.seat(places.get(uid))?.dir, o = cell * 3; homesAt.set(uid, h = { land: source.shown, x: at ? at[0] : grid.xyz[o], y: at ? at[1] : grid.xyz[o + 1], z: at ? at[2] : grid.xyz[o + 2] }); } return h; };
   function choose(dist) {
     candN = 0;
     const reachKm = Math.min(Math.sqrt(2 * RADIUS_KM * (view.height_km + 1.5)) + 6, dist * 1.6 + 12), reach = Math.cos(Math.min(1.2, reachKm / RADIUS_KM)), f = rig.focus;
@@ -331,6 +331,8 @@ export function create(ctx) {
     const { right: a, up: b, back: c } = rig, d = -(X * c.x + Y * c.y + Z * c.z), w = Math.max(d, 0); room += w * .06; return d > -room && Math.abs(X * a.x + Y * a.y + Z * a.z) < w * cone.tx + room && Math.abs(X * b.x + Y * b.y + Z * b.z) < w * cone.ty + room;
   }
   function drop(s) { if (s.wait) source.forget(s.wait); s.mesh?.forEach(m => { woodCloth.remove(m); m.geometry.dispose(); }); if (s.card) { cards.remove(s.card); s.card.geometry.dispose(); } s.mesh = s.buf = s.card = null; squares.delete(s.key); }
+  /** Squares of trees that are not in the picture go, the oldest first, until so many are left: each is a quarter of a megabyte, and those that were here lately come back at once. */
+  const MANY = ctx.app.phone ? [110, 80, 40] : [160, 120, 80], shed = (most, seen) => { for (const s of [...squares.values()].sort((a, b) => a.seen - b.seen)) { if (squares.size <= most) break; if (s.seen !== seen) drop(s); } };
   const keyOf = (f, i, j) => (f * SQ + j) * SQ + i;
   /** Which squares of trees are in the picture; asks for those that are not here yet. */
   function look(dist) {
@@ -343,10 +345,10 @@ export function create(ctx) {
     }
     L.sort((a, b) => a.away - b.away);
     for (const s of L) {
-      const near = s.away < NEAR2; if (s.land !== source.now || near && !s.asked) { if (s.wait) source.forget(s.wait); s.land = source.now; s.asked ||= near; const w = s.wait = source.trees(s.f, 9, s.i, s.j, 12 + s.away / 400, s.asked); w.then(t => { if (s.wait !== w) return; s.wait = null; if (!t) s.land = null; else if (t !== s.t) { s.t = t; s.tv++; } }); }          // the younger ones too, once it has been near
+      const near = s.away < NEAR2; if (s.land !== source.shown || near && !s.asked) { if (s.wait) source.forget(s.wait); s.land = source.shown; s.asked ||= near; const w = s.wait = source.trees(s.f, 9, s.i, s.j, 12 + s.away / 400, s.asked); w.then(t => { if (s.wait !== w) return; s.wait = null; if (!t) s.land = null; else if (t !== s.t) { s.t = t; s.tv++; } }); }          // the younger ones too, once it has been near
       if (s.wait || !s.t) wood.missing++;
     }
-    if (squares.size > 160) for (const s of [...squares.values()]) if (s.seen !== seen) { drop(s); if (squares.size < 120) break; }
+    if (squares.size > MANY[0]) shed(MANY[1], seen);
     for (const s of squares.values()) if (s.seen !== seen && s.wait) drop(s);
     stats.squares = L.length;
   }
@@ -429,7 +431,7 @@ export function create(ctx) {
   const tidy = () => { wood.job = null; wood.key = ''; treesOn = false; woodCloth.visible = cards.visible = false; wood.missing = wood.stale = 0; wood.list.length = 0; for (const k of treeKinds) for (const m of k) m.visible = false; };
   function woods(dist) {
     // the first: where a crown has become the plainer one
-    U.uThin.value.set(T.full, 0, T.stand * .8, T.stand * 1.2); if (!(dist * 1000 < G.WOOD_FAR * 1.1 && source.now)) { if (treesOn || wood.list.length) tidy(); return; }
+    U.uThin.value.set(T.full, 0, T.stand * .8, T.stand * 1.2); if (!(dist * 1000 < G.WOOD_FAR * 1.1 && source.now)) { if (treesOn || wood.list.length) { tidy(); shed(MANY[2], -1); } return; }
     cone.ty = Math.tan(rig.fov * Math.PI / 360) * (1.02 + 2 * Math.max(Math.abs(rig.shift.y) / view.h, Math.abs(rig.shift.x) / view.w)); cone.tx = cone.ty * view.w / view.h; const moved = span3(E.x - wood.eye.x, E.y - wood.eye.y, E.z - wood.eye.z) / M, now = shot();
     if (tick % 5 === 0 || now || !wood.list.length || moved > dist * 200) look(dist);
     if (tick % 20 === 0 || !clearKey || now) { clearKey = `${ctx.roads?.version}`; for (const s of slots) if (s.uid >= 0 && s.near < 14) { s.sign = `${Array.from(s.held, x => Math.ceil(x)).join()}:${Math.ceil(s.counts[0])}:${Math.round(s.radius / 6)}`; clearKey += `|${s.uid}:${s.plan?.no}:${s.sign}`; } }
@@ -463,7 +465,7 @@ export function create(ctx) {
   // ---- grass and stones by the wayside, within some 100 m ----------------------------------------------------------------------------------------
   const wild = { at: new THREE.Vector3(9, 9, 9), job: null, n: [0, 0], land: null, key: '' }, wildKinds = ['tuft', 'rock'].map(name => { const own = { uAt: { value: new THREE.Vector3() }, uWild: { value: 1 }, uWildAt: { value: new THREE.Vector4() }, uTall: { value: .8 } }; return { own, mesh: make(shape(name), G.TREE_VERT, G.TREE_FRAG, 3, { side: THREE.DoubleSide }, own), buf: null, next: null }; });
   function* sow() {
-    const c = rig.focus.clone(), land = source.now, n = [0, 0], W = { kind: '', bank: 0, half: 0, level: 0, reach: -1, u: 0, dir: new Float64Array(3), height: 0 }, road = []; let work = 0;
+    const c = rig.focus.clone(), land = source.now, its = source.shown, n = [0, 0], W = { kind: '', bank: 0, half: 0, level: 0, reach: -1, u: 0, dir: new Float64Array(3), height: 0 }, road = []; let work = 0;
     // the stretches of road round here: nothing grows on them, nor on the ramps of bridges
     { const near = new Set(), used = new Map(); for (const [x, y, z] of [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) { const q = faceCoords(c.x + x * 170 * M, c.y + y * 170 * M, c.z + z * 170 * M); near.add(keyOf(q.f, clamp(Math.floor((q.a + 1) / 2 * SQ), 0, SQ - 1), clamp(Math.floor((q.b + 1) / 2 * SQ), 0, SQ - 1))); }
       ctx.roads?.each(r => used.set(r.way, ctx.roads.half(r.use)));
@@ -475,11 +477,11 @@ export function create(ctx) {
       for (const q of slots) if (q.uid >= 0 && q.plan) { const dx = (O[0] - q.dir.x) / M, dy = (O[1] - q.dir.y) / M, dz = (O[2] - q.dir.z) / M, a = dx * q.X.x + dy * q.X.y + dz * q.X.z, b = dx * q.Z.x + dy * q.Z.y + dz * q.Z.z; if (a * a + b * b < q.plan.reach ** 2 && clearedOf(q.plan).at(a, b, q.held, 0, q.counts[0])) { off = true; break; } } if (off) continue;
       const A = wildKinds[k].next.array, o = n[k]++ * 8; A[o] = O[0] - c.x; A[o + 1] = O[1] - c.y; A[o + 2] = O[2] - c.z; A[o + 3] = W.height; A[o + 4] = seedOf(I, J, 31); A[o + 5] = seedOf(I, J, 41); A[o + 6] = 0;
     }
-    wildKinds.forEach((k, i) => { k.mesh.geometry.dispose(); k.buf = k.next; bindTrees(k.mesh.geometry, k.buf, 0); k.mesh.geometry.instanceCount = n[i]; }); wild.at.copy(c); wild.n = n; wild.land = land;
+    wildKinds.forEach((k, i) => { k.mesh.geometry.dispose(); k.buf = k.next; bindTrees(k.mesh.geometry, k.buf, 0); k.mesh.geometry.instanceCount = n[i]; }); wild.at.copy(c); wild.n = n; wild.land = its;
   }
   function meadow(dist) {
     if (dist >= .42 || !source.now) { for (const k of wildKinds) k.mesh.visible = false; wild.job = null; return; } const moved = wild.at.distanceTo(rig.focus) / M;
-    if (!wild.job && !laneOf.job && (moved > 16 || wild.land !== source.now || wild.key !== clearKey)) { wild.key = clearKey; wild.job = sow(); }
+    if (!wild.job && !laneOf.job && (moved > 16 || wild.land !== source.shown || wild.key !== clearKey)) { wild.key = clearKey; wild.job = sow(); }
     if (wild.job) { const until = performance.now() + (shot() ? 1e9 : 1.4); do if (wild.job.next().done) { wild.job = null; break; } while (performance.now() < until); }
     wildKinds.forEach((k, i) => { k.mesh.visible = wild.n[i] > 0 && wild.land !== null; const a = wild.at; k.own.uAt.value.set(a.x - E.x, a.y - E.y, a.z - E.z); k.own.uWildAt.value.set(rig.focus.x * rig.ground - E.x, rig.focus.y * rig.ground - E.y, rig.focus.z * rig.ground - E.z, WILD * M); });
   }
@@ -495,8 +497,8 @@ export function create(ctx) {
   }
   function bridges(dist) {
     const all = ctx.roads?.crossings, near = SPAN * 1.3; if (!all || dist * 1000 > near) { for (const b of spans.values()) b.mesh.visible = false; return; }
-    if (spansAt !== ctx.roads.version || spansLand !== source.now || tick % 15 === 0) {
-      spansAt = ctx.roads.version; if (spansLand !== source.now) { spansLand = source.now; for (const b of spans.values()) b.old = true; } let built = 0; const list = []; for (const [id, c] of all) { if (c.sea) landings(id, c, list); else list.push([id, c]); } const there = new Set(list.map(e => e[0]));
+    if (spansAt !== ctx.roads.version || spansLand !== source.shown || tick % 15 === 0) {
+      spansAt = ctx.roads.version; if (spansLand !== source.shown) { spansLand = source.shown; for (const b of spans.values()) b.old = true; } let built = 0; const list = []; for (const [id, c] of all) { if (c.sea) landings(id, c, list); else list.push([id, c]); } const there = new Set(list.map(e => e[0]));
       for (const [id, c] of list) { const [x, y, z] = c.place, away = span3(x - E.x, y - E.y, z - E.z) / M; let b = spans.get(id); if (away > near * 1.2 || b && !b.old && b.version === c.deck + c.length && Math.abs((ctx.roads.half?.(c.use ?? .5) ?? 2) - b.half) < .12 || !shot() && built) { if (b) b.c.of = c.of; continue; } built++; if (b) { group.remove(b.mesh); b.mesh.geometry.dispose(); b.mesh.material.dispose(); }
         const Y = new THREE.Vector3(x, y, z), X = new THREE.Vector3(...c.dir); X.addScaledVector(Y, -X.dot(Y)).normalize(); const Z = new THREE.Vector3().crossVectors(X, Y), ways = [], g = (ctx.roads.each(r => { if (r.way.crossings.some(q => q.id === id)) ways.push(r.way); }), span(spec(c, X, Y, Z, source.now, ways, ctx.roads.half?.(c.use ?? .5) ?? 2))), own = { uAt: { value: new THREE.Vector3() }, uX: { value: X }, uY: { value: Y }, uZ: { value: Z }, uDye: { value: new THREE.Vector3(.7, .4, .28) }, uKind: { value: new THREE.Vector4(seedOf(c.reach ?? 1, (c.u ?? 0) * 1e4), .5, 0, 10) } };
         const mesh = new THREE.Mesh(g, bridgeKind(own)); mesh.frustumCulled = false; mesh.renderOrder = 3; mesh.visible = false; group.add(mesh); if (masked !== null && masked !== 'bridge') mesh.layers.disableAll(); spans.set(id, { id, c, mesh, own, up: c.level, version: c.deck + c.length, cell: grid.locate(x, y, z), old: false, half: ctx.roads.half?.(c.use ?? .5) ?? 2 });
@@ -511,7 +513,7 @@ export function create(ctx) {
     stats, kindOf, source,
     town: uid => { const s = byUid.get(uid); return s?.plan && s.radius > 0 ? s : null; },
     /** Is the town laid out for the land as it lies now? Until then it stands as it stood before. */
-    settled: uid => { const p = plans.get(uid); return !p || !p.wait && p.land === source.now; },
+    settled: uid => { const p = plans.get(uid); return !p || !p.wait && p.land === source.shown; },
     place(uid, x, z, out) { const p = plans.get(uid)?.plan; if (!p) return null; return out.copy(p.at.dir).addScaledVector(p.at.X, x * M).addScaledVector(p.at.Z, z * M).normalize(); },
     yard(uid, design, copy = 0) { const p = plan(uid, 2); if (!p) return null; const k = kindOf(data.designById.get(design)), own = p.works[WORK[k] + 2] || [], w = own.length ? own : p.works[5] || [], y = w[copy % Math.max(1, w.length)]; return y ? { x: y.x, z: y.z, up: y.up, yaw: y.yaw, kind: k, r: y.r ?? 8 } : null; }
   };

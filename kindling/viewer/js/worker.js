@@ -26,7 +26,7 @@ export async function inflate(stream, enough = null) {
   }
   const buf = new Uint8Array(size);
   let o = 0;
-  for (const p of parts) { buf.set(p, o); o += p.length; }
+  for (const p of parts) { buf.set(p, o); o += p.length; if (p.byteLength === p.buffer.byteLength) p.buffer.transfer?.(0); }          // cleared away at once: a worker at rest keeps such litter for ever
   return buf;
 }
 

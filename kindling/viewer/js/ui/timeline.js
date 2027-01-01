@@ -237,7 +237,7 @@ export function create(ctx) {
     bus.on('server', m => { if (m.status) { running = !m.status.paused; busy = m.status.busy; chip(); } })];
   let late = false, tick = 0, a = '', b = '', c0 = '', headX = -1;
   const ro = new ResizeObserver(measure); ro.observe(dock); ro.observe(weave);
-  document.fonts?.ready.then(() => { tapeT = -1; measure(); });
+  document.fonts?.load('500 13px "Alegreya Sans"', '0').catch(() => 0).then(() => { tapeT = -1; measure(); });          // asked for by name: `ready` may say so before anybody has asked, and the years stayed in another letter
   state(); sync(); redo(); measure(); chip();
   for (const extra of ['view', 'help', 'marks', 'follow', 'debug']) import(`./${extra}.js`).then(m => { const p = m.create(ctx); if (p?.update) extras.push(p); sync(); }).catch(e => console.error(`ui/${extra}.js`, e));
   const extras = [];

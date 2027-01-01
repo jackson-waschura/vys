@@ -12,7 +12,7 @@ const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), smooth = (a, b, x) => { 
 const BIG = 1 << 21, STAYS = 5, GONE = 12;            // years after a load when what it trod begins to grow over, and when that is gone
 /** Tonnes a week that make an ordinary road: about the middle one of all loads between two towns in every recording there is. The same for all planets and all
  *  years: measured against the busiest trade of a history, the roads of a past year changed whenever the history went on to a busier one. */
-const LOAD = .006;
+const LOAD = .006, MOST = 350000;                       // MOST: points of roads to keep, some 90 bytes each
 const TREAD = 1.5, FLOW = 1.5;                          // years of loads that make a road; years over which what goes on it is taken together
 
 /** What went from town to town in the recorded moments, and what that makes of the roads. Moments not read yet count as the nearest one
@@ -124,6 +124,9 @@ export class Ways {
   /** Which pieces are part of a road now. Ways share them, and each is there once. */
   sort() {
     this.stirred = false; this.round = (this.round || 0) + 1; let fresh = 0, n = 0;
+    // the lines of roads that are not there at this moment are kept for going back and forth in time, up to some 32 MB; the longest unseen go first, and are asked for again like new ones
+    let points = 0; for (const p of this.list) p.seen = this.round; for (const p of this.byNumber) if (p.way) points += p.way.n;
+    if (points > MOST) for (const p of this.byNumber.filter(p => p.way && p.seen !== this.round).sort((p, q) => (p.seen || 0) - (q.seen || 0))) { points -= p.way.n; p.way = p.line = p.seas = null; p.land = -1; p.alive = 0; if (points < MOST * .8) break; }
     for (const p of this.list) {
       const W = p.way; if (!W) continue; p.go = p.from === p.a ? p.there : p.here; p.back = p.from === p.a ? p.here : p.there;
       for (let i = 0; i < W.pieces.length; i++) {
@@ -140,15 +143,17 @@ export class Ways {
   ask(look) {
     const L = this.source.now; if (!L) return; this.missing = 0; const want = this.wanted ||= []; want.length = 0;
     for (const p of this.list) {
-      if (p.land === this.land) continue; const A = this.seat.get(p.a), B = this.seat.get(p.b), a = A === undefined ? null : L.seat(A), b = B === undefined ? null : L.seat(B); if (!a || !b || a.drowned || b.drowned) { this.none(p); continue; }
-      const x = (a.dir[0] + b.dir[0]) / 2, y = (a.dir[1] + b.dir[1]) / 2, z = (a.dir[2] + b.dir[2]) / 2, half = Math.sqrt((a.dir[0] - x) ** 2 + (a.dir[1] - y) ** 2 + (a.dir[2] - z) ** 2), d = Math.max(0, Math.sqrt((x - look.x) ** 2 + (y - look.y) ** 2 + (z - look.z) ** 2) - half) / look.dist;
+      if (p.land === this.land) continue;
+      if (p.of !== this.land || p.seats !== this.seat) { p.of = -1; p.seats = this.seat; const A = this.seat.get(p.a), B = this.seat.get(p.b), a = A === undefined ? null : L.seat(A), b = B === undefined ? null : L.seat(B); if (!a || !b || a.drowned || b.drowned) { this.none(p); continue; }
+        const x = p.x = (a.dir[0] + b.dir[0]) / 2, y = p.y = (a.dir[1] + b.dir[1]) / 2, z = p.z = (a.dir[2] + b.dir[2]) / 2; p.half = Math.sqrt((a.dir[0] - x) ** 2 + (a.dir[1] - y) ** 2 + (a.dir[2] - z) ** 2); p.of = this.land; }
+      const { x, y, z, half } = p, d = Math.max(0, Math.sqrt((x - look.x) ** 2 + (y - look.y) ** 2 + (z - look.z) ** 2) - half) / look.dist;
       if (d > 2.2 || x * look.eye.x + y * look.eye.y + z * look.eye.z < .97 - half) { if (!p.wait) continue; } else this.missing++;
       p.far = d / (1 + p.use); want.push(p);
     }
     want.sort((p, q) => p.far - q.far);
     for (const p of want) {
-      if (p.wait || this.asking >= 5) continue; this.asking++; const land = this.land, A = this.seat.get(p.a), B = this.seat.get(p.b);
-      const w = p.wait = this.source.way(A, B, 40 + Math.min(20, p.far * 10)); w.then(way => { this.asking--; if (p.wait !== w) return; p.wait = null; if (this.land !== land && this.source.now !== L) p.land = -1; else p.land = land; this.lay(p, way, A < B); this.stirred = true; });
+      if (p.wait || this.asking >= 5) continue; this.asking++; const land = this.land, its = this.source.shown, A = this.seat.get(p.a), B = this.seat.get(p.b);
+      const w = p.wait = this.source.way(A, B, 40 + Math.min(20, p.far * 10)); w.then(way => { this.asking--; if (p.wait !== w) return; p.wait = null; if (this.land !== land && this.source.shown !== its) p.land = -1; else p.land = land; this.lay(p, way, A < B); this.stirred = true; });
     }
   }
   none(p) { p.land = this.land; if (p.way) this.lay(p, null, true); }

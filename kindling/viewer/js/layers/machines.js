@@ -61,7 +61,7 @@ export function create(ctx) {
   const spare = () => Array.from({ length: ROWS }, (_, i) => ROWS - 1 - i);
   /** Finer or coarser, but nothing goes: what is modelled already stays as it is until its machine leaves. */
   function requality() { if (!yard) return; T = TIER[ctx.opts.quality]; yard.sharp(T.shadow); smoke(); }
-  function clear() { parts.forEach(p => p.dispose()); machines.forEach(m => { m.pit?.dispose(); if (ground) { ground.begin(m.row); ground.end(); } });          // the paint too, or it lies in the next town
+  function clear() { parts.forEach(p => p.dispose()); machines.forEach(m => { m.pit?.dispose(); m.pit = null; if (ground) { ground.begin(m.row); ground.end(); } });          // the paint too, or it lies in the next town
      parts = []; machines = []; free = spare(); puffs?.clear(); ground?.count(0); cut?.begin(); cut?.end(); W = ctx.workshop = site = null; group.visible = false; job++; busy = false; key = ''; uid = -1; veil = here = 0; landed = false; }
   function scrap() { clear(); cut?.dispose(); cut = null; inlets?.dispose(); inlets = null; puffs?.dispose(); ground?.dispose(); yard?.dispose(); yard = null; }
 
@@ -105,12 +105,12 @@ export function create(ctx) {
   // ---- setting up the yard -----------------------------------------------------------------------------------------------
   /** Make what stands here agree with row r of the recording: what is right stays, the rest comes and goes. */
   async function lay(r) {
-    const mine = ++job, id = view.a.sites.at(r, S.uid), hue = view.a.sites.at(r, S.folk), land = source.now, seat = seatOf(id), stop = () => mine !== job || !yard; busy = true;
+    const mine = ++job, id = view.a.sites.at(r, S.uid), hue = view.a.sites.at(r, S.folk), stop = () => mine !== job || !yard; let land = source.now, seat = seatOf(id); busy = true;
     // a yard takes as long as ten pictures to set up, so it is spread over them; true when it is no longer wanted
     const rest = async () => { if (!still()) await new Promise(requestAnimationFrame); return stop(); };
     const now = slotKey(r); key = now + moved;
     if (uid !== id || !site || site.land !== land) {
-      let plan = null; if (source.town) { plan = await source.town(towns().get(id).n, id, 0); if (stop()) return; } else plan = ctx.region?.town(id)?.plan;
+      let plan = null; if (source.town) { land = null; /* or 32 MB of an old one would live until the answer comes */ plan = await source.town(towns().get(id).n, id, 0); if (stop()) return; land = source.now; seat = seatOf(id); } else plan = ctx.region?.town(id)?.plan;
       if (uid !== id) { const k = key; clear(); job = mine; busy = true; uid = id; key = k; }
       if (await rest()) return; const as = !!site && still_(seat, site.seat) && alike(plan, given);
       if (as && !shaken) { site.land = land; site.seat = seat; }         // the land changed somewhere else: here all is as it was, and nobody notices
@@ -195,7 +195,7 @@ export function create(ctx) {
   }
   /** Take away what has gone. */
   function sweep(all = false) {
-    for (let i = machines.length - 1; i >= 0; i--) { const m = machines[i]; if (!m.leaving || !all && m.come > 0) continue; machines.splice(i, 1); m.part.all.splice(m.part.all.indexOf(m), 1); refill(m.part); if (m.pit) { m.pit.dispose(); } ground.begin(m.row); ground.end(); free.push(m.row); smoke(); if (!m.part.all.length) { m.part.dispose(); parts.splice(parts.indexOf(m.part), 1); } W && (W.epoch = ++epoch); }
+    for (let i = machines.length - 1; i >= 0; i--) { const m = machines[i]; if (!m.leaving || !all && m.come > 0) continue; machines.splice(i, 1); m.part.all.splice(m.part.all.indexOf(m), 1); refill(m.part); if (m.pit) { m.pit.dispose(); m.pit = null; /* it knows the land */ } ground.begin(m.row); ground.end(); free.push(m.row); smoke(); if (!m.part.all.length) { m.part.dispose(); parts.splice(parts.indexOf(m.part), 1); } W && (W.epoch = ++epoch); }
   }
 
   // ---- working conditions ----------------------------------------------------------------------------------------------

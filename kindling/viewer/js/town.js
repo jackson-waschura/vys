@@ -103,6 +103,7 @@ class Heap {                                         // least first
 /** Every road that can ever run by a town's place, whoever trades with whom: those from it to the cells around, and those past it from one
  *  of them to another. So a plan need not know which towns there are. roads: land/roads.js. -> [{way, by}], by: does it only pass? */
 export function* roadsBy(roads, number) {
+  roads.trim();
   const { S, land } = roads, c = floor(number / 3), hub = roads.hub(c), me = S + number, out = [], legs = [], A = roads.spotOf(me), far = n => { const p = roads.node(n); return hypot(p.x - A.x, p.y - A.y, p.z - A.z) * R_M; };
   const line = p => p && (p[0] === me ? p : [...p].reverse()), lay = (p, by) => { roads.nodes.clear(); roads.links.clear(); const near = p.map(n => far(n) < 2500), a = near.indexOf(true), b = near.lastIndexOf(true); if (a < 0) return; const q = p.slice(max(0, a - 2), b + 3), way = q.length > 1 && roads.lay(q, number, number); if (way) out.push({ way, by }); };
   if (me !== hub) { const l = line(roads.leg(me, hub).path); yield; if (l) lay(l, false); yield; }          // a second town in a cell has its road from the first

@@ -20,7 +20,11 @@ export class Work {
   /** A book of roads (book.js) has come: bytes. */
   book(q) { this.pages = new Book(q.bytes); return this.look(); }
   look() { return this.pages && this.roads ? this.roads.consult(this.pages, this.name) : -1; }
-  adopt(q) { this.take(Land.from(this.gridOf(q.n), q.pack), q.version); }
+  adopt(q) {
+    this.take(Land.from(this.gridOf(q.n), q.pack), q.version); const old = this.held, was = this.before; this.held = q.pack; if (!old) return;
+    // 30 MB that nobody would clear away in a worker with nothing to do. Every array of it came with that land alone and none is given out, so it can go at once
+    setTimeout(() => { if (this.before === was) this.before = null; for (const b of buffers(old)) b.transfer?.(0); }, 4000);
+  }
   // null: of a land no longer here. The page has the newer one by now and asks again
   tile(q) { return this.has(q.version)?.tile(q.face, q.level, q.i, q.j, q.n) || null; }
   trees(q) { const L = this.has(q.version); return L ? trees(L, q.face, q.level, q.i, q.j, q.young) : null; }

@@ -80,6 +80,8 @@ export async function create(ctx) {
   };
   /** Points about 2 to 4 CSS pixels apart on a phone; farther apart on a big screen and where the ground is seen from the side, so that the number of squares stays the same. */
   function select(dt) {
+    // while the camera stands still and no square comes, everything found for the last picture holds: the same rows, the same stretches of river
+    let same = squares.steady && !ctx.app.opts.shot, k = 0; const say = x => { if (was[k] !== x) { was[k] = x; same = false; } k++; }; for (const a of [E, rig.right, rig.up, rig.back, view.focus]) { say(a.x); say(a.y); say(a.z); } say(rig.shift.x); say(rig.shift.y); say(rig.fov); say(rig.dist); say(view.w); say(view.h); say(tier.squares); if (same) { stats.waiting = squares.wanted.size; return; }
     eyeR = E.length(); reach = Math.acos(Math.min(1, 1 / eyeR)) + .002; frustum();
     const px = 2 * Math.tan(rig.fov * Math.PI / 360) / view.h, apart = Math.min(9, Math.max(2.6, 1.42 * Math.sqrt(view.w * view.h * 1.35 / (tier.squares * N * N)))) * (1 + 1.1 * (1 - rig.back.dot(E) / eyeR)); for (let l = 0; l <= DEEPEST; l++) near[l] = spacing(l) * M / (apart * px); near[DEEPEST] = 0;
     squares.choose(E, see, near, dt, !!ctx.app.opts.shot);
@@ -87,7 +89,7 @@ export async function create(ctx) {
     net.instanceCount = squares.count; run.instanceCount = squares.segs; if (drawn !== squares.segVersion) { drawn = squares.segVersion; seg.clearUpdateRanges(); seg.addUpdateRange(0, Math.max(1, squares.segs) * 2); seg.needsUpdate = true; }
     stats.patches = squares.count; stats.triangles = squares.count * N * N * 2; stats.rivers = squares.segs; stats.waiting = squares.wanted.size; stats.kept = squares.map.size;
   }
-  let drawn = -1; const ahead = Array.from({ length: 5 }, V3);
+  let drawn = -1; const was = new Float64Array(22).fill(NaN), ahead = Array.from({ length: 5 }, V3);
 
   // ---- which dye is on screen ---------------------------------------------------------------------------------------
   let mix = 0;
@@ -146,7 +148,7 @@ export async function create(ctx) {
     else w.w = ids[1] ? Math.min(1, w.w + step) : 0;
   }
 
-  const offs = [ctx.bus.on('quality', q => build(q)), ctx.bus.on('data', e => { if (e.name === 'sites') { dye?.anew(); finer?.anew(); squares.rerank(); } }), source.on(() => { dye?.anew(); finer?.anew(); })];
+  const offs = [ctx.bus.on('quality', q => build(q)), ctx.bus.on('data', e => { if (e.name === 'sites') { dye?.anew(); finer?.anew(); squares.rerank(); } }), source.on(() => { dye?.anew(); finer?.anew(); })]; source.opening.then(o => { if (o && !ctx.app.closed) { dye?.anew(); finer?.anew(); } });
   ctx.globe = { legend, folkColor: sh.folkColor, folkCss: sh.folkCss, stats, up: (x, y, z) => squares.up(x, y, z), get version() { return squares.version; }, squares,
     /** Time, in recording frames, that the dye on screen shows. */
     debugDye: () => pair[0]?.frame && pair[1]?.frame ? pair[0].frame.i + (pair[1].frame.i - pair[0].frame.i) * U.uDyeMix.value : null };
@@ -171,7 +173,7 @@ export async function create(ctx) {
   stats.terrainMs = performance.now() - began;
   return {
     update(view, dt) {
-      squares.take(ctx.app.opts.shot ? 64 : tier.take); squares.ease(ctx.app.opts.shot ? 9 : dt);
+      squares.take(ctx.app.opts.shot ? 64 : tier.take, ctx.app.opts.shot ? Infinity : 4); squares.ease(ctx.app.opts.shot ? 9 : dt);
       if (view.a && tex.ready) soak(dt);
       cover.update(!!ctx.app.opts.shot, ctx.app.frames); lamps(dt);
       if (source.high) U.uHigh.value.fromArray(source.high); overlay(dt);

@@ -1,6 +1,6 @@
 // Opens a folder made by tools/build_artifact.py the way a phone would inside claude.ai, and drives it with real touches.
 //
-//   node tools/phone_check.js <built folder> [--out dir] [--only same,opaque,broken,sim,loss,smooth] [--timeout S] [--slow KBPS]
+//   node tools/phone_check.js <built folder> [--out dir] [--only same,opaque,broken,sim,loss,smooth,memory] [--timeout S] [--slow KBPS]
 //        [--brake 4] [--draw 1] [--profile 1] [--tier 0..3]    for `smooth`: how many times slower the page's processor is made, whether to
 //                                               really draw, and whether to list which functions the late pictures spent their time in
 //
@@ -10,6 +10,8 @@
 //   sim      a new planet simulated in the page, a god act, going back, then the recording again
 //   loss     the graphics context is taken away
 //   compare  start, memory, a ladder of heights over one town and scrubs, always the same, to lay two builds beside each other
+//   memory   the same round over and over, [--laps 12] of some 40 seconds: to towns, down to the street, through all of time. What is still
+//            held after a clean-up must not go on growing once every cache is full. --plant 1 adds a leak, and then it has to fail
 //   smooth   journeys with a slowed processor, counting per picture: our own time, triangles, bytes sent to the graphics chip,
 //            shaders built, garbage collected. Unless --draw 1, drawing calls are counted but not carried out, so that the
 //            time is that of the scripts and not of drawing in software. What a real graphics chip needs is not measured.
@@ -94,6 +96,8 @@ function meter(draw) {
   });
   try { new PerformanceObserver(l => { for (const e of l.getEntries()) M.long.push([M.tag, Math.round(e.startTime), Math.round(e.duration)]); }).observe({ type: 'longtask' }); } catch { /* not here */ }
 }
+/** Memory of the page's process as the system counts it, MB. */
+const rss = () => { let s = 0; for (const d of fs.readdirSync('/proc')) { if (!/^\d+$/.test(d)) continue; try { const c = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8'); if (!c.includes('--type=renderer')) continue; let p = d, mine = false; for (let i = 0; i < 9 && p > 1; i++) { p = +/\nPPid:\t(\d+)/.exec(fs.readFileSync(`/proc/${p}/status`, 'utf8'))[1]; if (p === process.pid) mine = true; } if (mine) s = Math.max(s, +/\nPss: +(\d+)/.exec(fs.readFileSync(`/proc/${d}/smaps_rollup`, 'utf8'))[1] * 1024); } catch { /* gone */ } } return Math.round(s / 1048576); };
 /** What the browser's own trace says about garbage and long tasks on the page's main thread. */
 function traced(events) {
   const main = events.find(e => e.name === 'thread_name' && e.args?.name === 'CrRendererMain' && events.some(x => x.pid === e.pid && x.tid === e.tid && x.name === 'FunctionCall'));
@@ -214,6 +218,9 @@ async function begin(T) {
 async function greet(T) {
   if (await T.until(() => document.querySelector('.welcome'), null, 5000)) {
     await wait(400); await T.shot('welcome'); await look(T, 'welcome', 0);
+    const w = await T.f.evaluate(() => { const c = document.querySelector('.welcome'), box = s => c.querySelector(s).getBoundingClientRect(), [t, p, b] = ['h1', 'p.lead', 'button'].map(box), s = c.querySelector('.scroll'), m = window.__kindling.ctx.data.manifest;
+      return { gap: Math.round(Math.min(p.top - t.bottom, b.top - p.bottom)), top: s.scrollTop, seen: +getComputedStyle(c.querySelector('p.lead')).opacity, text: c.querySelector('p.lead').textContent, want: m.planet_text || 'A new planet.' }; });
+    T.check('welcome: title, words and button stand clear of each other, from the top', w.gap >= 4 && w.top === 0 && w.seen === 1 && w.text === w.want, `${w.gap} px between them, scrolled ${w.top} px, "${w.text.slice(0, 40)}"`);
     await T.slide([[180, 480], [230, 480]], [[80, 480], [330, 480]], 8);
     T.check('pinching on a panel does not magnify the page', await T.page.evaluate(() => visualViewport.scale) === 1);
     await T.tapOn('.welcome button', 'beginning');
@@ -416,7 +423,6 @@ RUNS.smooth = [{ meter: true }, smooth];
 /** The same start and the same journeys for two builds, to lay beside each other: --only compare --tier N [--cell C --at FRAME] [--brake 4]. result.json has it all. */
 RUNS.compare = [{ meter: true }, async T => {
   const { cdp } = T, brake = +(args.brake || 4), row = {}, MB = n => +(n / 1048576).toFixed(1);
-  const rss = () => { let s = 0; for (const d of fs.readdirSync('/proc')) { if (!/^\d+$/.test(d)) continue; try { const c = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8'); if (!c.includes('--type=renderer')) continue; let p = d, mine = false; for (let i = 0; i < 9 && p > 1; i++) { p = +/\nPPid:\t(\d+)/.exec(fs.readFileSync(`/proc/${p}/status`, 'utf8'))[1]; if (p === process.pid) mine = true; } if (mine) s = Math.max(s, +/\nPss: +(\d+)/.exec(fs.readFileSync(`/proc/${d}/smaps_rollup`, 'utf8'))[1] * 1024); } catch { /* gone */ } } return MB(s); };
   const memory = async () => { await cdp.send('HeapProfiler.collectGarbage'); await wait(300); const h = await cdp.send('Runtime.getHeapUsage'), k = await T.f.evaluate(() => __meter.kept); return { process: rss(), heap: MB(h.usedSize), arrays: MB(h.backingStorageSize || 0), buffers: MB(k.buffers), textures: MB(k.textures), targets: MB(k.targets) }; };
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: brake });
   await T.f.evaluate(() => { const S = window.__starts = {}, go = () => { const n = performance.now(); if (window.__klog?.started) S.picture ??= n; if (window.__kindling?.app?.loaded) S.loaded ??= n; if (window.__kindling?.ready?.()) S.ready ??= n; if (!S.ready) setTimeout(go, 20); }; go(); });
@@ -443,6 +449,27 @@ RUNS.compare = [{ meter: true }, async T => {
   await browser.stopTracing(); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }); const trace = traced(JSON.parse(fs.readFileSync(path.join(out, 'trace.json'), 'utf8')).traceEvents) || {}; fs.unlinkSync(path.join(out, 'trace.json'));
   for (const t of [...new Set(rows.map(r => r.tag))]) { if (!t || t === 'end') continue; const R = rows.filter(r => r.tag === t).slice(1), { mid, worst, worstTask, tasks50, gcMs, gcWorst } = trace[t] || {}, m = a => a.toSorted((x, y) => x - y)[a.length >> 1]; row[t] = { pictures: R.length, mid, '95%': trace[t]?.['95%'], worst, 'over 16': trace[t]?.['over 16'], worstTask, tasks50, gcMs, gcWorst, calls: m(R.map(r => r.calls)), 'calls most': Math.max(...R.map(r => r.calls)), ktris: Math.round(m(R.map(r => r.tris)) / 1000), 'ktris most': Math.round(Math.max(...R.map(r => r.tris)) / 1000), 'KB most': Math.round(Math.max(...R.map(r => r.up)) / 1024), shaders: R.reduce((s, r) => s + r.links, 0) }; }
   T.R.table = row; console.table(row); console.table(T.R.memory); await T.shot('end');
+}];
+// Does what is kept go on growing? Counted after a clean-up, so what lies about until the browser takes it away is not in it.
+RUNS.memory = [{ meter: true }, async T => {
+  const { cdp } = T, crew = new Map(), calls = new Map(); let id = 0; cdp.on('Target.attachedToTarget', e => crew.set(e.sessionId, e.targetInfo.url)); cdp.on('Target.detachedFromTarget', e => crew.delete(e.sessionId)); cdp.on('Target.receivedMessageFromTarget', e => { const m = JSON.parse(e.message); calls.get(m.id)?.(m.result); });
+  const ask = (sessionId, method) => new Promise(ok => { const n = ++id; calls.set(n, ok); setTimeout(ok, 20000); cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: n, method }) }).catch(() => ok()); });
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false }); await begin(T); await greet(T); await T.f.evaluate(plant => { const { land } = window.__kindling.ctx; window.__lands = []; window.__mine = []; land.on(l => { __lands.push(new WeakRef(l)); if (plant) __mine.push(l); }); }, !!args.plant);
+  const laps = +(args.laps || 12), rows = [], MB = n => +(n / 1048576).toFixed(1), go = (cell, h) => T.f.evaluate(o => window.__kindling.ctx.bus.emit('goto', o), { cell, height_km: h, tilt: h < 5 ? .7 : 0 });
+  for (let n = 1; n <= laps; n++) {
+    for (const cell of [4360, 3000, 9000, 6632]) for (const h of [60, 3, .3]) { await go(cell, h); await wait(h > 10 ? 1200 : 2200); } await go(4360, 900); await wait(1500);
+    // every land there ever was has to come, or none could be left behind
+    for (const f of await T.f.evaluate(() => window.__kindling.ctx.data.manifest.land.map(l => l.frame).slice(-4))) { await T.f.evaluate(f => { const { clock } = window.__kindling.ctx; clock.pause(); clock.seek(f + 1); window.__had = __lands.length; }, f); await T.until(() => __lands.length > window.__had && window.__kindling.ctx.land.settled, null, 7000); }
+    await T.f.evaluate(() => { const { clock, data } = window.__kindling.ctx; clock.pause(); let k = 0; window.__run = setInterval(() => clock.seek((k++ * 3) % data.frames), 30); }); await wait(Math.min(20000, 30 * await T.f.evaluate(() => window.__kindling.ctx.data.frames / 3 + 20))); await T.f.evaluate(() => clearInterval(window.__run));
+    if (args.plant) await T.f.evaluate(() => { const gl = window.__kindling.app.renderer.getContext(); __mine.push(new Uint8Array(15e6).fill(1)); const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, 4e6, gl.STATIC_DRAW); gl.bindBuffer(gl.ARRAY_BUFFER, null); window.__kindling.app.renderer.resetState(); });
+    await wait(6000); for (let k = 0; k < 2; k++) { await cdp.send('HeapProfiler.collectGarbage'); for (const s of crew.keys()) await ask(s, 'HeapProfiler.collectGarbage'); await wait(800); }
+    const h = await cdp.send('Runtime.getHeapUsage'), g = await T.f.evaluate(() => ({ kept: __meter.kept, lands: new Set(__lands.map(r => r.deref()).filter(Boolean)).size, time: window.__kindling.ctx.data.stats.bytes + window.__kindling.ctx.data.keyBytes, map: window.__kindling.ctx.land.held })); let work = 0; for (const s of crew.keys()) { const r = await ask(s, 'Runtime.getHeapUsage'); if (r) work += r.usedSize + (r.backingStorageSize || 0); }
+    rows.push({ page: MB(h.usedSize + (h.backingStorageSize || 0)), workers: MB(work), graphics: MB(g.kept.buffers + g.kept.textures + g.kept.targets), 'of it buffers': MB(g.kept.buffers), lands: g.lands, 'of it moments': MB(g.time), 'of it map': MB(g.map), process: rss() }); console.log(`lap ${n}`, JSON.stringify(rows.at(-1)));
+  }
+  // the least of three, as one may fall into something that is only passing through; the first rounds fill the caches
+  const from = Math.min(3, Math.max(0, laps - 6)), least = (k, a) => Math.min(...a.map(r => r[k])); T.R.table = rows; T.check('the workers are counted too', crew.size >= 3, `${crew.size}`);
+  for (const k of ['page', 'workers', 'graphics']) { const a = least(k, rows.slice(from, from + 3)), b = least(k, rows.slice(-3)); T.check(`what the ${k} hold${k === 'page' ? 's' : ''} does not go on growing`, b <= a * (k === 'graphics' ? 1.05 : 1.1) + 1, `${a} MB after round ${from + 1}, ${b} after round ${laps}`); }
+  const came = await T.f.evaluate(() => __lands.length); T.check('no land is kept that is not shown', rows.at(-1).lands <= 1, `${rows.at(-1).lands} of ${came} alive, 32 MB each`);
 }];
 // A planet grown in the page. The brake holds back only the page; the simulation has a thread of its own, which runs at this machine's speed.
 RUNS.grow = [{ meter: true }, async T => {

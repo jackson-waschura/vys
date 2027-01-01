@@ -43,7 +43,7 @@ export function create(ctx) {
       if (show) {
         v.copy(d).project(camera);
         show = v.z < 1 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1;
-        if (show) p.el.style.transform = `translate(${((v.x + 1) / 2 * view.w).toFixed(1)}px, ${((1 - v.y) / 2 * view.h).toFixed(1)}px)`;
+        if (show) style(p.el, `translate(${((v.x + 1) / 2 * view.w).toFixed(1)}px, ${((1 - v.y) / 2 * view.h).toFixed(1)}px)`);
       }
     }
     if (p.el.hidden === show) p.el.hidden = !show;
@@ -52,7 +52,7 @@ export function create(ctx) {
   const specks = new Map(), few = q => q.seen && q.pop >= .5 && q.face > .1 && ctx.opts.marks !== false ? (1 - Math.min(1, q.show / .9)) * Math.min(1, Math.max(0, (62 - 300 * q.px) / 36)) * Math.min(1, Math.max(0, (2400 - rig.dist * 300) / 900)) * (q.disc ? 0 : 1) : 0;
   function small(all) {
     for (const s of specks.values()) s.on = false;
-    for (const q of all) { const a = few(q); if (a < .02 || q.x < -9 || q.y < -9 || q.x > view.w + 9 || q.y > view.h + 9) continue; let s = specks.get(q.uid); if (!s) { const el = h('i.speck'); root.append(el); specks.set(q.uid, s = { el, on: true, a: -1 }); } s.on = true; s.el.style.transform = `translate(${q.x.toFixed(1)}px, ${q.y.toFixed(1)}px)`; if (Math.abs(a - s.a) > .01) s.el.style.opacity = (s.a = a).toFixed(2); }
+    for (const q of all) { const a = few(q); if (a < .02 || q.x < -9 || q.y < -9 || q.x > view.w + 9 || q.y > view.h + 9) continue; let s = specks.get(q.uid); if (!s) { const el = h('i.speck'); root.append(el); specks.set(q.uid, s = { el, on: true, a: -1 }); } s.on = true; style(s.el, `translate(${q.x.toFixed(1)}px, ${q.y.toFixed(1)}px)`); if (Math.abs(a - s.a) > .01) s.el.style.opacity = (s.a = a).toFixed(2); }
     for (const [uid, s] of specks) if (!s.on) { s.el.remove(); specks.delete(uid); }
   }
   // ---- names ----------------------------------------------------------------------------------------------------------------------
@@ -61,12 +61,12 @@ export function create(ctx) {
   const spot = [0, 0, 0, 0], tags = new Map(), boxes = [], hard = [], list = [], lines = [], SIDES = [[1, 0], [-1, 0], [0, -1], [0, 1]]; let laidAt = 0, panelsAt = -1e9, still = !!ctx.app.opts.shot; if (still) root.className = 'still';
   const sheet = cls => { const el = h('div.name' + cls), line = h('i.lead', { hidden: true }); root.append(line, el); return { el, line, w: 0, h: 0, on: false, want: false, gone: performance.now() }; };
   // Whole points of the screen: between two of them the letters are smeared, and pale ones go grey.
-  const snap = x => (Math.round(x * dpr) / dpr).toFixed(2), move = (el, x, y) => { el.style.transform = `translate(${snap(x)}px, ${snap(y)}px)`; }; let dpr = 1;
+  const snap = x => (Math.round(x * dpr) / dpr).toFixed(2), style = (el, s) => { if (el.put !== s) el.style.transform = el.put = s; }, move = (el, x, y) => style(el, `translate(${snap(x)}px, ${snap(y)}px)`); let dpr = 1;
   const drop = t => { t.el.remove(); t.line.remove(); };
   const tagOf = q => { let t = tags.get(q.uid); if (!t) { tags.set(q.uid, t = sheet('')); t.el.textContent = w.site(q.uid); Object.assign(t, { q, at: -1, great: -1 }); } return t; };
   const put2 = (t, on, now) => { t.on = on; t.gone = now; t.el.classList.toggle('on', on); t.line.classList.toggle('on', on); };
   /** Draws the line [x, y, u, v] to a name that stands off, or none. */
-  const lead = (t, l) => { if (t.line.hidden !== !l) t.line.hidden = !l; if (!l) return; const a = l[2] - l[0], b = l[3] - l[1]; t.line.style.width = Math.hypot(a, b).toFixed(1) + 'px'; t.line.style.transform = `translate(${l[0].toFixed(1)}px, ${l[1].toFixed(1)}px) rotate(${Math.atan2(b, a).toFixed(4)}rad)`; };
+  const lead = (t, l) => { if (t.line.hidden !== !l) t.line.hidden = !l; if (!l) return; const a = l[2] - l[0], b = l[3] - l[1]; const s = `translate(${l[0].toFixed(1)}px, ${l[1].toFixed(1)}px) rotate(${Math.atan2(b, a).toFixed(4)}rad)`; if (t.line.put !== s || t.long !== l[2] - l[0]) { t.long = l[2] - l[0]; t.line.style.width = Math.hypot(a, b).toFixed(1) + 'px'; style(t.line, s); } };
   let named = [null, -1]; const townOf = id => { if (named[0] !== id) named = [id, w.town(data.eventById.get(id))]; return named[1]; };
   /** From the spot to the middle of the near edge of its name, in pixels. */
   const rimOf = q => Math.max(q.r, q.disc || 0), offOf = q => Math.max(rimOf(q) + 5, 75 * q.px + 9, chosen && q.uid === ring.uid ? 28 : 0);

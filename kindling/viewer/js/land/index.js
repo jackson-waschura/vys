@@ -9,6 +9,8 @@
 import { Land } from './land.js';
 import { PATCH } from './rivers.js';
 import { Work } from './worker.js';
+import { landName } from './book.js';
+import { Opening } from './opening.js';
 export { Land, newWater, M, METRE } from './land.js';
 export { seats } from './seats.js';
 export { wayAt, Roads, LAND, DECK, SEA } from './roads.js';
@@ -28,7 +30,7 @@ const cores = () => typeof navigator !== 'undefined' && navigator.hardwareConcur
 export class LandSource {
   /** workers: how many; 0: all in the page. keep: megabytes of squares and trees to remember. */
   constructor(grid, { workers = typeof Worker === 'undefined' ? 0 : cores() >= 6 ? 3 : 2, keep = 64, make = () => new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }) } = {}) {
-    this.grid = grid; this.now = null; this.shown = 0; this.version = 0; this.record = null; this.building = null; this.wanted = null; this.keep = keep * 1e6; this.held = 0; this.asked = new Map(); this.line = []; this.jobs = new Map(); this.next = 0; this.listeners = new Set(); this.crew = []; this.closed = false; this.early = new Promise(done => { this.gaveEarly = done; });
+    this.grid = grid; this.now = null; this.shown = 0; this.version = 0; this.record = null; this.building = null; this.wanted = null; this.keep = keep * 1e6; this.held = 0; this.asked = new Map(); this.line = []; this.jobs = new Map(); this.next = 0; this.listeners = new Set(); this.crew = []; this.closed = false; this.early = new Promise(done => { this.gaveEarly = done; }); this.opened = null; this.opening = Promise.resolve(null);
     if (workers) try {
       for (let i = 0; i < workers; i++) { const w = make(); w.onmessage = ({ data }) => this.answer(data); w.onerror = e => { e.preventDefault?.(); this.alone(); }; this.crew.push({ w, busy: 0 }); }
       for (let i = 1; i < workers; i++) { const { port1, port2 } = new MessageChannel(); this.crew[0].w.postMessage({ do: 'port', builder: true, port: port1 }, [port1]); this.crew[i].w.postMessage({ do: 'port', port: port2 }, [port2]); }
@@ -37,6 +39,9 @@ export class LandSource {
   }
   /** A promise of the bytes of a book of roads (book.js), as recordings may have one. Roads wait for it, but not for ever. */
   book(coming) { this.reading = true; const go = () => { if (this.reading) { this.reading = false; this.pump(); } }; setTimeout(go, 20000); coming.then(bytes => { if (this.closed) return; this.pages = bytes; this.send({ do: 'book', bytes }, 0, n => { this.booked = n; go(); }); }).catch(e => { console.warn('no book of roads: ' + e.message); go(); }); }
+  /** A promise of the bytes of an opening (opening.js), after `set`: `opened` is then what is known of the land before there is one, for the coarsest squares and for where towns
+   *  stand. `opening` tells when: a promise of it, or of null if it does not fit or the land itself was sooner. */
+  open(coming) { const land = this.building; this.opening = coming.then(bytes => this.closed || this.now || !land ? null : this.opened = new Opening(bytes, landName(Float32Array.from(land.z || land.height), land.down || null))).catch(e => { console.warn('no opening: ' + e.message); return null; }); }
   on(f) { this.listeners.add(f); if (this.now) f(this.now, null); return () => this.listeners.delete(f); }
   /** Is the land that `set` was last told about the one shown? If not, it is on its way. */
   get settled() { return !!this.now && !this.building && !this.wanted; }
@@ -49,7 +54,7 @@ export class LandSource {
   build(record) {
     this.building = record; const land = { height: record.z || record.height, down: record.down || null, key: record.key }, n = this.grid.n, version = ++this.version;
     if (!this.high || other(this.tall, land.height)) this.high = heights(land.height); this.tall = land.height;
-    if (version === 1) this.send({ do: 'early', n, land, points: 128 }, 0, r => this.gaveEarly(r));
+    if (version === 1) this.send({ do: 'early', n, land, points: 128 }, this.crew.length > 1 ? 1 : 0, r => this.gaveEarly(r));          // by another than the one that builds, which begins at once
     this.send({ do: 'build', n, land, version }, 0, r => {
       this.building = null; if (r) { this.record = record; this.booked = r.book; const was = this.now, L = this.now = Land.from(this.grid, r.pack), { changed } = r; this.shown = version; this.gaveEarly(null);
         // what was finished and looks different now is thrown away; what is under way will be worked out again without anybody asking

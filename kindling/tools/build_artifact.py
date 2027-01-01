@@ -203,6 +203,20 @@ def roads(out, minutes):
     return "roads: " + r.stdout.strip().splitlines()[-1].split(": ", 1)[1]
 
 
+def opening(out):
+    """The first view, finished beforehand, so that the whole planet is there before the phone has built its land (tools/bake_opening.mjs)."""
+    node = shutil.which("node")
+    if not node:
+        return "opening: without node it is not written down, and the phone makes it"
+    r = subprocess.run([node, str(ROOT / "tools/bake_opening.mjs"), str(out)], capture_output=True, text=True)
+    if r.returncode or not (out / "opening.bin").is_file():
+        return f"opening: could not be written down: {(r.stderr or r.stdout).strip()[-300:]}"
+    m = json.loads((out / "manifest.json").read_text())
+    m["opening"] = "opening.bin"
+    (out / "manifest.json").write_text(json.dumps(m, separators=(",", ":"), ensure_ascii=False))
+    return "opening: " + r.stdout.strip().splitlines()[-1].split(": ", 1)[1]
+
+
 def dyes(out):
     """Which colour each people has on the map, chosen from who lived beside whom (tools/bake_dyes.mjs). Without node the viewer chooses, less well."""
     node = shutil.which("node")
@@ -376,9 +390,9 @@ def build(src, out, title="Kindling", frames=None, allow=False, bake=0):
     try:
         program(fresh)
         n = sum(p.is_file() for p in fresh.rglob("*"))
-        m, sizes, merged = recording(src, fresh / "recording", MAX_FILES - n - 1, frames)
+        m, sizes, merged = recording(src, fresh / "recording", MAX_FILES - n - 3, frames)          # besides these: index.html, roads.bin, opening.bin
         said = roads(fresh / "recording", bake) if bake else "the roads are not written down"
-        dyed = dyes(fresh / "recording")
+        dyed, opened = dyes(fresh / "recording"), opening(fresh / "recording")
         sizes = {p.name: p.stat().st_size for p in sorted((fresh / "recording").iterdir())}
         absent = index(fresh, title, sizes)
         files, size, notes = check(fresh, allow)
@@ -391,7 +405,7 @@ def build(src, out, title="Kindling", frames=None, allow=False, bake=0):
     out.with_name(out.name + ".files.json").write_text(json.dumps(listing, indent=1))
     if absent:
         notes.append(f"not written yet, so left out: {', '.join(absent)}")
-    notes += [said, dyed]
+    notes += [said, dyed, opened]
     if merged > 1:
         notes.append(f"{merged} chunks were merged into each file to keep the count down")
     return dict(files=len(files), bytes=size, notes=notes, manifest=m)

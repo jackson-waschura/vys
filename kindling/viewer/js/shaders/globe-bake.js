@@ -52,7 +52,7 @@ export class Baker {
   }
   /** Draw a full-face material, then optional line/point meshes on top, into one layer. */
   draw(target, layer, mat, over = null, clear = false) {
-    const r = this.r, auto = r.autoClear;
+    const r = this.r, auto = r.autoClear; this.scene.matrixWorldAutoUpdate = this.cam.matrixWorldAutoUpdate = false; if (over) over.matrixWorldAutoUpdate = false;          // nothing here ever moves, and some thirty of these go into a picture
     r.autoClear = false;
     r.setRenderTarget(target, layer);
     if (clear) { r.getClearColor(this.cc ||= new THREE.Color()); const a = r.getClearAlpha(); r.setClearColor(0, 0); r.clear(true, !!target.depthBuffer, false); r.setClearColor(this.cc, a); }
@@ -150,7 +150,7 @@ export class DyeBake {
 
   /** The towns of a frame, where the land has them. */
   threads(frame) {
-    const { grid, data } = this.ctx, { xyz } = grid, land = this.ctx.land?.now, places = this.places ||= seats(data.sites), uid = data.S.uid;
+    const { grid, data } = this.ctx, { xyz } = grid, land = this.ctx.land?.now || this.ctx.land?.opened, places = this.places ||= seats(data.sites), uid = data.S.uid;
     const b = this.townBuf.array, T = frame.sites, S = data.S, n = Math.min(T.n, b.length / 10);
     for (let r = 0; r < n; r++) {
       const o = r * 10, c = T.at(r, S.cell), pop = T.at(r, S.pop), pw = T.at(r, S.power);
