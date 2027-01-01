@@ -3,7 +3,7 @@
 import * as exact from '../exact.js';
 import { Grid, dirs, faceCoords, FACES, RADIUS_KM } from '../grid.js';
 import { buildShape, cellAt, lie, hills, grain, climbIn } from './shape.js';
-import { buildRivers, around, shoreOf, M, PER, PATCH, STRIDE, METRE, wall, depthOf, bankOf, bankWide, halfWidth } from './rivers.js';
+import { buildRivers, around, patchAt, shoreOf, M, PER, PATCH, STRIDE, METRE, wall, depthOf, bankOf, bankWide, halfWidth } from './rivers.js';
 import { grove } from './wood.js';
 import { slopes, sameSlopes, gullies } from './relief.js';
 import { noise, clamp, smooth, hash } from './noise.js';
@@ -31,7 +31,7 @@ export class Land {
     if (built) return; const R = this.rivers, sp = R.spot, on = R.spotOn; R.brink = new Float64Array(R.n * 2); for (let i = 0; i < sp.length; i += 3) if (on[i] >= 0) this.place(i);
     R.lakeNear = around(grid, R.centre, R.lakes, 5, i => R.lakes[i + 3] * 2.6); R.near = { start: new Int32Array(R.start.length), list: new Int32Array(0) }; R.firths = new Float64Array(0); R.firthNear = R.near; this.mouths(); this.firths(); this.dry();
     // places without a river: the hills are levelled there to the height the middle of the place has anyway
-    const up = R.padUp = new Float64Array(sp.length / 3); for (let i = 0; i < sp.length; i += 3) if (on[i] < 0 && (sp[i] || sp[i + 1] || sp[i + 2])) up[i / 3] = Math.max(1.5, this.look(sp[i], sp[i + 1], sp[i + 2], 30, null)); R.near = around(grid, R.centre, sp, 3, i => on[i] < 0 ? PAD * METRE : 0); delete R.centre; delete R.risk; delete R.wide; delete R.pool;
+    const up = R.padUp = new Float64Array(sp.length / 3); for (let i = 0; i < sp.length; i += 3) if (on[i] < 0 && (sp[i] || sp[i + 1] || sp[i + 2])) up[i / 3] = Math.max(1.5, this.terrace(i)); R.near = around(grid, R.centre, sp, 3, i => on[i] < 0 ? PAD * METRE : 0); delete R.centre; delete R.risk; delete R.wide; delete R.pool;
   }
   /** Any place for a town that came out in some other water goes to the other bank, or a little up or down the river; or, where nothing helps, to the middle of its cell. */
   dry() {
@@ -117,6 +117,12 @@ export class Land {
   place(i) {
     const R = this.rivers, sp = R.spot, r = R.spotOn[i], u = R.spotOn[i + 1], side = R.spotOn[i + 2], q = this.along(r, u, Q8); const off = (q[7] + 1.5 + bankWide(q[7]) + 38) * METRE * side, nx = q[1] * q[5] - q[2] * q[4], ny = q[2] * q[3] - q[0] * q[5], nz = q[0] * q[4] - q[1] * q[3], x = q[0] + nx * off, y = q[1] + ny * off, z = q[2] + nz * off, l = 1 / Math.sqrt(x * x + y * y + z * z); sp[i] = x * l; sp[i + 1] = y * l; sp[i + 2] = z * l;
   }
+  /** How high the terrace of a dry place lies: as the ground there. But above a river it lies as low as the slope stands towards it, so that there is level ground and then the valley's own wall: from the terrace in the middle of the slope the wall would begin at the first house. */
+  terrace(i) {
+    const { rivers: R } = this, sp = R.spot, x = sp[i], y = sp[i + 1], z = sp[i + 2], h = this.look(x, y, z, 30, null), s = patchAt(this.grid, x, y, z), P = R.pts; let near = 600 * METRE, dx = 0, dy = 0, dz = 0;
+    for (let e = R.start[s]; e < R.start[s + 1]; e++) { const j = R.list[e], r = Math.floor(j / (M + 1)), k = j % (M + 1); if (k >= R.mouth[r]) continue; const o = (r * PER + k + 1) * 3, ax = P[o] - x, ay = P[o + 1] - y, az = P[o + 2] - z, bx = P[o + 3] - P[o], by = P[o + 4] - P[o + 1], bz = P[o + 5] - P[o + 2], t = clamp(-(ax * bx + ay * by + az * bz) / (bx * bx + by * by + bz * bz), 0, 1), cx = ax + bx * t, cy = ay + by * t, cz = az + bz * t, d = Math.sqrt(cx * cx + cy * cy + cz * cz); if (d < near) { near = d; dx = cx; dy = cy; dz = cz; } }
+    if (near === 600 * METRE) return h; const f = Math.min(150, Math.max(0, near * R_M - 40)) / (near * R_M || 1), X = x + dx * f, Y = y + dy * f, Z = z + dz * f, l = 1 / Math.sqrt(X * X + Y * Y + Z * Z); return Math.min(h, this.look(X * l, Y * l, Z * l, 30, null));
+  }
   /** Where the nth town of a cell stands (n = 0, 1, 2): {dir, reach, u, side} ; reach -1: no river there. */
   spot(cell, n = 0) { return this.seat(cell * 3 + Math.min(2, n)); }
   /** The same by its number, as `seats` gives it; null for no such number. up: metres, the ground there. drowned: the cell is under
@@ -192,7 +198,7 @@ export class Land {
       // gullies and spurs come last, or the valley's walls would be bare of them; they never cut lower than the water they run to
       if (G) { G *= 1 - .4 * smooth(20, 400, whole - h); if (G < 0 && lo > -1e8) { const room = Math.max(0, h - lo) * .8 + open * 150; G = room * G / (room - G + 1e-9); } h += G; }
       // a place for a town without a river: a terrace, as high as the slope is there
-      if (shaped) for (let i = p0; i < p1; i++) { const j = Q.list[i], dx = R.spot[j] - x, dy = R.spot[j + 1] - y, dz = R.spot[j + 2] - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz) * R_M; if (d < PAD) { const n = 110 / uneven, t = d <= n ? 0 : d >= 600 ? 1 : (d - n) / (600 - n); h += (R.padUp[j / 3] - h) * (1 - t * (.6 * (2 - t) * smooth(0, .3, t) + .4 * t * (3 - 2 * t))) /* no ring of cliffs round it: gentle by the terrace, and least where the slope has risen far above it */ * (1 - away); } }
+      if (shaped) for (let i = p0; i < p1; i++) { const j = Q.list[i], dx = R.spot[j] - x, dy = R.spot[j + 1] - y, dz = R.spot[j + 2] - z, d = Math.sqrt(dx * dx + dy * dy + dz * dz) * R_M; if (d < PAD) { const n = 110 / uneven, t = d <= n ? 0 : d >= 600 ? 1 : (d - n) / (600 - n); let to = R.padUp[j / 3]; if (ws > 0 && clear < 80) to += (-least(-least(to, hi, 6), -lo, 6) - to) * smooth(80, 25, clear); /* the valley of a river that goes by stays as it is: filled up to the terrace it was a gorge as wide as the water, and the road over the bridge a ladder */ h += (to - h) * (1 - t * (.6 * (2 - t) * smooth(0, .3, t) + .4 * t * (3 - 2 * t))) /* no ring of cliffs round it: gentle by the terrace, and least where the slope has risen far above it */ * (1 - away); } }
       // meadows: what lies hardly higher than the water beside it
       if (green > 0) { const a = (3 + 5 * green) * (.8 + .6 * (uneven - 1 + broken * .8)); valley = a <= 0 ? 0 : green * smooth(a * 1.7, a * .1, h - lvs / ws - .8); }
       if (scale < 90) h += grain(S, x, y, z, scale) * smooth(0, .1, L) * (1 - .8 * flat) * .8;

@@ -323,7 +323,7 @@ export function buildRivers(grid, S, height, recorded) {
   // ---- and what is drawn is a curve ----
   // Until here a river was looked at as straight steps; but where its points are a kilometre apart the curve through them leaves those by tens of metres, and a small stream beside it can lie between the two.
   // So at last the curves themselves are looked at, wherever two come near, and where they do cross: a spur, where a river turns back at a node, is cut off; a brook begins only below the place; or it ends there, coming in from its own side.
-  const FINE = 6, mend = near => {
+  const FINE = 6, BACK = -.3 /* a turn of 107 degrees */, mend = near => {
     ghosts(); const lines = new Map(), halves = new Map(), box = new Float64Array(12);
     /** The curve through step k of reach r (or all of it), as `along` draws it, without its bends: worked out when it is first asked for. */
     const curve = (r, only = -1) => { let l = lines.get(r); if (!l) lines.set(r, l = new Float64Array((M * FINE + 1) * 3)); for (let k = only < 0 ? 0 : only; k <= (only < 0 ? M - 1 : only); k++) { if (l[(k * FINE + 1) * 3] || l[(k * FINE + 1) * 3 + 1]) continue; const o = at(r, k); for (let i = 0; i <= FINE; i++) { const t = i / FINE, t2 = t * t, t3 = t2 * t, a = -.5 * t3 + t2 - .5 * t, b = 1.5 * t3 - 2.5 * t2 + 1, c = -1.5 * t3 + 2 * t2 + .5 * t, d = .5 * t3 - .5 * t2; for (let e = 0; e < 3; e++) l[(k * FINE + i) * 3 + e] = pts[o - 3 + e] * a + pts[o + e] * b + pts[o + 3 + e] * c + pts[o + 6 + e] * d; } } return l; };
@@ -343,8 +343,8 @@ export function buildRivers(grid, S, height, recorded) {
     const follow = (q, touched) => { const o = at(q, M), b = at(next[q], join[q]), by = [0, 1, 2].map(e => pts[b + e] - pts[o + e]); for (let k = M - 5; k < M; k++) for (let e = 0; e < 3; e++) pts[at(q, k) + e] += by[e] * (k - M + 6) / 6; tie(q); touched.add(q); for (const m of sides[q] || []) if (join[m] > M - 6) follow(m, touched); };
     /** Lays r along Q, of which its old point k was the point now(k), and brings the streams that end in it to where that now is. */
     const again = (r, Q, now, touched) => { pts.set(Q.slice(0, 3), at(r, 0)); const s = thread(r, Q), whole = s[s.length - 1]; touched.add(r); for (const q of sides[r] || []) { join[q] = clamp(Math.round(s[clamp(now(join[q]), 0, s.length - 1)] / whole * M), 1, M - 1); follow(q, touched); } };
-    const spur = (r, touched) => {
-      const z = next[r]; let best = 2400, I = -1, J = 0; for (let i = 0, a = 0; i < M - 2 && a < 1200; i++, a += gone(at(r, M - i), at(r, M - i + 1))) for (let j = 1, b = gone(at(z, 0), at(z, 1)); j < M - 1 && (j < 2 || b < 1500); j++, b += gone(at(z, j - 1), at(z, j))) if (i + j > 1 && a + b < best && dot(pts, at(r, M - i - 1), pts, at(r, M - i), pts, at(z, j)) > .1 && dot(pts, at(r, M - i), pts, at(z, j), pts, at(z, j + 1)) > .1) { best = a + b; I = i; J = j; }
+    const spur = (r, touched, round = .1) => {
+      const z = next[r]; let best = 2400, I = -1, J = 0; for (let i = 0, a = 0; i < M - 2 && a < 1200; i++, a += gone(at(r, M - i), at(r, M - i + 1))) for (let j = 1, b = gone(at(z, 0), at(z, 1)); j < M - 1 && (j < 2 || b < 1500); j++, b += gone(at(z, j - 1), at(z, j))) if (i + j > 1 && a + b < best && dot(pts, at(r, M - i - 1), pts, at(r, M - i), pts, at(z, j)) > round && dot(pts, at(r, M - i), pts, at(z, j), pts, at(z, j + 1)) > round) { best = a + b; I = i; J = j; }
       if (I < 0) return false; const P = line(r, 0, M - I), Q = [...line(r, M - I, M - I), ...line(z, J, M)]; again(r, P, k => k, touched); again(z, Q, k => k - J + 1, touched); return true;
     };
     /** Where a course turns back on itself the way out and back again is left out. */
@@ -375,18 +375,35 @@ export function buildRivers(grid, S, height, recorded) {
     const turned = new Set(); for (let r = 0; r < n; r++) trim(r, turned); if (turned.size) { ghosts(); lines.clear(); halves.clear(); }
     let last = -1; const look = new Set(); for (let e = 0; e < near.a.length; e++) { const a = near.a[e], b = near.b[e], r = a / N1 | 0, q = b / N1 | 0, key = Math.min(r, q) * 262144 + Math.max(r, q); if (key !== last) look.add(last = key); } for (let r = 0; r < n; r++) { look.add(r * 262144 + r); if (end[r] < 2) look.add(Math.min(r, next[r]) * 262144 + Math.max(r, next[r])); }
     const crossing = []; for (const p of look) { const a = Math.floor(p / 262144), b = p % 262144; if (meet(a, b) || next[a] === b && flat(a) || next[b] === a && flat(b)) crossing.push([a, b]); } crossing.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
-    const beside = new Map(); if (crossing.length) for (const p of look) { const a = Math.floor(p / 262144), b = p % 262144; (beside.get(a) || beside.set(a, []).get(a)).push(b); (beside.get(b) || beside.set(b, []).get(b)).push(a); }
+    const beside = new Map(); for (const p of look) { const a = Math.floor(p / 262144), b = p % 262144; (beside.get(a) || beside.set(a, []).get(a)).push(b); (beside.get(b) || beside.set(b, []).get(b)).push(a); }
+    /** Changes some courses, and changes them back unless all is well then: nothing crosses that did not, nothing comes in flat, and it is `fine`. */
+    const tried = (way, fine = () => true) => {
+      const was = [pts, len, next, join].map(l => l.slice()), kept = sides.map(l => l && l.slice()), touched = new Set(); let good = way(touched);
+      if (good) { ghosts(); for (const r of touched) for (const q of [r, main[r], next[r], ...(sides[r] || [])]) lines.delete(q), halves.delete(q); const seen = new Set(); for (const r of touched) for (const q of [r, main[r], next[r], ...(sides[r] || []), ...(beside.get(r) || []), ...(beside.get(next[r]) || [])]) if (q >= 0) { const key = Math.min(r, q) * 262144 + Math.max(r, q); if (!seen.has(key)) { seen.add(key); if (meet(r, q)) good = false; } if (flat(r)) good = false; } if (good && fine(touched)) return true; }
+      [pts, len, next, join].forEach((l, i) => l.set(was[i])); kept.forEach((l, i) => { sides[i] = l; }); lines.clear(); halves.clear(); return false;
+    };
     for (const [a, b] of crossing) {
       const less = km2[cellOf[a]] < km2[cellOf[b]] || km2[cellOf[a]] === km2[cellOf[b]] && cellOf[a] > cellOf[b], ways = [];
       const node = a === b ? [a, main[a]] : end[a] === 0 && next[a] === b ? [a] : end[b] === 0 && next[b] === a ? [b] : null; if (a === b) ways.push(t => { iron([a]); t.add(a); return true; }); if (node) { for (const r of node) if (r >= 0 && end[r] === 0) ways.push(t => spur(r, t)); }
       else for (const [r, z, i, j] of less ? [[a, b, 0, 1], [b, a, 1, 0]] : [[b, a, 1, 0], [a, b, 0, 1]]) ways.push(...[0, 2, 5].map(more => (t, c) => behead(r, c[i], t, more)), (t, c) => enter(r, c[i], z, c[j], t, c[2]));
       for (const way of ways) {
-        const f = next[a] === b ? flat(a) : null, g = f || next[b] !== a ? null : flat(b), c = meet(a, b) || f || g && [g[1], g[0], g[2]]; if (!c) break; const was = [pts, len, next, join].map(l => l.slice()), kept = sides.map(l => l && l.slice()), touched = new Set(); let good = way(touched, c);
-        if (good) { ghosts(); for (const r of touched) for (const q of [r, main[r], next[r], ...(sides[r] || [])]) lines.delete(q), halves.delete(q); const seen = new Set(); for (const r of touched) for (const q of [r, main[r], next[r], ...(sides[r] || []), ...(beside.get(r) || []), ...(beside.get(next[r]) || [])]) if (q >= 0) { const key = Math.min(r, q) * 262144 + Math.max(r, q); if (!seen.has(key)) { seen.add(key); if (meet(r, q)) good = false; } if (flat(r)) good = false; } if (good) break; }
-        [pts, len, next, join].forEach((l, i) => l.set(was[i])); kept.forEach((l, i) => { sides[i] = l; }); lines.clear(); halves.clear();
+        const f = next[a] === b ? flat(a) : null, g = f || next[b] !== a ? null : flat(b), c = meet(a, b) || f || g && [g[1], g[0], g[2]]; if (!c || tried(t => way(t, c))) break;
       }
     }
-    if (crossing.length || turned.size) { sort(); shut(); }
+    // ---- no river turns back beside itself ----
+    // On its way over a node a course sways aside, by kilometres; where a short reach turns within less than that, the line beside it runs backwards for a while, as the inner rail of a bend tighter than the track is wide,
+    // and there was a spike: two streams, seen from above, which end in a stump. And where points pushed from a bay lie in a heap before one long step, the curve through them swings back over itself. So that is left out, or its points are set evenly.
+    const cr = [0, 0, 0, 0, 0, 0, 0, 0, 0], on = (r, u, i) => { const k = Math.min(M - 1, Math.floor(u)), t = u - k, t2 = t * t, t3 = t2 * t, o = at(r, k), a = -.5 * t3 + t2 - .5 * t, b = 1.5 * t3 - 2.5 * t2 + 1, c = -1.5 * t3 + 2 * t2 + .5 * t, d = .5 * t3 - .5 * t2; for (let e = 0; e < 3; e++) cr[i + e] = pts[o - 3 + e] * a + pts[o + e] * b + pts[o + 3 + e] * c + pts[o + 6 + e] * d; };
+    /** How sharply reach r turns at u, 1 straight on .. -1 straight back: `far` metres back against as many on, more for a wide river. */
+    const sharpAt = (r, u) => { const far = Math.max(45, 6 * halfWidth(km2[cellOf[r]] * RAIN)), by = far * M / len[r]; let z = r, v = u - by; if (v < 0) { if ((z = main[r]) < 0) return 1; v = Math.max(0, M + v * len[r] / len[z]); } on(z, v, 0); on(r, u, 3); z = r; v = u + by; if (v > M) { if (end[r] !== 0) return 1; z = next[r]; v = (v - M) * len[r] / len[z]; } on(z, Math.min(M, v), 6); return dot(cr, 0, cr, 3, cr, 6); };
+    const worst = r => { const uneven = k => { const p = gone(at(r, k - 1), at(r, k)), q = gone(at(r, k), at(r, k + 1)); return p > q * 4 || q > p * 4; }; let w = 1, U = 0; for (let k = 0; k <= M; k++) if (sharpAt(r, k) < .5 || uneven(k)) for (let e = -8; e <= 8; e++) { const u = k + e / 8; if (u < 0 || u > M) continue; const v = sharpAt(r, u); if (v < w) { w = v; U = u; } } return [w, U]; };
+    const hooks = []; for (let r = 0; r < n; r++) if (worst(r)[0] < BACK) hooks.push(r);
+    for (const r of hooks) {
+      const [w, u] = worst(r); if (w >= BACK) continue; const low = q => { let l = .1; for (let k = 0; k < M * 4; k++) { const o = at(q, k >> 2), t = k % 4 / 4, p = e => pts[o + e] + (pts[o + 3 + e] - pts[o + e]) * t; l = Math.min(l, shoreAt(p(0), p(1), p(2))); } return l; }, dry = new Map([r, main[r], next[r]].filter(q => q >= 0).map(q => [q, low(q)])), fine = t => { let good = worst(r)[0] > Math.max(BACK, w + .1); for (const q of t) if (worst(q)[0] < BACK || dry.has(q) && end[q] < 2 && low(q) < dry.get(q) - .1) good = false; return good; };
+      const ways = [t => { again(r, line(r, 0, M), k => k, t); return true; }]; for (const round of [.6, .1]) { if (end[r] === 0 && u > M / 2) ways.push(t => spur(r, t, round)); if (main[r] >= 0 && u < M / 2) ways.push(t => spur(main[r], t, round)); } ways.push(t => { trim(r, t); return t.size > 0; });
+      ways.some(way => tried(way, fine));
+    }
+    if (crossing.length || turned.size || hooks.length) { sort(); shut(); }
   };
   // What had to be drawn straight for that may wander again wherever nothing is in its way after all
   const relay = () => { kin(); relaid(); };
