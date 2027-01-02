@@ -371,12 +371,18 @@ export function create(ctx) {
     }
     for (const [w, e] of ways) if (!now.has(w)) { for (const k of e.at) { const L = lanes.get(k); L?.delete(e.no); if (L && !L.size) lanes.delete(k); } ways.delete(w); yield; }
   }
+  // A road that nobody uses any more grows over, and the wood comes back into it: first the young trees, then the old ones, so that no bare lane is left in a wood where hardly a road is drawn. In steps, for at each the squares it runs through are
+  // built anew. open: how much of a road is there, from which step 3 on nothing stands in it; back: what share of the trees, old and young, stands there again
+  const open = show => show < .15 ? 0 : show < .3 ? 1 : show < .5 ? 2 : 3, back = [[1, .5, .15, 0], [1, .85, .5, 0]];
+  function opened() { for (const e of ways.values()) e.open = 0; ctx.roads?.each(r => { const e = ways.get(r.way); if (e) e.open = Math.max(e.open, open(r.show)); }); }
+  /** The roads of a square that are open now: [way, points, step]. */
+  const openIn = key => { const l = []; for (const [no, [w, ...at]] of lanes.get(key) || []) { const o = ways.get(w)?.open; if (o) l.push([no, w, at, o]); } return l; };
   const BOX = 6 * M, box = (x, y, z) => (Math.floor(x / BOX) + 60000) * 1.44e10 + (Math.floor(y / BOX) + 60000) * 1.2e5 + Math.floor(z / BOX) + 60000;
-  const mark = (set, x, y, z) => { for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) set.add(box(x + a * BOX * .7, y + b * BOX * .7, z + c * BOX * .7)); };
-  /** Which small boxes of a square a road runs through: a tree there would stand in it. */
+  const mark = (set, x, y, z, o) => { for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) { const k = box(x + a * BOX * .7, y + b * BOX * .7, z + c * BOX * .7); if (!(set.get(k) >= o)) set.set(k, o); } };
+  /** Which small boxes of a square a road runs through, and how open it is there: a tree there would stand in it. */
   function* roadsIn(s) {
-    const L = lanes.get(s.key); if (!L) return null; const set = new Set(), [cx, cy, cz] = s.dir; let work = 0;
-    for (const [w, ...at] of L.values()) for (const i of at) { const D = w.dir, o = i * 3, ex = D[o] - D[o - 3], ey = D[o + 1] - D[o - 2], ez = D[o + 2] - D[o - 1], k = Math.ceil(span3(ex, ey, ez) / M / 4); for (let q = 0; q <= k; q++) { const t = q / k - 1, x = D[o] + ex * t, y = D[o + 1] + ey * t, z = D[o + 2] + ez * t; if (span3(x - cx, y - cy, z - cz) < 800 * M) { mark(set, x, y, z); if ((++work & 31) === 0) yield; } } }
+    const L = openIn(s.key); if (!L.length) return null; const set = new Map(), [cx, cy, cz] = s.dir; let work = 0;
+    for (const [, w, at, wide] of L) for (const i of at) { const D = w.dir, o = i * 3, ex = D[o] - D[o - 3], ey = D[o + 1] - D[o - 2], ez = D[o + 2] - D[o - 1], k = Math.ceil(span3(ex, ey, ez) / M / 4); for (let q = 0; q <= k; q++) { const t = q / k - 1, x = D[o] + ex * t, y = D[o + 1] + ey * t, z = D[o + 2] + ez * t; if (span3(x - cx, y - cy, z - cz) < 800 * M) { mark(set, x, y, z, wide); if ((++work & 31) === 0) yield; } } }
     return set;
   }
   /** What town may have cleared something in this square, and what decides it. */
@@ -386,7 +392,7 @@ export function create(ctx) {
   function most(s) { let top = 0; const fa = view.a.field('forest'), fb = view.b.field('forest'); for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { dirs(s.f, clamp((s.i + .5 + i * .5) / SQ * 2 - 1, -1, 1), clamp((s.j + .5 + j * .5) / SQ * 2 - 1, -1, 1), ask); top = Math.max(top, grid.sample(fa, ...ask), grid.sample(fb, ...ask)); } return top / 255; }
   const NEAR2 = G.YOUNG_FAR + 700;                                  // metres from the eye within which the younger trees are worked out
   /** What a square is built from now. When this says something else than it did, it is out of date. */
-  function signOf(s) { const r = lanes.get(s.key), top = most(s); if (!(top + .015 < s.top && top > s.top - .16)) s.aim = Math.min(1, top + .07); return `${s.tv}|${s.aim.toFixed(3)}|${r ? [...r.keys()].join() : ''}${townsBy(s)}`; }
+  function signOf(s) { const top = most(s); if (!(top + .015 < s.top && top > s.top - .16)) s.aim = Math.min(1, top + .07); return `${s.tv}|${s.aim.toFixed(3)}|${openIn(s.key).map(r => r[0] + '.' + r[3]).join()}${townsBy(s)}`; }
   /** Broad or needle: by how cold it is there all the year, in groves, never by the hour. The ground's colour of woods goes by the same: `needles` in shaders/region.js. */
   const groves = (i, j, L, n) => { const x = i / L, y = j / L, a = Math.floor(x), b = Math.floor(y), u = smooth(0, 1, x - a), w = smooth(0, 1, y - b); return mixf(mixf(seedOf(a, b, n), seedOf(a + 1, b, n), u), mixf(seedOf(a, b + 1, n), seedOf(a + 1, b + 1, n), u), w) - .5; };
   const needleAt = (z, up, i, j) => G.needles(z, up) + groves(i + j * .4, j - i * .4, 37, 7) * .8 + groves(i - j * .7, j + i * .7, 13, 8) * .4 + (seedOf(i, j, 9) - .5) * .5 > .5 ? 1 : 0;
@@ -399,7 +405,7 @@ export function create(ctx) {
     for (const [q, from] of two ? [[t, 0], [t.young, 1]] : [[t, 0]]) {
       for (let k = 0; k < q.n; k++) {
         if ((++work & 127) === 0) yield; const least = q.least[k]; if (least > top) continue; const o3 = k * 3, x = q.dir[o3], y = q.dir[o3 + 1], z = q.dir[o3 + 2], up = q.up[k], id = t.id[from ? k >> 1 : k], i = id % 32768, j = Math.floor(id / 32768) % 32768, needle = needleAt(z, up, i, j);
-        if (road?.has(box(x, y, z))) continue; const big = q.size[k] ** 2 * (3 - 2 * q.size[k]), crown = 1 + (needle ? .30 * mixf(7, 18, big) : .4 * mixf(6, 16.5, big)); let off = false;
+        { const o = road?.get(box(x, y, z)); if (o && seedOf(id, 83 + (from ? 1 + (k & 1) : 0)) >= back[from][o]) continue; } const big = q.size[k] ** 2 * (3 - 2 * q.size[k]), crown = 1 + (needle ? .30 * mixf(7, 18, big) : .4 * mixf(6, 16.5, big)); let off = false;
         for (const w of towns) { const dx = (x - w.dir.x) / M, dy = (y - w.dir.y) / M, dz = (z - w.dir.z) / M, a = dx * w.X.x + dy * w.X.y + dz * w.X.z, b = dx * w.Z.x + dy * w.Z.y + dz * w.Z.z, R = w.plan.reach + 8, d2 = a * a + b * b; if (d2 < R * R && (d2 < (w.radius * 1.5) ** 2 && seedOf(id, 77) > .10 + .9 * smooth(w.radius * .75, w.radius * 1.5, Math.sqrt(d2)) || clearedOf(w.plan).at(a, b, w.held, crown, w.counts[0]))) { off = true; break; } } if (off) continue;
         const o = n++ * ROW; rows[o] = x - cx; rows[o + 1] = y - cy; rows[o + 2] = z - cz; rows[o + 3] = up; rows[o + 4] = q.size[k]; rows[o + 5] = least; rows[o + 6] = needle + 2 * edge(x, y, z, id); rows[o + 7] = from ? 1 + k / q.n : k / t.n;
       }
@@ -446,7 +452,7 @@ export function create(ctx) {
     const t0 = performance.now(), until = t0 + (now ? 1e9 : ctx.app.phone ? 2.2 : 2.5), run = (job, what) => { for (let a = t0; ;) { const done = job.next().done, b = performance.now(); stats.steps++; if (b - a > 4) stats.slow[what] = (stats.slow[what] || 0) + 1; if (b - a > stats.stepMs) stats.stepMs = b - a; if (done) return true; if (b >= until) return false; a = b; } };
     if (laneOf.job && run(laneOf.job, 'roads')) laneOf.job = null;
     // squares that are out of date, the nearest first
-    if (!wood.make && (tick % 4 === 0 || now)) { wood.stale = 0; wood.line = []; for (const s of wood.list) if (s.t && !laneOf.job) { const k = signOf(s); if (k !== s.sign) { wood.stale++; wood.line.push([s, k]); } } }
+    if (!wood.make && (tick % 4 === 0 || now)) { opened(); wood.stale = 0; wood.line = []; for (const s of wood.list) if (s.t && !laneOf.job) { const k = signOf(s); if (k !== s.sign) { wood.stale++; wood.line.push([s, k]); } } }
     while (performance.now() < until && (wood.make || wood.line?.length)) { if (!wood.make) { const [s, k] = wood.line.shift(); if (!squares.has(s.key)) continue; wood.make = build(s, k); } if (!run(wood.make, 'square')) break; wood.make = null; wood.stale = Math.max(0, wood.stale - 1); }
     for (const s of wood.list) if (s.buf) sides(s);
     if (!wood.job && (moved > dist * 60 || rig.back.dot(wood.back) < .9985 || Math.abs(Math.log(dist / (wood.dist || 1))) > .12 || wood.turn !== wood.had)) { wood.had = wood.turn; wood.eye.copy(E); wood.back.copy(rig.back); wood.dist = dist; wood.job = gather(dist); }

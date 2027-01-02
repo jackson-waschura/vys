@@ -11,8 +11,11 @@
 //   loss     the graphics context is taken away
 //   compare  start, memory, a ladder of heights over one town and scrubs, always the same, to lay two builds beside each other
 //   calls    the busiest single picture over woods and towns at many heights, by a way that is the same each time: never more than 150 drawing calls
-//   memory   the same round over and over, [--laps 12] of some 40 seconds: to towns, down to the street, through all of time. What is still
-//            held after a clean-up must not go on growing once every cache is full. --plant 1 adds a leak, and then it has to fail
+//   memory   the same round over and over, [--laps 12] of some 50 seconds: to towns, down to the street, through all of time. What is still
+//            held after a clean-up must not go on growing once every cache is full. --plant 1 adds a leak, and then it has to fail. It holds
+//            one step of quality, [--tier 2]: when the page took a better one halfway, for the machine had less to do, more roads were asked
+//            for and the workers held some 20 MB more from then on, which is no leak
+//   wide     the cards of the first tour on two wide screens, with each panel open and with two: never over a panel, and there when none is near
 //   smooth   journeys with a slowed processor, counting per picture: our own time, triangles, bytes sent to the graphics chip,
 //            shaders built, garbage collected. Unless --draw 1, drawing calls are counted but not carried out, so that the
 //            time is that of the scripts and not of drawing in software. What a real graphics chip needs is not measured.
@@ -134,7 +137,7 @@ async function run(name, opt, work) {
   const R = results[name] = { ok: [], failed: [], notes: [], console: [] };
   const check = (what, good, more = '') => { (good ? R.ok : R.failed).push(what + (more !== '' ? `: ${more}` : '')); console.log(`${name.padEnd(7)}${good ? 'ok    ' : 'FAILED'} ${what}${more !== '' ? `: ${more}` : ''}`); return good; };
   const o = { cors: false, missing: [], ...opt }, inner = await serve(o), top = await outer(o.sandbox || 'allow-scripts allow-same-origin', inner.address().port);
-  const context = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true,
+  const context = await browser.newContext({ viewport: { width: (o.size || [W])[0], height: o.size?.[1] || H }, deviceScaleFactor: o.size ? 1 : 2.625, isMobile: !o.size, hasTouch: true,
     userAgent: 'Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36' });
   if (o.meter) await context.addInitScript(`(${meter})(${!!+args.draw})`);
   const page = await context.newPage(), cdp = await context.newCDPSession(page);
@@ -243,6 +246,20 @@ async function hints(T) {
     for (let i = 0; i < count; i++) { await nav(i); const a = await now(); if (i === 0) await T.shot(`hint-${step}-sheet`); if (!a.sheet) bad.push(`"${text}": sheet ${i + 1} did not open`); if (a.over) bad.push(`"${text}" lies over ${a.over} square px of sheet ${i + 1}`); await nav(i); const b = await now(); if (b.sheet || !b.card || b.text !== text) bad.push(`"${text}" did not come back after sheet ${i + 1}`); }
   }
   await T.shot('hint-after'); T.check('a hint never lies over an open sheet, and comes back when it is closed', !bad.length, bad.slice(0, 4).join('; '));
+}
+/** The same on a wide screen, where panels stand at the sides and two may be open: the card waits only while one lies where it stands. */
+async function wideHints(T) {
+  const now = () => T.f.evaluate(() => { const see = e => { const r = e?.getBoundingClientRect(); return r && r.width && r.height && getComputedStyle(e).visibility !== 'hidden' ? r : null; }, a = see(document.querySelector('.tip')), P = [...document.querySelectorAll('.pane')].map(see).filter(Boolean), n = (p, q, r, s) => Math.max(0, Math.min(q, s) - Math.max(p, r));
+    return { mode: document.body.dataset.desk, card: a && [a.left, a.top, a.right, a.bottom], panes: P.length, text: document.querySelector('.tip h2')?.textContent, over: a ? Math.round(P.reduce((t, b) => t + n(a.left, a.right, b.left, b.right) * n(a.top, a.bottom, b.top, b.bottom), 0)) : 0, at: P.map(b => [b.left, b.top, b.right, b.bottom]) }; });
+  const bad = [], all = await T.f.evaluate(() => document.querySelectorAll('.dock nav button').length); let shown = 0, hid = 0; const pairs = [];          // pairs: panels that can be open together, one on each side
+  const nav = async i => { const p = await T.f.evaluate(i => { const r = document.querySelectorAll('.dock nav button')[i].getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }, i); await T.tap(...p); await wait(700); };
+  for (let step = 0; step < 4; step++) {
+    if (step) { await T.tapOn('.tip button', 'next'); await wait(400); } const home = await now(), text = home.text; if (!home.card) { bad.push(`card ${step + 1} is not there`); break; } if (home.mode !== 'wide') bad.push(`this screen is not wide but ${home.mode}`);
+    const judge = (a, what) => { if (!a.panes) bad.push(`${what} did not open`); if (a.over) bad.push(`"${text}" lies over ${a.over} square px of ${what}`); const near = a.at.some(b => b[0] < home.card[2] + 20 && b[2] > home.card[0] - 20 && b[1] < home.card[3] + 20 && b[3] > home.card[1] - 20); if (near ? a.card : !a.card) bad.push(`"${text}" ${near ? 'stays although' : 'is gone although no part of'} ${what} is near`); if (a.card) shown++; else hid++; };
+    for (let i = 0; i < all; i++) { await nav(i); judge(await now(), `panel ${i + 1}`); if (i === 0) await T.shot(`card-${step + 1}`);
+      for (let j = i + 1; j < all; j++) { if (step && !pairs.includes(`${i} ${j}`)) continue; await nav(j); const a = await now(); if (a.panes === 2) { if (!step) pairs.push(`${i} ${j}`); judge(a, `panels ${i + 1} and ${j + 1}`); } await nav(j); if (!(await now()).panes) await nav(i); } await nav(i); const b = await now(); if (b.panes || !b.card || b.text !== text) bad.push(`"${text}" did not come back after panel ${i + 1}`); }
+  }
+  T.check('a hint never lies over an open panel, and is there when none is near', !bad.length, bad.slice(0, 5).join('; ') || `${shown} times beside a panel, ${hid} times waiting`); return { shown, hid, pairs: pairs.length };
 }
 async function gestures(T) {
   const { check } = T, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -483,6 +500,7 @@ RUNS.memory = [{ meter: true }, async T => {
   const { cdp } = T, crew = new Map(), calls = new Map(); let id = 0; cdp.on('Target.attachedToTarget', e => crew.set(e.sessionId, e.targetInfo.url)); cdp.on('Target.detachedFromTarget', e => crew.delete(e.sessionId)); cdp.on('Target.receivedMessageFromTarget', e => { const m = JSON.parse(e.message); calls.get(m.id)?.(m.result); });
   const ask = (sessionId, method) => new Promise(ok => { const n = ++id; calls.set(n, ok); setTimeout(ok, 20000); cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: n, method }) }).catch(() => ok()); });
   await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false }); await begin(T); await greet(T); await T.f.evaluate(plant => { const { land } = window.__kindling.ctx; window.__lands = []; window.__mine = []; land.on(l => { __lands.push(new WeakRef(l)); if (plant) __mine.push(l); }); }, !!args.plant);
+  await T.f.evaluate(q => { const { app } = window.__kindling; app.opts.adaptive = false; app.setQuality(q); }, +(args.tier || 2));
   const laps = +(args.laps || 12), rows = [], MB = n => +(n / 1048576).toFixed(1), go = (cell, h) => T.f.evaluate(o => window.__kindling.ctx.bus.emit('goto', o), { cell, height_km: h, tilt: h < 5 ? .7 : 0 });
   for (let n = 1; n <= laps; n++) {
     for (const cell of [4360, 3000, 9000, 6632]) for (const h of [60, 3, .3]) { await go(cell, h); await wait(h > 10 ? 1200 : 2200); } await go(4360, 900); await wait(1500);
@@ -490,7 +508,8 @@ RUNS.memory = [{ meter: true }, async T => {
     for (const f of await T.f.evaluate(() => window.__kindling.ctx.data.manifest.land.map(l => l.frame).slice(-4))) { await T.f.evaluate(f => { const { clock } = window.__kindling.ctx; clock.pause(); clock.seek(f + 1); window.__had = __lands.length; }, f); await T.until(() => __lands.length > window.__had && window.__kindling.ctx.land.settled, null, 7000); }
     await T.f.evaluate(() => { const { clock, data } = window.__kindling.ctx; clock.pause(); let k = 0; window.__run = setInterval(() => clock.seek((k++ * 3) % data.frames), 30); }); await wait(Math.min(20000, 30 * await T.f.evaluate(() => window.__kindling.ctx.data.frames / 3 + 20))); await T.f.evaluate(() => clearInterval(window.__run));
     if (args.plant) await T.f.evaluate(() => { const gl = window.__kindling.app.renderer.getContext(); __mine.push(new Uint8Array(15e6).fill(1)); const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, 4e6, gl.STATIC_DRAW); gl.bindBuffer(gl.ARRAY_BUFFER, null); window.__kindling.app.renderer.resetState(); });
-    await wait(6000); for (let k = 0; k < 2; k++) { await cdp.send('HeapProfiler.collectGarbage'); for (const s of crew.keys()) await ask(s, 'HeapProfiler.collectGarbage'); await wait(800); }
+    // the land asked for last may still be on its way, and the one before it is given back some seconds after it has come (land/worker.js): counted in between there are two
+    await wait(6000); await T.until(() => window.__kindling.ctx.land.settled, null, 20000); await wait(9000); for (let k = 0; k < 2; k++) { await cdp.send('HeapProfiler.collectGarbage'); for (const s of crew.keys()) await ask(s, 'HeapProfiler.collectGarbage'); await wait(800); }
     const h = await cdp.send('Runtime.getHeapUsage'), g = await T.f.evaluate(() => ({ kept: __meter.kept, lands: new Set(__lands.map(r => r.deref()).filter(Boolean)).size, time: window.__kindling.ctx.data.stats.bytes + window.__kindling.ctx.data.keyBytes, map: window.__kindling.ctx.land.held })); let work = 0; for (const s of crew.keys()) { const r = await ask(s, 'Runtime.getHeapUsage'); if (r) work += r.usedSize + (r.backingStorageSize || 0); }
     rows.push({ page: MB(h.usedSize + (h.backingStorageSize || 0)), workers: MB(work), graphics: MB(g.kept.buffers + g.kept.textures + g.kept.targets), 'of it buffers': MB(g.kept.buffers), lands: g.lands, 'of it moments': MB(g.time), 'of it map': MB(g.map), process: rss() }); console.log(`lap ${n}`, JSON.stringify(rows.at(-1)));
   }
@@ -499,6 +518,10 @@ RUNS.memory = [{ meter: true }, async T => {
   for (const k of ['page', 'workers', 'graphics']) { const a = least(k, rows.slice(from, from + 3)), b = least(k, rows.slice(-3)); T.check(`what the ${k} hold${k === 'page' ? 's' : ''} does not go on growing`, b <= a * (k === 'graphics' ? 1.05 : 1.1) + 1, `${a} MB after round ${from + 1}, ${b} after round ${laps}`); }
   const came = await T.f.evaluate(() => __lands.length); T.check('no land is kept that is not shown', rows.at(-1).lands <= 1, `${rows.at(-1).lands} of ${came} alive, 32 MB each`);
 }];
+// Two wide screens: on the first there is room beside the cards, on the second hardly any
+const tourOn = async T => { await begin(T); await T.until(() => document.querySelector('.welcome'), null, 8000); await T.tapOn('.welcome button', 'beginning'); T.check('the tour begins', await T.until(() => document.querySelector('.tip'), null, 6000)); await T.shot('tour'); await T.f.evaluate(() => { window.__kindling.ctx.renderer.render = () => {}; }); await wait(500); return wideHints(T); };          // from here on only the page over the planet counts, and drawing that in software on so wide a screen takes seconds a picture
+RUNS.wide = [{ size: [1280, 800] }, async T => { const n = await tourOn(T); T.check('on a wide screen a card can stand beside a panel', n.shown > 0, `${n.shown} times`); T.check('two panels can be open at once there', n.pairs > 0, `${n.pairs} pairs`); }];
+RUNS.narrow = [{ size: [1010, 700] }, async T => { const n = await tourOn(T); T.check('where there is no room it waits', n.hid > 0, `${n.hid} times`); }];
 // A planet grown in the page. The brake holds back only the page; the simulation has a thread of its own, which runs at this machine's speed.
 RUNS.grow = [{ meter: true }, async T => {
   await begin(T); await greet(T); await T.f.evaluate(() => { window.__kindling.ctx.data.send({ new: { seed: 4, causes: {} } }); });
@@ -514,7 +537,7 @@ RUNS.grow = [{ meter: true }, async T => {
 (async () => {
   browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
   const only = (args.only || 'same,opaque,broken,nocors,sim,loss,calls').split(',');
-  for (const n of only) await run(n, ...RUNS[n]);
+  for (const n of only.flatMap(n => n === 'wide' ? ['wide', 'narrow'] : n)) await run(n, ...RUNS[n]);
   await browser.close();
   fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify(results, null, 1));
   let bad = 0;

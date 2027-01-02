@@ -86,6 +86,8 @@ Numbers of houses, trees and roads that "steady" speaks of are pixels; "of it" a
 | `mark-off` | the ink spot of a town lies in the middle of its cell, not on the town | the mark of a town lies on the town (`flaws/sabotage/the mark lies on the town`) | 99, at most 4 |  |
 | `road-drift` | from above 2 km roads lie 60 m to one side | steady road (`ladder/tot/Brashiog/quick/3`) | 189, at most 3 |  |
 | `coarse-coast` | the shore of coarse ground lies two points further inland | steady sea (`ladder/tot/Brashiog/quick/1`) | 59, at most 3 |  |
+| `bare-lanes` | the trees stand back for a road that is all but gone as for a new one | a straight line in a wood (`flaws/region-5/no straight line in a wood, tot`) | 1.85 to 2.71 times what the lines beside it stand out, at most 1.5 | everything before: it was seen by eye |
+| `bald-edges` | no tree within 5 m of the edge of its square | a straight line in a wood (the same job, `tot` and `citlixco2`) | 2.23 and 1.72 times, at most 1.5 | |
 | `trees-1.6` | trees 1.6 times as large as they say | trees have other colours from afar (`flaws/region-4/a far tree is the near one, citlixco2`) | 10.1, at most 9 |  |
 | `houses-1.5` | houses half as large again as they say | roofs are as high above the ground as told (`flaws/sabotage/things are drawn as large as they are told`) | 3.37, at most 0.7 | both `close/` jobs |
 | `giants` | people 2.6 m tall | drawn as large as told: person across (`flaws/sabotage/things are drawn as large as they are told`) | 1.53, at most 1.2 |  |
