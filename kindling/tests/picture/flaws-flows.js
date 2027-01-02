@@ -36,9 +36,12 @@ const lamplight = (s, x, y, r, T) => { let warm = 0, bright = 0; const R = T.I.b
 /** Length and width in metres of each whole cart as it is drawn, whichever way it goes: along and across the long axis of its own pixels. What the viewer says of it is not asked. */
 const drawnCarts = (s, T) => {
   const m = s.masks.cart, { W, H } = s.cam, out = []; if (!m) return out; const g = T.I.regions(m, v => v > 110), edge = r => r.x0 < 3 || r.y0 < 3 || r.x1 > W - 4 || r.y1 > H - 4;
-  for (const r of g.list) {
-    if (r.n < 8 || edge(r)) continue; const own = s.items.filter(t => t.kind === 'cart' && t.alpha > .95 && t.px > r.x0 - 9 && t.px < r.x1 + 9 && t.py > r.y0 - 9 && t.py < r.y1 + 9); if (own.length !== 1) continue;
-    const P = []; let mx = 0, my = 0; for (let y = r.y0; y <= r.y1; y++) for (let x = r.x0; x <= r.x1; x++) if (g.labels[y * W + x] === r.id) { P.push([x, y]); mx += x; my += y; } mx /= P.length; my /= P.length;
+  // one cart is every patch that reaches within 5 m of where it stands: from high up the shafts are finer than a pixel, and the ox is a patch of its own
+  const all = s.items.filter(t => t.kind === 'cart' && t.alpha > .05); for (const t of all) {
+    if (t.alpha < .95 || all.some(o => o !== t && Math.hypot(o.px - t.px, o.py - t.py) < 16 * t.ppm)) continue; const mine = new Set(), R = 5 * t.ppm, own = [t];
+    for (let y = Math.max(0, Math.floor(t.py - R)); y < Math.min(H, t.py + R); y++) for (let x = Math.max(0, Math.floor(t.px - R)); x < Math.min(W, t.px + R); x++) { const id = g.labels[y * W + x]; if (id && Math.hypot(x - t.px, y - t.py) < R) mine.add(id); }
+    const l = g.list.filter(r => mine.has(r.id)); if (!l.length || l.some(edge)) continue;
+    const P = []; let mx = 0, my = 0; for (const r of l) for (let y = r.y0; y <= r.y1; y++) for (let x = r.x0; x <= r.x1; x++) if (g.labels[y * W + x] === r.id) { P.push([x, y]); mx += x; my += y; } if (P.length < 8) continue; mx /= P.length; my /= P.length;
     let xx = 0, xy = 0, yy = 0; for (const [x, y] of P) { xx += (x - mx) ** 2; xy += (x - mx) * (y - my); yy += (y - my) ** 2; } const a = Math.atan2(2 * xy, xx - yy) / 2, c = Math.cos(a), q = Math.sin(a), span = f => { const v = P.map(f); return (Math.max(...v) - Math.min(...v) + 1) / own[0].ppm; };
     out.push({ id: own[0].id, long: span(([x, y]) => x * c + y * q), wide: span(([x, y]) => y * c - x * q) });
   } return out;
@@ -75,7 +78,7 @@ module.exports = { strips, crossing, jobs: [
       for (const [km, l] of got) for (const one of seen) {
         let at = one; for (let go = 0; go < 3 && at; go++) {                                   // it walks on while one comes down to it
           await B.go({ ...home, frame: 370, km, tilt: 0, hour: 13, lat: Math.asin(at.dir[2]) * D, lon: Math.atan2(at.dir[1], at.dir[0]) * D }); const s = await B.take({ masks: K, items: ['cart', 'road'], heights: ['cart'] }), c = drawnCarts(s, T);
-          if (c.length) { l.push(...c); R.add([T.C.lifelike(s.items, s.cam), T.C.dry(s), T.C.standing(s), T.C.onRoad(s)].flat().filter(Boolean), `town ${site}, ${km} km`, () => [s.colour]); break; }
+          if (c.length) { if (process.env.KEEP && km === .7) T.I.png(`${process.env.KEEP}-${site}-${l.length}.png`, s.colour); l.push(...c); R.add([T.C.lifelike(s.items, s.cam), T.C.dry(s), T.C.standing(s), T.C.onRoad(s)].flat().filter(Boolean), `town ${site}, ${km} km`, () => [s.colour]); break; }
           at = s.items.find(t => t.kind === 'cart' && t.id === one.id);
         } } }
     await sharp(1); const TRUE = { long: 6.9, wide: 2.26 };
