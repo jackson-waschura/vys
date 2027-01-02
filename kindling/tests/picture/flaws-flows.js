@@ -33,6 +33,18 @@ const beside = async (B, at) => { await B.call('go', { ...at, km: 3, tilt: 0 }, 
 /** The light of lamps round a point of the picture: how much redder than blue the brightest spot is, 0..255, and how bright. */
 const lamplight = (s, x, y, r, T) => { let warm = 0, bright = 0; const R = T.I.blur(s.colour, 1, 3, 0).a, G = T.I.blur(s.colour, 1, 3, 1).a, Z = T.I.blur(s.colour, 1, 3, 2).a, { W, H } = s.colour; for (let j = Math.max(0, y - r); j < Math.min(H, y + r); j++) for (let i = Math.max(0, x - r); i < Math.min(W, x + r); i++) { const o = j * W + i; warm = Math.max(warm, R[o] - Z[o]); bright = Math.max(bright, R[o] * .3 + G[o] * .55 + Z[o] * .15); } return [warm, bright]; };
 
+/** Length and width in metres of each whole cart as it is drawn, whichever way it goes: along and across the long axis of its own pixels. What the viewer says of it is not asked. */
+const drawnCarts = (s, T) => {
+  const m = s.masks.cart, { W, H } = s.cam, out = []; if (!m) return out; const g = T.I.regions(m, v => v > 110), edge = r => r.x0 < 3 || r.y0 < 3 || r.x1 > W - 4 || r.y1 > H - 4;
+  for (const r of g.list) {
+    if (r.n < 8 || edge(r)) continue; const own = s.items.filter(t => t.kind === 'cart' && t.alpha > .95 && t.px > r.x0 - 9 && t.px < r.x1 + 9 && t.py > r.y0 - 9 && t.py < r.y1 + 9); if (own.length !== 1) continue;
+    const P = []; let mx = 0, my = 0; for (let y = r.y0; y <= r.y1; y++) for (let x = r.x0; x <= r.x1; x++) if (g.labels[y * W + x] === r.id) { P.push([x, y]); mx += x; my += y; } mx /= P.length; my /= P.length;
+    let xx = 0, xy = 0, yy = 0; for (const [x, y] of P) { xx += (x - mx) ** 2; xy += (x - mx) * (y - my); yy += (y - my) ** 2; } const a = Math.atan2(2 * xy, xx - yy) / 2, c = Math.cos(a), q = Math.sin(a), span = f => { const v = P.map(f); return (Math.max(...v) - Math.min(...v) + 1) / own[0].ppm; };
+    out.push({ id: own[0].id, long: span(([x, y]) => x * c + y * q), wide: span(([x, y]) => y * c - x * q) });
+  } return out;
+};
+const middle = l => [...l].sort((a, b) => a - b)[l.length >> 1];
+
 module.exports = { strips, crossing, jobs: [
   ...[['tot', 'a brook', { lat: 27.00296, lon: 59.71779, frame: 370 }, [0, 180]], ['tot', 'a river', { lat: -62.76138, lon: -160.20258, frame: 370 }, [60, 240]]].map(([rec, name, at, ways]) => ({ name: `a road goes over ${name} from every height`, rec, run: async (B, R, T) => {
     at = await beside(B, at); for (const heading of ways) for (const [km, tilt] of [[.06, 55], [.113, 55], [.16, 50], [.22, 50], [.3, 50], [.45, 40], [.9, 0], [1.5, 0], [3, 0]]) {
@@ -55,6 +67,20 @@ module.exports = { strips, crossing, jobs: [
     const at = await over(B, 7, 370, { km: .9 }), a = await carts(B); await B.go({ ...at, frame: 370, km: 40 }); for (let i = 0; i < 40; i++) await B.call('idle', 100); await B.go({ ...at, frame: 370, km: .9 }); const [far, n] = farthest(a, await carts(B));
     R.add(T.C.F('a cart stands where its hour puts it', 1, n ? far : 999, 3, 'm', `${n} of ${a.size} carts found again after a look from 40 km`), 'town 7, 0.9 km');
     for (const km of [.9, 2, 2.8]) { await B.go({ ...at, frame: 370, km }); const p = await carts(B); for (let i = 0; i < 10; i++) await B.call('idle', 100); await B.call('beat', 0); const [d, k] = farthest(p, await carts(B)); if (k) R.add(T.C.F('a cart walks', 2, d, 1.8, 'm/s', `${k} carts seen from ${km} km`), `town 7, ${km} km`); }
+  } },
+  // Carts are small and on the move: hardly ever in a picture taken for something else. The viewer that drew them 50 m long is the one that had them in every picture.
+  { name: 'carts are life-size from every height', rec: 'tot', run: async (B, R, T) => {
+    const got = new Map([[.12, []], [.3, []], [.7, []]]), D = 180 / Math.PI, K = ['cart', 'road', 'bridge', 'river', 'sea']; const sharp = dpr => B.page.evaluate(dpr => { const { app } = window.__kindling; app.opts.dpr = dpr; app.resize(); }, dpr); await sharp(3);
+    for (const site of [7, 2, 15, 35]) { const home = await over(B, site, 370, { km: .9, hour: 13 }), seen = (await B.take({ colour: false, items: ['cart'] })).items.filter(t => t.alpha > .8).slice(0, 4);
+      for (const [km, l] of got) for (const one of seen) {
+        let at = one; for (let go = 0; go < 3 && at; go++) {                                   // it walks on while one comes down to it
+          await B.go({ ...home, frame: 370, km, tilt: 0, hour: 13, lat: Math.asin(at.dir[2]) * D, lon: Math.atan2(at.dir[1], at.dir[0]) * D }); const s = await B.take({ masks: K, items: ['cart', 'road'], heights: ['cart'] }), c = drawnCarts(s, T);
+          if (c.length) { l.push(...c); R.add([T.C.lifelike(s.items, s.cam), T.C.dry(s), T.C.standing(s), T.C.onRoad(s)].flat().filter(Boolean), `town ${site}, ${km} km`, () => [s.colour]); break; }
+          at = s.items.find(t => t.kind === 'cart' && t.id === one.id);
+        } } }
+    await sharp(1); const TRUE = { long: 6.9, wide: 2.26 };
+    for (const [km, l] of got) { if (process.env.TELL) console.log('carts', km, l.length, l.map(c => `${c.long.toFixed(2)}x${c.wide.toFixed(2)}`).join(' ')); R.add(T.C.F('enough carts to measure', 0, l.length < 3 ? 1 : 0, 0, 'heights', `${l.length} whole carts`), `four towns, ${km} km`); if (!l.length) continue;
+      for (const k of ['long', 'wide']) { const v = middle(l.map(c => c[k])), r = v / TRUE[k]; R.add(T.C.F(`a cart is drawn life-size: ${k}`, 2, Math.max(r, 1 / r), k === 'long' ? 1.15 : 1.35, 'x', `the middle one of ${l.length} is ${v.toFixed(2)} m, a cart is ${TRUE[k]} m`), `four towns, ${km} km`); } }
   } },
   { name: 'loads are stitches', rec: 'tot', run: async (B, R, T) => {
     await over(B, 2, 370, { km: 60 }); const s = await B.take({ masks: ['trade'] }), m = s.masks.trade, all = T.I.regions(m, v => v >= 215).list.map(reach).sort((a, b) => a - b), mid = all[all.length >> 1] || 0;
