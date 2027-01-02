@@ -58,15 +58,15 @@ vec4 painted(vec3 rel) {
   /** Put a level around the point looked at, by whole texels of the plane it had, and paint it: at once, or, where that takes more than `most` drawing calls, in this picture and the next ones. */
   lay(l, half, most = Infinity) {
     const { rig, renderer, opts } = this.ctx, size = Math.min(SIZE[opts.quality][l.i], renderer.capabilities.maxTextureSize);
-    const fits = l.rt?.width === size;
-    const f = rig.focus, texel = 2 * half / size, w = f.dot(l.y), n = { i: l.i, l, rt: fits ? l.rt : this.target(size, l.i), half, up: 0, x: l.x.clone(), y: l.y.clone(), z: l.z.clone(), version: this.version, todo: null };
+    const fits = l.rt?.width === size, key = size + '/' + (l.i ? 1 : 0), blank = () => { const rt = this.spare.get(key); this.spare.delete(key); return rt || this.target(size, l.i); };
+    const f = rig.focus, texel = 2 * half / size, w = f.dot(l.y), n = { i: l.i, l, rt: fits ? l.rt : blank(), half, up: 0, x: l.x.clone(), y: l.y.clone(), z: l.z.clone(), version: this.version, todo: null };
     if (fits && l.half === half && w > .9) { const gx = Math.round(f.dot(l.x) / w / texel) * texel, gz = Math.round(f.dot(l.z) / w / texel) * texel; n.y.addScaledVector(l.x, gx).addScaledVector(l.z, gz).normalize(); } else n.y.copy(f).normalize(), n.x.set(0, 0, 0);
     // the axes are carried along while the picture moves; a fresh one takes the same whichever way one came
     if (!(n.x.lengthSq() > .5)) n.x.set(Math.abs(n.y.z) < .9 ? 0 : 1, 0, Math.abs(n.y.z) < .9 ? 1 : 0); n.x.addScaledVector(n.y, -n.x.dot(n.y)).normalize(); n.z.crossVectors(n.x, n.y);
     n.up = Math.max(0, this.ctx.surface.metres(n.y)); this.prepare?.(n, 2 * half / size / M);
     const all = this.meshes(); if (all.length > most) {
       // on a canvas of its own, in the order in which it would be painted at once. Until it is finished the one before it stays
-      const key = size + '/' + (l.i ? 1 : 0); if (fits) { n.rt = this.spare.get(key) || this.target(size, l.i); this.spare.delete(key); } n.key = key; n.todo = all; this.work = n; this.go(); return;
+      if (fits) n.rt = blank(); n.key = key; n.todo = all; this.work = n; this.go(); return;
     }
     this.paint(n, true); this.done(n);
   }
@@ -78,10 +78,12 @@ vec4 painted(vec3 rel) {
     this.scene.traverseVisible(o => { if (o.isMesh && !part.has(o)) hidden.push(o); }); for (const o of hidden) o.visible = false; this.paint(n, first); for (const o of hidden) o.visible = true;
     if (!n.todo.length) { this.work = null; this.done(n); }
   }
+  /** A canvas for the next time: one of each size is kept, and given back when the quality changes. */
+  put(key, rt) { const old = this.spare.get(key); if (old && old !== rt) old.dispose(); this.spare.set(key, rt); }
   /** What was begun is not wanted any more. */
-  drop() { const n = this.work; this.work = null; if (n) this.spare.set(n.key, n.rt); }
+  drop() { const n = this.work; this.work = null; if (n) this.put(n.key, n.rt); }
   /** It is painted, and from now on it is what is seen. */
-  done(n) { const { l } = n; if (l.rt && l.rt !== n.rt) { if (l.rt.width === n.rt.width) this.spare.set(n.key, l.rt); else l.rt.dispose(); } l.rt = n.rt; l.half = n.half; l.up = n.up; l.x.copy(n.x); l.y.copy(n.y); l.z.copy(n.z); l.version = n.version; l.at = performance.now(); l.seen = true; this.drawn++; }
+  done(n) { const { l } = n; if (l.rt && l.rt !== n.rt) { if (l.rt.width === n.rt.width) this.put(n.key, l.rt); else l.rt.dispose(); } l.rt = n.rt; l.half = n.half; l.up = n.up; l.x.copy(n.x); l.y.copy(n.y); l.z.copy(n.z); l.version = n.version; l.at = performance.now(); l.seen = true; this.drawn++; }
   draw(l) { this.prepare?.(l, 2 * l.half / l.rt.width / M); this.paint(l, true); l.version = this.version; l.at = performance.now(); l.seen = true; this.drawn++; }
   paint(l, clear) {
     const { renderer } = this.ctx, B = this.brush, t0 = performance.now(), old = renderer.getRenderTarget(), alpha = renderer.getClearAlpha(); renderer.getClearColor(this.keep);

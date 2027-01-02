@@ -83,6 +83,8 @@ export class LandSource {
   }
   /** Not wanted any more: frees the place in the queue. Takes the promise, which then gives null if it had not been kept yet. */
   forget(p) { const t = p && this.asked.get(p.landKey); if (!t || t.p !== p || t.done) return; this.asked.delete(t.key); const i = this.line.indexOf(t); if (i >= 0) this.line.splice(i, 1); t.give(null); }
+  /** A promise of how much the one that seeks roads remembers: worker.js `sizes`. */
+  sizes() { return new Promise(done => this.send({ do: 'sizes', version: this.shown }, 0, done)); }
   drop(key, t) { this.asked.delete(key); this.held -= t.size; }
   /** How many squares and roads are still to come. */
   get waiting() { let n = 0; for (const t of this.asked.values()) if (!t.done) n++; return n; }

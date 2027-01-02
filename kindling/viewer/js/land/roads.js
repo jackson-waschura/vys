@@ -14,7 +14,7 @@ import { newWater } from './land.js';
 
 const WORN = .7;                                     // how much dearer some ground is than other for no visible reason: so ways that go nearly the same way choose the very same one
 const K = 8, FINE = 16, R_M = 1 / METRE, v = new Float64Array(3), q8 = new Float64Array(8), wat = newWater(), wat2 = newWater();
-const ROOM = Object.entries({ trails: 1600, stems: 2000, fans: 500, pieces: 1500, legs: 700, detours: 1000, ways: 150, spots: 12000, ups: 30000, harbours: 1000, edges: 4000, nextTo: 4000, places: 2000, kins: 4000 });          // how much of each is remembered: some 50 MB in all (`trim`)
+const ROOM = Object.entries({ trails: 1600, stems: 2000, fans: 500, pieces: 1500, legs: 700, detours: 1000, ways: 150, spots: 12000, ups: 30000, harbours: 1000, edges: 4000, nextTo: 4000, places: 2000, kins: 4000 });          // how much of each is remembered: some 60 MB in all when every one is full, half of it `ways`. One job may find more than that on the way; it is cut back when the job is done (`trim`; worker.js)
 export const LAND = 0, DECK = 1, SEA = 2;
 /** Metres from the middle of a river to where the road over it leaves the ground: for a bridge the foot of the bank, a good step from the water; to a ferry it runs down to the water. */
 const across = G => G.kind === 'bridge' ? G.span : G.half + 1.7;
@@ -250,7 +250,7 @@ export class Roads {
   /** The road between two town places (numbers from `seats`), or null. The same both ways round, whatever was asked before. */
   way(s0, s1) { const g = this.walk(s0, s1); let r; do r = g.next(); while (!r.done); return r.value; }
   /** What was found on the way is kept, but not for ever: round every town of a long history it would be hundreds of megabytes. Only between two ways, and nothing hangs on it: whatever is missing is found again, the same. */
-  trim() { for (const [k, most] of this.room) { const M = this[k]; if (M?.size > most) { let n = M.size - most * .7; for (const key of M.keys()) { if (n-- <= 0) break; M.delete(key); } } } }
+  trim() { this.book?.trim(); for (const [k, most] of this.room) { const M = this[k]; if (M?.size > most) { let n = M.size - most * .7; for (const key of M.keys()) { if (n-- <= 0) break; M.delete(key); } } } }
   /** The same in pieces of some 10 to 100 ms, for a worker that has other things to do as well. */
   *walk(s0, s1) {
     if (s0 === s1 || !(s0 >= 0) || !(s1 >= 0)) return null; const a = Math.min(s0, s1), b = Math.max(s0, s1), key = a + '-' + b; if (this.ways.has(key)) return this.ways.get(key); this.trim();

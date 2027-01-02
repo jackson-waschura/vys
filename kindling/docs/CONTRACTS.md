@@ -507,7 +507,7 @@ height; nothing grows with the camera. The colour of woods from afar is the glob
 - **Trodden earth** is a soft spot round each house, not a disc round the seat, so it never lies across a river. **Fields** go by the calendar, `uPhase` of `shaders/season.js`: sown in spring, ripe at the end of summer, bare in winter; near the equator each strip has a year of its own.
 - `tests/viewer_region.mjs` measures the shapes and every bridge of a recording without a browser. The probe's `up` of a house or mill counts its walls, which go on down into the ground (and up to .6 m of a mill's into the bank).
 - `ctx.region`: `town(uid)` -> `{uid, dir, X, Z, up, radius (m), plan, counts}` or null, `counts[cat]` being how many of each category stand now (fractions while one is going up); `yard(uid, design, copy)` ->
-  `{x, z, up, yaw, kind, r}`; `place(uid, x, z, out)` -> unit vector; `kindOf(design)` (= `sortOf`); `settled(uid)`; `stats`. There is no `K` any more.
+  `{x, z, up, yaw, kind, r}`; `place(uid, x, z, out)` -> unit vector; `kindOf(design)` (= `sortOf`); `settled(uid)`; `stats`; for the count of memory `woods` `{squares, most, bytes}` and `plans` `[now, most]`. There is no `K` any more.
 
 ## Town plans (`viewer/js/town.js`): owner "town"
 

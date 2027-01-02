@@ -229,10 +229,12 @@ export function create(ctx) {
       s.seen = tick; s.near = c.near; s.ended = c.ended;
     }
     for (const s of slots) if (s.uid >= 0 && s.seen !== tick) release(s);
-    if (plans.size > SPARE && tick % 60 === 0) { const old = [...plans].filter(([, p]) => tick - p.used > 300).sort((a, b) => a[1].used - b[1].used); for (const [k] of old) { if (plans.size <= SPARE) break; plans.delete(k); } }
+    if (plans.size > SPARE && tick % 60 === 0) spare(SPARE, 300); if (plans.size > SPARE * 2) spare(SPARE * 2, 0);
     stats.towns = byUid.size;
   }
   const seen3 = { x: 0, y: 0, z: 0 }, seen_ = s => { const o = s.slot * COLS * 4; seen3.x = rows[o]; seen3.y = rows[o + 1]; seen3.z = rows[o + 2]; return seen3; };           // a town's seat from the eye
+  /** Plans that nobody has asked for during so many pictures go, the oldest first, until so many are left: each is a megabyte. From near a town that has just left the picture keeps its own for a while, but running through time brings ever new ones. */
+  function spare(most, since) { const old = [...plans].filter(([, p]) => tick - p.used > since).sort((a, b) => a[1].used - b[1].used); for (const [k] of old) { if (plans.size <= most) break; plans.delete(k); } }
   function release(s) { byUid.delete(s.uid); s.uid = -1; s.plan = null; rows[s.slot * COLS * 4 + 3] = 0; dirty = true; }
 
   /** How many lived here at the frames that are kept of all times (the first of each chunk: the same ones whatever was looked at before). */
@@ -524,7 +526,11 @@ export function create(ctx) {
   const seatOf = uid => { const n = places.get(uid); return n === undefined || !source.now ? null : source.now.seat(n); };
   const api = ctx.region = {
     stats, kindOf, source,
+    /** The squares of trees that are kept: how many, how many at most, and the bytes of their rows, which the graphics chip has once more. */
+    get woods() { let bytes = 0; for (const s of squares.values()) bytes += s.buf?.array.byteLength || 0; return { squares: squares.size, most: MANY[0], bytes }; },
     town: uid => { const s = byUid.get(uid); return s?.plan && s.radius > 0 ? s : null; },
+    /** How many plans of towns are kept, and how many may be while none is near. */
+    get plans() { return [plans.size, SPARE]; },
     /** Is the town laid out for the land as it lies now? Until then it stands as it stood before. */
     settled: uid => { const p = plans.get(uid); return !p || !p.wait && p.land === source.shown; },
     place(uid, x, z, out) { const p = plans.get(uid)?.plan; if (!p) return null; return out.copy(p.at.dir).addScaledVector(p.at.X, x * M).addScaledVector(p.at.Z, z * M).normalize(); },
@@ -576,7 +582,7 @@ export function create(ctx) {
   return {
     update(vw, dt) {
       if (!view.a || !view.land || !tex.ready) { group.visible = false; return; }
-      const dist = rig.dist * RADIUS_KM; tick++; group.visible = dist < REACH; if (!group.visible) { if (byUid.size) for (const s of slots) if (s.uid >= 0) release(s); if (dirty) fill(); paint.update(view, shot()); return; }
+      const dist = rig.dist * RADIUS_KM; tick++; group.visible = dist < REACH; if (!group.visible) { if (byUid.size) for (const s of slots) if (s.uid >= 0) release(s); if (plans.size > SPARE) spare(SPARE, 0); if (dirty) fill(); paint.update(view, shot()); return; }
       U.uTime.value = view.time % 3600; U.uNow.value = (performance.now() - began) / 1000;          // the planet's clock may stand still; what fades in must not wait for it
       U.uEyeH.value = view.height_km; U.uPxM.value = 2 * Math.tan(rig.fov * Math.PI / 360) / (view.h * view.dpr) / M;
       { const l = U.uLook.value, r = rig.ground, d = dist * 1000; l.set(rig.focus.x * r - E.x, rig.focus.y * r - E.y, rig.focus.z * r - E.z, smooth(110, 60, d)); }

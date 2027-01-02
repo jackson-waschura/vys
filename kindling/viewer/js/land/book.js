@@ -27,9 +27,11 @@ export function writeBook(lands, entries, check) {
   head.sizes = [places.length, ups.length]; const text = new TextEncoder().encode(JSON.stringify(head)), all = new Uint8Array(4 + text.length + places.length + ups.length + kinds.length); new DataView(all.buffer).setUint32(0, text.length, true); let o = 4; for (const l of [text, places, ups, kinds]) { all.set(l, o); o += l.length; } return all;
 }
 
+/** How many trails and pieces stay unpacked, some 3 kB each. All of a long history would be 30 to 100 MB. */
+export const OPEN = 2000;
 export class Book {
   constructor(bytes) {
-    this.bytes = bytes; const n = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + n))); if (head.v !== BOOK) throw new Error('a book of roads of another kind'); this.lands = head.lands; this.check = head.check; let at = 4 + n, up = at + head.sizes[0], kind = up + head.sizes[1];
+    this.bytes = bytes; this.open = new Set(); const n = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + n))); if (head.v !== BOOK) throw new Error('a book of roads of another kind'); this.lands = head.lands; this.check = head.check; let at = 4 + n, up = at + head.sizes[0], kind = up + head.sizes[1];
     const skip = (at, n) => { while (n) if (bytes[at++] < 128) n--; return at; };
     for (const k of KINDS) { const M = this[k] = new Map(); for (const e of head[k]) { const r = { e, at, up, kind, l: null }, was = M.get(e[0]); if (was) was.push(r); else M.set(e[0], [r]); if (k === 'trails' || k === 'pieces') at = skip(at, e[1] * 3); if (k === 'pieces') { up = skip(up, e[1]); kind += e[1]; } } }
   }
@@ -38,11 +40,13 @@ export class Book {
     const k = this.lands.indexOf(name); if (k < 0) return -1; const c = this.check[k] || []; let off = 0;
     for (let i = 0; i < c.length; i += 4) if (Math.abs(land.height(c[i], c[i + 1], c[i + 2]) - c[i + 3]) > .3) off++; if (off > c.length / 4 * .05) { console.warn(`the book of roads does not fit this land (${off} of ${c.length / 4} heights differ): roads are sought anew`); return -1; } return k;
   }
+  /** Only between two jobs, as roads.js `trim`: what was unpacked first is packed up again, and unpacked anew when it is asked for. */
+  trim() { if (this.open.size > OPEN) { let n = this.open.size - OPEN * .7; for (const r of this.open) { if (n-- <= 0) break; r.l = null; this.open.delete(r); } } }
   /** What roads.js would have found in land k, or undefined. The same thing every time it is asked. */
   find(kind, key, k) {
     const list = this[kind].get(key); if (!list) return undefined; const r = list.find(({ e }) => { const l = e[e.length - 1]; for (let i = 0; i < l.length; i += 2) if (k >= l[i] && k <= l[i + 1]) return true; return false; }); if (!r) return undefined; if (r.l) return r.l; const { e } = r;
     if (kind === 'legs' || kind === 'detours') return r.l = { path: e[1], cost: e[2] ?? Infinity, seen: null };
-    const { bytes } = this; let at = r.at; const read = () => { let u = 0, m = 1, b; do { b = bytes[at++]; u += (b & 127) * m; m *= 128; } while (b > 127); return u % 2 ? -(u + 1) / 2 : u / 2; }; const n = e[1], D = new Float64Array(n * 3), q = [0, 0, 0], go = [0, 0, 0];
+    this.open.add(r); const { bytes } = this; let at = r.at; const read = () => { let u = 0, m = 1, b; do { b = bytes[at++]; u += (b & 127) * m; m *= 128; } while (b > 127); return u % 2 ? -(u + 1) / 2 : u / 2; }; const n = e[1], D = new Float64Array(n * 3), q = [0, 0, 0], go = [0, 0, 0];
     for (let i = 0; i < n; i++) { for (let d = 0; d < 3; d++) { const s = go[d] + read(); q[d] += s; go[d] = i ? s : 0; } const l = 1 / Math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]); for (let d = 0; d < 3; d++) D[i * 3 + d] = q[d] * l; }
     if (kind === 'trails') return r.l = { p: n ? Array.from({ length: n }, (_, i) => ({ x: D[i * 3], y: D[i * 3 + 1], z: D[i * 3 + 2] })) : null, cost: e[2] ?? Infinity, straight: !!e[3], seen: null };
     const P = { key: key + '#' + e[2], n, len: 0, dir: D, up: new Float32Array(n), s: new Float64Array(n), kind: new Uint8Array(n), gate: null, seen: null }; let h = 0; at = r.up;

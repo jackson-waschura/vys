@@ -11,10 +11,10 @@
 //   loss     the graphics context is taken away
 //   compare  start, memory, a ladder of heights over one town and scrubs, always the same, to lay two builds beside each other
 //   calls    the busiest single picture over woods and towns at many heights, by a way that is the same each time: never more than 150 drawing calls
-//   memory   the same round over and over, [--laps 12] of some 50 seconds: to towns, down to the street, through all of time. What is still
-//            held after a clean-up must not go on growing once every cache is full. --plant 1 adds a leak, and then it has to fail. It holds
-//            one step of quality, [--tier 2]: when the page took a better one halfway, for the machine had less to do, more roads were asked
-//            for and the workers held some 20 MB more from then on, which is no leak
+//   memory   fills every cache on purpose and looks at their sizes to see that they are full; then the same round over and over, [--laps 12] of some
+//            minute and a half: to towns, down to the street, through all of time. What is still held after a clean-up must never, from the first
+//            round on, be more than all limits of the caches together, and once they are full it must not go on growing, nor creep. It holds one step
+//            of quality, [--tier 2]. --plant 1 adds a great leak, --plant small one of 1 MB a round in the page, a worker and the graphics: both have to fail
 //   wide     the cards of the first tour on two wide screens, with each panel open and with two: never over a panel, and there when none is near
 //   smooth   journeys with a slowed processor, counting per picture: our own time, triangles, bytes sent to the graphics chip,
 //            shaders built, garbage collected. Unless --draw 1, drawing calls are counted but not carried out, so that the
@@ -58,7 +58,7 @@ const outer = (sandbox, port) => new Promise(ok => {
 const results = {};
 let browser;
 /** Runs in the page before anything else: counts what each picture costs. */
-function meter(draw) {
+function meter(draw, thin) {
   const G = WebGL2RenderingContext.prototype, now = () => performance.now(), M = window.__meter = { rows: [], tag: '', long: [], links: [] };
   let c = { up: 0, big: 0, tris: 0, calls: 0, links: 0, gl: 0, read: 0 };
   const size = { 5121: 1, 5123: 2, 5125: 4, 5126: 4, 5131: 2, 5120: 1, 5122: 2, 5124: 4 }, chan = { 6408: 4, 6407: 3, 33319: 2, 6403: 1, 36249: 4 };
@@ -88,17 +88,17 @@ function meter(draw) {
   after('renderbufferStorage', (gl, a) => hold('targets', gl.getParameter(36007), a[2] * a[3] * texel(a[1])));
   after('renderbufferStorageMultisample', (gl, a) => hold('targets', gl.getParameter(36007), a[3] * a[4] * texel(a[2]) * Math.max(1, a[1])));
   for (const n of ['deleteBuffer', 'deleteTexture', 'deleteRenderbuffer']) forget(n);
-  const show = G.shaderSource; G.shaderSource = function (sh, src) { if (/gl_FragColor|pc_fragColor|out vec4/.test(src) && !/gl_Position/.test(src)) M.links.push([Math.round(now()), M.tag, src.length, (src.match(/uniform \w+ (u[A-Z]\w+)/g) || []).slice(0, 9).map(x => x.split(' ').pop()).join()]); return show.call(this, sh, src); };
+  const show = G.shaderSource; G.shaderSource = function (sh, src) { if (/gl_FragColor|pc_fragColor|out vec4/.test(src) && !/gl_Position/.test(src)) thin || M.links.push([Math.round(now()), M.tag, src.length, (src.match(/uniform \w+ (u[A-Z]\w+)/g) || []).slice(0, 9).map(x => x.split(' ').pop()).join()]); return show.call(this, sh, src); };
   // time the page waits for the graphics process
   for (const n of ['getProgramParameter', 'getShaderParameter', 'getProgramInfoLog', 'getShaderInfoLog', 'getError', 'checkFramebufferStatus', 'readPixels', 'compileShader', 'linkProgram', 'getActiveUniform', 'getActiveAttrib', 'getUniformLocation', 'clientWaitSync']) {
     const f = G[n]; G[n] = function (...a) { const t = now(), r = f.apply(this, a); c.gl += now() - t; return r; };
   }
   const raf = window.requestAnimationFrame.bind(window); let last = 0, stamp = 0, cur = null;
   window.requestAnimationFrame = fn => raf(t => {
-    if (t !== stamp) { stamp = t; const n = now(); cur = { tag: M.tag, at: n, gap: last ? t - last : 0, work: 0, ...c }; last = t; M.rows.push(cur); c = { up: 0, big: 0, tris: 0, calls: 0, links: 0, gl: 0, read: 0 }; }
+    if (t !== stamp) { stamp = t; const n = now(); cur = { tag: M.tag, at: n, gap: last ? t - last : 0, work: 0, ...c }; last = t; if (!thin) M.rows.push(cur); c = { up: 0, big: 0, tris: 0, calls: 0, links: 0, gl: 0, read: 0 }; }
     const a = now(); try { fn(t); } finally { cur.work += now() - a; Object.assign(cur, { up: c.up, big: c.big, tris: c.tris, calls: c.calls, links: c.links, gl: c.gl, read: c.read }); }
   });
-  try { new PerformanceObserver(l => { for (const e of l.getEntries()) M.long.push([M.tag, Math.round(e.startTime), Math.round(e.duration)]); }).observe({ type: 'longtask' }); } catch { /* not here */ }
+  try { new PerformanceObserver(l => { if (!thin) for (const e of l.getEntries()) M.long.push([M.tag, Math.round(e.startTime), Math.round(e.duration)]); }).observe({ type: 'longtask' }); } catch { /* not here */ }
 }
 /** Memory of the page's process as the system counts it, MB. */
 const rss = () => { let s = 0; for (const d of fs.readdirSync('/proc')) { if (!/^\d+$/.test(d)) continue; try { const c = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8'); if (!c.includes('--type=renderer')) continue; let p = d, mine = false; for (let i = 0; i < 9 && p > 1; i++) { p = +/\nPPid:\t(\d+)/.exec(fs.readFileSync(`/proc/${p}/status`, 'utf8'))[1]; if (p === process.pid) mine = true; } if (mine) s = Math.max(s, +/\nPss: +(\d+)/.exec(fs.readFileSync(`/proc/${d}/smaps_rollup`, 'utf8'))[1] * 1024); } catch { /* gone */ } } return Math.round(s / 1048576); };
@@ -139,7 +139,7 @@ async function run(name, opt, work) {
   const o = { cors: false, missing: [], ...opt }, inner = await serve(o), top = await outer(o.sandbox || 'allow-scripts allow-same-origin', inner.address().port);
   const context = await browser.newContext({ viewport: { width: (o.size || [W])[0], height: o.size?.[1] || H }, deviceScaleFactor: o.size ? 1 : 2.625, isMobile: !o.size, hasTouch: true,
     userAgent: 'Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36' });
-  if (o.meter) await context.addInitScript(`(${meter})(${!!+args.draw})`);
+  if (o.meter) await context.addInitScript(`(${meter})(${!!+args.draw}, ${o.meter === 'thin'})`);
   const page = await context.newPage(), cdp = await context.newCDPSession(page);
   page.on('console', m => { if (['error', 'warning'].includes(m.type()) && !/GPU stall|GL Driver Message|Clipboard API has been blocked/.test(m.text())) R.console.push(`[${m.type()}] ${m.text().slice(0, 700)}`); });
   page.on('pageerror', e => R.console.push('[page error] ' + (e.stack || e.message).slice(0, 700)));
@@ -495,27 +495,99 @@ RUNS.compare = [{ meter: true }, async T => {
   for (const t of [...new Set(rows.map(r => r.tag))]) { if (!t || t === 'end') continue; const R = rows.filter(r => r.tag === t).slice(1), { mid, worst, worstTask, tasks50, gcMs, gcWorst } = trace[t] || {}, m = a => a.toSorted((x, y) => x - y)[a.length >> 1]; row[t] = { pictures: R.length, mid, '95%': trace[t]?.['95%'], worst, 'over 16': trace[t]?.['over 16'], worstTask, tasks50, gcMs, gcWorst, calls: m(R.map(r => r.calls)), 'calls most': Math.max(...R.map(r => r.calls)), ktris: Math.round(m(R.map(r => r.tris)) / 1000), 'ktris most': Math.round(Math.max(...R.map(r => r.tris)) / 1000), 'KB most': Math.round(Math.max(...R.map(r => r.up)) / 1024), shaders: R.reduce((s, r) => s + r.links, 0) }; }
   T.R.table = row; console.table(row); console.table(T.R.memory); calls(T, rows); await T.shot('end');
 }];
-// Does what is kept go on growing? Counted after a clean-up, so what lies about until the browser takes it away is not in it.
-RUNS.memory = [{ meter: true }, async T => {
+// Does what is kept go on growing, and is it ever more than it may be? Counted after a clean-up, so what lies about until the browser takes it away is not in it.
+/** Bytes that one entry of each kind of road memory takes (land/roads.js, ROOM; land/book.js, OPEN). Measured in node by taking them out of full ones, one kind after another: the last land of tot, 110 towns and 63 long roads. What is made of small objects
+ *  takes .4 of that in the browser, whose pointers are half as long (fitted to 20 rounds, 1.2 MB off); what is mostly arrays takes the same. */
+const ENTRY = { trails: 1810, stems: 1910, fans: 720, pieces: 3604, legs: 230, detours: 200, ways: 207278, spots: 120, ups: 41, harbours: 140, edges: 58, nextTo: 125, places: 160, kins: 40, book: 3310 };
+/** MB a round that may go unexplained once every cache is full. */
+const CREEP = .4;
+/** What comes only with the first journey, MB. A land remembers the fine run of 3000 reaches of rivers (land.js, KEEP), some 6 kB each; the page has one land, and two of the workers. The plan of a town is some 1.05 (region.js, SPARE).
+ *  The rest has no limit that is a number: it is one thing of a fixed kind, as it was measured. */
+const FIRST = {
+  page: { 'rivers from near (land.js, KEEP)': 17, 'plans of 16 towns (region.js, SPARE)': 16.8, 'the one town that is seen from near': 8, 'code that the browser builds on the way': 4 },
+  workers: { 'rivers from near, two lands (land.js, KEEP)': 34, 'code that the browser builds on the way': 3 },
+  graphics: { 'the one town that is seen from near': 8 }
+};
+/** The middle one of the slopes between any two rounds, MB a round: one odd round does not turn it. */
+const slope = a => { const s = []; for (let i = 0; i < a.length; i++) for (let j = i + 1; j < a.length; j++) s.push((a[j] - a[i]) / (j - i)); s.sort((x, y) => x - y); return s.length ? +((s[s.length - 1 >> 1] + s[s.length >> 1]) / 2).toFixed(2) : 0; };
+RUNS.memory = [{ meter: 'thin' }, async T => {
   const { cdp } = T, crew = new Map(), calls = new Map(); let id = 0; cdp.on('Target.attachedToTarget', e => crew.set(e.sessionId, e.targetInfo.url)); cdp.on('Target.detachedFromTarget', e => crew.delete(e.sessionId)); cdp.on('Target.receivedMessageFromTarget', e => { const m = JSON.parse(e.message); calls.get(m.id)?.(m.result); });
-  const ask = (sessionId, method) => new Promise(ok => { const n = ++id; calls.set(n, ok); setTimeout(ok, 20000); cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: n, method }) }).catch(() => ok()); });
-  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false }); await begin(T); await greet(T); await T.f.evaluate(plant => { const { land } = window.__kindling.ctx; window.__lands = []; window.__mine = []; land.on(l => { __lands.push(new WeakRef(l)); if (plant) __mine.push(l); }); }, !!args.plant);
+  const ask = (sessionId, method, params) => new Promise(ok => { const n = ++id; calls.set(n, ok); setTimeout(ok, 20000); cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: n, method, params }) }).catch(() => ok()); });
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false }); await begin(T); await greet(T); const big = args.plant === '1', small = args.plant === 'small';
+  await T.f.evaluate(big => { const { land } = window.__kindling.ctx; window.__lands = []; window.__mine = []; land.on(l => { __lands.push(new WeakRef(l)); if (big) __mine.push(l); }); }, big);
   await T.f.evaluate(q => { const { app } = window.__kindling; app.opts.adaptive = false; app.setQuality(q); }, +(args.tier || 2));
-  const laps = +(args.laps || 12), rows = [], MB = n => +(n / 1048576).toFixed(1), go = (cell, h) => T.f.evaluate(o => window.__kindling.ctx.bus.emit('goto', o), { cell, height_km: h, tilt: h < 5 ? .7 : 0 });
-  for (let n = 1; n <= laps; n++) {
+  const laps = +(args.laps || 12), rows = [], MB = n => +(n / 1048576).toFixed(1), sum = o => Object.values(o).reduce((a, b) => a + b, 0), go = (cell, h) => T.f.evaluate(o => window.__kindling.ctx.bus.emit('goto', o), { cell, height_km: h, tilt: h < 5 ? .7 : 0 });
+  const seek = f => T.f.evaluate(f => { const { clock } = window.__kindling.ctx; clock.pause(); clock.seek(f); }, f), last = await T.f.evaluate(() => window.__kindling.ctx.data.frames - 2), lands = await T.f.evaluate(() => window.__kindling.ctx.data.manifest.land.map(l => l.frame).slice(-4));
+  const still = (ms = 60000) => T.until(() => { const { land } = window.__kindling.ctx; return land.settled && !land.reading && !land.waiting; }, null, ms);
+  /** All that is held now. `known` is what the viewer's own caches say they hold, each with a limit of its own; what is left must stand still. */
+  const count = async name => {
+    // at one place and time, with nothing under way. The land before is given back some seconds after the next has come (land/worker.js): counted in between there are two
+    await go(4360, 900); await seek(last); await wait(1500); const calm = await still(240000); await wait(9000);
+    // arrays that nobody holds any more are given back by a thread of its own, which comes late on a busy machine: clean up until two counts agree, the last one counts
+    const weigh = async () => { await cdp.send('HeapProfiler.collectGarbage'); for (const s of crew.keys()) await ask(s, 'HeapProfiler.collectGarbage'); await wait(1000); const h = await cdp.send('Runtime.getHeapUsage'); let work = 0; for (const s of crew.keys()) { const r = await ask(s, 'Runtime.getHeapUsage'); if (r) work += r.usedSize + (r.backingStorageSize || 0); } return [h.usedSize + (h.backingStorageSize || 0), work].map(MB); };
+    const tries = [await weigh()]; for (let k = 0; k < 11; k++) { tries.push(await weigh()); const [a, b] = tries.slice(-2); if (Math.abs(a[0] - b[0]) < .5 && Math.abs(a[1] - b[1]) < .5) break; } const [inPage, work] = tries.at(-1);
+    const g = await T.f.evaluate(async () => { const { ctx } = window.__kindling, { data, land, region, roads, paint } = ctx; let points = 0; for (const p of roads.byNumber) points += p.way?.n || 0;
+      return { kept: __meter.kept, lands: new Set(__lands.map(r => r.deref()).filter(Boolean)).size, moments: data.stats.bytes + data.keyBytes, map: land.held, woods: region.woods, plans: region.plans, points, roads: await land.sizes(), spare: paint.spare.size }; });
+    const known = { page: { moments: MB(g.moments), map: MB(g.map), woods: MB(g.woods.bytes), roads: MB(g.points * 90) }, workers: { roads: MB(Object.entries(g.roads).reduce((s, [k, [n]]) => s + n * (ENTRY[k] || 0), 0)) }, graphics: { woods: MB(g.woods.bytes) } };
+    const all = { page: inPage, workers: work, graphics: MB(sum(g.kept)) }, row = { name, ...all, rest: Object.fromEntries(Object.keys(all).map(k => [k, +(all[k] - sum(known[k])).toFixed(1)])), known, lands: g.lands, plans: g.plans, calm: !!calm || await T.f.evaluate(() => { const { land } = window.__kindling.ctx; return [land.settled, !!land.reading, [...land.asked.values()].filter(t => !t.done).map(t => t.key + ' ' + t.urgency).slice(0, 6)]; }), process: rss(), tries, road: Object.fromEntries(Object.entries(g.roads).map(([k, [n]]) => [k, n])) };
+    rows.push(row); console.log(name, JSON.stringify(row)); return { ...row, g };
+  };
+  const plant = async () => {
+    if (big) await T.f.evaluate(() => { __mine.push(new Uint8Array(15e6).fill(1)); });
+    if (big || small) await T.f.evaluate(n => { const gl = window.__kindling.app.renderer.getContext(), b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, n, gl.STATIC_DRAW); gl.bindBuffer(gl.ARRAY_BUFFER, null); window.__kindling.app.renderer.resetState(); }, big ? 4e6 : 2 ** 20);
+    if (small) { await T.f.evaluate(() => { __mine.push(new Uint8Array(2 ** 20).fill(1)); }); await ask([...crew.keys()][0], 'Runtime.evaluate', { expression: '(self.__mine ||= []).push(new Uint8Array(2 ** 20).fill(1)), 0' }); }
+  };
+  const round = async name => {
     for (const cell of [4360, 3000, 9000, 6632]) for (const h of [60, 3, .3]) { await go(cell, h); await wait(h > 10 ? 1200 : 2200); } await go(4360, 900); await wait(1500);
     // every land there ever was has to come, or none could be left behind
-    for (const f of await T.f.evaluate(() => window.__kindling.ctx.data.manifest.land.map(l => l.frame).slice(-4))) { await T.f.evaluate(f => { const { clock } = window.__kindling.ctx; clock.pause(); clock.seek(f + 1); window.__had = __lands.length; }, f); await T.until(() => __lands.length > window.__had && window.__kindling.ctx.land.settled, null, 7000); }
-    await T.f.evaluate(() => { const { clock, data } = window.__kindling.ctx; clock.pause(); let k = 0; window.__run = setInterval(() => clock.seek((k++ * 3) % data.frames), 30); }); await wait(Math.min(20000, 30 * await T.f.evaluate(() => window.__kindling.ctx.data.frames / 3 + 20))); await T.f.evaluate(() => clearInterval(window.__run));
-    if (args.plant) await T.f.evaluate(() => { const gl = window.__kindling.app.renderer.getContext(); __mine.push(new Uint8Array(15e6).fill(1)); const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, 4e6, gl.STATIC_DRAW); gl.bindBuffer(gl.ARRAY_BUFFER, null); window.__kindling.app.renderer.resetState(); });
-    // the land asked for last may still be on its way, and the one before it is given back some seconds after it has come (land/worker.js): counted in between there are two
-    await wait(6000); await T.until(() => window.__kindling.ctx.land.settled, null, 20000); await wait(9000); for (let k = 0; k < 2; k++) { await cdp.send('HeapProfiler.collectGarbage'); for (const s of crew.keys()) await ask(s, 'HeapProfiler.collectGarbage'); await wait(800); }
-    const h = await cdp.send('Runtime.getHeapUsage'), g = await T.f.evaluate(() => ({ kept: __meter.kept, lands: new Set(__lands.map(r => r.deref()).filter(Boolean)).size, time: window.__kindling.ctx.data.stats.bytes + window.__kindling.ctx.data.keyBytes, map: window.__kindling.ctx.land.held })); let work = 0; for (const s of crew.keys()) { const r = await ask(s, 'Runtime.getHeapUsage'); if (r) work += r.usedSize + (r.backingStorageSize || 0); }
-    rows.push({ page: MB(h.usedSize + (h.backingStorageSize || 0)), workers: MB(work), graphics: MB(g.kept.buffers + g.kept.textures + g.kept.targets), 'of it buffers': MB(g.kept.buffers), lands: g.lands, 'of it moments': MB(g.time), 'of it map': MB(g.map), process: rss() }); console.log(`lap ${n}`, JSON.stringify(rows.at(-1)));
+    for (const f of lands) { await seek(f + 1); await wait(300); await T.until(() => window.__kindling.ctx.land.settled, null, 60000); await still(30000); }
+    await T.f.evaluate(() => { const { clock, data } = window.__kindling.ctx; clock.pause(); let k = 0; window.__run = setInterval(() => { clock.seek((k++ * 3) % data.frames); if (k * 3 > data.frames) clearInterval(window.__run); }, 30); }); await T.until(f => window.__kindling.ctx.clock.t > f - 6, last, 20000); await T.f.evaluate(() => clearInterval(window.__run)); await plant(); return count(name);
+  };
+  await still(); const first = await count('start');
+
+  // ---- what may be held: what stands there before the first journey, and every cache as full as it may get. MB
+  const own = await T.f.evaluate(() => { const { data, land, region } = window.__kindling.ctx; return { budget: data.budget, chunks: data.manifest.chunks.length, keep: land.keep, squares: region.woods.most }; });
+
+  // ---- fill the caches on purpose, and see by their sizes that they are full
+  const t0 = Date.now(), full = [], filled = (what, now, most, least = .7) => { full.push({ what, now, most, full: now >= most * least }); };
+  for (let k = 0; k < own.chunks; k++) { await T.f.evaluate(k => { const { clock, data } = window.__kindling.ctx; clock.pause(); clock.seek(Math.min(data.frames - 1, k * data.perChunk + 1)); }, k); await T.until(k => window.__kindling.ctx.data.chunks.has(k), k, 8000); }
+  const M = await T.f.evaluate(() => { const { data } = window.__kindling.ctx, c = [...data.chunks.values()]; return { n: c.length, all: data.stats.bytes + data.keyBytes }; }), whole = M.n === own.chunks ? M.all : own.budget;          // all of the history is here, or as much as may be
+  filled('moments: parts of the history here', M.n, M.all > own.budget * .9 ? M.n : own.chunks, 1);
+  // a canvas more for each size, which a level takes that needs many drawing calls (paint.js): over woods, as if every level did
+  await seek(last); await go(4360, 3); await wait(3000); await still(); await T.until(() => window.__kindling.ctx.paint.levels.every(l => l.rt), null, 30000);
+  for (let i = 0; i < 3; i++) { await T.until(() => !window.__kindling.ctx.paint.work, null, 10000); await T.f.evaluate(i => { const { paint } = window.__kindling.ctx, l = paint.levels[i]; paint.drop(); paint.lay(l, l.want, 0); }, i);          /* whatever was begun goes back first, or its canvas would be lost */ await wait(600); }
+  await T.until(() => !window.__kindling.ctx.paint.work, null, 10000); const P = await T.f.evaluate(() => { const { paint } = window.__kindling.ctx, w = paint.levels.map(l => l.rt.width); return { spare: paint.spare.size, kinds: new Set(w.map((w, i) => w + '/' + (i ? 1 : 0))).size, bytes: w.reduce((s, w) => s + w * w * 4, 0) }; }); filled('graphics: spare canvases of the painted ground', P.spare, P.kinds, 1);
+  // the plans of as many towns as there is room for, and one town so near that its workshop is set up
+  const towns = await T.f.evaluate(() => { const { a } = window.__kindling.app.view, { S } = window.__kindling.ctx.data, l = []; for (let r = 0; r < a.sites.n; r++) l.push([a.sites.at(r, S.cell), a.sites.at(r, S.pop), a.sites.at(r, S.uid)]); return l.sort((x, y) => y[1] - x[1]); }); let most = 0;
+  for (const [cell, , uid] of towns) { await go(cell, 3); await wait(900); await T.until(u => { const { region } = window.__kindling.ctx; return region.settled(u) && region.town(u); }, uid, 40000); const [n, room] = await T.f.evaluate(() => window.__kindling.ctx.region.plans); most = Math.max(most, n); if (n >= room) break; }
+  filled('page: plans of towns', Math.min(most, first.plans[1]), first.plans[1], 1); await go(towns[0][0], .3); await wait(2500); const shop = await T.until(() => window.__kindling.ctx.workshop?.uid >= 0, null, 60000); await wait(6000); filled('page and graphics: a town from near', shop ? 1 : 0, 1, 1);
+  // roads between towns that no book knows, until what is carried from land to land is as full as `trim` leaves it. Of the kinds that are carried two weigh next to nothing, legs and detours: not a megabyte together
+  const CARRIED = ['trails', 'pieces']; let sizes = null, asked = 0; for (; asked < 240 && Date.now() - t0 < 15 * 60000; asked++) {
+    sizes = await T.f.evaluate(() => window.__kindling.ctx.land.sizes()); if (CARRIED.every(k => sizes[k][0] >= sizes[k][1] * .7)) break;
+    await T.f.evaluate(async i => { const { ctx } = window.__kindling, { seats } = await import(new URL('js/land/seats.js', document.baseURI)); const all = window.__seats ||= [...seats(ctx.data.sites).values()].filter(s => !ctx.land.now.seat(s)?.drowned), n = all.length, a = i % n, b = (a + 1 + 7 * Math.floor(i / n)) % n; if (a !== b) await Promise.race([ctx.land.way(all[a], all[b], 1), new Promise(ok => setTimeout(ok, 60000))]); }, asked);
   }
-  // the least of three, as one may fall into something that is only passing through; the first rounds fill the caches
-  const from = Math.min(3, Math.max(0, laps - 6)), least = (k, a) => Math.min(...a.map(r => r[k])); T.R.table = rows; T.check('the workers are counted too', crew.size >= 3, `${crew.size}`);
-  for (const k of ['page', 'workers', 'graphics']) { const a = least(k, rows.slice(from, from + 3)), b = least(k, rows.slice(-3)); T.check(`what the ${k} hold${k === 'page' ? 's' : ''} does not go on growing`, b <= a * (k === 'graphics' ? 1.05 : 1.1) + 1, `${a} MB after round ${from + 1}, ${b} after round ${laps}`); }
+  for (const k of CARRIED) filled('workers: ' + k, sizes[k][0], sizes[k][1]);
+  await round("warm 1"); const b = await round('warm 2'); filled('page: squares and trees of the map', b.known.page.map, MB(own.keep)); console.table(full); T.R.full = full; T.R.notes.push(`the caches were filled in ${Math.round((Date.now() - t0) / 60000)} minutes, with ${asked} roads`);
+  const strange = Object.keys(first.g.roads).filter(k => !ENTRY[k]); T.check('every kind of road memory has its weight here (ENTRY)', !strange.length, strange.join());
+  for (const f of full) T.check(`full before growth is judged, ${f.what}`, f.full, `${f.now} of ${f.most}`);
+
+  for (let n = 1; n <= laps; n++) await round(`lap ${n}`);
+
+  // ---- never more than all limits together, warm-up and all
+  const f = first, may = {
+    page: { 'before the first journey': +(f.page - f.known.page.moments - f.known.page.map - f.known.page.woods - f.known.page.roads).toFixed(1), 'moments of the history (data.js, budget)': MB(whole), 'squares and trees of the map (app.js, keep)': MB(own.keep), 'squares of the wood (region.js, MANY, a quarter each)': own.squares / 4, 'lines of roads (ways.js, MOST, 90 bytes each)': MB(350000 * 90), ...FIRST.page },
+    workers: { 'before the first journey': +(f.workers - f.known.workers.roads).toFixed(1), 'all that is known of roads (roads.js, ROOM; book.js, OPEN)': MB(Object.entries(f.g.roads).reduce((s, [k, [, most]]) => s + most * (ENTRY[k] || 0), 0)), ...FIRST.workers },
+    graphics: { 'before the first journey': +(f.graphics - f.known.graphics.woods).toFixed(1), 'painted ground (paint.js, each level and a spare)': MB(P.bytes * 2), 'squares of the wood': own.squares / 4, ...FIRST.graphics }
+  };
+  const done = rows.filter(r => /^lap/.test(r.name)), least = (k, a) => Math.min(...a.map(r => r[k])), flat = k => done.map(r => r.rest[k]); T.R.table = rows; T.R.may = may; console.log('may', JSON.stringify(may, null, 1)); T.check('the workers are counted too', crew.size >= 3, `${crew.size}`);
+  for (const k of ['page', 'workers', 'graphics']) {
+    const top = rows.reduce((a, b) => b[k] > a[k] ? b : a), limit = +sum(may[k]).toFixed(1); T.check(`the ${k} never hold${k === 'page' ? 's' : ''} more than every cache may`, top[k] <= limit, `at most ${top[k]} MB, ${top.name}, of ${limit}`);
+    const a = least(k, done.slice(0, 3)), b = least(k, done.slice(-3)); T.check(`what the ${k} hold${k === 'page' ? 's' : ''} does not go on growing`, b <= a * (k === 'graphics' ? 1.05 : 1.1) + 1, `${a} MB after the first rounds, ${b} after round ${laps}`);
+    const s = slope(flat(k)); T.check(`nor does it creep up (${k}, without the caches that know their size)`, s <= CREEP, `${s} MB a round, limit ${CREEP}`);
+  }
+  T.check('from afar no more plans of towns are kept than there is room for', rows.every(r => r.plans[0] <= r.plans[1]), `at most ${Math.max(...rows.map(r => r.plans[0]))} of ${rows[0].plans[1]}`);
+  T.check('woods keep to a quarter of a megabyte a square', rows.every(r => r.known.page.woods <= own.squares / 4), `${Math.max(...rows.map(r => r.known.page.woods))} MB`);
+  for (const [k, [n, most]] of Object.entries((await T.f.evaluate(() => window.__kindling.ctx.land.sizes())))) if (n > most) T.check(`roads: no more ${k} than there is room for`, false, `${n} of ${most}`);
   const came = await T.f.evaluate(() => __lands.length); T.check('no land is kept that is not shown', rows.at(-1).lands <= 1, `${rows.at(-1).lands} of ${came} alive, 32 MB each`);
 }];
 // Two wide screens: on the first there is room beside the cards, on the second hardly any

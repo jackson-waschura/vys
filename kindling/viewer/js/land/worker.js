@@ -4,7 +4,7 @@ import { Grid } from '../grid.js';
 import { Land } from './land.js';
 import { Roads } from './roads.js';
 import { trees, fields } from './wood.js';
-import { Book, landName } from './book.js';
+import { Book, OPEN, landName } from './book.js';
 import { roadsBy, layTown } from '../town.js';
 
 export class Work {
@@ -28,10 +28,12 @@ export class Work {
   // null: of a land no longer here. The page has the newer one by now and asks again
   tile(q) { return this.has(q.version)?.tile(q.face, q.level, q.i, q.j, q.n) || null; }
   trees(q) { const L = this.has(q.version); return L ? trees(L, q.face, q.level, q.i, q.j, q.young) : null; }
-  *way(q) { return yield* this.roads.walk(q.a, q.b); }
-  *fields(q) { const ways = []; for (const b of q.to) { const w = yield* this.roads.walk(q.seat, b); if (w) ways.push(w); } return fields(this.land, this.land.seat(q.seat), { ways, most: q.most }); }
+  *way(q) { const w = yield* this.roads.walk(q.a, q.b); this.roads.trim(); return w; }
+  *fields(q) { const ways = []; for (const b of q.to) { const w = yield* this.roads.walk(q.seat, b); if (w) ways.push(w); } this.roads.trim(); return fields(this.land, this.land.seat(q.seat), { ways, most: q.most }); }
+  /** How much is remembered of roads, and how much may be: {kind: [now, at most]}. For tools/phone_check.js. */
+  sizes() { return Object.fromEntries((this.roads?.room || []).map(([k, most]) => [k, [this.roads[k]?.size || 0, most]]).concat(this.pages ? [['book', [this.pages.open.size, OPEN]]] : [])); }
   /** The plan of a town: town.js. */
-  *town(q) { const ways = yield* roadsBy(this.roads, q.seat); return yield* layTown(this.land, q.seat, q.uid, ways); }
+  *town(q) { const ways = yield* roadsBy(this.roads, q.seat); this.roads.trim(); return yield* layTown(this.land, q.seat, q.uid, ways); }
 }
 export const buffers = (o, out = new Set()) => { if (ArrayBuffer.isView(o)) out.add(o.buffer); else if (o && typeof o === 'object') for (const k in o) buffers(o[k], out); return out; };
 
