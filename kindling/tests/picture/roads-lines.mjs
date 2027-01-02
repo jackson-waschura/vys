@@ -11,7 +11,7 @@ function read(dir, frame) {
 }
 const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) * K, deg = p => [Math.asin(p[2]), Math.atan2(p[1], p[0])].map(v => +(v * 180 / Math.PI).toFixed(5)).join(',');
 const on = (w, s) => { s = Math.max(0, Math.min(w.length, s)); let a = 0, b = w.n - 1; while (b - a > 1) { const m = a + b >> 1; if (w.s[m] <= s) a = m; else b = m; } const t = (s - w.s[a]) / (w.s[b] - w.s[a] || 1); return [0, 1, 2].map(k => w.dir[a * 3 + k] * (1 - t) + w.dir[b * 3 + k] * t); };
-const wet = (w, s) => { for (let i = 0; i < w.n; i++) if (w.kind[i] === 2 && w.s[i] > s - 25 && w.s[i] < s + 25) return true; return false; };
+const wet = (w, s) => { for (let i = 0; i < w.n; i++) if (w.kind[i] === 2 && (w.s[i] > s - 25 && w.s[i] < s + 25 || i + 1 < w.n && w.kind[i + 1] === 2 && w.s[i] <= s && w.s[i + 1] >= s)) return true; return false; };          // near a point at sea, or between two of them: a ship's lane has a point only every few hundred metres
 let bad = 0;
 for (const [name, { frame, pairs }] of Object.entries(PLACES)) {
   const dir = new URL(`../../runs/${name}`, import.meta.url).pathname; if (!fs.existsSync(dir + '/manifest.json')) { console.log(name, 'is not here'); continue; }

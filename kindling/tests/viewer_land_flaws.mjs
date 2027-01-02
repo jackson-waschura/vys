@@ -128,8 +128,19 @@ function banks(L) {
   for (let i = 0; i < S.length; i += 3) { if (!S[i] && !S[i + 1] && !S[i + 2]) continue; o.places++; at(S[i], S[i + 1], S[i + 2]); if (W.kind || W.reach >= 0 && W.bank < 600 && W.height < W.level) { o.low++; tell('low', i / 3, (W.level - W.height).toFixed(2)); } }
   return o;
 }
+/** The ground beside streams, 60 to 480 m off in six directions: no wall as steep as 250 per cent over 30 m, no crease where the slope changes by 200. Behind a hairpin the hillside had both: nobody's ground there, and the walls of some far valley showed through. */
+function scoops(L) {
+  const R = L.rivers, q = new Float64Array(8), o = { looked: 0, walls: 0, creases: 0, worst: 0, where: [] }, tell = (...a) => { if (o.where.length < 6) o.where.push(a.join(' ')); }, h = new Float64Array(15);
+  for (let r = 0; r < R.n; r++) for (let k = 1; k <= 24 && k < R.gone[r]; k++) {
+    L.along(r, k, q); const [x, y, z] = q, l = Math.hypot(x, y) || 1, ex = -y / l, ey = x / l, nx = -z * ey, ny = z * ex, nz = x * ey - y * ex;
+    for (let w = 0; w < 6; w++) { const g = w * Math.PI / 3 + k, c = Math.cos(g), s = Math.sin(g), dx = ex * c + nx * s, dy = ey * c + ny * s, dz = nz * s;
+      const at = i => { const d = (60 + i * 30) / 3e5, X = x + dx * d, Y = y + dy * d, Z = z + dz * d, n = Math.sqrt(X * X + Y * Y + Z * Z); return L.height(X / n, Y / n, Z / n); }; let rough = false; o.looked++; for (let i = 0; i < 15; i += 2) { h[i] = at(i); if (i && Math.abs(h[i] - h[i - 2]) > 40) rough = true; } if (!rough) continue;          // most ground is gentle, and the rest costs as much again
+      for (let i = 1; i < 15; i += 2) h[i] = at(i);
+      for (let i = 1; i < 15; i++) { if (!(h[i] > 1 && h[i - 1] > 1)) continue; const up = Math.abs(h[i] - h[i - 1]) / 30, turn = i > 1 && h[i - 2] > 1 ? Math.abs(h[i] - 2 * h[i - 1] + h[i - 2]) / 30 : 0; o.worst = Math.max(o.worst, up, turn); if (up > 2.5) o.walls++; if (turn > 2) o.creases++; if (up > 2.5 || turn > 2) tell(r, k, w, 60 + i * 30, up.toFixed(1), turn.toFixed(1)); } } }
+  return o;
+}
 
-const out = { lands: [] }, only = process.env.ONLY?.split(','), look = (name, G, rec, sites) => { seed = 7; const L = new Land(G, rec), o = { name }; for (const [k, f] of Object.entries({ ground, rivers, banks, drawn, roads })) if (!only || only.includes(k)) o[k] = f(L, sites); if (!old && !only) o.woods = woods(L); out.lands.push(o); };
+const out = { lands: [] }, only = process.env.ONLY?.split(','), look = (name, G, rec, sites) => { seed = 7; const L = new Land(G, rec), o = { name }; for (const [k, f] of Object.entries({ ground, rivers, banks, scoops, drawn, roads })) if (!only || only.includes(k)) o[k] = f(L, sites); if (!old && !only) o.woods = woods(L); out.lands.push(o); };
 for (const dir of process.argv.slice(2)) { const { G, lands, sites } = read(dir); look(dir.split('/').at(-1), G, lands.at(-1), sites); }
 look('random1', grid(48), random(grid(48), 1, 0), {}); if (!only || only.includes('roads')) { // two places with a brook between them at the shore: a road once went through it
   const G = grid(48), L = new Land(G, random(G, 2, 0)), w = new Roads(L).way(5814, 5817), at = { dir: new Float64Array(3), ahead: new Float64Array(3) }; out.brook = 0; for (let s = .75; s < w.length; s += 1.5) { wayAt(w, s, at); if (!at.kind && L.water(...at.dir, W).kind) out.brook++; }

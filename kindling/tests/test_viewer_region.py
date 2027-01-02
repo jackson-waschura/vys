@@ -1,5 +1,6 @@
 """Houses, trees and bridges of the viewer (viewer/js/layers/region.js, props.js) as geometry. Plain Node, no browser."""
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -48,3 +49,23 @@ def test_a_town_knows_the_roads_that_only_come_by(name, town):
     p = subprocess.run(["node", HERE / "viewer_town_law.mjs", rec, town], capture_output=True, text=True, timeout=900)
     assert p.returncode == 0, p.stderr[-2000:]
     assert json.loads(p.stdout.splitlines()[-1])["houses"] > 100
+
+
+@pytest.mark.parametrize("fault", [False, True])
+def test_roads_that_go_the_same_way_are_one(fault, tmp_path):
+    """Two roads once left a town side by side, crossed, and met again. All recordings are asked by `viewer_town_law.mjs --all`; here the one where it was worst for its length, and once more with a fault put in: ways no longer give way to each other where they leave a place."""
+    rec = HERE.parent / "runs/rindiz"
+    if not shutil.which("node") or not (rec / "manifest.json").exists():
+        pytest.skip("node or the recording is not here")
+    viewer = HERE.parent / "viewer"
+    if fault:
+        viewer = shutil.copytree(viewer, tmp_path / "viewer")
+        f = viewer / "js/land/roads.js"
+        good = f.read_text()
+        bad = good.replace("  joined(line, e, o, other) {", "  joined(line, e, o, other) { return line;")
+        assert bad != good
+        f.write_text(bad)
+    p = subprocess.run(["node", HERE / "viewer_road_net.mjs", rec], capture_output=True, text=True, timeout=1500, env={**os.environ, "VIEWER": str(viewer)})
+    print(p.stdout)
+    assert p.returncode == int(fault), p.stdout[-3000:] + p.stderr[-2000:]
+    assert ("double" in p.stdout.splitlines()[0].split("|")[-1]) == fault

@@ -120,7 +120,7 @@ export function* roadsBy(roads, number) {
     if (kin.length > 1) { const l = from(...kin); yield; if (l) lay(l, true); yield; }
     // One of these may bend otherwise here for going on at its far end, past a place close by: so here are, for every leg, all the lines it can come in by
     for (const l of legs) {
-      const all = [l], q = roads.beside(c).find(q => roads.hub(q) === l[l.length - 1]), h = roads.hub(q); ends.push(all); if (q === cell || !near.includes(q) && !l.slice(roads.turns(l)).some(n => n < S && roads.zone(n).includes(cell))) continue; /* `search` keeps any other bend off this town */ const next = others(q, h).concat(roads.beside(q).filter(w => w !== c).map(roads.hub, roads));
+      const all = [l], q = roads.beside(c).find(q => roads.hub(q) === l[l.length - 1]), h = roads.hub(q); ends.push(all); if (q === cell || !near.includes(q) && !l.slice(roads.turns(l)).some(n => n < S && (roads.zone(n).includes(cell) || c === cell && far(n) < WAYS + 2200))) continue; /* `search` keeps any other bend off this town, but not one of its own roads: that may come back to it from two places farther out */ const next = others(q, h).concat(roads.beside(q).filter(w => w !== c).map(roads.hub, roads));
       for (const w of next) { const k = from(h, w); yield; if (k) all.push(on(l, k)); yield; }
     }
     for (const all of ends) for (const l of all.slice(1)) { lay(l, true); yield; }

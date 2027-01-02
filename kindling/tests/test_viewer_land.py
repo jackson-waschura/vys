@@ -160,6 +160,28 @@ def test_no_water_above_its_bank_and_no_river_breaks_off(flaws):
         assert b["above"] == b["dry"] == b["bay"] == b["low"] == 0, (o["name"], b)
 
 
+def test_no_scoops_beside_streams(flaws, tmp_path):
+    """Behind the hairpins of a stream the hillside had a crater with a sharp rim, and springs stood on walls. Most of it was on khumavel and slandezina2."""
+    def ask(run, script):
+        p = subprocess.run(["node", script, HERE.parent / "runs" / run], capture_output=True, text=True, timeout=900, env={**os.environ, "ONLY": "scoops"})
+        assert p.returncode == 0, p.stderr[-2000:]
+        return json.loads(p.stdout)["lands"]
+    there = [r for r in ("khumavel", "molorel") if (HERE.parent / "runs" / r / "manifest.json").exists()]
+    lands = list(flaws["lands"]) + [o for r in there for o in ask(r, HERE / "viewer_land_flaws.mjs")]
+    for o in lands:
+        s = o["scoops"]
+        assert s["looked"] > 100000 and s["walls"] == s["creases"] == 0, (o["name"], s)
+    if "khumavel" in there:          # and the question is asked well: with the old weights behind a bend it finds them
+        for d in ("viewer", "tests"):
+            shutil.copytree(HERE.parent / d, tmp_path / d, ignore=shutil.ignore_patterns("picture", "__pycache__"))
+        f = tmp_path / "viewer/js/land/land.js"
+        good = f.read_text()
+        bad = good.replace("on > 0 ? on : 0) * R_M", "1) * R_M")
+        assert bad != good
+        f.write_text(bad)
+        assert ask("khumavel", tmp_path / "tests/viewer_land_flaws.mjs")[0]["scoops"]["walls"] > 0          # (the last is a planet made up)
+
+
 def test_rivers_are_drawn_on_the_ground_at_every_height(flaws):
     for o in flaws["lands"]:
         d = o["drawn"]
