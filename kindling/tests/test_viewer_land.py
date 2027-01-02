@@ -1,5 +1,6 @@
 """The land of the viewer (viewer/js/land) as geometry: rivers, ground, places for towns, roads, woods. Plain Node, no browser."""
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -145,6 +146,18 @@ def test_rivers_lie_in_their_valleys(flaws):
     for o in flaws["lands"]:
         r = o["rivers"]
         assert r["dams"] <= 2 and r["falls"] < .25 and r["kinks"] == 0 and r["bends"] > .19, o["name"]
+
+
+def test_no_water_above_its_bank_and_no_river_breaks_off(flaws):
+    """Streams once ran metres above a lower river close by, or ended in a meadow before a wide one; a town's terrace lay below its brook. Most of it was on molorel."""
+    lands = list(flaws["lands"])
+    if (HERE.parent / "runs/molorel/manifest.json").exists():
+        p = subprocess.run(["node", HERE / "viewer_land_flaws.mjs", HERE.parent / "runs/molorel"], capture_output=True, text=True, timeout=900, env={**os.environ, "ONLY": "banks"})
+        lands += json.loads(p.stdout)["lands"]
+    for o in lands:
+        b = o["banks"]
+        assert b["looked"] > 10000 and b["places"] > 1000, o["name"]
+        assert b["above"] == b["dry"] == b["bay"] == b["low"] == 0, (o["name"], b)
 
 
 def test_rivers_are_drawn_on_the_ground_at_every_height(flaws):

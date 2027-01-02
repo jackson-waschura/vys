@@ -14,7 +14,7 @@ import { newWater } from './land.js';
 
 const WORN = .7;                                     // how much dearer some ground is than other for no visible reason: so ways that go nearly the same way choose the very same one
 const K = 8, FINE = 16, R_M = 1 / METRE, v = new Float64Array(3), q8 = new Float64Array(8), wat = newWater(), wat2 = newWater();
-const ROOM = Object.entries({ trails: 1600, stems: 2000, fans: 500, pieces: 1500, legs: 700, detours: 1000, ways: 150, spots: 12000, ups: 30000, harbours: 1000, edges: 4000, nextTo: 4000 });          // how much of each is remembered: some 50 MB in all (`trim`)
+const ROOM = Object.entries({ trails: 1600, stems: 2000, fans: 500, pieces: 1500, legs: 700, detours: 1000, ways: 150, spots: 12000, ups: 30000, harbours: 1000, edges: 4000, nextTo: 4000, places: 2000, kins: 4000 });          // how much of each is remembered: some 50 MB in all (`trim`)
 export const LAND = 0, DECK = 1, SEA = 2;
 /** Metres from the middle of a river to where the road over it leaves the ground: for a bridge the foot of the bank, a good step from the water; to a ferry it runs down to the water. */
 const across = G => G.kind === 'bridge' ? G.span : G.half + 1.7;
@@ -44,7 +44,7 @@ const sign = t => { let a = 0x811c9dc5, b = 0x9e3779b1; for (let i = 0; i < t.le
 export class Roads {
   /** old, changed: the roads of the land before, and which squares look different now (Land.changed): what lies elsewhere is kept. */
   constructor(land, old = null, changed = null) {
-    this.land = land; this.room = ROOM; this.N = land.grid.n * K; this.S = 6 * this.N * this.N; this.T = this.S + land.grid.C * 4; this.nodes = new Map(); this.links = new Map(); this.legs = new Map(); this.detours = new Map(); this.trails = new Map(); this.stems = new Map(); this.fans = new Map(); this.pieces = new Map(); this.ways = new Map(); this.P = new Float64Array(12); this.seen = null; this.spots = new Map(); this.ups = new Map(); this.harbours = new Map(); this.book = null; this.number = -1;
+    this.land = land; this.room = ROOM; this.N = land.grid.n * K; this.S = 6 * this.N * this.N; this.T = this.S + land.grid.C * 4; this.nodes = new Map(); this.links = new Map(); this.legs = new Map(); this.detours = new Map(); this.trails = new Map(); this.stems = new Map(); this.fans = new Map(); this.pieces = new Map(); this.ways = new Map(); this.P = new Float64Array(12); this.seen = null; this.spots = new Map(); this.ups = new Map(); this.harbours = new Map(); this.places = new Map(); this.kins = new Map(); this.book = null; this.number = -1;
     if (old && changed && old.land.grid === land.grid) { const same = l => { if (!l.seen) return false; for (const p of l.seen) if (changed[p]) return false; return true; }; for (const k of ['legs', 'detours', 'trails', 'pieces']) for (const [id, l] of old[k]) if (same(l)) this[k].set(id, l); }
   }
 
@@ -104,6 +104,22 @@ export class Roads {
       c += (G.kind !== 'bridge' ? 9000 : G.half <= PLANK ? 2200 : 3500 + 90 * G.half) + 900 * (1 - t); }
     l.cost = c; return l;
   }
+  /** Cells whose places for towns a link comes by within `BY` metres, or null. A leg keeps off those of all cells but the two it joins (and their `kin`): who goes there goes by way of that town. So a town knows all roads
+   *  that come near it from the legs of its own cell, and none of some other leg that makes a long way round can run through its houses. */
+  past(l) {
+    if (l.past !== undefined) return l.past; const { a, b } = l, { grid, rivers: R } = this.land, g = mid(a, b), c = cellAt(grid, g.x, g.y, g.z), X = (b.x - a.x), Y = (b.y - a.y), Z = (b.z - a.z), m = X * X + Y * Y + Z * Z || 1e-30; let near = this.places.get(c), out = null;
+    if (!near) { const cells = new Set([c]); for (let q = 0; q < 4; q++) { const e = grid.nbr[c * 4 + q]; cells.add(e); for (let w = 0; w < 4; w++) cells.add(grid.nbr[e * 4 + w]); } near = []; for (const e of cells) for (let o = e * 9; o < e * 9 + 9; o += 3) if (R.spot[o] || R.spot[o + 1] || R.spot[o + 2]) near.push(o); this.places.set(c, near); }
+    for (const o of near) { const x = R.spot[o] - a.x, y = R.spot[o + 1] - a.y, z = R.spot[o + 2] - a.z, t = clamp((x * X + y * Y + z * Z) / m, 0, 1), e = (x - X * t) ** 2 + (y - Y * t) ** 2 + (z - Z * t) ** 2; if (e < (BY * METRE) ** 2) { const e = Math.floor(o / 9); if (!out) out = [e]; else if (!out.includes(e)) out.push(e); } }
+    return l.past = out;
+  }
+  /** Cells with a place so close to one of cell c that each would bar the other's ways out (twice `BY`): their legs may pass each other, and a town knows those of its kin as well. */
+  kin(c) {
+    let l = this.kins.get(c); if (l) return l; const { grid, rivers: R } = this.land, P = R.spot, cells = new Set(); for (let q = 0; q < 4; q++) { const e = grid.nbr[c * 4 + q]; cells.add(e); for (let w = 0; w < 4; w++) cells.add(grid.nbr[e * 4 + w]); } cells.delete(c); l = [];
+    for (const e of cells) next: for (let i = c * 9; i < c * 9 + 9; i += 3) { if (!P[i] && !P[i + 1] && !P[i + 2]) continue; for (let j = e * 9; j < e * 9 + 9; j += 3) if ((P[j] || P[j + 1] || P[j + 2]) && (P[i] - P[j]) ** 2 + (P[i + 1] - P[j + 1]) ** 2 + (P[i + 2] - P[j + 2]) ** 2 < (2 * BY * METRE) ** 2) { l.push(e); break next; } }
+    this.kins.set(c, l); return l;
+  }
+  /** Cells whose places lie within `BY` metres of a place of the net. */
+  zone(id) { const p = this.node(id); return this.past({ a: p, b: p }) || []; }
   /** Where a road from a to b crosses reach r near its point k: at the head of a bend, where both banks lie open, or straight over a straight river. */
   gate(a, b, r, k) {
     const { land } = this, R = land.rivers, P = this.P, o = (r * PER + k + 1) * 3, s = (x0, x1, x2) => (a.y * b.z - a.z * b.y) * x0 + (a.z * b.x - a.x * b.z) * x1 + (a.x * b.y - a.y * b.x) * x2, s0 = s(R.pts[o], R.pts[o + 1], R.pts[o + 2]), s1 = s(R.pts[o + 3], R.pts[o + 4], R.pts[o + 5]), du = M / R.waves[r], last = R.end[r] >= 2 ? R.mouth[r] - 1 : M - .8; let u0 = k + s0 / (s0 - s1), best = 1e9, bu = -1;
@@ -213,13 +229,14 @@ export class Roads {
 
   // ---- a leg: over the net from one number to another ------------------------------------------------------------------
   /** Least costly path of places. before, after: places it comes from and goes on to, so that it does not turn round there. */
-  search(from, to, before = null, after = null, liked = null) {
+  search(from, to, before = null, after = null, liked = null, by = []) {
+    const mine = new Set(by); for (const id of [from, to]) if (id >= this.S) mine.add(id >= this.S + this.land.grid.C * 3 ? id - this.S - this.land.grid.C * 3 : Math.floor((id - this.S) / 3)); else for (const c of this.zone(id)) mine.add(c); for (const c of [...mine]) if (c >= 0 && c < this.land.grid.C) for (const k of this.kin(c)) mine.add(k);
     const A = this.node(from), B = this.node(to), far = dist(A, B), most = far * 6 + 600000; if (A.shut || B.shut) return null; const near = new Set(this.around(B)), room = far * 1.5 + 9000;
     for (let round = 0; round < 40; round++) {
       const g = new Map([[from, 0]]), back = new Map([[from, before]]), done = new Set(), heap = new Heap(); heap.push(far, A); let path = null;
       while (heap.size) {
         const p = heap.pop(); if (done.has(p.id)) continue; done.add(p.id); if (p.id === to) { path = [p]; for (let q = p; q.id !== from; ) { q = back.get(q.id); path.push(q); } path.reverse(); break; }
-        const c = g.get(p.id), prev = back.get(p.id), next = this.around(p); if (c > most) break; for (let i = 0; i <= next.length; i++) { const id = i < next.length ? next[i] : near.has(p.id) ? to : -1; if (id < 0 || done.has(id)) continue; const q = this.node(id); if (dist(A, q) + dist(q, B) > room) continue; this.seen?.add(q.patch); const l = this.link(p, q); if (l.cost === Infinity) continue; let d = c + l.cost * (liked?.has(l.at) ? .6 : 1); if (prev) d += bend(1 - onward(this.beyond(this.link(prev, p), p, prev), p, this.beyond(l, p, q))); if (l.gate) for (let z = p, y = prev, n = 0; y && n < 6 && z.id !== from; z = y, y = back.get(y.id), n++) if (this.link(y, z).gate?.reach === l.gate.reach) { d += 9000; break; } if (id === to && after) d += bend(1 - onward(this.beyond(l, q, p), q, after)); if (d < (g.get(id) ?? Infinity)) { g.set(id, d); back.set(id, p); heap.push(d + dist(q, B), q); } }
+        const c = g.get(p.id), prev = back.get(p.id), next = this.around(p); if (c > most) break; for (let i = 0; i <= next.length; i++) { const id = i < next.length ? next[i] : near.has(p.id) ? to : -1; if (id < 0 || done.has(id)) continue; const q = this.node(id); if (dist(A, q) + dist(q, B) > room) continue; this.seen?.add(q.patch); const l = this.link(p, q); if (l.cost === Infinity || this.past(l)?.some(e => !mine.has(e))) continue; let d = c + l.cost * (liked?.has(l.at) ? .6 : 1); if (prev) d += bend(1 - onward(this.beyond(this.link(prev, p), p, prev), p, this.beyond(l, p, q))); if (l.gate) for (let z = p, y = prev, n = 0; y && n < 6 && z.id !== from; z = y, y = back.get(y.id), n++) if (this.link(y, z).gate?.reach === l.gate.reach) { d += 9000; break; } if (id === to && after) d += bend(1 - onward(this.beyond(l, q, p), q, after)); if (d < (g.get(id) ?? Infinity)) { g.set(id, d); back.set(id, p); heap.push(d + dist(q, B), q); } }
       }
       if (!path) return null; let fine = true; for (let i = 1; i < path.length; i++) if (this.sound(this.link(path[i - 1], path[i])) !== true) { const l = this.link(path[i - 1], path[i]); if (l.sound === 'dearer') l.sound = true; fine = false; } if (fine) return { path: path.map(p => p.id), cost: g.get(to) };
     }
@@ -248,6 +265,8 @@ export class Roads {
     }
     this.nodes.clear(); this.links.clear(); const w = path && path.length > 1 && this.lay(path, a, b); this.ways.set(key, w || null); return w || null;
   }
+  /** How far back from its end p may be changed when it goes on there: the number of the first place that may not stay. */
+  turns(p) { const sea = this.S + this.land.grid.C * 3; if (p[p.length - 1] >= sea) return p.length; this.nodes.clear(); this.links.clear(); let i = Math.max(0, p.length - 4); for (let n = 0, k = p.length - 1; n < 8 && k > 0; n++, k--) { if (p[k] >= sea || p[k - 1] >= sea) break; if (this.link(this.node(p[k]), this.node(p[k - 1])).gate) i = Math.min(i, k - 1); } return i; }
   /** Two legs that meet at a place become one line past it. */
   join(p, q) {
     const H = p[p.length - 1], sea = this.S + this.land.grid.C * 3; if (H >= sea) return [...p, ...q.slice(1)]; let i = p.length - 1, j = 0; const back = (l, k, by) => { let n = 0; for (; n < 3 && k + by >= 0 && k + by < l.length; n++) { k += by; if (l[k] >= this.S || this.node(l[k]).sea) { k -= by; break; } } return k; };
@@ -256,7 +275,7 @@ export class Roads {
     const over = (l, k, by) => { const out = []; for (let n = 0; n < 8 && k + by >= 0 && k + by < l.length; n++, k += by) { if (l[k] >= sea || l[k + by] >= sea) break; const G = this.link(this.node(l[k]), this.node(l[k + by])).gate; if (G) out.push([G.reach, k + by]); } return out; }, P = over(p, i, -1), Q = over(q, j, 1); i = back(p, i, -1); j = back(q, j, 1); for (const [r, k] of P) for (const [t, m] of Q) if (r === t) { i = Math.min(i, k); j = Math.max(j, m); }
     const x = p[i], y = q[j]; if (x === y) return [...p.slice(0, i), ...q.slice(j)]; if (i === p.length - 1 || j === 0) return [...p, ...q.slice(1)];
     const b = p[i - 1] ?? -1, e = q[j + 1] ?? -1, turn = x > y, key = turn ? y + '/' + e + '/' + x + '/' + b : x + '/' + b + '/' + y + '/' + e, d = this.kept('detours', key, () => { const N = n => n >= 0 ? { ...this.node(n) } : null; const liked = new Set(); for (const l of [p, q]) for (let i = 1; i < l.length; i++) if (l[i] < sea && l[i - 1] < sea) liked.add(this.link(this.node(l[i - 1]), this.node(l[i])).at);       // rather along the roads there are
-      return turn ? this.search(y, x, N(e), N(b), liked) : this.search(x, y, N(b), N(e), liked); });
+      const by = [Math.floor((H - this.S) / 3)]; return turn ? this.search(y, x, N(e), N(b), liked, by) : this.search(x, y, N(b), N(e), liked, by); });
     if (!d.path) return [...p, ...q.slice(1)]; const m = turn ? [...d.path].reverse() : d.path; return [...p.slice(0, i), ...m, ...q.slice(j + 1)];
   }
   unloop(p) { const out = [], at = new Map(); for (const n of p) { if (at.has(n)) { const k = at.get(n); for (const m of out.splice(k + 1)) at.delete(m); continue; } at.set(n, out.length); out.push(n); } return out; }
@@ -326,7 +345,7 @@ export class Roads {
   /** Two pieces meet in the middle of a trail, and each was drawn round without knowing the other: where the way turns there by more than 14 degrees within 16 m it is drawn round over both. Hangs on those two pieces alone, and is remembered as pieces are, in the book of roads too. */
   meet(parts) {
     const list = ({ p, turn }) => { const l = Array.from({ length: p.n }, (_, i) => [{ x: p.dir[i * 3], y: p.dir[i * 3 + 1], z: p.dir[i * 3 + 2] }, p.kind[i]]); return turn ? l.reverse() : l; };
-    const other = o => ({ get p() { return o.p; }, set p(P) { o.p = P; }, turn: !o.turn }), J = parts.slice(1).map((_, i) => i + 1); if (parts.length > 1 && parts[0].p.key > parts[parts.length - 1].p.key) J.reverse();          // the same order and the same direction whichever way one walks
+    const other = o => ({ get p() { return o.p; }, set p(P) { o.p = P; }, turn: !o.turn }), J = parts.slice(1).map((_, i) => [[parts[i].p.key, parts[i + 1].p.key].sort().join('&'), i + 1]).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).map(e => e[1]);          // in an order of their own, or one and the same road lay otherwise by a town for each place it goes to
     for (const i of J) {
       const back = parts[i].p.key < parts[i - 1].p.key, a = back ? other(parts[i]) : parts[i - 1], b = back ? other(parts[i - 1]) : parts[i], A = list(a), B = list(b); let x = A.length - 1, y = 0, sa = 0, sb = 0; while (x > 0 && A[x][1] === LAND && A[x - 1][1] === LAND && sa < 150) { sa += dist(A[x][0], A[x - 1][0]); x--; } while (y < B.length - 1 && B[y][1] === LAND && B[y + 1][1] === LAND && sb < 150) { sb += dist(B[y][0], B[y + 1][0]); y++; } if (sa < 12 || sb < 12) continue;
       const name = 'm' + sign(a.p.key + '&' + b.p.key), names = [name + 'a', name + 'b'], was = this.seen; this.seen = null; const known = names.map(k => this.told('pieces', k)); this.seen = was;
@@ -510,7 +529,7 @@ export class Roads {
     let sum = 0; for (let i = 0; i < n; i++) sum = Math.imul(sum ^ Math.round(P.dir[i * 3] * 3e7) ^ Math.round(P.dir[i * 3 + 1] * 3e7) << 1 ^ Math.round(P.dir[i * 3 + 2] * 3e7) << 2 ^ Math.round(P.up[i] * 50) << 3, 0x9e3779b1) ^ sum >>> 15; P.key = key + '#' + (sum >>> 0).toString(36); return P;                 // another line or height, another name
   }
 }
-const HARBOUR = 350, BEND = 120, NEAR = 60, STIFF = 10;                                    // what a bend costs against a slope: metres of level road for a turn of one, a metre
+const BY = 900, HARBOUR = 350, BEND = 120, NEAR = 60, STIFF = 10;                                    // what a bend costs against a slope: metres of level road for a turn of one, a metre
 const STEPS = [], START = []; for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) { const a = Math.abs(i), b = Math.abs(j); if (a + b && (Math.max(a, b) === 1 || a + b === 3 && a * b || a + b === 4 && a !== b && a * b)) STEPS.push([i, j]); if (a < 3 && b < 3) START.push([i, j]); }
 
 /** Where one is after s metres of a way: fills out.dir, out.ahead (unit vectors), out.up (metres), out.kind. One turns by and by, not at the corners. */

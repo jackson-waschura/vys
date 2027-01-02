@@ -160,7 +160,7 @@ export class Squares {
   }
   /** How far along its last reach a river meets the sea: the land knows it to some hundred metres, this to one. */
   shore(land, r) {
-    if (this.shores?.land !== land) this.shores = { land, at: new Map() }; let u = this.shores.at.get(r); if (u !== undefined) return u; const R = land.rivers, e = {}; let a = Math.max(0, R.mouth[r] - 1), b = R.mouth[r];
+    if (this.shores?.land !== land) this.shores = { land, at: new Map() }; let u = this.shores.at.get(r); if (u !== undefined) return u; const R = land.rivers, e = {}; let a = Math.max(0, R.mouth[r] - 1), b = R.meets[r] || R.mouth[r];
     for (let k = 0; k < 9; k++) { const c = (a + b) / 2; land.along(r, c, Q); land.look(Q[0], Q[1], Q[2], 0, null, e); if (e.coast < 0) b = c; else a = c; } this.shores.at.set(r, b); return b;
   }
   /** How much each reach counts on a map, at its two ends: the half width of its water, and more where a town of this recording lies on it: then all
@@ -210,7 +210,7 @@ export class Squares {
         if ((sea - u) * len / 24 < half * 12.5 + 70) t.shore = true;          // the water takes on the colour of the sea from here down (`salt` in WATER_FRAG): so in every square, or it changed in one line across the river where a square without a shore ends
         const sides = half > sc * .1 ? this.beside(land, id, sea, atSea, (sea - u) * len / 24) : 0;
         const above = t.up ? Math.max(A[p * 4 + 2], this.on(t.up, (t.i & 1) * N / 2 + uv[(p - a) * 2] / 2, (t.j & 1) * N / 2 + uv[(p - a) * 2 + 1] / 2)) : up; const j = cut.get(p) || FREE;
-        out.push(x * rr - t.c[0], y * rr - t.c[1], z * rr - t.c[2], half, ax * l, ay * l, az * l, u * len / 24, above - up, sides, sea > 1e8 ? 1e5 : u <= sea ? (sea - u) * len / 24 : -(half * 2.5 + 14) * (u - sea) / Math.max(1e-6, Math.min(R.mouth[id] - sea, (half * 2.5 + 14) / len * 24)), R.cellOf[id], this.rankAt(land, id, u), j[0], j[1] * ax * l + j[2] * ay * l + j[3] * az * l, run);
+        out.push(x * rr - t.c[0], y * rr - t.c[1], z * rr - t.c[2], half, ax * l, ay * l, az * l, u * len / 24, above - up, sides, sea > 1e8 ? 1e5 : u <= sea ? (sea - u) * len / 24 : -(half * 2.5 + 14) * (u - sea) / Math.max(1e-6, Math.min((R.meets[id] || R.mouth[id]) - sea, (half * 2.5 + 14) / len * 24)), R.cellOf[id], this.rankAt(land, id, u), j[0], j[1] * ax * l + j[2] * ay * l + j[3] * az * l, run);
         if (i < keep.length - 1) (Math.abs((cut.get(e) || FREE)[0]) < 9 ? late : seg).push(total + i, quad(p));
       }
       total += keep.length;

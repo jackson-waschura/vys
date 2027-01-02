@@ -15,44 +15,46 @@ const v = new Float64Array(3), o4 = new Float64Array(4);
  *  small streams there are only spurs, therefore, and the crests stand between the great rivers. Fills S.relief: `up` the rise of slopes and crests (m), `all` that and the recorded heights, for the way it falls. */
 export function buildRelief(grid, S, { pts, n, M, PER, above }) {
   const K = grid.n * FINE, W = K + 1 + 2 * RIM, step = 2 / K, tan = new Float64Array(W), near = new Float32Array(6 * W * W).fill(9), up = new Float32Array(6 * W * W), all = new Float32Array(6 * W * W); for (let i = 0; i < W; i++) tan[i] = exact.tan((-1 + (i - RIM) * step) * Math.PI / 4);
+  const dir = new Float64Array(18 * W * W); for (let f = 0, v = 0; f < 6; f++) for (let j = 0; j < W; j++) for (let i = 0; i < W; i++, v += 3) { const o = f * 9, F = FACES, A = tan[i], B = tan[j], X = F[o] + F[o + 3] * A + F[o + 6] * B, Y = F[o + 1] + F[o + 4] * A + F[o + 7] * B, Z = F[o + 2] + F[o + 5] * A + F[o + 8] * B, l = 1 / Math.sqrt(X * X + Y * Y + Z * Z); dir[v] = X * l; dir[v + 1] = Y * l; dir[v + 2] = Z * l; }          // where every point of the net lies: asked for dozens of times, here and by `carve`, which lets go of it
   // how far, in cells, every point of the net is from a river
-  const far = WIDE * S.cell, q = 1 / S.cell, room = Math.ceil(WIDE * FINE * 1.45);
+  const far = WIDE * S.cell, far2 = far * far * 1.0001, q = 1 / S.cell, room = Math.ceil(WIDE * FINE * 1.45);
   for (let r = 0; r < n; r++) for (let k = 0; k < M; k++) {
     const p = (r * PER + k + 1) * 3, h0 = above[r * 2] + (above[r * 2 + 1] - above[r * 2]) * k / M, climb = clamp(1.1 - 2 * h0, .42, 1), x = pts[p], y = pts[p + 1], z = pts[p + 2], ex = pts[p + 3] - x, ey = pts[p + 4] - y, ez = pts[p + 5] - z, l2 = 1 / (ex * ex + ey * ey + ez * ez);
     for (let f = 0; f < 6; f++) {
       const F = FACES, o = f * 9, w = x * F[o] + y * F[o + 1] + z * F[o + 2]; if (w < .45) continue; const a = (exact.atan((x * F[o + 3] + y * F[o + 4] + z * F[o + 5]) / w) * 4 / Math.PI + 1) / step + RIM, b = (exact.atan((x * F[o + 6] + y * F[o + 7] + z * F[o + 8]) / w) * 4 / Math.PI + 1) / step + RIM;
       if (a < -room || b < -room || a > W + room || b > W + room) continue; const i0 = Math.max(0, Math.ceil(a - room)), i1 = Math.min(W - 1, Math.floor(a + room)), j0 = Math.max(0, Math.ceil(b - room)), j1 = Math.min(W - 1, Math.floor(b + room));
-      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-        const A = tan[i], B = tan[j], X = F[o] + F[o + 3] * A + F[o + 6] * B, Y = F[o + 1] + F[o + 4] * A + F[o + 7] * B, Z = F[o + 2] + F[o + 5] * A + F[o + 8] * B, l = 1 / Math.sqrt(X * X + Y * Y + Z * Z), px = X * l - x, py = Y * l - y, pz = Z * l - z;
-        let t = (px * ex + py * ey + pz * ez) * l2; t = t < 0 ? 0 : t > 1 ? 1 : t; const dx = px - ex * t, dy = py - ey * t, dz = pz - ez * t, d = Math.sqrt(dx * dx + dy * dy + dz * dz), at = (f * W + j) * W + i; if (d < far && d * q * climb + h0 < near[at]) near[at] = d * q * climb + h0;
+      for (let j = j0; j <= j1; j++) for (let i = i0, at = (f * W + j) * W + i0, v = at * 3; i <= i1; i++, at++, v += 3) {
+        const px = dir[v] - x, py = dir[v + 1] - y, pz = dir[v + 2] - z;
+        let t = (px * ex + py * ey + pz * ez) * l2; t = t < 0 ? 0 : t > 1 ? 1 : t; const dx = px - ex * t, dy = py - ey * t, dz = pz - ez * t, dd = dx * dx + dy * dy + dz * dz; if (dd > far2) continue; const d = Math.sqrt(dd); if (d < far && d * q * climb + h0 < near[at]) near[at] = d * q * climb + h0;
       }
     }
   }
   for (let f = 0, at = 0; f < 6; f++) for (let j = 0; j < W; j++) for (let i = 0; i < W; i++, at++) {
-    const o = f * 9, F = FACES, A = tan[i], B = tan[j], X = F[o] + F[o + 3] * A + F[o + 6] * B, Y = F[o + 1] + F[o + 4] * A + F[o + 7] * B, Z = F[o + 2] + F[o + 5] * A + F[o + 8] * B, l = 1 / Math.sqrt(X * X + Y * Y + Z * Z), x = X * l, y = Y * l, z = Z * l, c = faceCoords(x, y, z), g = grid.n, cell = c.f * g * g + clamp(Math.floor((c.b + 1) * g / 2), 0, g - 1) * g + clamp(Math.floor((c.a + 1) * g / 2), 0, g - 1);
+    const x = dir[at * 3], y = dir[at * 3 + 1], z = dir[at * 3 + 2], c = faceCoords(x, y, z), g = grid.n, cell = c.f * g * g + clamp(Math.floor((c.b + 1) * g / 2), 0, g - 1) * g + clamp(Math.floor((c.a + 1) * g / 2), 0, g - 1);
     lie(S, cell, x, y, z, 900, o4); if (o4[0] <= -.2) continue; const e = rise(Math.min(near[at], WIDE), x * q, y * q, z * q, o4); up[at] = e; all[at] = e + o4[1];
   }
-  S.relief = { K, W, up, all };
+  S.relief = { K, W, up, all, dir };
 }
 /** Every river's valley, cut into that net before anything finer is laid on it: from the water the ground rises only so steeply, for as far as that takes. So a mountain above a deep river comes down to it as one slope,
  *  with gullies and spurs of its own. (Cut only close by, the valley was a trench of one width through whatever stood there, and round a spring a pit.) D, STRIDE: the numbers of the courses, see rivers.js. Changes S.relief. */
 export function carve(grid, S, { D, STRIDE, n, M, R }) {
-  const { K, W, up, all } = S.relief, step = 2 / K, tan = new Float64Array(W), top = new Float32Array(6 * W * W).fill(1e9), base = new Float32Array(6 * W * W), hold = new Float32Array(6 * W * W).fill(-1e9), room = 7, F = FACES; for (let i = 0; i < W; i++) tan[i] = exact.tan((-1 + (i - RIM) * step) * Math.PI / 4);
+  const { K, W, up, all, dir } = S.relief, step = 2 / K, top = new Float32Array(6 * W * W).fill(1e9), base = new Float32Array(6 * W * W), hold = new Float32Array(6 * W * W).fill(-1e9), room = 7, F = FACES;
   for (let r = 0; r < n; r++) for (let k = 0; k < M; k += 2) {
     const i = (r * (M + 1) + k) * STRIDE, e = i + 2 * STRIDE, x = D[i], y = D[i + 1], z = D[i + 2], ex = D[e] - x, ey = D[e + 1] - y, ez = D[e + 2] - z, l2 = 1 / (ex * ex + ey * ey + ez * ez || 1e-30);
     for (let f = 0; f < 6; f++) {
       const o = f * 9, w = x * F[o] + y * F[o + 1] + z * F[o + 2]; if (w < .45) continue; const a = (exact.atan((x * F[o + 3] + y * F[o + 4] + z * F[o + 5]) / w) * 4 / Math.PI + 1) / step + RIM, b = (exact.atan((x * F[o + 6] + y * F[o + 7] + z * F[o + 8]) / w) * 4 / Math.PI + 1) / step + RIM; if (a < -room || b < -room || a > W + room || b > W + room) continue;
       const i0 = Math.max(0, Math.ceil(a - room)), i1 = Math.min(W - 1, Math.floor(a + room)), j0 = Math.max(0, Math.ceil(b - room)), j1 = Math.min(W - 1, Math.floor(b + room));
-      for (let j = j0; j <= j1; j++) for (let c = i0; c <= i1; c++) {
-        const A = tan[c], B = tan[j], X = F[o] + F[o + 3] * A + F[o + 6] * B, Y = F[o + 1] + F[o + 4] * A + F[o + 7] * B, Z = F[o + 2] + F[o + 5] * A + F[o + 8] * B, l = 1 / Math.sqrt(X * X + Y * Y + Z * Z), px = X * l - x, py = Y * l - y, pz = Z * l - z; let t = (px * ex + py * ey + pz * ez) * l2; t = t < 0 ? 0 : t > 1 ? 1 : t; const dx = px - ex * t, dy = py - ey * t, dz = pz - ez * t, d = Math.max(0, Math.sqrt(dx * dx + dy * dy + dz * dz) * R_M - D[i + 6]), w0 = D[i + 4] + (D[e + 4] - D[i + 4]) * t + 2, h = w0 + D[i + 7] * d * (.62 + d * 2.2e-5), at = (f * W + j) * W + c; if (h < top[at]) { top[at] = h; base[at] = w0; } const b_ = w0 + 6 - D[i + 7] * Math.max(0, d - 300) * .9; if (b_ > hold[at]) hold[at] = b_;
+      for (let j = j0; j <= j1; j++) for (let c = i0, at = (f * W + j) * W + i0, v = at * 3; c <= i1; c++, at++, v += 3) {
+        const px = dir[v] - x, py = dir[v + 1] - y, pz = dir[v + 2] - z; let t = (px * ex + py * ey + pz * ez) * l2; t = t < 0 ? 0 : t > 1 ? 1 : t; const dx = px - ex * t, dy = py - ey * t, dz = pz - ez * t, d = Math.max(0, Math.sqrt(dx * dx + dy * dy + dz * dz) * R_M - D[i + 6]), w0 = D[i + 4] + (D[e + 4] - D[i + 4]) * t + 2, h = w0 + D[i + 7] * d * (.62 + d * 2.2e-5); if (h < top[at]) { top[at] = h; base[at] = w0; } const b_ = w0 + 6 - D[i + 7] * Math.max(0, d - 300) * .9; if (b_ > hold[at]) hold[at] = b_;
       }
     }
   }
   const q = 1 / S.cell; for (let f = 0, at = 0; f < 6; f++) for (let j = 0; j < W; j++) for (let i = 0; i < W; i++, at++) {
-    if (top[at] > 1e8) continue; const o = f * 9, A = tan[i], B = tan[j], X = F[o] + F[o + 3] * A + F[o + 6] * B, Y = F[o + 1] + F[o + 4] * A + F[o + 7] * B, Z = F[o + 2] + F[o + 5] * A + F[o + 8] * B, l = 1 / Math.sqrt(X * X + Y * Y + Z * Z), x = X * l, y = Y * l, z = Z * l, c = faceCoords(x, y, z), g = grid.n, cell = c.f * g * g + clamp(Math.floor((c.b + 1) * g / 2), 0, g - 1) * g + clamp(Math.floor((c.a + 1) * g / 2), 0, g - 1);
+    if (top[at] > 1e8) continue; const x = dir[at * 3], y = dir[at * 3 + 1], z = dir[at * 3 + 2], c = faceCoords(x, y, z), g = grid.n, cell = c.f * g * g + clamp(Math.floor((c.b + 1) * g / 2), 0, g - 1) * g + clamp(Math.floor((c.a + 1) * g / 2), 0, g - 1);
     lie(S, cell, x, y, z, 900, o4); if (o4[0] <= .02) continue; const now = bare(S, o4, 4000)(up[at]), high = (top[at] - base[at]) * (1 + .5 * noise(x * q * 1.3 + 3, y * q * 1.3, z * q * 1.3 + 9)) /* no two sides alike */, most = base[at] + high, k = 5 + .5 * high, s = Math.max(0, 1 - Math.abs(now - most) / k), low = Math.max((now < most ? now : most) - s * s * k * .25, hold[at]) /* but never away from under a stream that runs higher up */, cut = (low - now) / Math.max(.25, smooth(0, .4, o4[0]));
     if (cut < 0) { up[at] += cut; all[at] += cut; }
   }
+  S.relief = { K, W, up, all };
 }
 const BROOK = .62;
 /** Metres that a place d cells from the nearest river stands above (or below) what was recorded. */

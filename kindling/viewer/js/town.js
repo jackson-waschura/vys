@@ -102,26 +102,30 @@ class Heap {                                         // least first
   pop() { const { k: H, v: V } = this, top = V[0], k = H.pop(), x = V.pop(), n = H.length; if (n) { let i = 0; for (;;) { let j = i * 2 + 1; if (j >= n) break; if (j + 1 < n && H[j + 1] < H[j]) j++; if (H[j] >= k) break; H[i] = H[j]; V[i] = V[j]; i = j; } H[i] = k; V[i] = x; } return top; }
 }
 
+const WAYS = 1800;                                     // metres from the town to the last place of the net that counts: its plan asks for roads within 700, and no two places of the net are much over 1000 apart
 /** Every road that can ever run by a town's place, whoever trades with whom: those from it to the cells around, and those past it from one
  *  of them to another. So a plan need not know which towns there are. roads: land/roads.js. -> [{way, by}], by: does it only pass? */
 export function* roadsBy(roads, number) {
   roads.trim();
-  const { S, land } = roads, c = floor(number / 3), hub = roads.hub(c), me = S + number, out = [], legs = [], A = roads.spotOf(me), far = n => { const p = roads.node(n); return hypot(p.x - A.x, p.y - A.y, p.z - A.z) * R_M; };
-  const line = p => p && (p[0] === me ? p : [...p].reverse()), lay = (p, by) => { roads.nodes.clear(); roads.links.clear(); const near = p.map(n => far(n) < 2500), a = near.indexOf(true), b = near.lastIndexOf(true); if (a < 0) return; const q = p.slice(max(0, a - 2), b + 3), way = q.length > 1 && roads.lay(q, number, number); if (way) out.push({ way, by }); };
-  if (me !== hub) { const l = line(roads.leg(me, hub).path); yield; if (l) lay(l, false); yield; }          // a second town in a cell has its road from the first
-  for (const q of roads.beside(c)) { const l = roads.leg(hub, roads.hub(q)).path; if (l) legs.push(l[0] === hub ? l : [...l].reverse()); yield; }
-  for (const l of legs) { lay(l, me !== hub); yield; }
-  for (let k = 1; k < 3; k++) if (me === hub) { const o = (hub - S + k) * 3, P = land.rivers.spot; if (P[o] || P[o + 1] || P[o + 2]) { const s = hub + k; if (hypot(P[o] - A.x, P[o + 1] - A.y, P[o + 2] - A.z) * R_M < 2500) { const l = line(roads.leg(hub, s).path); yield; if (l) lay(l, false); yield; } } }
-  for (let i = 0; i < legs.length; i++) for (let j = i + 1; j < legs.length; j++) { const l = roads.unloop(roads.join([...legs[i]].reverse(), legs[j])); yield; lay(l, true); /* also if it comes through the very place: who only passes cuts the corner there */ yield; }
-  // those that go on from here, or through the first place, to another town of this cell
-  for (let k = 0; k < 3; k++) { const o = (floor(number / 3) * 3 + k) * 3, P = land.rivers.spot, s = S + c * 3 + k; if (s === hub || me !== hub && s !== me || !P[o] && !P[o + 1] && !P[o + 2] || hypot(P[o] - A.x, P[o + 1] - A.y, P[o + 2] - A.z) * R_M > 5500) continue; const p = roads.leg(hub, s).path; yield; if (!p) continue; const l = p[0] === hub ? p : [...p].reverse(); for (const k of legs) { const q = roads.unloop(roads.join([...k].reverse(), l)); yield; lay(q, true); yield; } }
-  // a road from a cell beside this to another may come by without ever going for the middle of this one; and one that goes on past a place close by, from here or through here, runs otherwise than one that ends there
-  const ring = roads.beside(c), from = (q, w) => { const a = roads.hub(q), l = roads.leg(a, roads.hub(w)).path; return l && (l[0] === a ? l : [...l].reverse()); }, seen = new Set(), both = (k, l) => roads.unloop(roads.join([...k].reverse(), l));
-  for (const q of ring) for (const w of roads.beside(q)) { const k = min(q, w) + '-' + max(q, w), a = roads.spotOf(roads.hub(q)), b = roads.spotOf(roads.hub(w)); if (w === c || seen.has(k) || hypot(a.x - A.x, a.y - A.y, a.z - A.z) + hypot(b.x - A.x, b.y - A.y, b.z - A.z) > 1.8 * hypot(a.x - b.x, a.y - b.y, a.z - b.z)) continue; seen.add(k); const l = from(q, w); yield; if (l) lay(l, true); yield; }
-  for (const q of ring) {
-    if (far(roads.hub(q)) > 5500) continue; const on = [], here = from(q, c); for (const w of roads.beside(q)) { const l = w !== c && from(q, w); if (l) on.push(l); yield; } const into = here ? [here] : [];
-    if (here) for (const l of legs) if (l[l.length - 1] !== here[0]) { into.push(both([...here].reverse(), l)); yield; }          // from there through here and on
-    for (const k of into) for (const l of on) { const p = both(k, l); yield; lay(p, true); yield; } for (let i = 0; i < on.length; i++) for (let j = i + 1; j < on.length; j++) { const p = both(on[i], on[j]); yield; lay(p, true); yield; }
+  const { S, land } = roads, cell = floor(number / 3), me = S + number, out = [], had = new Set(), A = roads.spotOf(me), P = land.rivers.spot, far = n => { const p = roads.node(n); return hypot(p.x - A.x, p.y - A.y, p.z - A.z) * R_M; };
+  const from = (a, b) => { const l = roads.leg(a, b).path; return l && (l[0] === a ? l : [...l].reverse()); }, back = l => [...l].reverse(), on = (p, l) => roads.unloop(roads.join(p, l)), others = (q, h) => [0, 1, 2].map(k => S + q * 3 + k).filter(s => s !== h && h < S + land.grid.C * 3 && [0, 1, 2].some(e => P[(s - S) * 3 + e]));
+  const lay = (p, by) => { roads.nodes.clear(); roads.links.clear(); const near = p.map(n => far(n) < WAYS), a = near.indexOf(true), b = near.lastIndexOf(true); if (a < 0) return; const q = p.slice(max(0, a - 3), b + 4), k = q[0] < q[q.length - 1] ? q.join() : back(q).join(); if (q.length < 2 || had.has(k)) return; had.add(k); const way = roads.lay(q, number, number); if (way) out.push({ way, by }); };
+  // No leg of other cells comes near (`past` in roads.js), but for those of its kin
+  const near = roads.kin(cell); for (const c of [cell, ...near]) {
+    const hub = roads.hub(c), mine = me === hub, legs = [], own = [], ends = [], kin = others(c, hub), close = l => l.some(n => far(n) < WAYS);
+    if (c === cell && !mine) { const l = from(me, hub); yield; if (l) lay(l, false); yield; }          // a second town in a cell has its road from the first
+    for (const q of roads.beside(c)) { const l = from(hub, roads.hub(q)); if (l) legs.push(l); yield; }
+    for (const l of legs) { lay(l, !mine); yield; }
+    for (const s of kin) { const l = from(hub, s); yield; if (!l) continue; if (s !== me) { lay(l, !mine || far(s) >= 2500); yield; } own.push(l); }
+    if (kin.length > 1) { const l = from(...kin); yield; if (l) lay(l, true); yield; }
+    // One of these may bend otherwise here for going on at its far end, past a place close by: so here are, for every leg, all the lines it can come in by
+    for (const l of legs) {
+      const all = [l], q = roads.beside(c).find(q => roads.hub(q) === l[l.length - 1]), h = roads.hub(q); ends.push(all); if (q === cell || !near.includes(q) && !l.slice(roads.turns(l)).some(n => n < S && roads.zone(n).includes(cell))) continue; /* `search` keeps any other bend off this town */ const next = others(q, h).concat(roads.beside(q).filter(w => w !== c).map(roads.hub, roads));
+      for (const w of next) { const k = from(h, w); yield; if (k) all.push(on(l, k)); yield; }
+    }
+    for (const all of ends) for (const l of all.slice(1)) { lay(l, true); yield; }
+    for (let i = 0; i < ends.length; i++) for (const k of ends[i]) { const at = close(k); for (const l of own) { if (!at && !close(l)) continue; const p = on(back(k), l); yield; lay(p, true); yield; } for (let j = i + 1; j < ends.length; j++) for (const l of ends[j]) { if (!at && !close(l)) continue; const p = on(back(k), l); yield; lay(p, true); /* also if it comes through the very place: who only passes cuts the corner there */ yield; } }
+    if (own.length > 1) { const p = on(back(own[0]), own[1]); yield; lay(p, true); yield; }
   }
   return out;
 }
